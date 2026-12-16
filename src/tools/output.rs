@@ -75,7 +75,6 @@ pub(crate) fn read_stdout(
     Ok(())
 }
 
-/// Test-only observation seam for committed background appends.
 #[cfg(test)]
 type AppendWatch = Option<tokio::sync::watch::Sender<u64>>;
 #[cfg(all(not(test), feature = "test-support"))]
@@ -83,25 +82,17 @@ type AppendWatch = Option<std::convert::Infallible>;
 
 pub(crate) use rustx_process_supervisor::output_text::TextPreviewCapture;
 
-/// The settled state shared by foreground and background textual capture.
 #[derive(Debug)]
 pub(crate) struct CapturedOutput {
-    /// The deterministic bounded UTF-8 preview.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) preview: String,
-    /// Whether the complete logical representation crossed the preview bound.
     pub(crate) truncated: bool,
-    /// Complete logical representation size in bytes.
     pub(crate) total_bytes: u64,
-    /// Whether every observed fragment was retained in managed output when a
-    /// managed-output file exists.
     pub(crate) complete: bool,
-    /// The managed-output locator, when a spill/sink was allocated.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) output_locator: Option<PathBuf>,
 }
 
-/// A bounded Tool Plane preview with no file storage behind it.
 pub(crate) struct ToolOutputCapture(TextPreviewCapture);
 
 impl ToolOutputCapture {
@@ -119,7 +110,6 @@ impl ToolOutputCapture {
         self.0.push(text);
     }
 
-    /// `complete` records that every observed fragment was normalized.
     pub(crate) fn finish(self, complete: bool) -> CapturedOutput {
         let total_bytes = self.0.total();
         let (preview, truncated) = self.0.finish();
@@ -152,13 +142,9 @@ pub(crate) struct ToolOutputWriter<'a> {
     pending: Vec<u8>,
 }
 
-/// The bounded slice size of one writer drain step.
 const WRITER_SLICE_BYTES: usize = 8192;
 
 impl<'a> ToolOutputWriter<'a> {
-    /// Creates a writer over an arbitrary bounded text sink — for example a
-    /// closure tapping one serialization into both the aggregate capture
-    /// and a bounded display preview.
     pub(crate) fn over_sink(push: impl FnMut(&str) -> Result<(), String> + 'a) -> Self {
         Self::with_sink(push)
     }
@@ -237,12 +223,10 @@ pub(crate) struct ForegroundOutputCapture {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ForegroundOutputCapture {
-    /// Creates a capture using the shared foreground preview policy.
     pub(crate) fn new() -> Self {
         Self::with_limit(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES)
     }
 
-    /// Creates a capture with an explicit bound for focused unit tests.
     pub(crate) fn with_limit(limit: usize) -> Self {
         Self {
             preview: TextPreviewCapture::new(limit),
@@ -253,7 +237,6 @@ impl ForegroundOutputCapture {
         }
     }
 
-    /// Installs the narrow test-only lazy-spill observation seam.
     #[cfg(test)]
     pub(crate) fn with_spill_started_watch(
         mut self,
@@ -308,8 +291,6 @@ impl ForegroundOutputCapture {
         Ok(())
     }
 
-    /// Settles the capture. A partial foreground spill remains available as a
-    /// typed `Partial` locator; it is never falsely promoted to `Complete`.
     pub(crate) fn finish(self, complete: bool) -> CapturedOutput {
         let total_bytes = self.preview.total();
         let (preview, truncated) = self.preview.finish();
@@ -324,7 +305,6 @@ impl ForegroundOutputCapture {
     }
 }
 
-/// Background capture over an already dispatch-allocated output sink.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub(crate) struct BackgroundOutputCapture {
@@ -338,7 +318,6 @@ pub(crate) struct BackgroundOutputCapture {
 
 #[cfg(any(test, feature = "test-support"))]
 impl BackgroundOutputCapture {
-    /// Creates a capture over the single dispatch-owned sink.
     pub(crate) fn new(limit: usize, sink: BackgroundOutput, watch: AppendWatch) -> Self {
         #[cfg(not(test))]
         let _ = watch;
@@ -352,7 +331,6 @@ impl BackgroundOutputCapture {
         }
     }
 
-    /// Adds one fragment and appends it to the already advertised path.
     pub(crate) fn push(&mut self, text: &str) -> Result<(), String> {
         self.preview.push(text);
         self.sink
@@ -368,7 +346,6 @@ impl BackgroundOutputCapture {
         Ok(())
     }
 
-    /// Settles the capture while retaining the same dispatch-owned locator.
     pub(crate) fn finish(self, complete: bool) -> CapturedOutput {
         let total_bytes = self.preview.total();
         let (preview, truncated) = self.preview.finish();
@@ -382,7 +359,6 @@ impl BackgroundOutputCapture {
     }
 }
 
-/// Derives typed continuation metadata for the trace projection fixture.
 #[cfg(test)]
 pub(crate) fn continuation_for_capture(
     captured: &CapturedOutput,
@@ -409,7 +385,6 @@ pub(crate) fn continuation_for_capture(
     }
 }
 
-/// Derives truthful truncation metadata from one settled capture.
 pub(crate) fn truncation_for_capture(captured: &CapturedOutput) -> Option<TruncationState> {
     let truncated = captured.truncated || !captured.complete;
     truncated.then_some(TruncationState {

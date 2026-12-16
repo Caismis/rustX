@@ -1,4 +1,3 @@
-//! Review regressions use registry mutex boundaries, control frames and first-poll gates.
 use super::*;
 use crate::durable::ConversationInboundCapability;
 use crate::runtime::ToolCallId;
@@ -131,7 +130,6 @@ async fn resume_success_requires_exact_child_canonical_input_acknowledgement() {
                 .send_result(ChildResultStatus::Succeeded, Some("done"))
                 .await;
         } else {
-            // Control loss at the ambiguous frontier: the parent cannot claim success.
             drop(child);
             assert!(matches!(
                 send.await,
@@ -253,7 +251,6 @@ async fn list_agents_reports_all_identities_and_isolates_unavailable_stores() {
     let mut child = stage_exit0(&plane);
     let current = start(&plane, &start_spec("running")).await;
     child.accept_delegate().await;
-    // Only the second scripted child has opened its authenticated Conversation.
     let session = &registry.config.spawn.session_id;
     std::fs::create_dir_all(child_conversation_allocation_path(
         &plane.runtime_root,
@@ -409,7 +406,7 @@ async fn caller_cancellation_before_resume_commit_rolls_back_owned_reservation()
     let mut wait = Box::pin(plane.registry.wait_agent(&first.child_agent_id));
     assert!(futures_util::poll!(&mut wait).is_pending());
     signal.cancel();
-    drop(send); // The domain owner must still finish rollback after the Tool stops waiting.
+    drop(send);
     let settled = wait.await.unwrap();
     assert!(settled.activation_id.is_some());
     assert!(settled.outcome.is_none());
@@ -443,7 +440,7 @@ async fn resume_control_loss_before_delegate_never_reports_input_accepted() {
         .await
         .unwrap();
     let child = stage_exit0(&plane);
-    drop(child); // The owned staged peer is gone before ownership/start-gate publication.
+    drop(child);
     let result = plane
         .registry
         .send_message(
@@ -579,8 +576,6 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
                 )
                 .await
         });
-        // Memory arbitration is installed, while the owner is parked before
-        // any durable authority allocation. Public readers see no new ID.
         hook.wait_until_entered();
         let snapshot = plane
             .registry
@@ -605,7 +600,6 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
         let mut interrupting = Box::pin(plane.registry.interrupt_agent(&first.child_agent_id));
         assert!(futures_util::poll!(&mut interrupting).is_pending());
         if fail_allocation {
-            // Refuse allocation before its consumed-ID directory exists.
             let allocation = super::super::super::child_conversation_allocation_path(
                 plane.registry.config.spawn.product_root.root(),
                 &plane.registry.config.spawn.session_id,
@@ -658,7 +652,7 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One real Child lifecycle proves all three durable Guidance delivery outcomes.
+#[allow(clippy::too_many_lines)]
 async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
     use crate::local_runtime::dispatcher::ChildControlDispatcher;
     use crate::local_runtime::subagent_child::{GUIDANCE_ACK_LOSS, serve_child_delegation};
@@ -753,7 +747,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
                     super::super::super::process::ChildBoundRoute::Guidance { .. }
                 )
             ));
-            drop(command); // Control owner disappears before the write boundary.
+            drop(command);
             drop(commands);
             let mut state = plane.registry.state.lock().unwrap();
             let index = state.index[&admitted.subagent_id];
@@ -869,7 +863,7 @@ async fn guidance_control_queue_loss_before_write_is_not_delivered() {
             super::super::super::process::ChildBoundRoute::Guidance { .. }
         )
     ));
-    drop(command); // Exact pre-write owner loss: no frame can reach the peer.
+    drop(command);
     drop(commands);
     assert!(matches!(send.await, Err(AgentControlError::NotDelivered)));
     {

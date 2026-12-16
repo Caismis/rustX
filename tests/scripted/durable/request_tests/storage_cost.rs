@@ -1,4 +1,3 @@
-//! Physical and VM-work bounds for the request family's storage layout.
 use super::*;
 
 #[test]

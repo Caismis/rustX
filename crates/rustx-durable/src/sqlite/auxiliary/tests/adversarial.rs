@@ -218,9 +218,6 @@ fn arm_late_failure(store: &SqliteConversationStore, trigger_clause: &str) -> Ar
             },
         )
         .unwrap();
-    // RAISE(FAIL) retains earlier statement writes until the semantic writer
-    // explicitly rolls back. The out-of-database probe survives that rollback
-    // and proves this exact fault was consumed.
     connection
         .execute_batch(&format!(
             "CREATE TEMP TRIGGER auxiliary_adversarial_late_failure
@@ -327,8 +324,6 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         assert_eq!(durable_state(&store), before, "{write:?}: {trigger_clause}");
         assert_eq!(store.auxiliary_audit_cut().unwrap(), cut);
 
-        // A fresh read has no evidence of a never-recorded rollback receipt.
-        // Only the original write result above establishes KnownNotCommitted.
         match write {
             SemanticWrite::CallStart => assert_eq!(
                 store.confirm_auxiliary_call_start(&call).unwrap(),
@@ -472,8 +467,6 @@ fn call_start_replay_and_confirmation_bind_every_frozen_semantic_coordinate() {
     variants.push(("selected input addition", changed));
 
     for (name, changed) in variants {
-        // The changed payload is valid for a new Call. Consequently, rejecting
-        // it under the original ID proves identity binding, not malformed input.
         let mut independent = changed.clone();
         independent.call_id = AuxiliaryCallId::generate();
         assert_eq!(

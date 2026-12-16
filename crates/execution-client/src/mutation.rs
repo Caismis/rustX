@@ -22,23 +22,8 @@ use rustx_execution_protocol::{
 };
 use rustx_text_edit::StreamError;
 
-/// The per-ticket publish arbitration shared between the data lane's
-/// `CommitWrite` crossing and the control lane's `CancelMutation`.
-///
-/// One ticket moves `Prepared` — `commit` has not started — to
-/// `Committing` when the request is granted, and only the publish gate
-/// itself decides whether the staged bytes cross: a cancellation that
-/// landed while the commit was still staging wins (`Cancelled`), one
-/// that lands after the gate meets `Crossed` and is answered
-/// [`CancelDisposition::AlreadyCrossed`]. Cells live in the shared map
-/// only while the data lane can still reach them; the control lane
-/// never blocks unrelated tickets — each cell carries its own lock and
-/// no filesystem work runs under it.
 pub(crate) struct Arbitration {
-    /// Live ticket cells by ticket number.
     cells: Mutex<std::collections::BTreeMap<u64, std::sync::Arc<TicketCell>>>,
-    /// Admission is fenced under a short lock; counted crossing owners
-    /// keep physical settlement separate from a nonblocking disconnect.
     grants: Mutex<GrantState>,
     grant_idle: std::sync::Condvar,
     wake: std::sync::Condvar,
@@ -69,14 +54,10 @@ impl Drop for Grant<'_> {
     }
 }
 
-/// The one lockable state a `CancelMutation` arbitrates against.
 struct TicketCell {
     state: Mutex<TicketState>,
 }
 
-/// The arbitration lifecycle of one ticket — `Prepared` and
-/// `Committing` are still cancellable; `Cancelled` and `Crossed` are
-/// terminal answers.
 #[derive(Debug)]
 enum TicketState {
     /// Prepared but `CommitWrite` not yet dispatched.
@@ -89,7 +70,6 @@ enum TicketState {
     Crossed,
 }
 
-/// The publish gate's verdict for one staged commit.
 pub(crate) enum PublishGate {
     /// The crossing syscall ran inside the gate and succeeded — the
     /// publish cannot un-happen; the ticket is `Crossed`.
@@ -115,11 +95,6 @@ impl Arbitration {
         }
     }
 
-    /// Registers a freshly issued ticket as `Prepared` — called from the
-    /// data lane the moment a preparation is admitted. A revocation
-    /// already granted makes the cell dead weight, so it is not
-    /// registered; one racing the check is harmless — the gate still
-    /// fences it.
     fn prepared(&self, ticket: DecimalU64) {
         if self.is_revoked() {
             return;
@@ -132,9 +107,6 @@ impl Arbitration {
         );
     }
 
-    /// Marks a ticket `Committing` under its own lock and returns the
-    /// cell for the later publish gate. `None` means the ticket is
-    /// unknown or the control lane already fenced all commits.
     fn begin_commit(&self, ticket: DecimalU64) -> Option<std::sync::Arc<TicketCell>> {
         if self.is_revoked() {
             return None;
@@ -148,9 +120,6 @@ impl Arbitration {
         let mut state = cell.state.lock().expect("ticket cell");
         match *state {
             TicketState::Prepared | TicketState::Committing | TicketState::Cancelled => {
-                // A cancellation already in `Cancelled` stays: the gate
-                // reads it and answers WriteCancelled — begin never
-                // revives a cancelled ticket.
                 if matches!(*state, TicketState::Prepared) {
                     *state = TicketState::Committing;
                 }
@@ -197,8 +166,6 @@ impl Arbitration {
         }
     }
 
-    /// The control lane's `CancelMutation` arbitration — bounded to the
-    /// cell lookup and the cell lock, never any filesystem work.
     pub(crate) fn cancel(&self, ticket: DecimalU64) -> CancelDisposition {
         let cell = self
             .cells
@@ -224,7 +191,6 @@ impl Arbitration {
         self.grants.lock().expect("revoke grant").revoked = true;
     }
 
-    /// A terminal receipt additionally requires every admitted crossing to drain.
     pub(crate) fn revoke_by(&self, cutoff: std::time::Instant) -> bool {
         let mut grants = self.grants.lock().expect("revoke grant");
         grants.revoked = true;
@@ -282,13 +248,10 @@ impl Arbitration {
         crossing()
     }
 
-    /// Whether the control worker was asked to stop.
     pub(crate) fn worker_stopped(&self) -> bool {
         self.worker.lock().expect("worker stop").stopped
     }
 
-    /// Removes a terminal ticket cell — after `WriteAborted`,
-    /// `WriteCancelled`, or a finished commit.
     fn remove(&self, ticket: DecimalU64) {
         self.cells
             .lock()
@@ -302,7 +265,6 @@ impl Arbitration {
         self.wake.notify_all();
     }
 
-    /// The worker's stop request: idempotent, wakes the wait.
     pub(crate) fn stop_worker(&self) {
         let mut worker = self.worker.lock().expect("worker stop");
         worker.stopped = true;
@@ -320,9 +282,6 @@ impl Arbitration {
     }
 }
 
-/// All execution contexts on one machine pair share the same reservations.
-/// A retained directory and relative tail identify even a missing target.
-/// An existing leaf also conflicts with other names of the same inode.
 struct MutationKey {
     parent: String,
     tail: PathBuf,
@@ -379,28 +338,15 @@ impl Drop for WriteReservation {
     }
 }
 
-/// The staged-write state of one execution context.
-///
-/// Preparations retain the verified target plus inline write bytes or an
-/// anonymous, descriptor-owned edit result. Neither creates a workspace
-/// name before the commit grant. Both share the live ticket budget and
-/// reserve their publication buffers against the context and machine.
 pub(super) struct Writes {
-    /// The next ticket to issue; tickets start at 1 and only ever grow.
     next: u64,
-    /// The live preparations by ticket.
     prepared: std::collections::BTreeMap<u64, Preparation>,
-    /// Planned bytes currently held across all live preparations.
     payload_bytes: usize,
     pub(super) budget: WriteBudget,
-    /// The per-ticket publish arbitration shared with the control lane.
     arbitration: std::sync::Arc<Arbitration>,
     policy: Option<FileWritePolicy>,
 }
 
-/// Client-owned official global skill locations. The lexical check covers a
-/// not-yet-created tree; the descriptor check also catches alternate names
-/// or mounts of an existing tree.
 pub(super) struct FileWritePolicy {
     workspace: PathBuf,
     protected_roots: Vec<PathBuf>,
@@ -441,21 +387,14 @@ impl FileWritePolicy {
             self.workspace.join(path)
         };
         for protected in &self.protected_roots {
-            // A missing ancestor must not be replaced by a regular file:
-            // that would prevent the official collection from being created.
             if absolute.starts_with(protected) || protected.starts_with(&absolute) {
                 return Ok(false);
             }
-            // Resolve the official location only to identify what must be
-            // protected, including an aliased User root. File operations
-            // themselves still traverse their requested path without links.
             let mut existing = protected.as_path();
             let resolved = loop {
                 match existing.canonicalize() {
                     Ok(resolved) => break resolved,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        // A present dangling link is not an absent directory;
-                        // its target may later name a protected location.
                         match std::fs::symlink_metadata(existing) {
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             _ => return Err(ReadError::SkillCollectionUnavailable),
@@ -483,8 +422,6 @@ impl FileWritePolicy {
                     .map(std::ffi::OsString::as_os_str)
                     .chain(std::iter::once(leaf))
                     .collect();
-                // With the same physical parent, either tail can name an
-                // ancestor of the other even when the collection is absent.
                 if (protected_stat.st_dev, protected_stat.st_ino)
                     == (target_stat.st_dev, target_stat.st_ino)
                     && missing_tails_overlap(protected_tail, &target_tail)
@@ -609,9 +546,6 @@ fn mounts_separate(
     }
 }
 
-/// Descriptor ancestry covers writes in the same mount. A nested mount in
-/// the collection or a separate view of its filesystem can obscure that
-/// ancestry, so those cases need more evidence before a write can proceed.
 fn require_mount_separation(
     protected: &Path,
     protected_file: &std::fs::File,
@@ -626,8 +560,6 @@ fn require_mount_separation(
     Ok(separate)
 }
 
-/// A positively identified regular file at the collection leaf has no
-/// descendants. Protect that same physical entry through alternate spellings.
 fn separated_from_regular_collection(
     protected: &Path,
     target: &PackageDirectory,
@@ -776,8 +708,6 @@ fn separated_from_unreadable_collection(
     Err(ReadError::SkillCollectionUnavailable)
 }
 
-/// The reservation covers an inline write's declared total or the single
-/// transfer buffer required to publish an anonymous stage.
 struct Preparation {
     target: WriteTarget,
     payload: Payload,
@@ -936,19 +866,12 @@ impl Writes {
         self.next = next;
     }
 
-    /// Retains the named target under `expectation` — the shared first
-    /// phase of inline and streamed writes and edits. The
-    /// deepest existing ancestor is retained and the still-missing
-    /// interior names are carried for the commit's staged subtree;
-    /// nothing physical is created.
     fn retain(
         &self,
         root: &PackageDirectory,
         relative_path: &Path,
         expectation: &WriteExpectation,
     ) -> Result<(WriteTarget, MutationKey), ReadError> {
-        // A write names one file leaf; unlike the query operations an
-        // empty path is invalid — the workspace root is never a target.
         use std::os::unix::ffi::OsStrExt;
         let raw = relative_path.as_os_str().as_bytes();
         if raw.is_empty()
@@ -1008,8 +931,6 @@ impl Writes {
         Ok((target, key))
     }
 
-    /// Acquire the slot and byte budget before any edit scan or stage.
-    /// Failed builds release the reservation without spending a ticket.
     fn admit(
         &mut self,
         (target, key): (WriteTarget, MutationKey),
@@ -1057,10 +978,6 @@ impl Writes {
         reply
     }
 
-    /// Handles a `PrepareWrite`: validates the relative leaf, bounds and
-    /// decodes the payload, and retains the verified target with the
-    /// planned bytes held in memory. The named target is not mutated and
-    /// nothing is staged on disk before the commit grant.
     pub(super) fn prepare(
         &mut self,
         root: &PackageDirectory,
@@ -1068,8 +985,6 @@ impl Writes {
         expectation: &WriteExpectation,
         data_base64: &str,
     ) -> ClientReply {
-        // The encoded length decides before any allocation: a payload
-        // that cannot decode inside the chunk cap is refused up front.
         if data_base64.len() > MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4 {
             return error(ReadError::Invalid);
         }
@@ -1087,8 +1002,6 @@ impl Writes {
         self.admit(target, bytes.len(), |_| Ok(Payload::Inline(bytes)))
     }
 
-    /// Retain short writes in memory. Larger writes spool to an anonymous
-    /// descriptor and reserve only the buffer needed for publication.
     pub(super) fn begin(
         &mut self,
         root: &PackageDirectory,
@@ -1115,10 +1028,6 @@ impl Writes {
         }
     }
 
-    /// Handles a `WriteChunk`: appends the decoded bytes at the ticket's
-    /// next absolute offset. A foreign ticket, a gap, an overrun past
-    /// the declared total, or an undecodable chunk is refused without
-    /// disturbing any other preparation.
     pub(super) fn chunk(
         &mut self,
         ticket: DecimalU64,
@@ -1167,8 +1076,6 @@ impl Writes {
         Ok(retained)
     }
 
-    /// Scan and replay the retained descriptor into an anonymous temporary
-    /// file. Only that handle and the verified target survive approval.
     pub(super) fn prepare_edit(
         &mut self,
         root: &PackageDirectory,
@@ -1253,21 +1160,7 @@ impl Writes {
         }
     }
 
-    /// Handles a `CommitWrite` for the exact live ticket: the retained
-    /// target stages the planned bytes privately — only now, under the
-    /// grant — then the shared publish gate arbitrates the crossing
-    /// against any control-lane `CancelMutation` under the ticket's own
-    /// lock. A cancellation that won before the gate gets the typed
-    /// `WriteCancelled` and the private stage is dropped with nothing
-    /// named written; a post-crossing failure is `CommitUnknown`.
-    /// A wrong or incomplete ticket is refused without disturbing any
-    /// preparation.
     pub(super) fn commit(&mut self, ticket: DecimalU64) -> ClientReply {
-        // A foreign or still-incomplete ticket is refused without
-        // disturbing anything: the preparation, its payload
-        // accounting, and the arbitration cell all stay exactly as the
-        // peer left them — the ticket remains chunkable and
-        // cancellable.
         let Some(preparation) = self.prepared.get(&ticket.get()) else {
             return error(ReadError::Invalid);
         };
@@ -1277,9 +1170,6 @@ impl Writes {
             return error(ReadError::Invalid);
         }
         let Some(cell) = self.arbitration.begin_commit(ticket) else {
-            // The ticket is live but unfundable: a revocation already
-            // fenced the arbitration — the commit is cancelled, never
-            // malformed, and nothing ever crosses.
             if self.arbitration.is_revoked() {
                 self.abort(ticket);
                 return ClientReply::WriteCancelled { ticket };
@@ -1316,7 +1206,6 @@ impl Writes {
             })
         })
         .and_then(|staged| {
-            // Only the actual crossing enters the ticket's publish gate.
             let arbitration = self.arbitration.clone();
             let published =
                 staged.publish_with_gate(|cross| match arbitration.publish_gate(&cell, cross) {
@@ -1349,8 +1238,6 @@ impl Writes {
         }
     }
 
-    /// Releases an issued ticket. An already settled ticket also proves
-    /// absence. A zero or future ticket has no such proof.
     pub(super) fn abort(&mut self, ticket: DecimalU64) -> ClientReply {
         if ticket.get() == 0 || ticket.get() >= self.next {
             return error(ReadError::Invalid);
@@ -1362,8 +1249,6 @@ impl Writes {
         ClientReply::WriteAborted { ticket }
     }
 
-    /// Issues the next monotonically increasing nonzero ticket, refusing
-    /// the operation on overflow instead of ever reusing one.
     fn next_ticket(&mut self) -> Option<DecimalU64> {
         let ticket = DecimalU64::new(self.next);
         self.next = self.next.checked_add(1)?;
@@ -1401,8 +1286,6 @@ pub(super) fn release_staging() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Distinguishes a post-crossing failure — reported as `CommitUnknown`,
-/// never as a pre-commit denial — from an ordinary refused write.
 fn write_failure(ticket: DecimalU64, source: &std::io::Error) -> ClientReply {
     match source.get_ref() {
         Some(kind) if kind.is::<CommitUnknown>() => ClientReply::CommitUnknown { ticket },
@@ -1462,8 +1345,6 @@ mod tests {
             protected_roots: vec![protected.clone()],
         };
         let parent = PackageDirectory::open(&protected.join("package")).unwrap();
-        // A different logical path cannot hide the protected directory's
-        // identity in the retained descriptor chain.
         let leaf = std::ffi::OsStr::new("file");
         assert!(
             !policy
@@ -1526,8 +1407,6 @@ mod tests {
                 "{protected:?} must reserve {target:?}"
             );
         }
-        // HFS+ ignores this exact legacy set even though some APFS variants
-        // distinguish these names. Reserve the aliases on either volume.
         for character in ('\u{200c}'..='\u{200f}')
             .chain('\u{202a}'..='\u{202e}')
             .chain('\u{206a}'..='\u{206f}')
@@ -1641,8 +1520,6 @@ mod tests {
             workspace: base.clone(),
             protected_roots: vec![base.join("rustx/.agents/skills")],
         };
-        // The retained parent is the real directory that an alternate mount
-        // would name; only the request's logical spelling differs.
         assert!(
             !policy
                 .permits(
@@ -1763,8 +1640,6 @@ mod tests {
             protected_roots: vec![protected.clone()],
         };
         let _guard = RestorePermissions::deny(&protected);
-        // A retained alternate spelling of the same protected directory must
-        // be denied despite being lexically inside the Workspace.
         assert!(
             !policy
                 .permits(
@@ -2134,7 +2009,6 @@ mod tests {
             panic!("expected a prepared write")
         };
         assert_eq!(reported.unwrap().revision, original.revision);
-        // Prepare never mutates the named target.
         assert_eq!(fs::read(dir.path().join("file")).unwrap(), b"before");
 
         let ClientReply::Written {
@@ -2148,8 +2022,6 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("file")).unwrap(), b"after");
         assert_ne!(metadata.revision, original.revision);
 
-        // The consumed ticket is dead: a replayed commit can never
-        // write twice — and the live preparation was already consumed.
         let reply = writes.commit(ticket);
         assert_eq!(
             reply,
@@ -2242,7 +2114,6 @@ mod tests {
                 }
             );
         }
-        // The real ticket still works: only it consumes the stage.
         let reply = writes.abort(ticket);
         assert_eq!(reply, ClientReply::WriteAborted { ticket });
         assert!(!dir.path().join("file").exists());
@@ -2518,8 +2389,6 @@ mod tests {
     fn concurrent_approvals_share_the_bounded_ticket_budget() {
         let (_dir, root) = fixture();
         let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
-        // Multiple preparations stay live independently — approvals are
-        // no longer serialized through one outstanding slot.
         let mut tickets = Vec::new();
         for index in 0..MAX_PREPARATIONS_PER_CONNECTION {
             let name = format!("file{index}");
@@ -2533,7 +2402,6 @@ mod tests {
             };
             tickets.push(ticket);
         }
-        // The ninth is a typed busy refusal, never a silent replacement.
         let reply = writes.prepare(
             &root,
             std::path::Path::new("overflow"),
@@ -2546,7 +2414,6 @@ mod tests {
                 kind: ReadError::Busy
             }
         );
-        // Each held ticket aborts independently; none disturbs another.
         for ticket in tickets {
             assert_eq!(writes.abort(ticket), ClientReply::WriteAborted { ticket });
         }
@@ -2567,9 +2434,6 @@ mod tests {
             panic!("expected a prepared write")
         };
 
-        // An outside actor replaces the leaf: the retained target's
-        // revision no longer matches, so the commit is a conflict and
-        // the outside bytes are never overwritten.
         fs::write(dir.path().join("file"), b"outside").unwrap();
         let reply = writes.commit(ticket);
         assert_eq!(
@@ -2595,9 +2459,6 @@ mod tests {
             ) else {
                 panic!("expected a prepared write")
             };
-            // The plan is held in memory: nothing is staged on disk
-            // before the commit grant — a dropped owner is the
-            // no-side-effect abort, never an implicit publish.
             assert_eq!(stage_names(dir.path()), Vec::<PathBuf>::new());
         }
         assert_eq!(stage_names(dir.path()), Vec::<PathBuf>::new());
@@ -2610,8 +2471,6 @@ mod tests {
         fs::create_dir(dir.path().join("dir")).unwrap();
         fs::write(dir.path().join("dir").join("file"), b"before").unwrap();
         let mut writes = Writes::new(std::sync::Arc::new(Arbitration::new()), None);
-        // `components()` would silently elide the interior `.` — the raw
-        // spelling is what the gate must refuse.
         let reply = writes.prepare(
             &root,
             std::path::Path::new("dir/./file"),
@@ -2630,7 +2489,6 @@ mod tests {
         );
         assert_eq!(stage_names(dir.path()), Vec::<PathBuf>::new());
         assert_eq!(stage_names(&dir.path().join("dir")), Vec::<PathBuf>::new());
-        // A NUL and an interior `..` fail the same raw-segment gate.
         for path in ["dir/fi\0le", "dir/../dir/file"] {
             assert_eq!(
                 writes.prepare(
@@ -2654,7 +2512,6 @@ mod tests {
         for encoded in [
             // Valid base64 that decodes past the decoded cap.
             encode(&vec![b'x'; MAX_RAW_CHUNK_BYTES + 1]),
-            // An encoded length that cannot fit inside the cap.
             "A".repeat(MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4 + 4),
             // Not base64 at all.
             String::from("!!!"),
@@ -2675,11 +2532,6 @@ mod tests {
         assert_eq!(stage_names(dir.path()), Vec::<PathBuf>::new());
     }
 
-    /// A cancellation acknowledged before the gate is honest
-    /// end-to-end: the commit reply is `WriteCancelled`, the named
-    /// target stays absent, no staging name or missing-parent directory
-    /// survives, and an unrelated competitor is byte-identical. The
-    /// ticket is terminal — a replayed commit can never publish later.
     #[test]
     fn a_cancelled_commit_publishes_nothing_and_leaves_no_stage() {
         let (dir, root) = fixture();
@@ -2695,15 +2547,11 @@ mod tests {
         ) else {
             panic!("expected a prepared write")
         };
-        // The control lane's arbitration: the cancel lands while the
-        // ticket is still `Prepared` — before any crossing exists.
         assert_eq!(
             arbitration.cancel(ticket),
             CancelDisposition::CancelledBeforeCommit
         );
 
-        // The data lane's commit can never succeed after the cancelled
-        // acknowledgement was delivered.
         assert_eq!(
             writes.commit(ticket),
             ClientReply::WriteCancelled { ticket }
@@ -2714,7 +2562,6 @@ mod tests {
             fs::read(dir.path().join("competitor")).unwrap(),
             b"untouched"
         );
-        // The ticket is dead: a replay is a typed refuse, never a write.
         assert_eq!(
             writes.commit(ticket),
             ClientReply::Error {
@@ -2724,11 +2571,6 @@ mod tests {
         assert!(!dir.path().join("missing").exists());
     }
 
-    /// Revocation fences the gate itself: a commit granted while the
-    /// arbitration was live still cannot cross once `revoke` landed —
-    /// the atomic flag is read under the ticket lock, so a commit
-    /// parked between grant and gate is refused, never published after
-    /// a reported revocation.
     #[test]
     fn a_revocation_fences_a_commit_at_the_gate_itself() {
         let (dir, root) = fixture();
@@ -2839,8 +2681,6 @@ mod tests {
             .expect("the ticket is registered");
         *cell.state.lock().expect("ticket cell") = TicketState::Committing;
 
-        // The gate holds the ticket lock across the crossing itself —
-        // proven by the cell lock being held while `cross` runs.
         let (in_cross_tx, in_cross_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let gate_arbitration = arbitration.clone();
@@ -2866,8 +2706,6 @@ mod tests {
         assert!(matches!(gate.join().unwrap(), PublishGate::Crossed));
         assert_eq!(canceller.join().unwrap(), CancelDisposition::AlreadyCrossed);
 
-        // Reverse ordering on a fresh ticket: a cancel that reached the
-        // cell first means the crossing never runs.
         let ticket = DecimalU64::new(8);
         arbitration.prepared(ticket);
         let cell = arbitration
@@ -2916,18 +2754,12 @@ mod tests {
             ))
         });
         assert!(matches!(verdict, PublishGate::Failed(_)));
-        // Attempted but not published: the cell stayed `Committing`, so
-        // the cancel wins — never a phantom `AlreadyCrossed`.
         assert_eq!(
             arbitration.cancel(ticket),
             CancelDisposition::CancelledBeforeCommit
         );
     }
 
-    /// A commit on a still-incomplete ticket is refused without
-    /// disturbing anything: the preparation, its payload accounting,
-    /// and the arbitration cell stay live — the ticket accepts the rest
-    /// of its payload and commits normally afterwards.
     #[test]
     fn an_incomplete_commit_refuses_without_disturbing_the_ticket() {
         let (dir, root) = fixture();
@@ -2947,7 +2779,6 @@ mod tests {
                 offset: DecimalU64::new(0)
             }
         );
-        // Incomplete: refused — and the ticket stays alive, not orphaned.
         assert_eq!(
             writes.commit(ticket),
             ClientReply::Error {

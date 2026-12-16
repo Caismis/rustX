@@ -94,8 +94,6 @@ async fn host_effect_is_unknown_after_process_death_and_is_never_automatically_r
         client.rpc(Method::TurnStart {target,input_id:"crash-input".into(),content:vec![UserInputBlock::Text(TextBlock {text:"crash-host".into()})]}).await;
         let ServerMessage::Request(request)=client.callback().await else {panic!("Host callback")};
         assert!(matches!(request.call,ServerRequestMethod::ToolCall(_)));
-        // This is an actual application effect, followed by no response. The
-        // native server cannot infer whether it happened from its own history.
         let effects=root.path().join("external-effects");
         let mut file=std::fs::File::create(&effects).unwrap();
         std::io::Write::write_all(&mut file,b"effect committed once\n").unwrap();file.sync_all().unwrap();drop(file);
@@ -250,8 +248,6 @@ async fn host_stream_without_client_storage(concurrent_candidate: bool) {
             losing["uploadId"] = json!(uuid::Uuid::new_v4().to_string());
             accepted(send(peer, &mut losing_counts, "begin", json!({"candidate":losing,"count":1,"total":body.len().to_string(),"success":true})).await);
             accepted(send(peer, &mut losing_counts, "descriptors", json!({"candidate":losing,"offset":0,"items":items})).await);
-            // Keep one incomplete candidate live while the other validates
-            // its whole body with Client storage unavailable.
             for (index, chunk) in body.as_bytes().chunks(MAX_CHUNK_BYTES).take(4).enumerate() {
                 accepted(send(peer, &mut losing_counts, "chunk", json!({
                     "candidate":losing,"itemIndex":0,"sequence":(index + 1).to_string(),

@@ -1,6 +1,3 @@
-//! Resolve only owner-supplied resources. Intern schemas by both resource
-//! identity and instance location so nested references retain their rules.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use referencing::{Draft, Registry, Resolved, Resolver, Resource};
@@ -12,7 +9,6 @@ use super::{build_validator, compile_business_validator};
 
 mod compact;
 
-/// A reference can describe the invocation itself or a nested business value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Instance {
     Call,
@@ -50,8 +46,6 @@ pub(super) fn compile_model_schema(
         resolved_parts(resolver.lookup("#").map_err(invalid_schema)?);
     let call = graph.target(contents, &root_resolver, draft, Instance::Call)?;
     let (mut schema, resources, dialect) = graph.finish(&root_uri, &call)?;
-    // Older dialects ignore every sibling of a $ref. Put that assertion in
-    // allOf so the call's object type and metadata remain visible and active.
     if !schema.is_object()
         || projection::legacy_reference(&schema, draft)
         || schema.get("type").is_some_and(|kind| kind != "object")
@@ -67,8 +61,6 @@ pub(super) fn compile_model_schema(
     if canonical.get("$schema").is_some() || draft != Draft::default() {
         schema["$schema"] = json!(dialect);
     }
-    // Anonymous dynamic resources retain the validator's default base URI.
-    // Give the document a distinct base so references still enter that resource.
     if resources.get("json-schema:///").is_some() {
         let mut base = "urn:rustx:tool".to_owned();
         while resources.get(&base).is_some() {
@@ -85,13 +77,7 @@ pub(super) fn compile_model_schema(
     Ok(schema)
 }
 
-/// Validate a declaration's schema structure without resolving its references.
-/// Catalog observation uses this check. Executable admissions also compile the
-/// business validator to check active references.
 pub(super) fn validate_declaration(schema: &Value) -> Result<(), SchemaError> {
-    // Generated draft validators check the declaration only. They do not resolve
-    // external resources, so this path cannot retain bundled meta-schema trees
-    // or fetch a dialect URI.
     let draft = Draft::default().detect(schema);
     let result = match draft {
         Draft::Draft4 => jsonschema::draft4::meta::validate(schema),
@@ -99,8 +85,6 @@ pub(super) fn validate_declaration(schema: &Value) -> Result<(), SchemaError> {
         Draft::Draft7 => jsonschema::draft7::meta::validate(schema),
         Draft::Draft201909 => jsonschema::draft201909::meta::validate(schema),
         Draft::Draft202012 => jsonschema::draft202012::meta::validate(schema),
-        // Unknown and future drafts are not a known closed dialect. Reject them instead of
-        // guessing a validator or fetching their meta-schema.
         _ => {
             return Err(SchemaError::InvalidSchema(format!(
                 "unsupported schema dialect {draft:?}"
@@ -110,8 +94,6 @@ pub(super) fn validate_declaration(schema: &Value) -> Result<(), SchemaError> {
     result.map_err(invalid_schema)
 }
 
-/// The resolved draft is the registry's inherited resource dialect, not a
-/// fresh `$schema` guess from the target fragment.
 fn resolved_parts(resolved: Resolved<'_>) -> (&Value, Resolver<'_>, Draft) {
     resolved.into_inner()
 }
@@ -123,9 +105,6 @@ struct ResourceNodes<'a> {
     nodes: Map<String, Value>,
 }
 
-/// Reference resolution always uses the original registry. Emitted nodes are
-/// grouped by that registry's resource identity, preserving dialect and dynamic
-/// scope while replacing static references with their resolved node addresses.
 struct ResourceGraph<'a> {
     registry: &'a Registry<'a>,
     supports_elevation: bool,
@@ -181,7 +160,6 @@ impl<'a> ResourceGraph<'a> {
         }
         let name = format!("schema{}", self.keys.len());
         self.keys.insert(key, name.clone());
-        // Install the address before following references, including cycles.
         self.resource_mut(&uri)?
             .nodes
             .insert(name.clone(), json!({}));
@@ -214,8 +192,6 @@ impl<'a> ResourceGraph<'a> {
         if projection::legacy_reference(source, draft)
             && let Some(reference) = source.get("$ref").and_then(Value::as_str)
         {
-            // These dialects ignore every sibling of an active $ref, including
-            // an id. Moving a document and injecting an id would change that.
             return self.static_reference(resolver, reference, instance);
         }
         let applicators = if instance == Instance::Call {
@@ -262,8 +238,6 @@ impl<'a> ResourceGraph<'a> {
             && let Some(reference) = source.get("$dynamicRef").and_then(Value::as_str)
         {
             if instance == Instance::Call {
-                // A call has one entry scope. Resolve its override here, before
-                // nested references can enter different dynamic scopes.
                 let rewritten = self.static_reference(resolver, reference, instance)?;
                 emitted["$dynamicRef"] = rewritten["$ref"].clone();
             } else {
@@ -307,9 +281,6 @@ impl<'a> ResourceGraph<'a> {
                 let (contents, target_resolver, draft) = resolved_parts(target);
                 self.reference(contents, &target_resolver, draft, instance)
             }
-            // Preserve unresolved refs in the same resource. The validators
-            // decide whether a ref is active under this schema's dialect and
-            // applicators, including unevaluated collectors observing `if`.
             Err(_) => Ok(json!({"$ref": reference})),
         }
     }
@@ -320,11 +291,8 @@ impl<'a> ResourceGraph<'a> {
         reference: &str,
         emitted: &mut Value,
     ) -> Result<(), SchemaError> {
-        // Resolve the lexical target without one call path's dynamic scope;
-        // the emitted engine must choose each invocation's override itself.
         let lexical = self.resolver_at(resolver.base_uri().as_str())?;
         let Ok(target) = lexical.lookup(reference) else {
-            // Leave unresolved refs for the validators to check in context.
             return Ok(());
         };
         let (contents, target_resolver, draft) = resolved_parts(target);
@@ -338,7 +306,6 @@ impl<'a> ResourceGraph<'a> {
         } else {
             self.dynamic_names.insert(fragment.to_owned());
         }
-        // Named dynamic anchors must retain their name and resource scope.
         Ok(())
     }
 
@@ -349,8 +316,6 @@ impl<'a> ResourceGraph<'a> {
             let names: Vec<_> = self.dynamic_names.iter().cloned().collect();
             for uri in resources {
                 let resolver = self.resolver_at(&uri)?;
-                // Dynamic and recursive lookups enter the authored resource,
-                // never the version extended for a top-level call.
                 let (root, root_resolver, draft) =
                     resolved_parts(resolver.lookup("#").map_err(invalid_schema)?);
                 let root_name = self.target(root, &root_resolver, draft, Instance::Nested)?;
@@ -387,8 +352,6 @@ impl<'a> ResourceGraph<'a> {
             .resources
             .get(root_uri)
             .ok_or_else(|| SchemaError::InvalidSchema("missing compiled business root".into()))?;
-        // Static references share one document base when their dialects agree.
-        // Hoist the resolved schemas into root $defs for provider tool requests.
         if !self.dynamic_scope
             && self
                 .keys
@@ -420,18 +383,12 @@ impl<'a> ResourceGraph<'a> {
             )?;
             return Ok((schema, Value::Object(definitions), dialect_uri(root.draft)?));
         }
-        // Resource boundaries retain dynamic scope and mixed-dialect assertions.
         self.close_dynamic_anchors()?;
         let mut resources = Map::new();
         for (uri, nodes) in self.resources {
             let root_name = nodes.root_name.ok_or_else(|| {
                 SchemaError::InvalidSchema(format!("missing business root for {uri:?}"))
             })?;
-            // An outer metaschema validates every schema under `definitions`
-            // using its own dialect. Keep authored assertions in an annotation
-            // on their original resource; its schema index contains only refs
-            // and anchors, valid in every supported dialect. Following an index
-            // reference still enters the original resource and dialect.
             let mut index = Map::new();
             for (name, node) in &nodes.nodes {
                 let mut entry = json!({"allOf": [{
@@ -472,7 +429,6 @@ impl<'a> ResourceGraph<'a> {
 
 fn schema_children(source: &Value, draft: Draft) -> Vec<&Value> {
     let mut children: Vec<_> = draft.subresources_of(source).collect();
-    // The validator also executes these legacy applicators in modern dialects.
     if let Some(dependencies) = source.get("dependencies").and_then(Value::as_object) {
         children.extend(dependencies.values().filter(|schema| schema.is_object()));
     }
@@ -539,9 +495,6 @@ fn local_schema(
     Ok(emitted)
 }
 
-/// Declarations and inactive applicators are not eagerly executable schemas.
-/// Their original locations remain resolvable in the captured registry, so a
-/// real reference can still compile one without compiling its unused peers.
 fn remove_inert_schemas(original: &Value, emitted: &mut Map<String, Value>) {
     for name in ["definitions", "$defs", "contentSchema"] {
         emitted.remove(name);
@@ -552,8 +505,6 @@ fn remove_inert_schemas(original: &Value, emitted: &mut Map<String, Value>) {
     }
     match original.get("items") {
         Some(Value::Array(_)) => {}
-        // The current validator selects its false-items behavior without
-        // compiling additionalItems. Preserve that literal relationship.
         Some(Value::Bool(false)) => {
             if let Some(additional) = emitted.get_mut("additionalItems") {
                 *additional = Value::Bool(false);
@@ -893,11 +844,6 @@ mod tests {
                 "$id"
             };
             target[id] = json!(uri);
-            // The outer metaschema validates bundled schema positions. Use a
-            // Draft 4 container that accepts both the legacy boolean bounds and
-            // the explicitly identified modern recursive resource. Putting a
-            // Draft 4 boolean exclusiveMinimum under a modern $defs would make
-            // the unchanged canonical document itself invalid in this engine.
             let canonical = json!({
                 "$schema": "http://json-schema.org/draft-04/schema#", "type": "object",
                 "$ref": uri, "definitions": {"captured": target},
@@ -939,8 +885,6 @@ mod tests {
             "command": {"type": "string"},
         }, "additionalProperties": false});
         std::fs::write(&path, target.to_string()).expect("write owner resource");
-        // Capturing bytes is an explicit owner operation, outside compilation.
-        // URI identities alone never trigger another read of this file.
         let captured: Value = serde_json::from_reader(std::fs::File::open(&path).unwrap()).unwrap();
         let mut file_resource = captured.clone();
         file_resource["$id"] = json!(file_uri);
@@ -951,7 +895,6 @@ mod tests {
         ], "$defs": {"file": file_resource, "http": http_resource}});
         let compiled = project(&canonical);
         let canonical_validator = super::super::compile_business_validator(&canonical).unwrap();
-        // Mutating and removing the original has no effect on either artifact.
         std::fs::write(&path, r#"{"type":"object","required":["replacement"]}"#).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(canonical_validator.is_valid(&json!({"command": "status"})));
@@ -977,7 +920,6 @@ mod tests {
             format!("https://{}/private.json", listener.local_addr().unwrap()),
         ] {
             let canonical = json!({"type": "object", "$ref": uri});
-            // Catalog structure is observable without authorizing this resource.
             validate_declaration(&canonical).unwrap();
             let error = compile_model_schema(&canonical, true)
                 .expect_err("URI is not resource-read authority");
@@ -1140,8 +1082,6 @@ mod tests {
             "type": "object", "properties": {"value": {"type": "integer"}},
             "$defs": {"unused": {"$ref": format!("file://{}", path.display())}},
         });
-        // Registry discovery can resolve declarations before evaluation. An
-        // inactive reference still cannot confer permission to retrieve bytes.
         let error = compile_model_schema(&canonical, true)
             .expect_err("uncaptured declaration must not read the host");
         assert!(error.to_string().contains("does not fetch resources"));
@@ -1197,8 +1137,6 @@ mod tests {
             "https://json-schema.org/draft/2019-09/schema",
             "https://json-schema.org/draft/2020-12/schema",
         ] {
-            // `dependencies` is still executed by the current validator in
-            // modern dialects, and an explicit ref can use an inactive `then`.
             let canonical = json!({
                 "$schema": dialect, "type": "object",
                 "dependencies": {"trigger": {"$ref": "#/then"}},

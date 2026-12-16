@@ -1,4 +1,3 @@
-//! Optional skill presentation metadata, read only for the management catalog.
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -173,8 +172,6 @@ fn publish_asset(root: &Path, name: &str, bytes: &[u8]) -> Result<SourceDirector
         .with_byte_limit(MAX_ICON_BYTES);
     let name = OsStr::new(name);
     directory.confirm().map_err(SettingsError::Io)?;
-    // Publish an immutable asset before the sidecar can point to it. Identical
-    // uploads reuse the same file, and a failed sidecar write leaves its old icon usable.
     let existing = directory
         .read(name)
         .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
@@ -199,7 +196,6 @@ fn publish_asset(root: &Path, name: &str, bytes: &[u8]) -> Result<SourceDirector
 }
 
 fn iconify(value: &str) -> Option<SkillDisplayIcon> {
-    // The web console ships the Lucide set with the Workflow icon picker.
     let name = value.strip_prefix("lucide:")?;
     (!name.is_empty()
         && name

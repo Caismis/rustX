@@ -1,4 +1,3 @@
-//! The statistics contribution of one native event.
 use super::{
     ActivityFold, Connection, ConversationStatistics, ConversationStoreError,
     ConversationTurnClock, NativeFacts, RuntimeEvent, RuntimeEventEnvelope, StatisticsLayout,

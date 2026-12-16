@@ -1,45 +1,3 @@
-//! Issue #138: the subagent child ownership boundary.
-//!
-//! A rustX subagent child is a real `ConversationRuntime` with the ordinary
-//! Agent Loop. Generic retry, deadline, cancellation-phase, publication,
-//! settlement, and carryover semantics are owned by the [`super::agent`]
-//! suites and are deliberately **not** re-proven here; these tests prove
-//! only what the subagent boundary adds:
-//!
-//! - the frozen `ModelTimeoutPolicy` and child definition cross into the
-//!   child;
-//! - child-internal retries, failed-attempt publication, and carryover
-//!   never leak into the parent conversation, projection, or requests;
-//! - the parent registry/driver observes exactly one terminal notice;
-//! - parent cancellation/drain crosses the ownership boundary with exactly
-//!   one winning cause, and child process loss is terminal and never
-//!   relaunched.
-//!
-//! The proofs wire a **real child runtime** (scripted model, manual
-//! monotonic clock) to a **real parent registry/driver** over the **real
-//! control IPC** socket pair: the child side runs the exact production
-//! `serve_child_delegation` loop, and the parent side is the production
-//! `SubagentRegistry` settlement path. Only the OS process is a scripted
-//! stand-in (kill/reap semantics), exactly like the Issue #60 registry
-//! regressions. The real-process half — a launched named child consuming
-//! the frozen definition through the typed spawn path — lives in the
-//! external `subagent` integration target.
-//!
-//! # Determinism
-//!
-//! Every semantic race is synchronized through the child's durable event
-//! journal (a committed fact linearizes before every runtime action that
-//! follows it), the scripted model's watch channels, and a manually
-//! advanced monotonic clock:
-//!
-//! - "the child is sleeping in retry backoff" means: `ModelRetryScheduled`
-//!   is durably committed (which linearizes before the backoff wait starts)
-//!   AND the manual clock is never advanced to the captured deadline, so
-//!   the backoff cannot complete on its own. Any later settlement is
-//!   therefore proof that cancellation/drain — not the clock — resolved the
-//!   wait.
-//! - Wall-clock time appears only as an outer anti-hang liveness guard.
-
 use super::super::{common, support};
 
 fn inspection_tempdir() -> std::io::Result<tempfile::TempDir> {
@@ -84,13 +42,8 @@ mod interaction_read;
 mod observation;
 mod tool_inspection;
 
-/// The outer liveness guard of one in-process interaction. No assertion
-/// depends on it; it only contains a broken fixture.
 const LIVENESS: Duration = Duration::from_secs(30);
 
-/// The frozen timeout policy the parent plane hands to every child. The
-/// values are deliberately distinctive (not the defaults) so a child that
-/// ignores the inherited policy is observable.
 const INHERITED_RESPONSE_START_MS: u64 = 1_000;
 const INHERITED_STREAM_IDLE_MS: u64 = 500;
 
@@ -101,9 +54,6 @@ fn inherited_policy() -> ModelTimeoutPolicy {
     )
 }
 
-/// The frozen tool execution-liveness policy the parent plane hands to every
-/// child (Issue #204). The values are deliberately distinctive (not the
-/// defaults) so a child that ignores the inherited policy is observable.
 fn inherited_tool_deadline_policy() -> rustx::tools::deadline::ToolExecutionDeadlinePolicy {
     rustx::tools::deadline::ToolExecutionDeadlinePolicy {
         hard_deadline: Duration::from_secs(42),
@@ -111,10 +61,6 @@ fn inherited_tool_deadline_policy() -> rustx::tools::deadline::ToolExecutionDead
     }
 }
 
-/// One transient provider failure, optionally with a provider retry hint.
-/// A hint of `Some(0)` collapses the backoff wait (the captured deadline is
-/// "now"), so retry-to-completion tests need no clock advancement while the
-/// durable schedule commit still happens.
 fn transient_failure(message: &str, retry_after_ms: Option<u64>) -> ModelEvent {
     ModelEvent::Failed {
         error: ModelError {
@@ -156,7 +102,6 @@ fn completed() -> ModelEvent {
     }
 }
 
-/// A successful one-shot answer script.
 fn answer_script(answer: &str) -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(started()),
@@ -165,25 +110,14 @@ fn answer_script(answer: &str) -> Vec<FakeStep> {
     ]
 }
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
-/// A real child `ConversationRuntime` over the scripted model with the
-/// ordinary live Runtime Client host. Child Control consumes native execution
-/// settlement and activity owners independently of display Source reads.
 struct ChildFixture {
     runtime: ConversationRuntime,
     host: rustx::runtime_client::RuntimeClientHost,
     model: Arc<FakeModel>,
     store: Arc<dyn ConversationStore>,
-    /// The child's manually advanced monotonic clock: retry backoff only
-    /// completes when the test advances it past the captured deadline.
     clock: Arc<ManualMonotonicClock>,
 }
 
-/// Builds the child runtime with the inherited timeout policy, an explicit
-/// base tool registry, and optional seeded history.
 async fn child_fixture(
     dir: &tempfile::TempDir,
     conversation_id: &ConversationId,
@@ -202,9 +136,6 @@ async fn child_fixture(
     .await
 }
 
-/// Builds the same fixture with an explicit artifact root. The live
-/// inspection regression places that root in the stable child conversation
-/// directory so its post-terminal resolver exercises the real durable path.
 async fn child_fixture_at(
     dir: &tempfile::TempDir,
     conversation_id: &ConversationId,
@@ -245,7 +176,6 @@ async fn child_fixture_with_activation(
     .await
 }
 
-/// Ask proofs: Plan on the child runtime so `elevation_reason` becomes human Ask.
 async fn child_fixture_with_activation_for_approval(
     dir: &tempfile::TempDir,
     conversation_id: &ConversationId,
@@ -321,7 +251,7 @@ async fn child_fixture_scoped_at(
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // Fixture matrix: mode × activation × artifacts.
+#[allow(clippy::too_many_arguments)]
 async fn child_fixture_scoped_at_with_mode(
     dir: &tempfile::TempDir,
     conversation_id: &ConversationId,
@@ -382,9 +312,6 @@ async fn child_fixture_scoped_at_with_mode(
             explicit_model: true,
             agent_id: AgentId::new("agent-child-138"),
             model: support::model::scripted_session_model(adapter),
-            // Lifecycle/progress fixtures are not permission proofs: Full Access
-            // lets elevating tools run. Ask proofs use Plan plus
-            // `launch_wired_child_for_approval` and `elevation_reason`.
             approval_mode,
             model_timeout_policy: inherited_policy(),
             tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
@@ -404,11 +331,7 @@ async fn child_fixture_scoped_at_with_mode(
             )),
             clock: None,
             initial_messages,
-            // A child has no subagent registry: recursion is absent by
-            // construction.
             subagents: None,
-            // The fixture serves `serve_child_delegation`, which requires a
-            // declared child role for `child_control` (Issue #606).
             role: crate::runtime::conversation_runtime::ConversationRole::SubagentChild,
         },
         Arc::clone(&clock) as Arc<dyn MonotonicClock>,
@@ -436,8 +359,6 @@ async fn child_fixture_scoped_at_with_mode(
     }
 }
 
-/// The spawn plan of the test parent plane, carrying the frozen policy
-/// exactly like the production composition root.
 fn test_spawn_plan(runtime_root: &std::path::Path) -> SubagentSpawnPlan {
     SubagentSpawnPlan {
         session_id: crate::runtime::identity::SessionId::new(
@@ -447,15 +368,9 @@ fn test_spawn_plan(runtime_root: &std::path::Path) -> SubagentSpawnPlan {
         program: std::path::PathBuf::from("/nonexistent/rustx"),
         product_root: crate::runtime::local_storage::ProductRoot::create(runtime_root)
             .expect("product root"),
-        // The frozen policies every child launch inherits (Issues #138/#204).
     }
 }
 
-/// A frozen named definition is the only semantic input accepted by the
-/// registry. These deterministic in-process cases exercise the registry and
-/// child IPC without reopening a mutable catalog; the cross-process case
-/// below resolves the same name through the production resource-generation
-/// path.
 fn resolved_child_spec(agent: &str) -> ResolvedSubagentSpec {
     ResolvedSubagentSpec {
         resource_sources: std::collections::BTreeSet::new(),
@@ -483,9 +398,6 @@ fn resolved_child_spec(agent: &str) -> ResolvedSubagentSpec {
     }
 }
 
-/// Builds the one explicit child capability used by the routed questionnaire
-/// conformance cases. The route itself never changes this registry: the
-/// definition must select `ask_user_question` before the child can materialize it.
 fn child_ask_user_tools() -> ToolRegistry {
     let policy = rustx::tools::types::ToolInvocationPolicy::default();
     let definition = crate::tools::native::subagent_child_definition("ask_user_question", policy)
@@ -496,9 +408,6 @@ fn child_ask_user_tools() -> ToolRegistry {
     tools
 }
 
-/// Builds the one explicitly selected child tool used by the approval route
-/// conformance cases. The tool is otherwise eligible, but its frozen
-/// definition requires a human decision at the child coordinator boundary.
 fn child_approval_tools() -> (
     ToolRegistry,
     tokio::sync::watch::Receiver<Vec<rustx::tools::types::ToolInvocation>>,
@@ -534,8 +443,6 @@ fn child_approval_tools() -> (
     (tools, calls, started)
 }
 
-/// The parent side: a real `SubagentRegistry` over an in-memory durable
-/// authority, with the Issue #60 staged-child test seam for the process.
 #[derive(Debug, Default)]
 struct WiredIdentities(std::sync::Mutex<std::collections::VecDeque<uuid::Uuid>>);
 impl rustx::runtime::identity::UuidV7Generator for WiredIdentities {
@@ -556,8 +463,6 @@ struct ParentPlane {
     runtime_root: std::path::PathBuf,
 }
 
-/// A standalone registry plane: no parent runtime adopts the terminal
-/// inbound, so the parent's pending batch stays directly observable.
 fn standalone_parent_plane(dir: &tempfile::TempDir, conversation: &str) -> ParentPlane {
     // Keep the canonical socket pathname within Unix sockaddr_un limits.
     // The fixture uses the same canonical authority as native composition.
@@ -595,9 +500,6 @@ fn standalone_parent_plane(dir: &tempfile::TempDir, conversation: &str) -> Paren
     }
 }
 
-/// A full parent `ConversationRuntime` owning the registry: the terminal
-/// inbound is adopted through the ordinary runtime path and answered by the
-/// scripted parent model.
 struct ParentRuntimePlane {
     plane: ParentPlane,
     runtime: ConversationRuntime,
@@ -622,10 +524,6 @@ async fn parent_runtime_plane(
     .0
 }
 
-/// The same parent plane with a Runtime Client host bound before
-/// activation: the host's projection then observes the registry through the
-/// ordinary observation bridge, so a late-attaching client exercises the
-/// real snapshot-repair path.
 async fn parent_runtime_host_plane(
     dir: &tempfile::TempDir,
     conversation: &str,
@@ -664,7 +562,7 @@ async fn parent_runtime_host_plane_for_activation(
     (plane, host.expect("scoped host before activation"))
 }
 
-#[allow(clippy::too_many_lines)] // fixture composition; mirrors child_fixture
+#[allow(clippy::too_many_lines)]
 async fn compose_parent_runtime_plane(
     dir: &tempfile::TempDir,
     conversation: &str,
@@ -762,9 +660,6 @@ async fn compose_parent_runtime_plane(
         subagents: Some(registry.clone()),
         role,
     };
-    // The scoped intermediate Child is intentionally parked while its nested
-    // source is inspected. A real elapsed model-idle timeout would retire the
-    // authenticated route during that read; the test owns advancement instead.
     let runtime = if activation.is_some() {
         ConversationRuntime::with_test_monotonic_clock(
             runtime_config,
@@ -774,9 +669,6 @@ async fn compose_parent_runtime_plane(
         ConversationRuntime::new(runtime_config)
     }
     .expect("parent runtime composition");
-    // The Runtime Client host binds before activation: its bridge handshake
-    // installs the registry observer and seeds the projection at one global
-    // cut over the inert runtime.
     let host = with_host.then(|| {
         let config = rustx::runtime_client::RuntimeClientHostConfig {
             runtime: runtime.clone(),
@@ -807,25 +699,15 @@ async fn compose_parent_runtime_plane(
     )
 }
 
-/// A child wired end to end: the parent registry drives one end of the real
-/// control socket pair through the production driver, and the child end is
-/// served by the production `serve_child_delegation` loop over a real child
-/// runtime. The OS process is a scripted stand-in with real kill/reap
-/// semantics.
 struct WiredChild {
     accepted: SubagentAccepted,
     serve: tokio::task::JoinHandle<Result<(), rustx::local_runtime::subagent_child::ChildExit>>,
     stop_serve: tokio::sync::oneshot::Sender<()>,
-    /// The scripted stand-in process identity (crash tests signal it).
     pid: u32,
 }
 
-/// How the wired child's disposable observation channel (Issue #178) is
-/// connected.
 #[derive(Clone, Copy)]
 enum ObservationWiring {
-    /// Both ends live: the driver's observation receiver drains activity
-    /// frames into the registry read model.
     Live,
     /// Both directions dead from the start: the driver-side receiver
     /// observes an immediate EOF and every child-side activity write fails.
@@ -834,13 +716,10 @@ enum ObservationWiring {
     Broken,
 }
 
-/// Stages and commits a wired child whose process exits immediately (kill
-/// and reap of an exited process are both no-ops).
 async fn launch_wired_child(plane: &ParentPlane, child: &ChildFixture, task: &str) -> WiredChild {
     launch_wired_child_with_shell(plane, child, task, "true").await
 }
 
-/// Ask proofs: freeze Plan on the child activation so `elevation_reason` can Ask.
 async fn launch_wired_child_for_approval(
     plane: &ParentPlane,
     child: &ChildFixture,
@@ -886,9 +765,6 @@ async fn launch_wired_child_full(
     approval_mode: rustx::runtime::ApprovalMode,
 ) -> WiredChild {
     let (driver_end, child_end) = tokio::net::UnixStream::pair().expect("control pair");
-    // The disposable observation channel (Issue #178): a second socket pair
-    // with its own backpressure domain, exactly like the production spawn's
-    // fd 1.
     let (observation_driver_end, observation_child_end) = match observation_wiring {
         ObservationWiring::Live => tokio::net::UnixStream::pair().expect("observation pair"),
         ObservationWiring::Broken => {
@@ -1001,11 +877,6 @@ async fn launch_wired_child_full(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Journal helpers
-// ---------------------------------------------------------------------------
-
-/// Writes one exact Runtime Client request through a JSONL byte stream.
 async fn send_runtime_client_request<W>(
     writer: &mut W,
     request: rustx::runtime_client::RuntimeClientRequest,
@@ -1022,7 +893,6 @@ async fn send_runtime_client_request<W>(
 
 type LiveInspectionLines = tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>;
 
-/// Connects one raw client to the child-owned live inspection socket.
 async fn connect_live_inspection(
     path: &std::path::Path,
 ) -> (LiveInspectionLines, tokio::net::unix::OwnedWriteHalf) {
@@ -1033,7 +903,6 @@ async fn connect_live_inspection(
     (tokio::io::BufReader::new(reader).lines(), writer)
 }
 
-/// Sends one request over the live socket and reads its correlated response.
 async fn live_inspection_call(
     lines: &mut LiveInspectionLines,
     writer: &mut tokio::net::unix::OwnedWriteHalf,
@@ -1048,8 +917,6 @@ async fn live_inspection_call(
     serde_json::from_str(&line).expect("live inspection response JSON")
 }
 
-/// Initialization is an identity/capability receipt. Observation begins only
-/// after this explicit read-only bounded native checkpoint request succeeds.
 fn attachment_checkpoint(
     attachment: &rustx::runtime_client::RuntimeAttachment,
 ) -> rustx::runtime_client::checkpoint::RuntimeClientCheckpoint {
@@ -1086,7 +953,6 @@ async fn live_inspection_snapshot(
     checkpoint.snapshot
 }
 
-/// Reads the whole durable event journal of one store.
 fn journal(store: &Arc<dyn ConversationStore>) -> Vec<RuntimeEvent> {
     let mut all = Vec::new();
     let mut cursor = None;
@@ -1103,11 +969,6 @@ fn journal(store: &Arc<dyn ConversationStore>) -> Vec<RuntimeEvent> {
     }
 }
 
-/// Polls one store until at least `count` events match `predicate`.
-///
-/// Durable visibility is the synchronization point: a committed fact
-/// linearizes before every runtime action that follows it, so observing it
-/// is proof of the interleaving, never a timing guess.
 async fn await_journal_fact(
     store: &Arc<dyn ConversationStore>,
     count: usize,
@@ -1131,14 +992,6 @@ fn count_events(events: &[RuntimeEvent], predicate: impl Fn(&RuntimeEvent) -> bo
     events.iter().filter(|event| predicate(event)).count()
 }
 
-/// Awaits one registry snapshot satisfying `predicate`, driven by the
-/// registry state-version watch ([`SubagentRegistry::wait_for_snapshot`]) —
-/// no polling.
-///
-/// Same discipline as [`await_journal_fact`]: the applied read model is the
-/// synchronization point (an activity frame applies synchronously when the
-/// driver decodes it), so observing the projection is proof of the
-/// interleaving; the timeout only contains a broken fixture.
 async fn await_snapshot(
     plane: &ParentPlane,
     subagent_id: &SubagentId,
@@ -1156,9 +1009,6 @@ async fn await_snapshot(
     .expect("child record")
 }
 
-/// Waits for the root Runtime Client subscription to deliver a matching live
-/// routed interaction. Other lifecycle/activity events are deliberately
-/// consumed first; UI order never selects the owner.
 async fn await_root_interaction(
     attachment: &crate::runtime_client::RuntimeAttachment,
     subscription: &rustx::runtime_client::EventSubscription,
@@ -1205,8 +1055,6 @@ async fn await_root_interaction(
     .unwrap_or_else(|_| panic!("{description}: routed interaction did not arrive"))
 }
 
-/// Waits for the reliable projection-removal fact for one child interaction.
-/// The removal is presentation-only: no terminal child outcome is invented.
 async fn await_root_interaction_removed(
     subscription: &rustx::runtime_client::EventSubscription,
     target: &rustx::runtime::InteractionRef,
@@ -1270,7 +1118,6 @@ fn terminal_publications(events: &[RuntimeEvent]) -> Vec<SubagentTerminalState> 
         .collect()
 }
 
-/// The text blocks of the parent's pending inbound batch, if one exists.
 fn parent_pending_texts(plane: &ParentPlane) -> Vec<String> {
     plane
         .store
@@ -1290,10 +1137,6 @@ fn parent_pending_texts(plane: &ParentPlane) -> Vec<String> {
         })
 }
 
-/// Asserts the parent received exactly one successful terminal publication
-/// (Issue #192): the runtime-authored correlation notice first — naming the
-/// durable Agent and activation IDs — then the byte-for-byte child-authored report as
-/// the last item, and no other pending inbound.
 fn assert_parent_terminal_publication(plane: &ParentPlane, answer: &str) {
     let batch = plane
         .store
@@ -1353,7 +1196,6 @@ fn assert_parent_terminal_publication(plane: &ParentPlane, answer: &str) {
     );
 }
 
-/// The canonical messages at the child store's durable head.
 fn child_canonical_messages(child: &ChildFixture) -> Vec<MessageBlock> {
     let head = child.store.load_head().expect("child head");
     child
@@ -1362,7 +1204,6 @@ fn child_canonical_messages(child: &ChildFixture) -> Vec<MessageBlock> {
         .expect("child messages")
 }
 
-/// Awaits the wired child's serve task and asserts a clean exit.
 async fn await_serve(
     serve: tokio::task::JoinHandle<Result<(), rustx::local_runtime::subagent_child::ChildExit>>,
 ) {
@@ -1373,10 +1214,6 @@ async fn await_serve(
         .expect("child serve loop");
 }
 
-/// Drives a wired child into "sleeping in retry backoff" and returns the
-/// proof: `ModelRetryScheduled` is durably committed, and the manual clock
-/// is never advanced to the captured deadline, so the backoff cannot
-/// complete unless cancellation or drain resolves it.
 async fn park_child_in_retry_backoff(
     child: &ChildFixture,
     plane: &ParentPlane,
@@ -1393,15 +1230,6 @@ async fn park_child_in_retry_backoff(
     wired
 }
 
-// ---------------------------------------------------------------------------
-// Launch plumbing (Invariant 2): the frozen policy reaches the child spec
-// ---------------------------------------------------------------------------
-
-/// The spawn plan's frozen policy is copied into the typed child startup
-/// specification unchanged — the one launch-plumbing boundary of the
-/// inherited deadline contract. The end-to-end application of that policy
-/// inside a real child process is covered by the `tests/issue138_*`
-/// integration binary.
 #[tokio::test]
 async fn the_child_spec_carries_the_frozen_timeout_policy() {
     let dir = inspection_tempdir().expect("temp root");
@@ -1446,10 +1274,6 @@ async fn the_child_spec_carries_the_frozen_timeout_policy() {
         "the test policy is distinctive: a default-policy regression is observable"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Invariants 1/14/15: retry stays child-local; one parent terminal
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tool_free_child_receives_the_final_instruction_after_wire_staging() {
@@ -1576,11 +1400,6 @@ async fn long_delegation_survives_reap_in_child_history_and_the_frozen_request()
     child.runtime.shutdown().await.unwrap();
 }
 
-/// A child logical model step R0 (transient), R1 (transient), R2 (success)
-/// produces exactly one parent-facing success. The parent journal contains
-/// the ownership fact and one `SubagentTerminalPublished` — never a request
-/// start, a retry schedule, or any retry ordinal/delay; the lifecycle
-/// projection goes straight from Running to Succeeded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_transient_retries_settle_one_parent_success() {
     let dir = inspection_tempdir().expect("temp root");
@@ -1611,10 +1430,6 @@ async fn child_transient_retries_settle_one_parent_success() {
         .await
         .expect("child settles");
     assert_eq!(settled.state, SubagentState::Succeeded);
-    // Issue #178: the successful answer never rides the live
-    // observation/control projection — `detail` is diagnostics-only, and
-    // the durable terminal inbound publication below is the one result
-    // channel.
     assert_eq!(settled.detail, None);
     assert!(
         !serde_json::to_string(&settled)
@@ -1624,16 +1439,11 @@ async fn child_transient_retries_settle_one_parent_success() {
     );
     await_serve(wired.serve).await;
 
-    // The child really retried internally: three provider requests, one
-    // durable schedule per transient failure.
     assert_eq!(child.model.requests().len(), 3, "R0, R1, R2 all ran");
     let child_events = journal(&child.store);
     assert_eq!(count_events(&child_events, is_request_started), 3);
     assert_eq!(count_events(&child_events, is_retry_scheduled), 2);
 
-    // The parent saw none of it: no request/retry facts, exactly one
-    // terminal publication, exactly one pending inbound authored by the
-    // child agent.
     let parent_events = journal(&plane.store);
     assert_eq!(count_events(&parent_events, is_request_started), 0);
     assert_eq!(count_events(&parent_events, is_retry_scheduled), 0);
@@ -1659,14 +1469,6 @@ async fn child_transient_retries_settle_one_parent_success() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariants 2/7: failed-attempt publication stays child-local
-// ---------------------------------------------------------------------------
-
-/// R0 emits partial text and then fails transiently; R1 succeeds. The
-/// failed attempt's partial publication never becomes the child answer and
-/// never crosses into the parent: the parent's one success inbound carries
-/// only the final answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_attempt_publication_stays_child_local() {
     let dir = inspection_tempdir().expect("temp root");
@@ -1694,9 +1496,6 @@ async fn failed_attempt_publication_stays_child_local() {
         .await
         .expect("child settles");
     assert_eq!(settled.state, SubagentState::Succeeded);
-    // Issue #178: the successful answer is absent from the live projection;
-    // the durable terminal inbound publication below is the one result
-    // channel.
     assert_eq!(settled.detail, None);
     assert!(
         !serde_json::to_string(&settled)
@@ -1706,8 +1505,6 @@ async fn failed_attempt_publication_stays_child_local() {
     );
     await_serve(wired.serve).await;
 
-    // The child retains the failed partial as aborted history. The accepted
-    // reply is the only answer published to the parent.
     let child_texts: Vec<_> = child_canonical_messages(&child)
         .iter()
         .filter_map(|message| match message {
@@ -1743,16 +1540,6 @@ async fn failed_attempt_publication_stays_child_local() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariants 3/4/6/7: exhausted retry budget -> one bounded Failed, no
-// partial output, no carryover projection
-// ---------------------------------------------------------------------------
-
-/// Every attempt emits partial text, partial reasoning, and an incomplete
-/// tool-call proposal, then fails transiently until the budget is spent.
-/// The parent receives exactly one bounded Runtime-authored failure notice
-/// containing none of the child publication content, while the child keeps
-/// its own unresolved-output carryover pointer as durable local residue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() {
     let dir = inspection_tempdir().expect("temp root");
@@ -1778,16 +1565,12 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
                 call_id: ToolCallId::new("call-secret"),
                 arguments_delta: "{\"secret\":\"CHILD-SECRET-ARGS\"}".to_owned(),
             }),
-            // The proposal never completes: the stream fails transiently
-            // with an uncommitted partial generation.
             FakeStep::Emit(transient_failure("budget food", Some(0))),
         ]
     };
     let child = child_fixture(
         &dir,
         &ConversationId::new("conv_a0d3e5e0-480f-7c20-8bf9-5b3a9787769b"),
-        // The transient budget is three retries per logical step: four
-        // failures exhaust it and the attempt settles Failed.
         vec![
             failing_script(),
             failing_script(),
@@ -1808,20 +1591,11 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
     assert_eq!(settled.state, SubagentState::Failed);
     await_serve(wired.serve).await;
 
-    // The child really exhausted its ordinary budget: four actual provider
-    // requests, three durable schedules.
     assert_eq!(child.model.requests().len(), 4);
     let child_events = journal(&child.store);
     assert_eq!(count_events(&child_events, is_request_started), 4);
     assert_eq!(count_events(&child_events, is_retry_scheduled), 3);
-    // A retry-exhausted child durably retains its pending carryover
-    // pointer; that is child-local residue and must not be special-cased
-    // away (the pointer's body authority is the child Publication Audit).
 
-    // The parent-facing settlement: exactly one Failed publication, one
-    // Runtime-authored notice, bounded diagnostic, and none of the failed
-    // attempts' partial text, reasoning, proposed tool-call arguments, or
-    // any carryover projection.
     let parent_events = journal(&plane.store);
     assert_eq!(count_events(&parent_events, is_request_started), 0);
     assert_eq!(count_events(&parent_events, is_retry_scheduled), 0);
@@ -1867,15 +1641,6 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 6 (model-visible form): child carryover never enters a parent
-// model request
-// ---------------------------------------------------------------------------
-
-/// A full parent runtime adopts the failed child's Runtime notice and runs
-/// its continuation turn. No parent model request contains the child's
-/// partial output, and the parent conversation never gains a pending
-/// carryover pointer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_carryover_never_enters_parent_conversation_or_requests() {
     let dir = inspection_tempdir().expect("temp root");
@@ -1925,8 +1690,6 @@ async fn child_carryover_never_enters_parent_conversation_or_requests() {
         "the child exhausted its ordinary transient budget"
     );
 
-    // The parent runtime adopted the notice and completed its continuation
-    // turn through its own ordinary Agent Loop.
     await_journal_fact(
         &parent.plane.store,
         1,
@@ -1935,11 +1698,6 @@ async fn child_carryover_never_enters_parent_conversation_or_requests() {
     )
     .await;
 
-    // The child kept its carryover residue; the parent conversation never
-    // gained one.
-
-    // Every model request the parent ever issued is free of the child's
-    // partial output and of any carryover rendering of it.
     let requests = parent.model.requests();
     assert!(
         !requests.is_empty(),
@@ -1970,18 +1728,6 @@ async fn child_carryover_never_enters_parent_conversation_or_requests() {
         .expect("parent runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 3: parent cancellation during retry backoff
-// ---------------------------------------------------------------------------
-
-/// The child is provably sleeping in retry backoff (the schedule is durably
-/// committed and the manual clock is never advanced). The parent commits
-/// cancellation through the ordinary `SubagentRegistry::cancel` path; the
-/// driver forwards the explicit `Cancel` control frame; the child's
-/// one-shot cancellation intent wakes the backoff; and no next
-/// `ModelRequestStarted` can ever commit. The child settles
-/// `AttemptCancelled`, reports one `Cancelled` candidate, and the parent
-/// publishes exactly one `Cancelled` terminal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parent_cancellation_during_retry_backoff_cancels_the_child() {
     let dir = inspection_tempdir().expect("temp root");
@@ -1990,8 +1736,6 @@ async fn parent_cancellation_during_retry_backoff_cancels_the_child() {
         &dir,
         &ConversationId::new("conv_c7a1038c-e276-7ee2-80f8-ce547012a4f9"),
         vec![
-            // No provider hint: the backoff deadline is 2000ms ahead on the
-            // manual clock, which the test never advances.
             vec![
                 FakeStep::Emit(started()),
                 FakeStep::Emit(transient_failure("R0 boom", None)),
@@ -2030,10 +1774,6 @@ async fn parent_cancellation_during_retry_backoff_cancels_the_child() {
     );
     await_serve(wired.serve).await;
 
-    // The backoff lost the cancellation race: exactly one provider request
-    // and exactly one durable start exist, and no second request can have
-    // started — the clock was never advanced, so only cancellation could
-    // have ended the wait, and the settlement is the proof that it did.
     assert_eq!(child.model.requests().len(), 1);
     let child_events = journal(&child.store);
     assert_eq!(count_events(&child_events, is_request_started), 1);
@@ -2060,16 +1800,6 @@ async fn parent_cancellation_during_retry_backoff_cancels_the_child() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 4/16: runtime drain during retry backoff
-// ---------------------------------------------------------------------------
-
-/// The parent runtime drains while its child is provably sleeping in retry
-/// backoff. Drain commits `RuntimeShutdown` cancellation intent, forwards
-/// the ordinary `Cancel` frame, and still reaches quiescence: the child's
-/// backoff loses the cancellation race, no second provider request starts,
-/// and the one parent-facing terminal preserves the shutdown provenance
-/// ("the runtime is shutting down"), never rewritten to a user request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parent_runtime_drain_during_child_retry_backoff_reaches_quiescence() {
     let dir = inspection_tempdir().expect("temp root");
@@ -2095,10 +1825,6 @@ async fn parent_runtime_drain_during_child_retry_backoff_reaches_quiescence() {
     .await;
     let wired = park_child_in_retry_backoff(&child, &parent.plane, "inspect").await;
 
-    // Runtime drain wins while the child sleeps in backoff. This future
-    // completing at all is the quiescence proof: the drain supervisor
-    // awaits the child's settlement, and only the propagated cancellation
-    // can resolve the parked backoff (the manual clock never advances).
     tokio::time::timeout(LIVENESS, parent.runtime.shutdown())
         .await
         .expect("drain reaches quiescence while the child sleeps in backoff")
@@ -2124,10 +1850,6 @@ async fn parent_runtime_drain_during_child_retry_backoff_reaches_quiescence() {
     assert_eq!(child.model.requests().len(), 1, "no next provider request");
     let child_events = journal(&child.store);
     assert_eq!(count_events(&child_events, is_request_started), 1);
-    // The child's own attempt settlement is the ordinary Cancel-frame
-    // authority (the parent/child cancellation authorities stay separate),
-    // and the exact reason committed by the parent registry crosses the
-    // control boundary unchanged.
     assert_eq!(
         count_events(&child_events, |event| matches!(
             event,
@@ -2158,15 +1880,6 @@ async fn parent_runtime_drain_during_child_retry_backoff_reaches_quiescence() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 8/13: child process loss is not provider retry
-// ---------------------------------------------------------------------------
-
-/// The child process dies while the child attempt sleeps in retry backoff.
-/// The parent settles exactly one `Interrupted` terminal with the bounded
-/// runtime-authored notice: the process/IPC outcome is unknown, not a model
-/// failure. The parent never schedules or observes any retry and nothing
-/// relaunches the child.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_process_loss_during_backoff_is_terminal_and_never_relaunched() {
@@ -2195,9 +1908,6 @@ async fn child_process_loss_during_backoff_is_terminal_and_never_relaunched() {
     )
     .await;
 
-    // An actual abrupt child death: the OS process is SIGKILLed and the
-    // control channel is gone (the serve task is aborted, dropping the
-    // child endpoint) — the driver's only possible observation.
     nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(i32::try_from(wired.pid).expect("pid fits")),
         nix::sys::signal::Signal::SIGKILL,
@@ -2243,9 +1953,6 @@ async fn child_process_loss_during_backoff_is_terminal_and_never_relaunched() {
         "the notice communicates unknown outcome without claiming model failure: {}",
         notices[0]
     );
-    // No relaunch: the registry owns exactly this one terminal record, and
-    // the child conversation's journal ends at the durable backoff
-    // frontier — the crash consumed no retry and started no new request.
     assert_eq!(plane.registry.all_snapshots().len(), 1);
     let child_events = journal(&child.store);
     assert_eq!(count_events(&child_events, is_request_started), 1);
@@ -2257,12 +1964,6 @@ async fn child_process_loss_during_backoff_is_terminal_and_never_relaunched() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 9: exactly one terminal; late cancellation cannot rewrite it
-// ---------------------------------------------------------------------------
-
-/// Cancellation that arrives after the child terminalized is absorbed: the
-/// settled snapshot is returned unchanged and no second publication exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_after_terminalization_cannot_rewrite_the_result() {
     let dir = inspection_tempdir().expect("temp root");
@@ -2282,13 +1983,9 @@ async fn cancellation_after_terminalization_cannot_rewrite_the_result() {
         .await
         .expect("child settles");
     assert_eq!(settled.state, SubagentState::Succeeded);
-    // Issue #178: the successful answer lives only in the durable terminal
-    // inbound publication; the live projection's `detail` is
-    // diagnostics-only and stays `None` on success.
     assert_eq!(settled.detail, None);
     await_serve(wired.serve).await;
 
-    // Both cancellation authorities arrive strictly after terminalization.
     let after_cancel = plane
         .registry
         .cancel(
@@ -2320,9 +2017,6 @@ async fn cancellation_after_terminalization_cannot_rewrite_the_result() {
         .expect("child runtime drains");
 }
 
-/// Parent cancellation and runtime drain are two contenders for one
-/// cancellation authority; whichever commits first owns the cause, and the
-/// loser cannot rewrite it. Both orders are proven.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_and_drain_have_exactly_one_winning_cause() {
     for (user_first, expected_detail) in [
@@ -2347,8 +2041,6 @@ async fn cancellation_and_drain_have_exactly_one_winning_cause() {
         .await;
         let wired = park_child_in_retry_backoff(&child, &plane, "inspect").await;
 
-        // The two requests are issued in a fixed order; the registry's one
-        // cancellation-intent commit linearizes them.
         if user_first {
             let _ = plane.registry.cancel(
                 &wired.accepted.subagent_id,
@@ -2417,16 +2109,6 @@ async fn cancellation_and_drain_have_exactly_one_winning_cause() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 15: retry is activity, never lifecycle (Issue #178)
-// ---------------------------------------------------------------------------
-
-/// While the child sleeps in retry backoff, the parent-visible lifecycle is
-/// exactly `Running` — the closed lifecycle vocabulary is proven by the
-/// exhaustive match — and the parent durable authority holds nothing but
-/// the ownership fact. The retry is visible exclusively on the observation
-/// plane: `snapshot.observation.activity` projects `RetryingModel` with the
-/// scheduled ordinal, folded from the child's durable retry schedule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn retry_is_activity_never_lifecycle() {
     let dir = inspection_tempdir().expect("temp root");
@@ -2447,11 +2129,6 @@ async fn retry_is_activity_never_lifecycle() {
     .await;
     let wired = park_child_in_retry_backoff(&child, &plane, "inspect").await;
 
-    // The child's durable retry schedule is committed; the activity frame
-    // it folds into arrives over the control channel and lands in the
-    // registry read model. The watch-driven snapshot wait is the
-    // synchronization point: the read model is the observable, never a
-    // timing guess.
     let snapshot = await_snapshot(
         &plane,
         &wired.accepted.subagent_id,
@@ -2466,8 +2143,6 @@ async fn retry_is_activity_never_lifecycle() {
     .await;
     match snapshot.state {
         SubagentState::Running => {}
-        // The closed lifecycle vocabulary: there is no retry state; the
-        // retry exists only as observation-plane activity.
         SubagentState::Stopping
         | SubagentState::Cancelling
         | SubagentState::PublishingTerminal
@@ -2496,8 +2171,6 @@ async fn retry_is_activity_never_lifecycle() {
     );
     assert!(snapshot.detail.is_none(), "no retry detail is projected");
 
-    // The retry never enters the parent's durable authority: the ownership
-    // fact remains the only parent-visible state.
     let parent_events = journal(&plane.store);
     assert_eq!(count_events(&parent_events, is_request_started), 0);
     assert_eq!(count_events(&parent_events, is_retry_scheduled), 0);
@@ -2510,7 +2183,6 @@ async fn retry_is_activity_never_lifecycle() {
         "the ownership fact is the only parent-visible state so far"
     );
 
-    // Clean up through the ordinary cancellation path.
     let _ = plane.registry.cancel(
         &wired.accepted.subagent_id,
         CancellationReason::UserRequested,
@@ -2529,30 +2201,6 @@ async fn retry_is_activity_never_lifecycle() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// Issue #178: the live activity observation plane
-//
-// These tests prove what the observation plane adds across the real control
-// boundary, and — just as much — what it can never touch: the parent
-// lifecycle, the parent journal, the parent model context, and the result
-// channel. The child side folds its own observation stream into a
-// latest-value projection and forwards it over the control socket; the
-// parent driver applies it synchronously into the registry read model.
-//
-// # Determinism
-//
-// The child→parent lane coalesces with latest-value semantics, so only a
-// state the child is *parked at* is a stable parent-observable cut: a
-// parked model stream, a parked tool execution, or retry backoff frozen by
-// the manual clock. Transitions between two parked states may legitimately
-// coalesce away; the tests below therefore assert the parked states, the
-// counters, and the terminal-neutral reset — never an intermediate cut
-// between two immediate folds.
-// ---------------------------------------------------------------------------
-
-/// One scripted tool call proposal at block index 0, then completion with
-/// the tool-calls finish reason: the first request of a tool-using child
-/// script.
 fn tool_call_request(call: &support::fake::ScriptedCall) -> Vec<FakeStep> {
     let mut steps = vec![FakeStep::Emit(started())];
     steps.extend(
@@ -2581,10 +2229,6 @@ fn ask_user_arguments(question: &str) -> serde_json::Value {
     })
 }
 
-/// A child-owned Questionnaire is projected through the root Runtime Client
-/// and answered by its full routed identity. The parent has no interaction
-/// waiter, model prompt, or canonical history entry for the child question,
-/// answer, or `ToolResult`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_questionnaire_routes_through_root_without_parent_mediation() {
     let dir = inspection_tempdir().expect("temp root");
@@ -2741,12 +2385,6 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
         "the child model observes its own ask_user_question ToolResult"
     );
 
-    // The child's terminal publication is linearized before the settled
-    // snapshot: `wait_until_settled` proves the result draft was durably
-    // accepted into the parent inbox. The parent Agent Loop's adoption of
-    // that inbox is a separate asynchronous step, so the no-pending-batch
-    // assertion below must first observe the adoption fact — the canonical
-    // linearization point after which the pending rows are gone.
     await_journal_fact(
         &parent.plane.store,
         1,
@@ -2781,9 +2419,6 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// A child approval remains owned by the child coordinator while the root
-/// Runtime Client carries the human response. The exact prepared invocation
-/// is resumed only after the child's durable Approved settlement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
     let dir = inspection_tempdir().expect("temp root");
@@ -2979,9 +2614,6 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// A routed Deny response settles the child interaction but never admits the
-/// executor. The child can continue its own scripted model turn after the
-/// policy-denied `ToolResult`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
     let dir = inspection_tempdir().expect("temp root");
@@ -3099,9 +2731,6 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// Detaching the root control attachment after publication does not settle a
-/// child-owned interaction. A fresh attachment reconstructs the presentation
-/// from the live child registry and can answer the same full routed address.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn routed_interaction_survives_root_detach_and_reconnect() {
     let dir = inspection_tempdir().expect("temp root");
@@ -3156,10 +2785,6 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
     )
     .await;
 
-    // Receiving InteractionPending witnesses that the child coordinator has
-    // already won root publication admission and committed its own requested
-    // fact. Detach is now deterministically after that frontier and before
-    // the human response.
     first.detach();
     assert!(
         parent
@@ -3243,9 +2868,6 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// Approval and Questionnaire requests from different live children share
-/// one root surface. Responses are deliberately sent in reverse arrival
-/// order and each child must observe only its own response.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
     let dir = inspection_tempdir().expect("temp root");
@@ -3391,8 +3013,6 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
     ));
     assert_ne!(questionnaire.interaction, approval.interaction);
 
-    // Reverse the observed order: the root surface never uses focus, array
-    // position, or a bare local InteractionId to choose the owner.
     let approval_result = attachment
         .handle_request_async(
             rustx::runtime_client::RuntimeClientRequest::InteractionRespond {
@@ -3532,10 +3152,6 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// Physical child loss removes only that child's actionable routed
-/// interactions. The root surface remains available, another child's prompt
-/// survives, and a delayed response to the dead child's full address fails
-/// closed without a synthetic settlement.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_death_removes_only_its_routed_interactions() {
@@ -3774,8 +3390,6 @@ async fn child_death_removes_only_its_routed_interactions() {
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// A standalone plane without a bound interaction publication owner fails
-/// closed. Runtime binding, not the presence of a client, grants availability.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_questionnaire_fails_closed_without_root_provider() {
     let dir = inspection_tempdir().expect("temp root");
@@ -3817,8 +3431,6 @@ async fn child_questionnaire_fails_closed_without_root_provider() {
     child.runtime.shutdown().await.expect("child drains");
 }
 
-/// A routed child publishes while the root has zero attachments. Reconnect
-/// observes the authoritative prompt and cancellation reaches the child owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn root_detach_preserves_headless_child_publication_and_routed_cancellation() {
     let dir = inspection_tempdir().expect("temp root");
@@ -3928,8 +3540,6 @@ async fn root_detach_preserves_headless_child_publication_and_routed_cancellatio
     parent.runtime.shutdown().await.expect("parent drains");
 }
 
-/// The durable event-kind sequence of one store. Event payloads carry
-/// per-run identities; the kind ordering is the comparable structure.
 fn event_kinds(events: &[RuntimeEvent]) -> Vec<String> {
     events
         .iter()
@@ -3942,10 +3552,6 @@ fn event_kinds(events: &[RuntimeEvent]) -> Vec<String> {
         .collect()
 }
 
-/// Invariant: an in-flight model request projects `Model` activity while
-/// the lifecycle — the only authority — stays `Running`; terminal
-/// settlement resets the projection to neutral with a bumped revision and
-/// keeps the counters as the final record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_activity_projects_while_lifecycle_stays_running() {
     let dir = inspection_tempdir().expect("temp root");
@@ -3966,8 +3572,6 @@ async fn model_activity_projects_while_lifecycle_stays_running() {
     .await;
     let wired = launch_wired_child(&plane, &child, "inspect").await;
 
-    // The provider stream is parked mid-request: the projection is stable
-    // at Model for as long as the request is in flight.
     let running = await_snapshot(
         &plane,
         &wired.accepted.subagent_id,
@@ -3997,9 +3601,6 @@ async fn model_activity_projects_while_lifecycle_stays_running() {
     );
     assert!(running.detail.is_none(), "no detail while running");
 
-    // The request completes and the child settles: the projection rests at
-    // neutral with a bumped revision, and the lifecycle carries the
-    // terminal truth.
     release.send_replace(true);
     let settled = plane
         .registry
@@ -4030,25 +3631,11 @@ async fn model_activity_projects_while_lifecycle_stays_running() {
         .expect("child runtime drains");
 }
 
-/// Invariant: a tool execution projects `Tool` with the executing call
-/// identity while it is parked; reported progress is scoped to that one
-/// in-flight execution — it never sticks past the completion, which returns
-/// the projection to neutral and counts the execution. The lifecycle stays
-/// `Running` throughout.
-///
-/// Live (not yet durable) foreground progress projects while the tool still
-/// executes (Issue #178, blocker 3): the parked projection carries the
-/// newest report with latest-value coalescing. The durable
-/// `ToolExecutionProgress` facts still commit only in the completion batch
-/// commit; the completion fold then resets to neutral, and no reported
-/// progress can survive into a settled or later projection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tool_activity_projects_identity_scoped_progress_and_counts_executions() {
     let dir = inspection_tempdir().expect("temp root");
     let plane = standalone_parent_plane(&dir, "conv_f5578161-daa5-7b53-98c1-d26358e4e432");
     let mut tools = ToolRegistry::new();
-    // The first tool parks without reporting progress; the second parks
-    // after three numbered progress reports.
     let (probe, probe_release) = FakeTool::parking(
         common::tool_policies(
             "probe",
@@ -4070,8 +3657,6 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
     let scan = scan.emitting_progress(3);
     let mut scan_started = scan.started();
     scan.register(&mut tools);
-    // The final answer request parks too, so the completion counters are
-    // observably applied before the terminal frame can race them.
     let (answer_release, answer_released) = support::fake::model_release();
     let child = child_fixture(
         &dir,
@@ -4102,8 +3687,6 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
     .await;
     let wired = launch_wired_child(&plane, &child, "inspect").await;
 
-    // Parked in the first execution with no progress reported: the tool
-    // identity projects with `progress: None`.
     support::fake::await_started(&mut probe_started, "the probe tool starts").await;
     let probing = await_snapshot(
         &plane,
@@ -4139,11 +3722,6 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
     );
     assert_eq!(probing.observation.counters.tool_executions, 0);
 
-    // The second execution reports bounded structured progress before it
-    // parks. The live reports project while the tool still executes: the
-    // parked projection deterministically carries the newest report
-    // (latest-value coalescing), and the durable facts still commit only
-    // with the completion batch.
     probe_release.send_replace(true);
     support::fake::await_started(&mut scan_started, "the scan tool starts").await;
     let scanning = await_snapshot(
@@ -4185,10 +3763,6 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
     );
     assert_eq!(scanning.observation.counters.tool_executions, 1);
 
-    // Both executions complete and the answer request parks in flight: the
-    // completion counters are observably applied, and the progress the scan
-    // tool reported stuck to nothing — it never survives the completion
-    // transition it committed with.
     scan_release.send_replace(true);
     let answering = await_snapshot(
         &plane,
@@ -4209,8 +3783,6 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
         answering.observation.activity
     );
 
-    // The answer request completes and the child settles: the projection
-    // rests at neutral and the counters hold as the final record.
     answer_release.send_replace(true);
     let settled = plane
         .registry
@@ -4230,7 +3802,6 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
     );
     await_serve(wired.serve).await;
     assert_parent_terminal_publication(&plane, "TOOL-ACTIVITY-ANSWER");
-    // The child's tool work committed no parent journal facts at all.
     let parent_events = journal(&plane.store);
     assert_eq!(count_events(&parent_events, is_request_started), 0);
     assert_eq!(
@@ -4248,29 +3819,11 @@ async fn tool_activity_projects_identity_scoped_progress_and_counts_executions()
         .expect("child runtime drains");
 }
 
-/// Parallel regression (Issue #178): two foreground calls of one parallel
-/// tool group execute concurrently, and the projection must represent that
-/// objectively: one bounded Tool representative for as long as any call is
-/// active, live progress scoped to its own call, exactly-once execution
-/// counting, and no false neutral while a sibling still runs.
-///
-/// Note on durability: per-call `ToolExecutionCompleted` facts commit in
-/// the canonical batch only after the whole group settles, so the survivor
-/// fallback between two completion folds is pinned by the projector unit
-/// regressions; what this end-to-end cut pins deterministically is that a
-/// physically finished sibling (not yet committed) never neutralizes,
-/// counts, or hides the still-parked sibling's projection.
-///
-/// Determinism: both calls park on watch gates, so every asserted
-/// projection is a stable parked state — the coalescing activity lane can
-/// never skip past it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     let dir = inspection_tempdir().expect("temp root");
     let plane = standalone_parent_plane(&dir, "conv_88187cdd-43f7-7645-ab39-921033fd729c");
     let mut tools = ToolRegistry::new();
-    // call-a parks without reporting progress; call-b parks, reports one
-    // progress phase on release, and parks again before settling.
     let (probe_a, release_a) = FakeTool::parking(
         common::tool_policies(
             "probe-a",
@@ -4292,11 +3845,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     );
     let mut b_started = probe_b.started();
     probe_b.register(&mut tools);
-    // The final answer request parks too, so the completion counters are
-    // observably applied before the terminal frame can race them.
     let (answer_release, answer_released) = support::fake::model_release();
-    // One model turn proposing BOTH calls: adjacent Parallel invocations
-    // form one concurrent group.
     let mut parallel_turn = vec![FakeStep::Emit(started())];
     parallel_turn.extend(
         support::fake::tool_call_events(
@@ -4346,7 +3895,6 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     .await;
     let wired = launch_wired_child(&plane, &child, "inspect").await;
 
-    // Both calls of the parallel group are objectively executing at once.
     support::fake::await_started(&mut a_started, "call-a starts").await;
     support::fake::await_started(&mut b_started, "call-b starts").await;
     let both_active = await_snapshot(
@@ -4369,7 +3917,6 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     assert_eq!(both_active.state, SubagentState::Running);
     assert_eq!(both_active.observation.counters.tool_executions, 0);
 
-    // A commits its completion while B continues to report progress.
     release_a.send_replace(true);
     b_gates[0].send_replace(true);
     let phased = await_snapshot(
@@ -4403,11 +3950,6 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         1,
         "A has committed its terminal"
     );
-    // The final call settles: the group batch commits, no Tool activity can
-    // outlive it, and each execution counted exactly once. (The cut between
-    // the batch commit and the next request start may legitimately coalesce
-    // away; the projector unit regressions pin the per-call survivor and
-    // neutral transitions themselves.)
     b_gates[1].send_replace(true);
     let settled_tools = await_snapshot(
         &plane,
@@ -4430,8 +3972,6 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         settled_tools.observation.activity
     );
 
-    // The child settles: terminal-neutral, exactly two executions, and the
-    // answer arrives exactly once through the canonical inbound.
     answer_release.send_replace(true);
     let settled = plane
         .registry
@@ -4457,11 +3997,6 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         .expect("child runtime drains");
 }
 
-/// Invariant: a real transient retry is visible as activity — never as
-/// lifecycle. While the child sleeps in retry backoff the parent projects
-/// `RetryingModel` with the scheduled ordinal; once the manual clock
-/// releases the backoff, the next in-flight request projects `Model` with
-/// the retry ordinal it was scheduled under.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transient_retry_projects_retrying_model_then_the_retried_request() {
     let dir = inspection_tempdir().expect("temp root");
@@ -4471,8 +4006,6 @@ async fn a_transient_retry_projects_retrying_model_then_the_retried_request() {
         &dir,
         &ConversationId::new("conv_928f47e9-6da3-7762-8780-bff9412aa87f"),
         vec![
-            // No provider hint: the backoff deadline is 2000ms ahead on the
-            // manual clock, which the test advances exactly once.
             vec![
                 FakeStep::Emit(started()),
                 FakeStep::Emit(transient_failure("R0 boom", None)),
@@ -4490,8 +4023,6 @@ async fn a_transient_retry_projects_retrying_model_then_the_retried_request() {
     .await;
     let wired = park_child_in_retry_backoff(&child, &plane, "inspect").await;
 
-    // Parked in backoff: the retry schedule is durably committed and the
-    // projection is stable at RetryingModel.
     let retrying = await_snapshot(
         &plane,
         &wired.accepted.subagent_id,
@@ -4512,8 +4043,6 @@ async fn a_transient_retry_projects_retrying_model_then_the_retried_request() {
     assert_eq!(retrying.observation.counters.model_retries, 1);
     assert_eq!(retrying.observation.counters.model_requests, 1);
 
-    // The manual clock reaches the captured deadline: the retried request
-    // starts and parks mid-stream, projecting Model with its retry ordinal.
     child.clock.advance(10_000);
     let retried = await_snapshot(
         &plane,
@@ -4557,40 +4086,12 @@ async fn a_transient_retry_projects_retrying_model_then_the_retried_request() {
         .expect("child runtime drains");
 }
 
-/// Invariant: the parent-side observation consumer topology is structurally
-/// independent of the child's execution. The SAME child workload — one
-/// transient retry, one progress-emitting tool execution, one
-/// parked-then-released answer — runs under three parent-side consumer
-/// topologies:
-///
-/// - `Standalone`: no runtime client at all (no observer, no projection, no
-///   consumer of the parent's observation stream);
-/// - `Draining`: a Runtime Client host whose projection worker drains the
-///   parent's `PendingObservations` normally;
-/// - `Stalled`: the same host with the parent's installed observation
-///   bridge parked before the child launches and unparked only after
-///   settlement (a stalled consumer).
-///
-/// All three produce semantically identical execution: the same ordered
-/// provider requests, the same durable retry count, the same tool
-/// invocations, the same child journal event-kind ordering, the same
-/// `Succeeded` terminal, and exactly one terminal publication delivering
-/// the canonical answer exactly once. The only allowed difference is which
-/// intermediate disposable activity revisions each topology observed: the
-/// draining projection converges continuously; the stalled queue holds the
-/// reliable baseline plus at most one coalesced activity entry while the
-/// child runs and converges after the unpark.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_observation_consumer_topology_never_changes_child_execution() {
-    /// The parent-side observation consumer topology of one run.
     #[derive(Clone, Copy)]
     enum Topology {
-        /// No runtime client: no observer consumer at all.
         Standalone,
-        /// A Runtime Client host whose projection drains normally.
         Draining,
-        /// A Runtime Client host whose bridge stays parked until the child
-        /// has settled.
         Stalled,
         /// No runtime client, and the observation channel is broken from
         /// the start: the parent's receiver sees an immediate EOF and every
@@ -4599,28 +4100,14 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
         ObservationBroken,
     }
 
-    /// The topology-independent execution record of one child run: two runs
-    /// of the same workload under different consumer topologies must
-    /// fingerprint identically.
     #[derive(Debug, PartialEq)]
     struct ExecutionRecord {
-        /// The ordered provider requests: model identity plus canonical
-        /// message payloads with the volatile wall-clock timestamps
-        /// stripped. Context-assembly blocks (the agent-status time module)
-        /// are wall-clock products of each run and stay outside the compared
-        /// surface.
         requests: Vec<serde_json::Value>,
-        /// The durable retry schedules the child committed.
         retries: usize,
-        /// The ordered tool invocations the child issued.
         tool_calls: Vec<rustx::tools::types::ToolInvocation>,
-        /// The child journal's durable event-kind ordering.
         event_kinds: Vec<String>,
     }
 
-    /// Strips every `timestamp` key of a serialized value tree: wall-clock
-    /// stamps are the one run-volatile field of an otherwise deterministic
-    /// canonical payload.
     fn strip_timestamps(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(map) => {
@@ -4658,9 +4145,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
                 .expect("the host installed the observation bridge")
         });
         if let Topology::Stalled = topology {
-            // The stalled consumer: parked before the child launches, so
-            // every observation of the run accumulates (coalesced) in the
-            // queue instead of folding.
             bridge.as_ref().expect("the stalled bridge").park();
         }
         let mut tools = ToolRegistry::new();
@@ -4681,20 +4165,16 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             &dir,
             &ConversationId::new("conv_00000000-0000-7000-8000-000000000002"),
             vec![
-                // One transient failure with a zero provider hint: the retry
-                // schedule commits durably and the backoff collapses.
                 vec![
                     FakeStep::Emit(started()),
                     FakeStep::Emit(transient_failure("R0 boom", Some(0))),
                 ],
-                // The retried request runs the progress-emitting tool.
                 tool_call_request(&support::fake::ScriptedCall {
                     id: "call-scan",
                     tool_id: "tool-scan",
                     name: "scan",
                     arguments: serde_json::json!({"mode": "deep"}),
                 }),
-                // The answer request parks until the test releases it.
                 vec![
                     FakeStep::Emit(started()),
                     FakeStep::ParkUntilReleased(answer_released),
@@ -4722,10 +4202,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
         .await;
         let subagent_id = wired.accepted.subagent_id.clone();
 
-        // The reliable baseline of the stalled consumer: once the Running
-        // record is visible, its lifecycle observation is queued (the
-        // registry publishes under its lock before bumping the state
-        // version). No further lifecycle transition exists mid-run.
         let baseline = if let Topology::Stalled = topology {
             await_snapshot(
                 &plane,
@@ -4739,12 +4215,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             None
         };
 
-        // The child is parked mid-execution with its progress reports live:
-        // the same stable observation cut in every topology whose
-        // observation channel is alive (the registry read model applies
-        // activity frames regardless of any downstream consumer). With a
-        // broken observation channel the read model simply stays at its
-        // initial observation — diagnostics-only loss, no execution change.
         support::fake::await_started(&mut scan_started, "the scan tool starts").await;
         if matches!(topology, Topology::ObservationBroken) {
             let current = await_snapshot(
@@ -4811,17 +4281,11 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             "exactly one terminal publication in every topology"
         );
 
-        // The canonical answer exists exactly once; how the parent side
-        // surfaces it depends on the topology, the semantic content does
-        // not.
         match topology {
             Topology::Standalone | Topology::ObservationBroken => {
                 assert_parent_terminal_publication(&plane, "TOPOLOGY-ANSWER");
             }
             Topology::Draining | Topology::Stalled => {
-                // The parent runtime adopted the canonical terminal inbound
-                // and completed its continuation turn through its ordinary
-                // Agent Loop.
                 await_journal_fact(
                     &plane.store,
                     1,
@@ -4856,11 +4320,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
             }
         }
 
-        // The only allowed topology difference: which intermediate
-        // disposable activity revisions the consumer observed. The draining
-        // projection converges continuously; the stalled projection folds
-        // the coalesced backlog after the unpark. Both converge to the
-        // registry's latest observation.
         if let Topology::Stalled = topology {
             bridge.as_ref().expect("the stalled bridge").unpark();
         }
@@ -4893,9 +4352,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
                         .messages
                         .iter()
                         .filter_map(|message| message.as_canonical())
-                        // Context-assembly blocks (the agent-status time
-                        // module) are wall-clock products of each run, not of
-                        // the workload; they are excluded deliberately.
                         .filter(|message| {
                             !matches!(
                                 message,
@@ -4950,10 +4406,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
     ))
     .await;
 
-    // The shared workload really ran in every topology: three provider
-    // requests (R0 transient, R1 the retried tool-call request, R2 the
-    // answer), one durable retry schedule, one tool execution with the
-    // scripted arguments.
     assert_eq!(standalone.requests.len(), 3, "R0, R1, R2 all ran");
     assert_eq!(standalone.retries, 1, "one durable retry schedule");
     assert_eq!(standalone.tool_calls.len(), 1, "one tool execution");
@@ -4975,16 +4427,6 @@ async fn the_observation_consumer_topology_never_changes_child_execution() {
     );
 }
 
-/// Invariant (parent-projection backpressure): a stalled parent projection
-/// never accumulates disposable activity. The parent's installed
-/// observation bridge is parked before the child launches; the child runs a
-/// tool that reports 200 live progress revisions — far beyond the
-/// dispatcher's `OUTBOUND_CAPACITY` (64) or any queue capacity — and parks
-/// mid-execution. While the consumer is stalled the parent's pending queue
-/// holds the reliable lifecycle baseline plus at most one coalesced
-/// activity entry: pending observation state is O(active subagents), never
-/// O(activity updates). After the unpark the projection converges to the
-/// registry's latest revision without having observed the intermediates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
     let dir = inspection_tempdir().expect("temp root");
@@ -4998,7 +4440,6 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         .runtime
         .installed_observation_bridge()
         .expect("the host installed the observation bridge");
-    // The stalled consumer: parked before the child launches.
     bridge.park();
     let mut tools = ToolRegistry::new();
     let (scan, scan_release) = FakeTool::parking(
@@ -5009,13 +4450,9 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         ),
         support::fake::success_result("scan done"),
     );
-    // Far more revisions than any queue capacity: per-revision queueing
-    // would deadlock or grow the queue unboundedly.
     let scan = scan.emitting_progress(200);
     let mut scan_started = scan.started();
     scan.register(&mut tools);
-    // The first request parks before proposing the tool call, so the
-    // reliable baseline is captured while no tool activity can exist yet.
     let (request_release, request_released) = support::fake::model_release();
     let mut first_request = vec![
         FakeStep::Emit(started()),
@@ -5049,12 +4486,6 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
     let wired = launch_wired_child(&parent.plane, &child, "inspect").await;
     let subagent_id = wired.accepted.subagent_id.clone();
 
-    // The reliable baseline: the Running lifecycle observation is queued
-    // (the registry publishes under its lock before bumping the state
-    // version) and the first request is still parked mid-stream, so no tool
-    // activity can have queued. No further lifecycle transition exists
-    // mid-run, so everything the parked queue accumulates from here is at
-    // most one coalesced activity entry.
     await_snapshot(
         &parent.plane,
         &subagent_id,
@@ -5062,15 +4493,8 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         "the child record commits",
     )
     .await;
-    // Configuration adoption is a separate runtime advisory lane. Admission
-    // asynchronously changes Eligible to Busy after the registry commits
-    // Running; it is not a second child progress publication. Its monotonic,
-    // change-only delivery is tested by the native adoption tests.
     let baseline = bridge.queued_total();
 
-    // 200 live progress revisions flow while the consumer is stalled. The
-    // wire may coalesce intermediates — that is the contract — but the
-    // newest reported revision must land in the registry read model.
     request_release.send_replace(true);
     support::fake::await_started(&mut scan_started, "the scan tool starts").await;
     let working = await_snapshot(
@@ -5102,9 +4526,6 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         bridge.queued_total()
     );
 
-    // The stalled consumer resumes: the projection folds the coalesced
-    // backlog and converges to the registry's latest observation. The
-    // intermediate revisions were never observed — that is allowed.
     bridge.unpark();
     let converged = tokio::time::timeout(LIVENESS, async {
         loop {
@@ -5145,9 +4566,6 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         "the projected observation is the registry's latest, intermediates skipped"
     );
 
-    // The tool settles and the child completes: the terminal lifecycle fact
-    // was queued reliably through the stall, the projection rests at
-    // terminal-neutral, and the canonical answer publishes exactly once.
     scan_release.send_replace(true);
     let settled = parent
         .plane
@@ -5224,14 +4642,6 @@ async fn await_child_publication_fact<T>(
     .unwrap_or_else(|_| panic!("{description}: Child publication did not arrive"))
 }
 
-/// Invariant (live foreground tool progress): a phased tool execution
-/// proves the full live-progress contract across the wire. While the tool
-/// is parked mid-execution the parent projects the newest reported phase
-/// (latest-value, coalesced); no durable `ToolExecutionProgress` fact
-/// exists early; at settlement the projection returns to neutral, the
-/// execution counts once, and the durable progress facts commit at batch
-/// settlement — after the start fact, immediately before the completion
-/// fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let dir = inspection_tempdir().expect("temp root");
@@ -5246,9 +4656,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let session = catalog.persisted_session_ids()[0].clone();
     let child_conversation_id = catalog.lineage(&session, None).unwrap().0.conversation_id;
     let mut tools = ToolRegistry::new();
-    // The phased tool parks first (a deterministic no-progress cut); each
-    // gate release reports the next phase's progress and parks again, and
-    // the final gate release settles the call.
     let (phased, gates) = FakeTool::parking_phases(
         common::tool_policies(
             "phased",
@@ -5294,9 +4701,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let wired = launch_wired_child(&plane, &child, "inspect").await;
     let subagent_id = wired.accepted.subagent_id.clone();
 
-    // The tool started and parked without reporting: the durable start fact
-    // committed and the live projection carries the executing call's
-    // identity with no progress.
     support::fake::await_started(&mut phased_started, "the phased tool starts").await;
     await_journal_fact(
         &child.store,
@@ -5327,9 +4731,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     assert_eq!(initial.state, SubagentState::Running);
     assert_eq!(initial.observation.counters.tool_executions, 0);
 
-    // Parent activity and the Child's published projection have different
-    // owners. Observe the Child's own complete records before testing its pure
-    // checkpoint read; subscription polling does not drain or publish work.
     let (progress_observer, _) = child
         .host
         .attach_read_only(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -5358,8 +4759,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         rustx::observation::content::CanonicalContentLocator::ByLedgerPosition { .. }
     ));
 
-    // Gate A: the tool reports "phase 1" and parks again — provably
-    // mid-execution (started, never released to completion).
     gates[0].send_replace(true);
     let phase_one = await_snapshot(
         &plane,
@@ -5408,9 +4807,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         0,
         "the tool is provably unfinished while its live progress projects"
     );
-    // The live observation created no durable fact early: the child journal
-    // holds no ToolExecutionProgress while the tool is parked
-    // mid-execution.
     assert_eq!(
         count_events(&mid_execution, |event| matches!(
             event,
@@ -5459,9 +4855,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         "the exact running child"
     );
 
-    // A live inspector has the ordinary snapshot read path, but none of the
-    // execution/control authority: neither cancellation nor new inbound work
-    // is admitted, and no model request is ever issued for it.
     for (id, request) in [
         (
             2,
@@ -5514,8 +4907,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         child.host.inner.projection_source_debug(),
     );
 
-    // An abrupt observer disconnect (no detach) cancels nothing, and a
-    // reconnect attaches afresh to the same running child and projection.
     drop(client_lines);
     drop(client_writer);
     let (mut client_lines, mut client_writer) = connect_live_inspection(&socket_path).await;
@@ -5557,12 +4948,8 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         model_requests,
         "inspection never issues a model request"
     );
-    // A held-open connection must not keep the endpoint alive past the
-    // child's shutdown: it is settled when the server stops below.
     let (mut held_lines, _held_writer) = connect_live_inspection(&socket_path).await;
 
-    // Gate B: the second phase becomes the latest visible report
-    // (intermediate coalescing is fine — the newest must land).
     gates[1].send_replace(true);
     let phase_two = await_snapshot(
         &plane,
@@ -5583,9 +4970,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         "revisions are strictly increasing across applied transitions"
     );
 
-    // The final gate: the tool settles while the answer request parks in
-    // flight. The completion counter applies, and the reported progress
-    // sticks to nothing — it never outlives the completion it commits with.
     gates[2].send_replace(true);
     let completing = await_snapshot(
         &plane,
@@ -5608,8 +4992,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         completing.observation.activity
     );
 
-    // The run completes: one terminal, one canonical answer, the
-    // projection at terminal-neutral.
     answer_release.send_replace(true);
     let settled = plane
         .registry
@@ -5648,9 +5030,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     );
     assert_parent_terminal_publication(&plane, "LIVE-PROGRESS-ANSWER");
 
-    // The durable ordering proof: every durable ToolExecutionProgress
-    // committed after the start fact and immediately before the completion
-    // fact (the batch-settlement contract), carrying the bounded reports.
     let events = journal(&child.store);
     let started_pos = events
         .iter()
@@ -5695,10 +5074,6 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         .expect("child runtime drains");
 }
 
-/// Invariant (retry ordinal boundary): after a retried request succeeds and
-/// the child moves on to the next logical step, the FRESH request projects
-/// `Model { retry: 0 }` — the ordinal belongs to the current request, never
-/// to the conversation. The cumulative counter keeps the retry count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fresh_request_after_a_retry_projects_retry_zero() {
     let dir = inspection_tempdir().expect("temp root");
@@ -5718,20 +5093,16 @@ async fn a_fresh_request_after_a_retry_projects_retry_zero() {
         &dir,
         &ConversationId::new("conv_2f56b3b0-6029-794e-8b2f-f7ba78375068"),
         vec![
-            // A zero-hint transient failure: the retry schedule commits and
-            // the backoff collapses.
             vec![
                 FakeStep::Emit(started()),
                 FakeStep::Emit(transient_failure("R0 boom", Some(0))),
             ],
-            // The retried request runs a quick tool call.
             tool_call_request(&support::fake::ScriptedCall {
                 id: "call-probe",
                 tool_id: "tool-probe",
                 name: "probe",
                 arguments: serde_json::json!({}),
             }),
-            // The fresh answer request parks in flight.
             vec![
                 FakeStep::Emit(started()),
                 FakeStep::ParkUntilReleased(answer_released),
@@ -5745,9 +5116,6 @@ async fn a_fresh_request_after_a_retry_projects_retry_zero() {
     .await;
     let wired = launch_wired_child(&plane, &child, "inspect").await;
 
-    // The third request is in flight and parked: it is a FRESH request of a
-    // new logical step, so it projects retry 0 even though the conversation
-    // already accumulated one retry.
     let fresh = await_snapshot(
         &plane,
         &wired.accepted.subagent_id,
@@ -5796,18 +5164,11 @@ async fn a_fresh_request_after_a_retry_projects_retry_zero() {
         .expect("child runtime drains");
 }
 
-/// Invariant: a full child run with activity frames flowing leaves the
-/// parent Event Journal exactly as the lifecycle authority alone would —
-/// the ownership fact and the one terminal publication, and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn activity_frames_commit_no_parent_journal_facts() {
     let dir = inspection_tempdir().expect("temp root");
     let plane = standalone_parent_plane(&dir, "conv_d933f2dd-c757-73db-978b-5a0eb50843e8");
     let mut tools = ToolRegistry::new();
-    // The tool parks so the mid-run Tool activity is applied before the
-    // terminal can settle: without a parked-stable observation point, the
-    // coalesced frames could all arrive after the Result frame and be
-    // dropped as post-terminal, making "activity flowed" unprovable.
     let (scan, scan_release) = FakeTool::parking(
         common::tool_policies(
             "scan",
@@ -5818,8 +5179,6 @@ async fn activity_frames_commit_no_parent_journal_facts() {
     );
     let mut scan_started = scan.started();
     scan.register(&mut tools);
-    // The answer request parks as well, so the completion counter is
-    // observably applied before the terminal frame can race it.
     let (answer_release, answer_released) = support::fake::model_release();
     let child = child_fixture(
         &dir,
@@ -5844,8 +5203,6 @@ async fn activity_frames_commit_no_parent_journal_facts() {
     .await;
     let wired = launch_wired_child(&plane, &child, "inspect").await;
     support::fake::await_started(&mut scan_started, "the scan tool starts").await;
-    // Activity really flowed: the parked execution's Tool frame was applied
-    // before the terminal could settle.
     let running = await_snapshot(
         &plane,
         &wired.accepted.subagent_id,
@@ -5861,8 +5218,6 @@ async fn activity_frames_commit_no_parent_journal_facts() {
     .await;
     assert!(running.observation.revision > 1);
     scan_release.send_replace(true);
-    // The completion counter is observably applied while the answer request
-    // is still parked in flight.
     let completing = await_snapshot(
         &plane,
         &wired.accepted.subagent_id,
@@ -5884,8 +5239,6 @@ async fn activity_frames_commit_no_parent_journal_facts() {
     assert_eq!(settled.observation.counters.tool_executions, 1);
     await_serve(wired.serve).await;
 
-    // The complete parent journal: ownership + terminal, in order, nothing
-    // else. Every activity frame committed no durable fact.
     let parent_events = journal(&plane.store);
     assert_eq!(
         event_kinds(&parent_events),
@@ -5902,11 +5255,6 @@ async fn activity_frames_commit_no_parent_journal_facts() {
         .expect("child runtime drains");
 }
 
-/// Invariant: child activity never enters the parent model context. After a
-/// full child run consumed by a real parent runtime, no parent model
-/// request contains the child's activity identifiers, and the only
-/// child-origin content any request ever carries is the canonical
-/// Agent-authored terminal inbound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_activity_never_enters_the_parent_model_context() {
     let dir = inspection_tempdir().expect("temp root");
@@ -5952,8 +5300,6 @@ async fn child_activity_never_enters_the_parent_model_context() {
     assert_eq!(settled.state, SubagentState::Succeeded);
     await_serve(wired.serve).await;
 
-    // The parent runtime adopted the canonical terminal inbound and
-    // completed its continuation turn through its ordinary Agent Loop.
     await_journal_fact(
         &parent.plane.store,
         1,
@@ -5976,9 +5322,6 @@ async fn child_activity_never_enters_the_parent_model_context() {
                 "child activity identifiers never enter the parent model context: {serialized}"
             );
         }
-        // The child answer appears only as the canonical Agent-authored
-        // inbound message — never as assistant output, tool results, or
-        // request-only context.
         for message in &request.messages {
             let serialized = serde_json::to_string(message).expect("message json");
             if serialized.contains("CHILD-178-ANSWER-MARKER") {
@@ -6012,18 +5355,10 @@ async fn child_activity_never_enters_the_parent_model_context() {
         .expect("parent runtime drains");
 }
 
-/// Invariant: the successful terminal answer never enters the observation
-/// plane. A recording observer captures every snapshot the registry ever
-/// published — including every applied activity frame — and none of them,
-/// nor the Runtime Client view of the settled child, contains the answer;
-/// the answer exists exactly once, in the canonical durable terminal
-/// inbound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_successful_answer_never_enters_the_observation_plane() {
     const ANSWER: &str = "OBS-178-RESULT-SECRET";
 
-    /// Records every published registry snapshot (called under the registry
-    /// lock; the push is the whole implementation).
     #[derive(Default)]
     struct RecordingObserver(std::sync::Mutex<Vec<SubagentSnapshot>>);
     impl SubagentObserver for RecordingObserver {
@@ -6079,7 +5414,6 @@ async fn the_successful_answer_never_enters_the_observation_plane() {
         );
     }
 
-    // The Runtime Client view of the settled child is equally clean.
     let view = crate::runtime_client::projection::views::agent_view(
         &plane
             .registry
@@ -6098,9 +5432,6 @@ async fn the_successful_answer_never_enters_the_observation_plane() {
         SubagentActivity::AwaitingActivity
     );
 
-    // The answer exists exactly once: the canonical durable terminal
-    // publication — the runtime-authored correlation notice, then the
-    // child-authored report (Issue #192).
     assert_parent_terminal_publication(&plane, ANSWER);
     child
         .runtime
@@ -6109,12 +5440,6 @@ async fn the_successful_answer_never_enters_the_observation_plane() {
         .expect("child runtime drains");
 }
 
-/// Invariant: a Runtime Client that attaches after activity already flowed
-/// repairs from an independent bounded checkpoint after its identity receipt.
-/// The checkpoint serves the latest observation (revision, activity, counters),
-/// the redacted execution profile, and the start time,
-/// without the client having consumed any intermediate `SubagentUpdated`
-/// event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_repair_serves_the_latest_subagent_observation() {
     let dir = inspection_tempdir().expect("temp root");
@@ -6140,8 +5465,6 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
     .await;
     let wired = launch_wired_child(&parent.plane, &child, "inspect").await;
 
-    // The child is parked mid-request; the registry read model holds the
-    // stable Model projection.
     let live = await_snapshot(
         &parent.plane,
         &wired.accepted.subagent_id,
@@ -6154,8 +5477,6 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
         "the in-flight model request projects Model activity",
     )
     .await;
-    // The host projection folded the same observation: poll the projection
-    // itself so the attach below provably seeds from the folded state.
     tokio::time::timeout(LIVENESS, async {
         loop {
             let (snapshot, _) = host
@@ -6175,8 +5496,6 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
     .await
     .expect("the host projection folds the activity observation");
 
-    // A fresh client attaches now and reads its independent checkpoint:
-    // it consumed no SubagentUpdated event at all.
     let (attachment, initialized) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
@@ -6211,7 +5530,6 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
         rustx::runtime::subagent::SubagentState::Running
     );
 
-    // An explicit bounded checkpoint agrees — the same repair primitive.
     let response =
         attachment.handle_request(rustx::runtime_client::RuntimeClientRequest::CheckpointGet {
             id: rustx::runtime_client::RequestId::new(1),
@@ -6232,7 +5550,6 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
         live.observation
     );
 
-    // Cleanup: release the child, let it settle, drain both runtimes.
     release.send_replace(true);
     let settled = parent
         .plane
@@ -6254,9 +5571,6 @@ async fn snapshot_repair_serves_the_latest_subagent_observation() {
         .expect("parent runtime drains");
 }
 
-/// Invariant: the snapshot's execution profile is derived from the frozen
-/// child specification and carries only the redacted model facts — never
-/// credentials or endpoints of the frozen provider binding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_snapshot_projects_only_the_frozen_execution_profile() {
     let dir = inspection_tempdir().expect("temp root");
@@ -6289,9 +5603,6 @@ async fn the_snapshot_projects_only_the_frozen_execution_profile() {
         );
     }
 
-    // The Runtime Client view carries the same profile under the
-    // `execution_profile` wire key; the obsolete bare `profile` key stays
-    // retired.
     let view = crate::runtime_client::projection::views::agent_view(
         &plane
             .registry
@@ -6325,15 +5636,6 @@ async fn the_snapshot_projects_only_the_frozen_execution_profile() {
         .expect("child runtime drains");
 }
 
-// ---------------------------------------------------------------------------
-// In-flight steering (Issue #193)
-// ---------------------------------------------------------------------------
-
-/// Scripts one turn that streams a partial answer, parks until the test
-/// releases it, and only then finishes. While it is parked the child's one
-/// attempt is provably live and provably has not reached its next inbound
-/// safe boundary, so a steer accepted during the park races nothing but the
-/// ordinary Agent Loop.
 fn parking_answer_script(
     answer: &str,
     release: tokio::sync::watch::Receiver<bool>,
@@ -6346,7 +5648,6 @@ fn parking_answer_script(
     ]
 }
 
-/// Waits until the scripted child model has parked `count` times.
 async fn await_model_parks(model: &Arc<FakeModel>, count: u64) {
     let mut parks = model.parks();
     tokio::time::timeout(LIVENESS, parks.wait_for(|parked| *parked >= count))
@@ -6355,8 +5656,6 @@ async fn await_model_parks(model: &Arc<FakeModel>, count: u64) {
         .expect("child model park watch");
 }
 
-/// The parent-authored user messages the child conversation canonically
-/// adopted, in canonical order.
 fn child_parent_authored_texts(child: &ChildFixture) -> Vec<String> {
     child_canonical_messages(child)
         .into_iter()
@@ -6375,8 +5674,6 @@ fn child_parent_authored_texts(child: &ChildFixture) -> Vec<String> {
         .collect()
 }
 
-/// Whether one recorded model request carries a user message with exactly
-/// this text.
 fn request_carries_user_text(request: &rustx::model::ModelRequest, wanted: &str) -> bool {
     request.messages.iter().any(|message| {
         matches!(
@@ -6390,18 +5687,6 @@ fn request_carries_user_text(request: &rustx::model::ModelRequest, wanted: &str)
     })
 }
 
-/// A steer enters **the same running child's own conversation** and is
-/// consumed by that child's **ordinary Agent Loop**, at its ordinary
-/// inbound safe boundary, inside the same attempt.
-///
-/// Determinism: the child model is parked mid-stream, so the attempt is
-/// provably live and provably has not reached its next safe boundary when
-/// the steer is accepted; the accepted guidance can therefore only be
-/// observed by a later turn of that same attempt. Releasing the park is what
-/// advances the loop — no elapsed time proves anything.
-///
-/// One `SubagentId`, one child conversation, one attempt (one Agent Loop),
-/// one registry record, one spawn, one terminal publication.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
     let dir = inspection_tempdir().expect("temp root");
@@ -6421,8 +5706,6 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
     let wired = launch_wired_child(&plane, &child, "survey the cancellation plane").await;
     await_model_parks(&child.model, 1).await;
 
-    // The steer crosses the real parent registry, the real driver, and the
-    // real control IPC into the real child conversation.
     let accepted = plane
         .registry
         .send_message(
@@ -6452,8 +5735,6 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
         .expect("terminal settlement");
     assert_eq!(settled.state, SubagentState::Succeeded);
 
-    // The guidance entered the child's own conversation as ordinary
-    // parent-authored inbound, after the delegation.
     assert_eq!(
         child_parent_authored_texts(&child),
         vec![
@@ -6461,7 +5742,6 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
             "Focus on cancellation ownership and ignore TUI code.".to_owned(),
         ],
     );
-    // ...and the next ordinary model turn of that same child observed it.
     let requests = child.model.requests();
     assert_eq!(requests.len(), 2, "exactly one further ordinary model turn");
     assert!(
@@ -6479,7 +5759,6 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
         "the steer becomes visible at the next ordinary Agent Loop boundary"
     );
 
-    // One logical child, one Agent Loop, one terminal settlement.
     let child_events = journal(&child.store);
     assert_eq!(
         count_events(&child_events, |event| matches!(
@@ -6512,14 +5791,6 @@ async fn a_steer_is_consumed_by_the_same_child_conversation_and_agent_loop() {
     assert_parent_terminal_publication(&plane, "final answer after steering");
 }
 
-/// Several accepted steers are observed by the child in exactly their
-/// acceptance order.
-///
-/// Determinism: acceptance order is program order — each
-/// `SubagentRegistry::send_message` is awaited to its durable acceptance before the
-/// next is issued — and observation order is the child conversation's own
-/// canonical adoption order, which follows the durable inbound sequence
-/// domain. No scheduler ordering is involved on either side.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepted_steers_are_observed_in_their_durable_acceptance_order() {
     let dir = inspection_tempdir().expect("temp root");
@@ -6584,8 +5855,6 @@ async fn accepted_steers_are_observed_in_their_durable_acceptance_order() {
     }
 }
 
-/// The real native child terminal path supplies the wake: no unrelated Human
-/// request or explicit admission call is needed after releasing owned work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal350_subagent_terminal_publication_wakes_next_continuation() {
     let dir = inspection_tempdir().unwrap();

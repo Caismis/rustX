@@ -1,4 +1,3 @@
-//! Live projection bootstrap from the conversation's durable authorities.
 use super::sources::source_value;
 use super::sources::weighted_sources;
 use super::{
@@ -7,10 +6,6 @@ use super::{
 };
 use crate::runtime_client::types::RuntimeClientError;
 
-/// Builds the ordinary Runtime Client projection from one conversation's
-/// durable authorities. Durable journal facts update the read model only;
-/// they do not become live Runtime Client events or consume the live cursor
-/// domain.
 pub(super) fn durable_projection(
     store: &dyn ConversationStore,
     replay_limit: usize,
@@ -45,12 +40,6 @@ pub(super) fn durable_projection(
     );
     projection.set_auxiliary_audit_total(auxiliary_total);
     projection.set_settings_evidence(super::super::settings::SettingsEvidence::HistoricalPartial);
-    // No runtime stands behind a durable projection, so there is no
-    // authoritative Agent composition to project: `effective_plugins`
-    // stays absent (Issue #256). It is deliberately *not* reconstructed from
-    // the configuration document on disk today, from built-in defaults, or
-    // from the Agent Status observations this journal replay does install —
-    // historical evidence stays honest about what it cannot know.
     projection
         .initialize_descriptor_heads(store, source_cut.clone())
         .map_err(|error| HostConstructionError::Durable(format!("{error:?}")))?;
@@ -59,8 +48,6 @@ pub(super) fn durable_projection(
     projection.bootstrap_durable_reading(reading.attempt, reading.context, reading.tool_content);
 
     projection.set_inspection_frontier(through);
-    // This local constructor has no worker. Resolve its bounded read domains
-    // at the same native cut before the caller freezes the published seed.
     projection.initialize_read_domains(store);
     let references = projection
         .snapshot_ref()

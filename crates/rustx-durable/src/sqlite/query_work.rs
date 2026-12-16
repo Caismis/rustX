@@ -100,7 +100,6 @@ fn with_trace<T>(run: impl FnOnce(&mut Trace) -> T) -> T {
     TRACE.with_borrow(|trace| run(&mut trace.lock().unwrap()))
 }
 
-/// Carry the calling workload's trace across the writer thread boundary.
 #[cfg(any(test, feature = "test-hooks"))]
 #[derive(Clone)]
 pub(super) struct WriterTrace(Arc<Mutex<Trace>>);

@@ -1,5 +1,3 @@
-//! Real Client processes at the foreground and Job ownership boundaries.
-
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::sync::Arc;
@@ -215,8 +213,6 @@ async fn live_output(
         let snapshot = jobs.job_output(id, deadline).await.unwrap();
         assert_eq!(snapshot.timed_out, deadline.is_some());
         assert_eq!(snapshot.job.status, JobStatus::Running);
-        // The driver's periodic Query shares the Client connection with the tail.
-        // Keep the original deadline even if that single exchange was busy.
         match snapshot.full_output_error.as_deref() {
             Some("execution connection is busy") => tokio::task::yield_now().await,
             Some(error) => panic!("live Job output failed: {error}"),
@@ -269,7 +265,6 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
     })
     .await
     .expect("the shell appends while job_output is waiting");
-    // Jump only the Server clock. Real Client I/O runs with time resumed.
     tokio::time::pause();
     tokio::time::advance(Duration::from_hours(25)).await;
     tokio::time::resume();
@@ -290,7 +285,6 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
         let complete = format!("{expected}last\n");
         loop {
             let snapshot = live_output(jobs, id, None).await;
-            // A read concurrent with the append may observe any committed prefix.
             assert!(complete[expected.len() - BASH_PREVIEW_BYTES..].contains(&snapshot.output));
             assert_eq!(snapshot.output.len(), BASH_PREVIEW_BYTES);
             if snapshot.output.ends_with("last\n") {

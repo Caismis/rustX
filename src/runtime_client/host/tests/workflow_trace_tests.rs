@@ -1,4 +1,3 @@
-//! Selected Workflow visits never acquire activity from stale or cold views.
 use super::*;
 use crate::durable::observation::WorkflowNodeTraceState;
 use crate::runtime::workflow::read_model::{WorkflowRunView, WorkflowState, WorkflowWait};
@@ -67,7 +66,7 @@ async fn workflow_node_live_overlay_reads_instances_omitted_by_the_display_byte_
     assert_live_overlay(0, &"review".repeat(400)).await;
 }
 
-#[allow(clippy::too_many_lines)] // One native admission/wait/terminal and cold-owner publication proof.
+#[allow(clippy::too_many_lines)]
 async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
     use crate::runtime::workflow::WorkflowExecutionOutcome as Outcome;
     let (_adapter, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -104,8 +103,6 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
         },
         1,
     );
-    // Match the executor's append/publish pair for every lifecycle fact.
-    // Skipping the first callback leaves its J permanently unreleased.
     owner.publish_run_for_test(live.clone(), start);
     let admission = append(
         &inner,
@@ -156,8 +153,6 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
         owner.snapshot().runs[0].instances.len(),
         prior_instances + 1
     );
-    // The outer checkpoint also caps each complete run header, so a run with
-    // 32 finite instance rows may be omitted there altogether.
     assert!(
         checkpoint
             .snapshot
@@ -194,8 +189,6 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
         WorkflowNodeTraceState::Incomplete
     );
 
-    // A cold inspection host may retain the same display data; no resident
-    // runtime means it cannot provide a current execution owner.
     let cold = RuntimeClientHost::new_durable(inner.store.clone(), None).unwrap();
     let sink = super::super::NativePublicationProjection {
         inner: Arc::downgrade(&cold.inner),
@@ -234,8 +227,6 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
         },
         4,
     );
-    // Even an erroneously retained current wait cannot replace a durable
-    // terminal; publish it through the actual native source callback.
     owner.publish_run_for_test(live, end);
     settle(&fixture.host).await;
     let terminal = fixture.host.checkpoint().unwrap().read_cut;
@@ -255,7 +246,6 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
             outcome: Outcome::Completed
         }
     );
-    // The previous start-only source cannot import a terminal from a newer J.
     assert_eq!(
         read(&inner, &current, start),
         WorkflowNodeTraceState::Incomplete

@@ -1,4 +1,3 @@
-//! External lexical ordering keeps only 32 native node IDs and two byte readers.
 use super::Layout;
 use std::cmp::Ordering;
 use std::io::{BufReader, Read as _, Seek as _};

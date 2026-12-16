@@ -1,4 +1,3 @@
-//! Translate catalog addresses while preserving the authoritative instruction reader.
 use super::{SkillDiagnostic, SkillDiscoveryOutcome, SkillSource};
 use std::io;
 use std::path::{Path, PathBuf};

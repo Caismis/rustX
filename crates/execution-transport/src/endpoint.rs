@@ -25,13 +25,9 @@ use crate::EXECUTION_PATH;
 /// budget and pairs with an IP-SAN certificate.
 #[derive(Debug)]
 pub struct ExecutionUrl {
-    /// The exact provisioned URL, sent verbatim as the upgrade request.
     pub(crate) request_target: String,
-    /// The numeric address the socket connects to.
     pub(crate) address: SocketAddr,
-    /// `wss` — TLS terminates inside the client before any record flows.
     pub(crate) secure: bool,
-    /// The TLS server name: the literal IP, matched against an IP SAN.
     pub(crate) server_name: ServerName<'static>,
 }
 
@@ -76,8 +72,6 @@ impl ExecutionUrl {
         let Some((authority, path)) = rest.split_once('/') else {
             return Err(invalid("the path must be /execution/v11"));
         };
-        // Exact match also rejects `?query` and `#fragment` — both would
-        // leave bytes after the path.
         if path != EXECUTION_PATH.strip_prefix('/').unwrap_or_default() {
             return Err(invalid("the path must be /execution/v11"));
         }
@@ -87,9 +81,6 @@ impl ExecutionUrl {
         if authority.contains('@') {
             return Err(invalid("userinfo is never permitted"));
         }
-        // Literal numeric IP only — a hostname would need blocking DNS
-        // inside the bounded connect budget and ambiguously resolve
-        // across families.
         let address = authority
             .parse::<SocketAddr>()
             .or_else(|_| {
@@ -119,10 +110,6 @@ impl ExecutionUrl {
     }
 }
 
-/// Builds the client `ClientConfig` for `wss`: the standard `WebPKI` roots
-/// plus any operator-provisioned private anchors from `ca_file` (PEM).
-/// There is deliberately no way to disable certificate or hostname
-/// verification — a private deployment adds trust, never removes it.
 pub(crate) fn client_config(
     ca_file: Option<&Path>,
     provisioned_cert: Option<&[u8]>,

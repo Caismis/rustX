@@ -72,8 +72,6 @@ fn same_conversation_uuid_in_different_sessions_has_exactly_one_reservation_winn
                         conversation,
                     );
                     barrier.wait();
-                    // Mirrors production: reserve the identity first, then
-                    // materialize the allocation directory only for the winner.
                     let result = product.reserve_conversation(conversation).and_then(|_| {
                         SessionCatalog::create_conversation_allocation(product, &allocation)
                     });
@@ -108,7 +106,6 @@ fn same_conversation_uuid_in_different_sessions_has_exactly_one_reservation_winn
 fn first_session_collision_refuses_without_overwriting_an_unpublished_reservation() {
     for collide_session in [true, false] {
         let directory = tempfile::tempdir().unwrap();
-        // A supported modern root; the legacy boundary is exercised separately.
         let product = crate::runtime::local_storage::ProductRoot::create(directory.path()).unwrap();
         let session = SessionId::from_uuid(uuid(10)).unwrap();
         let conversation = ConversationId::from_uuid(uuid(12)).unwrap();
@@ -117,7 +114,6 @@ fn first_session_collision_refuses_without_overwriting_an_unpublished_reservatio
             .join("conversations")
             .join(conversation.as_str());
         let allocation = if collide_session {
-            // A reserved Session directory exists without a catalog entry.
             fs::create_dir_all(&reserved_conversation).unwrap();
             fs::write(
                 reserved_conversation.join("conversation.sqlite"),
@@ -126,8 +122,6 @@ fn first_session_collision_refuses_without_overwriting_an_unpublished_reservatio
             .unwrap();
             [10, 11, 13]
         } else {
-            // The Conversation identity is already consumed in the reservation
-            // namespace, independently of any allocation directory.
             product.reserve_conversation(&conversation).unwrap();
             [20, 21, 12]
         };

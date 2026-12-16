@@ -1,5 +1,3 @@
-//! Bounded observation regressions: statistics.
-
 use crate::durable::sqlite::test_support::occupancy_origin_compact;
 use crate::durable::sqlite::test_support::occupancy_origin_native;
 use crate::durable::sqlite::test_support::*;
@@ -15,7 +13,6 @@ use rustx_types::message::types::MessageBlock;
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 
-// Bounded aggregate reads retain the exact original-J fold semantics.
 pub(super) struct StatisticsBodyFixture {
     store: SqliteConversationStore,
     attempt_start: RuntimeEventEnvelope,
@@ -24,8 +21,6 @@ pub(super) struct StatisticsBodyFixture {
 }
 pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
     let store = store();
-    // Actual model input remains native-admissible (<1 MiB per Original);
-    // growing J/R diagnostics below still exceed the finite display limits.
     store
         .initialize(&[user_message("stats-input", &"original🙂水".repeat(30_000))])
         .unwrap();
@@ -313,8 +308,6 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
     assert_eq!(source.sequence, started.sequence);
     assert_eq!(source.path, ["attempt_id"]);
     assert!(source.encoded_bytes > 65_536);
-    // The kind and original indexed field remain independent of a missing
-    // display witness. Authorization reads neither giant original J nor witness.
     store
         .lock()
         .unwrap()

@@ -1,8 +1,3 @@
-//! Root projection of child-owned routed interactions: publication admission,
-//! the pending-interaction head, and relayed control. The originating child
-//! coordinator stays the semantic owner of every entry; the registry holds
-//! only the presentation cache under its one mutex.
-
 use super::DelegateDelivery;
 use super::RegistryState;
 use super::SubagentLifecycle;
@@ -29,21 +24,10 @@ pub struct ChildPendingHeadProof {
     pub next_sequence: Option<u64>,
 }
 
-/// The root Runtime Client's publication-admission authority.
-///
-/// The authority is intentionally narrower than the interaction domain: it
-/// answers only whether a capable root runtime projection is bound
-/// at the root host's synchronized admission frontier. It owns no child
-/// interaction state, waiter, audit, cancellation, settlement, or execution
-/// authority.
 pub(crate) trait InteractionPublicationAuthority: Send + Sync {
-    /// Attempts to admit publication of one exact routed interaction.
     fn admit(&self, interaction: &InteractionRef) -> bool;
 }
 
-/// The narrow reliable semantic sink the child driver task holds for one
-/// child. It can update the root's presentation projection only; it cannot
-/// answer, cancel, or settle the child's interaction.
 #[derive(Clone)]
 pub(crate) struct SubagentInteractionSink {
     pub(super) subagent_id: SubagentId,
@@ -51,9 +35,6 @@ pub(crate) struct SubagentInteractionSink {
 }
 
 impl SubagentInteractionSink {
-    /// The start gate already resolved start-vs-cancel under the registry
-    /// mutex. Record the actual write attempt without introducing a second
-    /// cancellation arbiter: a released gate sends Delegate before queued Cancel.
     pub(crate) fn begin_delegate(&self) {
         let mut state = self
             .registry
@@ -101,8 +82,6 @@ impl SubagentInteractionSink {
         self.registry.begin_seal(&self.subagent_id);
     }
 
-    /// Applies one child-owned interaction request received over reliable
-    /// control transport.
     pub(crate) async fn apply_requested(
         &self,
         request: crate::observation::interaction::RuntimeClientInteractionHeader,
@@ -207,16 +186,10 @@ impl SubagentRegistry {
         Some(publish(state.routed_interactions.get(interaction)?))
     }
 
-    /// Updates the root human-provider state for all live and future child
-    /// conversations. This changes only whether a new interaction may be
-    /// published; it never settles an interaction already pending.
     pub(crate) fn set_interaction_provider_available(&self, available: bool) {
         self.provider_available.send_replace(available);
     }
 
-    /// Installs the root Runtime Client's synchronized publication frontier.
-    /// This is a composition seam, not an interaction owner, and is installed
-    /// before the runtime activates so every child route sees one authority.
     pub(crate) fn install_interaction_publication_authority(
         &self,
         authority: Arc<dyn InteractionPublicationAuthority>,
@@ -229,15 +202,10 @@ impl SubagentRegistry {
         *installed = Some(authority);
     }
 
-    /// Subscribes one child driver to the current root provider state.
     pub(crate) fn interaction_provider_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
         self.provider_available.subscribe()
     }
 
-    /// Admits one child interaction publication at the root Runtime Client's
-    /// synchronized provider frontier. The registry lock covers the child
-    /// liveness/identity check while the root authority lock defines the
-    /// attach-vs-detach ordering. No child semantic state is created here.
     pub(crate) fn install_upstream_interaction_route(
         &self,
         route: Arc<dyn crate::runtime::interaction::InteractionRoute>,
@@ -309,8 +277,6 @@ impl SubagentRegistry {
             .is_some_and(|authority| authority.admit(interaction))
     }
 
-    /// Returns the live child interaction projection for the Runtime Client
-    /// bootstrap cut. These values are never used as recovery authority.
     #[must_use]
     pub(crate) fn callback_headers(
         &self,
@@ -400,10 +366,6 @@ impl SubagentRegistry {
         Ok(state.routed_interactions[reference].clone())
     }
 
-    /// Applies one child-owned interaction request to the root-facing
-    /// projection cache. The request is accepted only from the active child
-    /// incarnation whose conversation identity it names; the cache has no
-    /// authority to settle the child.
     pub(crate) fn apply_child_interaction_requested(
         &self,
         subagent_id: &SubagentId,
@@ -481,10 +443,6 @@ impl SubagentRegistry {
         Some(routed)
     }
 
-    /// Applies one child-owned terminal interaction transition to the
-    /// root-facing projection. The originating child coordinator has already
-    /// selected and durably audited the outcome; this method only removes the
-    /// presentation entry and forwards its route event.
     pub(crate) fn apply_child_interaction_settled(
         &self,
         subagent_id: &SubagentId,
@@ -501,9 +459,6 @@ impl SubagentRegistry {
         }
         let direct_cid = record.child_conversation_id.clone();
         let Some(header) = state.routed_interactions.remove(interaction) else {
-            // Duplicate/late child route events are harmless projection
-            // duplicates. The coordinator's own pending map already made the
-            // semantic transition exactly once.
             return false;
         };
         let sequence = header.source_offset / 2;
@@ -552,9 +507,6 @@ impl SubagentRegistry {
         true
     }
 
-    /// Forwards a root response to the live child identified by the routed
-    /// conversation identity. The response id is transport correlation only;
-    /// the child coordinator validates the semantic target and response.
     pub(crate) async fn control_interaction(
         &self,
         interaction: &InteractionRef,
@@ -589,8 +541,6 @@ impl SubagentRegistry {
             let (result, receiver) = tokio::sync::oneshot::channel();
             (control, response_id, result, receiver)
         };
-        // Keep the response's semantic identity intact across the process
-        // boundary; only the response_id is newly allocated transport data.
         if control
             .send(super::super::process::DriverCommand::Route(
                 super::super::process::ChildBoundRoute::InteractionRespond {
@@ -613,11 +563,6 @@ impl SubagentRegistry {
         })
     }
 
-    /// Removes every actionable interaction owned by one child incarnation.
-    ///
-    /// The registry deliberately has no terminal outcome to assign here: the
-    /// child coordinator is process-owned and dies with the child. The only
-    /// root-side fact is that the presentation entry is no longer answerable.
     pub(super) fn remove_child_interactions(&self, subagent_id: &SubagentId) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(&index) = state.index.get(subagent_id) else {

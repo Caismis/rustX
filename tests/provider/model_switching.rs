@@ -1,4 +1,3 @@
-//! Cross-provider history uses readable content and protocol-safe correlations.
 use crate::common::{collect_events, simple_request, sse_fixture};
 use rustx::message::TextBlock;
 use rustx::message::types::{
@@ -17,7 +16,6 @@ const PROTOCOLS: [ModelProtocol; 3] = [
     ModelProtocol::AnthropicMessages,
 ];
 
-/// A real canonical call/result pair, with an optional owned native output unit.
 pub(crate) fn tool_history(
     id: &str,
     call_id: &str,
@@ -249,7 +247,6 @@ fn correlations(body: &serde_json::Value, protocol: ModelProtocol) -> (Vec<Strin
 async fn every_protocol_pair_scopes_reasoning_and_preserves_tool_pairs() {
     for source in PROTOCOLS {
         for target in PROTOCOLS {
-            // Same owner, another model, another provider/endpoint, unattributed history.
             for difference in 0..6 {
                 let server = crate::common::FixtureServer::start(move |_, _| reply(target)).await;
                 let mut request = simple_request(target, "same-model", "follow up");

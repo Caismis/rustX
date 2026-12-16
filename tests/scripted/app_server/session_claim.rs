@@ -1,11 +1,7 @@
-//! Session residency claims across nodes: cold node routes, unrenderable
-//! roots, claims through loading and unloading, and retained clients or
-//! stale attachments that never own residency.
 #![allow(clippy::too_many_lines)]
 use super::*;
 use crate::durable::CanonicalStore;
 
-// Uses the durable graph owner to create two valid lineages before residency.
 pub(super) async fn second_node(f: &Fixture) -> SessionSnapshot {
     use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
     let a = &f.sessions[0];
@@ -46,10 +42,6 @@ pub(super) async fn second_node(f: &Fixture) -> SessionSnapshot {
     branch
 }
 
-/// An explicit cold node route composes exactly that node's lineage and never
-/// publishes graph focus: the durable default node survives every routed load,
-/// and after the one-time display-projection repair no routed load writes the
-/// catalog at all. (Relocated from the retired launch client's `--node` route.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_node_routes_compose_the_routed_lineage_without_publishing_focus() {
     bounded(async {
@@ -92,11 +84,6 @@ async fn cold_node_routes_compose_the_routed_lineage_without_publishing_focus() 
     .await;
 }
 
-/// Issue #386: an unrenderable first root message is a settled `None`. Neither
-/// the branch's own renderable text nor a later root message may manufacture a
-/// replacement projection when the manager cold-loads the root or a branch,
-/// and no such load arms a publisher or writes the catalog. (Relocated from
-/// the retired launch client's startup path onto the surviving composition.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subject() {
     bounded(async {
@@ -146,7 +133,6 @@ async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subj
                     )],
                 ))
                 .unwrap();
-            // A later root message is renderable, and is still not the subject.
             store
                 .append_canonical(&user("later-root-text", input("a later root message")))
                 .unwrap();
@@ -325,7 +311,6 @@ async fn retained_client_and_identity_cannot_keep_unloaded_allocation_alive() {
                 .unwrap(),
             SessionDeleteResult::Deleted { .. }
         ));
-        // Both the production client and identity remain alive across real deletion.
         assert_eq!(
             client.submit_inbound(input("stale")).await.unwrap_err(),
             RuntimeManagerError::StaleIncarnation

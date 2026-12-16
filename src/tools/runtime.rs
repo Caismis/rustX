@@ -226,21 +226,6 @@ impl ConversationRuntimeConfig {
             clock: None,
             event_sink: None,
             environment: None,
-            // The product default composition, resolved from the default
-            // authored document.
-            //
-            // This value is the conversation's *whole* frozen composition,
-            // not only the half this owner materializes, because it is what
-            // the effective-extension projection reads back and what the
-            // `ConversationRuntime` construction invariant proves every
-            // materialized facet against. Defaulting it to the product
-            // default keeps "a conversation runtime nobody configured" the
-            // same composition a launch nobody configured gets.
-            //
-            // Both real composition sites call [`Self::with_extensions`] with
-            // their launch's or their child specification's complete frozen
-            // composition, so this default is never the product decision in
-            // production.
             extensions: crate::extensions::NativeAgentExtensions::none(),
             execution_scope: None,
         }
@@ -274,25 +259,11 @@ pub struct ConversationToolRuntime {
     tool_output: ManagedToolOutput,
     environment: ToolEnvironment,
     background: ConversationBackgroundRegistry,
-    /// Rebuilt from the newest committed Todo effect, including script children.
     todos: Option<ConversationTodoList>,
     goal: Option<crate::goal::GoalDomain>,
     schedule: crate::scheduler::control::ScheduleControl,
-    /// The one frozen extension composition this runtime materialized.
-    ///
-    /// Retained so the composition can be *read back* rather than
-    /// reconstructed: it is what [`Self::extensions`] returns, what the
-    /// Runtime Client effective-extension projection carries, and what the
-    /// `ConversationRuntime` ownership-transfer boundary checks every other
-    /// materialized facet against.
     extensions: crate::extensions::NativeAgentExtensions,
-    /// The one composition-time binding shared by the runtime and its narrow
-    /// mailbox capability.
     durable_binding: ConversationStoreBinding,
-    /// The one-time Runtime Client binding of this runtime identity.
-    ///
-    /// Shared by every clone, so cloning a runtime handle never creates a
-    /// second bindable identity.
     runtime_client: Arc<RuntimeClientBinding>,
     _lifecycle: Option<Arc<crate::runtime::local_storage::ConversationAccess>>,
 }
@@ -305,35 +276,9 @@ impl core::fmt::Debug for ConversationToolRuntime {
     }
 }
 
-/// The one-time Runtime Client binding of one `ConversationToolRuntime`
-/// identity.
-///
-/// A [`ConversationToolRuntime`] is the canonical mailbox/background
-/// identity of a conversation, and a Runtime Client host is the
-/// projection/control/attachment adapter over the `ConversationRuntime`
-/// that coordinates it (Issue #61): the conversation runtime owns the
-/// full `ConversationStore` durability authority, the current-attempt slot,
-/// attempt admission, and the model authority;
-/// the host owns only the client projection. Two hosts over one runtime
-/// identity would still be two adapters over one authoritative runtime.
-///
-/// The binding is claimed once and never released. It is deliberately
-/// **not** a lease: it is not reset when the bound host is dropped, because
-/// rebinding a surviving runtime bundle would require a recovery model for
-/// canonical history, pending mailbox projection, and cursor continuity
-/// that this host-binding contract does not own. A fresh host requires a fresh
-/// `ConversationToolRuntime` identity.
 #[derive(Debug, Default)]
 struct RuntimeClientBinding {
-    /// Claimed by the one Runtime Client host of this identity.
     bound: AtomicBool,
-    /// Claimed by the one conversation runtime coordinator of this
-    /// identity.
-    ///
-    /// The coordinator claim commits inside the background registry
-    /// ownership-transfer section ([`ConversationToolRuntime::claim_conversation_runtime_inactive`]),
-    /// so it linearizes atomically against the background dispatch
-    /// ownership commit.
     coordinator_claimed: AtomicBool,
 }
 
@@ -422,10 +367,6 @@ impl ConversationToolRuntime {
         };
         validate_disjoint_storage(workspace.root(), &output_root)?;
         validate_disjoint_storage(workspace.root(), &artifacts_root)?;
-        // Compose the durable authority once. The mailbox receives only the
-        // narrow capability derived from this binding, while the owning
-        // ConversationRuntime later receives the full handle from the same
-        // binding. There is no independent mailbox/store selection point.
         let durable_binding = if let Some(binding) = config.durable_binding {
             if binding.conversation_id() != &conversation_id {
                 return Err(ConversationRuntimeError::DurableConversationMismatch {
@@ -455,8 +396,6 @@ impl ConversationToolRuntime {
                 .with_lifecycle(config.lifecycle.clone().map(|guard| {
                     guard as std::sync::Arc<dyn rustx_durable::sqlite::OwnershipLock>
                 }));
-        // Temporary output has explicit Conversation-local ownership metadata;
-        // the artifact region and OS temporary root grant no output authority.
         let tool_output = ManagedToolOutput::new(conversation_id.clone(), &output_root)
             .map_err(ConversationRuntimeError::ManagedOutput)?
             .with_workspace_root(workspace.root())
@@ -476,10 +415,6 @@ impl ConversationToolRuntime {
                 event_sink: config.event_sink,
             },
         );
-        // Conversation state survives Plugin selection changes. Owning this
-        // state grants no model capability; each generation selects its Plugin
-        // Tool surfaces independently.
-        // Only the newest published list is the list, read by its index.
         let todos = Some(
             ConversationTodoList::rebuilt(
                 conversation_id.clone(),
@@ -493,9 +428,6 @@ impl ConversationToolRuntime {
             )
             .map_err(ConversationRuntimeError::TodoList)?,
         );
-        // The domain owns durable Goal semantics only. Waking the ordinary
-        // admission owner after a successful Create/Resume belongs to
-        // ConversationRuntime, so no Goal code holds the admission wake.
         let goal = Some(crate::goal::GoalDomain::new(durable_binding.full_store()));
         let schedule = crate::scheduler::control::ScheduleControl::new(
             durable_binding.full_store(),
@@ -528,8 +460,6 @@ impl ConversationToolRuntime {
         })
     }
 
-    /// The Agent Loop opens and settles batches against the durable ledger.
-    /// Other consumers can read the committed list via [`Self::todo_snapshot`].
     #[must_use]
     pub(crate) fn todos(&self) -> Option<&ConversationTodoList> {
         self.todos.as_ref()
@@ -588,11 +518,6 @@ impl ConversationToolRuntime {
         &self.workflows
     }
 
-    /// Returns the full durable authority composed for this tool runtime.
-    ///
-    /// The method is crate-private: background/tool code receives only
-    /// [`Self::mailbox`], while the owning conversation runtime obtains the
-    /// full handle from the same binding.
     pub(crate) fn durable_store(&self) -> Arc<dyn ConversationStore> {
         self.sqlite_store()
     }
@@ -601,14 +526,6 @@ impl ConversationToolRuntime {
         self.durable_binding.full_store()
     }
 
-    /// Claims the one-time Runtime Client binding of this runtime identity.
-    ///
-    /// Returns `true` for the one claim that wins and `false` for every
-    /// later claim on any clone. The transition is a single
-    /// `compare_exchange`, so concurrent claims cannot both succeed.
-    ///
-    /// The claim is never reset by dropping the bound host: see
-    /// [`RuntimeClientBinding`].
     pub(crate) fn claim_runtime_client(&self) -> bool {
         self.runtime_client
             .bound
@@ -616,12 +533,6 @@ impl ConversationToolRuntime {
             .is_ok()
     }
 
-    /// Releases a claim taken by a host construction that then failed.
-    ///
-    /// This exists only so a rejected `RuntimeClientHost::new` (or a
-    /// rejected `ConversationRuntime` construction, Issue #61) leaves no
-    /// trace; it is never called on host drop, and a successfully
-    /// constructed host never releases its binding.
     pub(crate) fn release_runtime_client_claim(&self) {
         self.runtime_client.bound.store(false, Ordering::Release);
     }
@@ -692,15 +603,6 @@ impl ConversationToolRuntime {
         }
     }
 
-    /// Releases an ownership transfer taken by a `ConversationRuntime`
-    /// construction that then failed.
-    ///
-    /// This exists only for transactional construction: a rejected
-    /// `ConversationRuntime::new` (for example one whose capability claim
-    /// failed after this transfer) restores the mailbox to its exact
-    /// previous standalone state and clears the coordinator claim. It is
-    /// never called on runtime drop, and a successfully constructed
-    /// runtime never releases its ownership.
     pub(crate) fn release_conversation_runtime_claim(&self) {
         self.background
             .release_conversation_runtime_claim(&self.runtime_client.coordinator_claimed);
@@ -940,8 +842,6 @@ mod tests {
         );
     }
 
-    /// A pre-existing real `tool-output/` directory with retained spills is
-    /// accepted: reconstruction over the same storage root works.
     #[test]
     fn reconstruction_over_a_retained_tool_output_root_is_accepted() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1066,8 +966,6 @@ mod tests {
         ));
     }
 
-    /// An omitted binding constructs the canonical file-backed authority and
-    /// derives its mailbox from that same authority.
     #[test]
     fn omitted_mailbox_constructs_the_canonical_conversation_mailbox() {
         let dir = tempfile::tempdir().expect("temp dir");

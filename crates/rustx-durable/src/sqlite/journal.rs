@@ -351,7 +351,7 @@ impl JournalStore for SqliteConversationStore {
         }
         Ok(persisted)
     }
-    #[allow(clippy::too_many_lines)] // One atomic workflow terminal boundary validates and publishes both native facts.
+    #[allow(clippy::too_many_lines)]
     fn commit_workflow_agent_terminal(
         &self,
         terminal: RuntimeEventEnvelope,
@@ -659,7 +659,6 @@ pub fn persist_agent_authority_tx(
             super::schema::bind_child(transaction, child_conversation_id, child_agent_id)?;
             let encoded = serde_json::to_string(authority)
                 .map_err(|_| storage("encode private Agent authority"))?;
-            // Write-once: one Agent authority is admitted exactly once.
             crate::records::documents::create_document_base(
                 transaction,
                 conversation_id.as_str(),
@@ -710,9 +709,6 @@ pub fn persist_event_tx_deferred(
     persist_event_tx_internal(guard, transaction, conversation_id, event, false, None)
 }
 
-// Fresh-start-only proof, borrowed from the exact transaction that has just
-// validated its stored Snapshot and reconstructed every immutable dependency.
-// Generic Journal insertions always perform their own reference validation.
 #[derive(Clone, Copy)]
 pub struct CanonicalCommit<'a> {
     pub message: &'a super::canonical::ledger::PendingMessage<'a>,
@@ -785,7 +781,7 @@ impl<'a, 'connection> ValidatedRequestStart<'a, 'connection> {
     }
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One atomic event with fixed request/publication and preceding-member evidence.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) fn persist_event_tx_with_requests(
     guard: &event_insert::Guard,
     requests: &mut configuration::Validation<'_, '_>,
@@ -834,8 +830,6 @@ pub(super) fn persist_event_tx_with_requests(
             canonical.as_ref().map(|entry| entry.message.message),
         )?;
     }
-    // Fresh Snapshot admission already owns the exact first-start proof.
-    // Other callers must still reject duplicate starts in either owner domain.
     if validated_start.is_none()
         && let RuntimeEvent::ModelRequestStarted { request_id, .. } = &event.event
         && find_request_start_event(transaction, request_id)?.is_some()
@@ -878,7 +872,6 @@ pub(super) fn persist_event_tx_with_requests(
             }
         }
     }
-    // The wire key and the reserved ID namespace already protect generated IDs.
     if !generated_id && find_event_sequence(transaction, event.event_id.as_str())?.is_some() {
         return Err(storage(
             "insert runtime event: UNIQUE constraint failed: events.event_id",
@@ -961,7 +954,6 @@ pub(super) fn persist_event_tx_with_requests(
         )?
     };
     if isolated {
-        // Triggered inserts retain the native-first order for deriving recovery.
         super::recovery_frontier::advance(
             transaction,
             conversation_id,
@@ -972,8 +964,6 @@ pub(super) fn persist_event_tx_with_requests(
     Ok(persisted)
 }
 
-/// Storage failure isolation uses the same current schema and domain builders.
-/// Lifecycle writes have already happened exactly once in the enclosing native transaction.
 #[allow(clippy::too_many_lines)]
 fn persist_event_isolated(
     transaction: &Transaction<'_>,
@@ -995,10 +985,6 @@ fn persist_event_isolated(
         )?;
     }
     auxiliary::index_event_tx(transaction, &event)?;
-    // Missing auxiliary evidence is the fail-closed initial state. Independent
-    // savepoints preserve own lifecycle facts if a different layout fails.
-    // Aggregate ownership and Trace capture use this exact canonical occurrence.
-    // Resolve it before either domain prepares its request/execution facts.
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, &event)?;
     let assistant_available = if let Some(message) = entry
         .message
@@ -1058,8 +1044,6 @@ fn persist_event_isolated(
         params![sequence,position.map(TranscriptCursor::get),trace_total],
     ).map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
     let transcript_available = enrich_event_transcript(transaction, &event, transcript_cursor)?;
-    // Unowned adoptions still capture the prompt; the required flag only
-    // describes the separate attempt-owned turn header.
     let turn_required = observation_turn::required(&event)
         || matches!(event.event, RuntimeEvent::InboundTurnAdopted { .. });
     let turn_available = !turn_required
@@ -1071,8 +1055,6 @@ fn persist_event_isolated(
         && transcript_available
         && turn_available
     {
-        // The marker clear is auxiliary too: its failure leaves the original
-        // native J/C/T committed and this row explicitly unavailable.
         let _ = optional_display_layout(transaction, || {
             transaction
                 .prepare_cached(
@@ -1107,7 +1089,7 @@ fn persist_event_isolated(
     })
 }
 
-#[allow(clippy::too_many_lines)] // One atomic event, lifecycle and private admission transaction.
+#[allow(clippy::too_many_lines)]
 pub fn persist_event_tx_internal(
     guard: &event_insert::Guard,
     transaction: &Transaction<'_>,
@@ -1199,7 +1181,6 @@ pub fn validate_event_identity(
     Ok(())
 }
 
-/// Enforce status identity, bounded order and terminal fences before indexing.
 fn validate_compaction_status(
     transaction: &Transaction<'_>,
     envelope: &RuntimeEventEnvelope,
@@ -1292,8 +1273,6 @@ fn validate_compaction_status(
     Ok(())
 }
 
-/// A progress fact is a bounded, strictly advancing observation of one open
-/// Compaction, never a new lifecycle or checkpoint commit.
 #[allow(
     clippy::too_many_lines,
     reason = "Validate complete progress authority in one transaction"
@@ -1411,7 +1390,6 @@ fn validate_compaction_progress(
             "compaction progress ranges disagree with the Summary Call input".into(),
         ));
     }
-    // Only reductions can bridge two accepted fragments. Each consumes a recovery.
     for _ in 0..=rustx_types::context::operation::COMPACTION_RECOVERY_LIMIT {
         let prior = match &call.input {
             rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
@@ -1512,7 +1490,6 @@ pub fn runtime_event_dependency_name(event: &RuntimeEvent) -> &'static str {
     }
 }
 
-// The first seek is only a candidate: exact scalar identity is always checked.
 const EVENT_SEQUENCE_SQL: &str = "SELECT min(wire_sequence),count(*) FROM (
     SELECT wire_sequence FROM conversation_entries WHERE wire_sequence=?2 AND event_id=?1
     UNION ALL SELECT wire_sequence FROM entries INDEXED BY entries_journal_alias_idx
@@ -1692,11 +1669,10 @@ pub fn validate_canonical_event_for_message(
     }
 }
 
-#[allow(clippy::too_many_lines)] // Closed mapping from durable facts to exact terminal domains.
+#[allow(clippy::too_many_lines)]
 pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
     match &event.event {
         RuntimeEvent::HookStopBoundary { .. } => return Vec::new(),
-        // Stop runs belong to the completed Turn but settle under HookStore ownership.
         RuntimeEvent::HookRunStarted { run, .. } => {
             return vec![(format!("hook-run:{}", run.run_id), false)];
         }
@@ -1745,23 +1721,12 @@ pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
         }
         _ => {}
     }
-    // The detached-execution lifecycle is opened by the ownership commit and
-    // closed exactly once by the terminal publication. Recording the open
-    // state durably is what lets a restart tell "owned and unsettled" from
-    // "never existed", and what makes a second terminal publication — live
-    // or recovery-generated — a typed `TerminalViolation` rather than a
-    // duplicate model-visible notification.
     if let RuntimeEvent::BackgroundExecutionCommitted { execution_id, .. } = &event.event {
         return vec![(format!("background:{execution_id}"), false)];
     }
     if let RuntimeEvent::BackgroundTerminalPublished { execution_id, .. } = &event.event {
         return vec![(format!("background:{execution_id}"), true)];
     }
-    // The subagent lifecycle is the same shape: opened by the ownership
-    // commit (before the child may begin any semantic work) and closed
-    // exactly once by the terminal publication, so a restart can tell an
-    // owned-but-unsettled child from one that never existed, and a second
-    // terminal publication is a typed `TerminalViolation`.
     if let RuntimeEvent::AgentActivationAdmission {
         activation_id,
         phase,
@@ -1799,14 +1764,6 @@ pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
     if let RuntimeEvent::SubagentTerminalSettled { subagent_id, .. } = &event.event {
         return vec![(format!("subagent:{subagent_id}"), true)];
     }
-    // The interaction lifecycle (Issue #109) is the same shape: opened by the
-    // requested fact — which commits before the prompt reaches a client — and
-    // closed exactly once by the settled fact. It is deliberately its own
-    // lifecycle domain and never touches the enclosing `attempt:`/`turn:`
-    // keys, so an interaction audit fact can neither be blocked by nor block
-    // the attempt's own terminal transition. An interaction that stays open
-    // across a restart is durable evidence of an unanswered prompt; it is
-    // never an instruction to recreate a waiter.
     if let RuntimeEvent::InteractionRequested {
         interaction_id,
         subject,
@@ -1999,10 +1956,6 @@ impl SqliteConversationStore {
         let authority = authority.cloned();
         let owner = self.clone();
         let (event, appended) = self.write_batch(move |transaction| {
-            // Recovery may retry after losing a commit acknowledgement. This
-            // monotonic resource proof has one canonical event identity; return the
-            // already committed receipt (including its original timestamp) rather
-            // than stranding an obligation behind the unique event index.
             if matches!(
                 event.event,
                 RuntimeEvent::SubagentPhysicalSettlementProven { .. }

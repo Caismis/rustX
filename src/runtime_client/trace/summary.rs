@@ -1,4 +1,3 @@
-//! Optional historical relationships over native frozen summary headers.
 use super::TraceProjection;
 use crate::durable::ConversationStoreError;
 use crate::durable::observation::{
@@ -22,7 +21,6 @@ impl TraceProjection<'_> {
                 PreviousRequest(previous.or_else(|| {
                     self.store.lineage_request().map(|source| {
                         let mut header = source.header.clone();
-                        // Original IDs and fields remain owned by the source store.
                         header.source = None;
                         header
                     })
@@ -112,12 +110,6 @@ impl PreviousRequest {
     }
 }
 
-/// Deterministic counters proving which read paths a projection took.
-///
-/// A regression that asserts a lifecycle refresh is cheap by timing it is
-/// not a regression. These counters make the ownership rule an observable
-/// implementation property instead: the immutable relationship paths
-/// increment them, and a refresh must leave them at zero.
 #[cfg(test)]
 pub(super) mod probe {
     use std::cell::Cell;
@@ -139,7 +131,6 @@ pub(super) mod probe {
         counter.with(|count| count.set(count.get().saturating_add(1)));
     }
 
-    /// Both counters, as (System predecessor, Context Ledger join).
     #[must_use]
     pub(in crate::runtime_client::trace) fn counts() -> (u32, u32) {
         (
@@ -156,7 +147,6 @@ pub(super) mod probe {
         TOOL_PROPOSAL.with(Cell::get)
     }
 
-    /// Zeroes both counters so the next call is measured on its own.
     pub(in crate::runtime_client::trace) fn reset() {
         TOOL_PROPOSAL.with(|count| count.set(0));
         SYSTEM_PREDECESSOR.with(|count| count.set(0));

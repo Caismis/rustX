@@ -1,4 +1,3 @@
-//! Bounded summary joins over finite own facts, canonical headers and request summaries.
 use super::TraceProjection;
 use super::anchor::AnchorFacts;
 use crate::durable::ConversationStoreError;
@@ -239,7 +238,6 @@ pub(super) fn field(fields: &[TraceFieldSource], kind: TraceFieldKind) -> Option
         .cloned()
 }
 
-/// The typed state proven by one terminal fact.
 #[cfg(test)]
 pub(super) fn terminal(event: &E) -> TraceState {
     match event {
@@ -313,11 +311,6 @@ pub(super) fn tool_state(state: &ToolExecutionStatus) -> TraceState {
     }
 }
 
-/// Enforces the per-record identity and byte bounds.
-///
-/// An oversized native identity is omitted whole rather than shortened,
-/// because a shortened identity is a different identity that refers to
-/// nothing. The record keeps its own stable Trace id either way.
 pub(super) fn bound_record(record: &mut TraceRecord) {
     if record
         .location
@@ -411,9 +404,6 @@ pub(super) fn bound_record(record: &mut TraceRecord) {
         }
     }
     record.truncated = true;
-    // Context presentation is the largest optional block a request row can
-    // carry. Releasing it keeps the request's own identity, classification
-    // and outcome visible rather than losing the whole summary for it.
     if encoded_len(record) > TRACE_RECORD_BYTES
         && let Some(request) = record.request.as_mut()
     {

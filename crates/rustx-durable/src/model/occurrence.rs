@@ -326,8 +326,6 @@ pub fn freeze_associations(
     history
         .tool_associations
         .validate_wire_policy(coordinates.wire.as_ref().expect("native policy"))?;
-    // Stored replay transmits only the uncovered suffix. Validate its native
-    // calls against the actual suffix, without enumerating the covered prefix.
     if stored {
         rustx_types::model::adapter::correlation::compute_labels(request, boundary)?;
     }
@@ -381,7 +379,7 @@ pub fn freeze_associations(
     Ok(frozen)
 }
 
-#[allow(clippy::too_many_lines)] // One complete request coordinate and Tool-batch validation fold.
+#[allow(clippy::too_many_lines)]
 pub fn validate_associations(
     request_id: &RequestId,
     request: &rustx_types::model::types::ModelRequest,
@@ -581,8 +579,6 @@ pub fn canonical_associations(
     pending.is_empty().then_some(associations)
 }
 
-/// Stable wire names for distinct input occurrences. Keep the latest native
-/// label so its continuation result still refers to the accepted output.
 fn install_wire_labels(
     request: &rustx_types::model::types::ModelRequest,
     associations: &mut [ActualRequestToolAssociation],

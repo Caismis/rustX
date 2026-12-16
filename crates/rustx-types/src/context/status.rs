@@ -101,7 +101,6 @@ pub fn strip_code_mode(
     let [UserContentBlock::Text(block)] = content else {
         return false;
     };
-    // The closed renderer puts Code Mode last and every edit is a single line.
     let Some((prefix, _)) = block
         .text
         .rsplit_once(&format!("\n\n{CODE_MODE_HEADING}\n"))

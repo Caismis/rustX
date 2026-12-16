@@ -40,9 +40,6 @@ fn compaction_resource_paging_never_observes_future_lifecycle_or_ledger_growth()
     )
     .unwrap();
     let frozen = resources.cut().clone();
-    // The first append commits before capture; the terminal and next message
-    // commit after capture, before the delayed page query. SQL's <= cut is
-    // the read linearization boundary, not query time or hot lifecycle state.
     store
         .append_event(envelope(
             &conversation,

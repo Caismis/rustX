@@ -1,4 +1,3 @@
-//! Atomic Workflow admission against deterministic candidate facts.
 use super::*;
 use crate::durable::JournalStore;
 
@@ -265,7 +264,6 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
         name: "missing".into(),
     }
     .into();
-    // A child is the entry node; the unavailable Tool occurs later.
     source.block.nodes.insert("first_child".into(), serde_json::from_value(json!({"type":"agent","profile":"reviewer","task":[{"type":"literal","value":"Review"}],"output":{"type":"json_schema","schema":schema(json!({}), &[])}})).unwrap());
     source.block.edges.push(WorkflowEdgeDefinition {
         from: "first_child".into(),
@@ -351,7 +349,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One merged-catalog selection and lazy binding contract.
+#[allow(clippy::too_many_lines)]
 fn cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -504,7 +502,6 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     release.notify_one();
     assert_eq!(running.await.unwrap().unwrap(), json!({"passed":true}));
     assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
-    // Recovery admits a new frozen program without mutating R2's decision.
     let r3 = context(&plane, probe, crate::agent::AttemptLifecycle::default())
         .with_test_workflow(&source);
     assert!(
@@ -617,10 +614,6 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
     );
 }
 
-/// Workflow Tool-node selection is the capability plane's exact selection
-/// and needs no Subagent feature: with an empty Agent catalog, admission
-/// freezes exactly the definition `resolve_selector` selects and reports
-/// exactly its typed refusal for an absent Tool or an unavailable source.
 #[test]
 fn tool_node_admission_is_capability_plane_selection_without_agents() {
     use crate::capabilities::selection::{ExactToolSelector, ToolSelectionError, resolve_selector};

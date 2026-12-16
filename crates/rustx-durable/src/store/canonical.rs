@@ -381,7 +381,7 @@ impl LineageSeed {
     /// are not the seeded Ledger in its own order. None is a state any
     /// sequence of durable transitions could reach, and a store that accepted
     /// one would hold a Surface history it could never reconstruct.
-    #[allow(clippy::too_many_lines)] // One ordered validation of paired Ledger, Surface and checkpoint facts.
+    #[allow(clippy::too_many_lines)]
     pub fn replayed(
         canonical: Vec<MessageBlock>,
         surface_history: Vec<SurfaceOp>,
@@ -403,8 +403,6 @@ impl LineageSeed {
             rustx_conversation::apply_surface_op(&mut surface, operation)
                 .map_err(ConversationStoreError::InvalidReference)?;
         }
-        // The provenance pairing: one operation per canonical row, in the
-        // Ledger's own order.
         let introduced: Vec<&MessageId> =
             surface_history.iter().map(SurfaceOp::introduces).collect();
         let committed: Vec<MessageId> = canonical

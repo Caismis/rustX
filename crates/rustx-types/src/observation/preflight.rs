@@ -113,8 +113,6 @@ impl ser::Error for Full {
         Self
     }
 }
-// Raw length rejects a huge borrowed string in O(1). Every scanned string is
-// at most the remaining encoded budget; JSON escapes are charged exactly.
 fn string_content(left: &mut usize, value: &str) -> Result<(), Full> {
     // Charge the original UTF-8 bytes once. Only escaped bytes add work to
     // the budget; ordinary bytes need no repeated checked subtraction.

@@ -20,7 +20,6 @@ mod tests {
         }
     }
 
-    /// A settled snapshot whose retained bytes are exactly `retained` per lane.
     fn settle(
         totals: (u64, u64),
         retained: (u64, u64),
@@ -76,7 +75,6 @@ mod tests {
         accounting
             .admit(&delivery(2, ProcessStream::Stdout, 0, b"ab"))
             .unwrap();
-        // Stderr starts at its own offset zero, not at the global cursor.
         accounting
             .admit(&delivery(3, ProcessStream::Stderr, 0, b"c"))
             .unwrap();
@@ -143,7 +141,6 @@ mod tests {
         let mut over = OutputAccounting::new(false, 4);
         over.admit(&delivery(4, ProcessStream::Stdout, 0, b"abcd"))
             .unwrap();
-        // A fifth retained byte is never admitted.
         assert!(
             over.admit(&delivery(5, ProcessStream::Stdout, 4, b"e"))
                 .is_err()

@@ -1,5 +1,3 @@
-//! Native Bash delegates physical execution to the authorized Session binding.
-
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
 use crate::tools::types::{ToolInvocation, ToolInvocationMode};

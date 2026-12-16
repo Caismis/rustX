@@ -523,12 +523,6 @@ impl ResolvedModelInvocation {
         capped
     }
 
-    /// Rebuilds an invocation from its already-resolved frozen form.
-    ///
-    /// This is the child-side *physical* half of the freeze contract: every
-    /// semantic field is copied verbatim from the parent's decision and the
-    /// only new value is the adapter handle, which is a live client rather
-    /// than data and therefore cannot cross a process boundary.
     #[must_use]
     pub(crate) fn from_frozen(
         frozen: &crate::model::frozen::FrozenModelInvocation,
@@ -571,8 +565,6 @@ impl ResolvedModelInvocation {
         }
     }
 
-    /// Credential-free borrowed fields from this immutable invocation.
-    /// Observation encoding never clones opaque request parameters.
     pub(crate) fn read_view(&self) -> ModelInvocationReadView<'_> {
         ModelInvocationReadView {
             model: &self.model_ref,
@@ -934,15 +926,6 @@ impl fmt::Debug for ModelBindingRegistry {
     }
 }
 
-/// Constructs the protocol adapter of one provider binding.
-///
-/// This is the **one** adapter construction site of the runtime. It takes
-/// only the two physical inputs an adapter needs — an endpoint and a
-/// credential — so a binding can be built from a catalog provider or from
-/// an already-frozen [`FrozenProviderBinding`] without either path growing
-/// its own copy of the protocol table.
-///
-/// [`FrozenProviderBinding`]: crate::model::frozen::FrozenProviderBinding
 #[must_use]
 pub(crate) fn build_protocol_adapter(
     protocol: ModelProtocol,
@@ -983,7 +966,6 @@ pub(crate) fn build_protocol_adapter(
     })
 }
 
-/// Adapter diagnostics cross into runtime-owned state only after redaction.
 struct CredentialRedactingAdapter {
     inner: Arc<dyn ModelAdapter>,
     credential: crate::model::catalog::ResolvedCredential,
@@ -1064,12 +1046,6 @@ impl ModelBindingRegistry {
         })
     }
 
-    /// The in-crate deterministic binding seam.
-    ///
-    /// It exists only under `cfg(test)` and is `pub(crate)`, so it is not
-    /// part of the published API: [`ModelBindingRegistry::new`] is the one
-    /// binding path a consumer of this library can call, and it constructs
-    /// the three supported protocol adapters directly.
     #[cfg(test)]
     pub(crate) fn new_with_scripted_adapters(
         catalog: ResolvedModelCatalog,
@@ -1219,12 +1195,6 @@ impl ModelBindingRegistry {
     }
 }
 
-/// The adapter substitution used by the crate's own deterministic suites.
-///
-/// It exists only under `cfg(test)`, so no consumer of this library can
-/// substitute an arbitrary [`ModelAdapter`] for a validated catalog binding.
-/// The one binding path is [`ModelBindingRegistry::new`], which constructs
-/// the three supported protocol adapters explicitly.
 #[cfg(test)]
 pub(crate) trait ScriptedProviderAdapterFactory: Send + Sync {
     fn adapter(
@@ -1252,7 +1222,6 @@ pub fn analyze_selection(
     validate_request_params_numbers(&selection.request_params, layer)
         .map_err(ModelInvocationError::InexactNumber)?;
 
-    // The selected profile owns every top-level key it declares.
     if let (Some(profile_id), Some(profile)) = (profile_id.as_ref(), profile) {
         for key in selection.request_params.keys() {
             if profile.request_params.contains_key(key) {
@@ -1266,8 +1235,6 @@ pub fn analyze_selection(
         }
     }
 
-    // Exactly one base object: a selected profile is a complete preset and
-    // never inherits the Model's (necessarily absent) parameters.
     let mut request_params = profile.map_or_else(
         || model.request_params.clone(),
         |profile| profile.request_params.clone(),
@@ -1335,9 +1302,6 @@ type SelectedProfile<'a> = (
     Option<&'a crate::model::catalog::ModelProfile>,
 );
 
-/// Selects the Model Profile of one resolution: the explicit selection when
-/// present, otherwise the model default. An explicit unknown or inapplicable
-/// selection fails; nothing falls back and no profile is synthesized.
 fn select_profile<'a>(
     reference: &ModelRef,
     model: &'a ModelDefinition,
@@ -1367,7 +1331,6 @@ fn select_profile<'a>(
     Ok((Some(requested.clone()), Some(profile)))
 }
 
-/// The stable serialized name of a protocol, for diagnostics.
 fn protocol_name(protocol: ModelProtocol) -> String {
     serde_json::to_value(protocol)
         .ok()
@@ -1531,10 +1494,6 @@ mod tests {
     };
     use crate::model::types::ModelProtocol;
 
-    /// The runtime fallback policy is resolved *here*, at the layer that
-    /// already resolves the effective output budget, and it is a policy
-    /// decision rather than an accounting rule: both bounds are ordinary
-    /// values this function chooses and the guard merely enforces.
     #[test]
     fn the_runtime_fallback_policy_is_resolved_from_the_output_budget() {
         let policy = runtime_fallback_generation_safety_policy(32_768);
@@ -1551,12 +1510,9 @@ mod tests {
             "the current default fallback share, decided at this layer"
         );
 
-        // A deliberately small resolved budget still gets the documented
-        // floor, so the safeguard never decides an ordinary outcome.
         let tiny = runtime_fallback_generation_safety_policy(1);
         assert_eq!(tiny.max_generated_bytes, RUNTIME_MIN_GENERATED_BYTES);
 
-        // A pathological catalog value cannot overflow the derivation.
         let huge = runtime_fallback_generation_safety_policy(u32::MAX);
         assert!(huge.max_reasoning_bytes.expect("a bound") < huge.max_generated_bytes);
     }
@@ -1568,7 +1524,6 @@ mod tests {
         }
     }
 
-    /// A nested object value is replaced atomically: rustX never deep-merges.
     #[test]
     fn nested_object_replacement_is_shallow() {
         let mut base = params(serde_json::json!({"routing": {"a": 1, "b": 2}, "keep": true}));
@@ -1580,7 +1535,6 @@ mod tests {
         );
     }
 
-    /// Array values are atomic too.
     #[test]
     fn array_replacement_is_atomic() {
         let mut base = params(serde_json::json!({"stop": ["a", "b", "c"]}));
@@ -1591,7 +1545,6 @@ mod tests {
         );
     }
 
-    /// Unknown, non-protected keys are valid and survive verbatim.
     #[test]
     fn unknown_unprotected_keys_are_accepted() {
         let extension = params(serde_json::json!({
@@ -1615,8 +1568,6 @@ mod tests {
         }
     }
 
-    /// Every protocol protects its own runtime-owned structural fields, and
-    /// both Chat Completions max-token spellings are protected together.
     #[test]
     fn protected_sets_are_protocol_specific() {
         assert!(protected_keys(ModelProtocol::OpenAiChatCompletions).contains(&"max_tokens"));
@@ -1627,8 +1578,6 @@ mod tests {
         assert!(protected_keys(ModelProtocol::OpenAiResponses).contains(&"previous_response_id"));
         assert!(protected_keys(ModelProtocol::OpenAiResponses).contains(&"include"));
         assert!(protected_keys(ModelProtocol::AnthropicMessages).contains(&"system"));
-        // Provider-owned reasoning/sampling fields are deliberately not
-        // protected: a Model Profile must be able to own them.
         for protocol in [
             ModelProtocol::OpenAiChatCompletions,
             ModelProtocol::OpenAiResponses,
@@ -1643,8 +1592,6 @@ mod tests {
         }
     }
 
-    /// The final overlay lands at the provider request top level and refuses
-    /// to overwrite a runtime-owned field.
     #[test]
     fn final_overlay_is_top_level_and_protected() {
         let translated = serde_json::json!({
@@ -1680,7 +1627,6 @@ mod tests {
         assert!(rejected.message.contains("messages"));
     }
 
-    /// A non-object translated request can never be overlaid.
     #[test]
     fn non_object_requests_are_rejected() {
         let error = finalize_provider_request(
@@ -1695,7 +1641,6 @@ mod tests {
         );
     }
 
-    /// The protected-key error keeps its layer attribution.
     #[test]
     fn protected_collisions_name_their_layer() {
         let error = validate_request_params_layer(

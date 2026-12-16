@@ -145,7 +145,6 @@ mod tests {
         AgentId, AgentVersionId, CapabilityRevision, McpServerId, SkillId, SkillVersionId, ToolId,
     };
 
-    /// An example manifest for tests.
     fn example_manifest() -> RuntimeManifest {
         RuntimeManifest {
             schema_version: MANIFEST_SCHEMA_VERSION,
@@ -183,7 +182,6 @@ mod tests {
         }
     }
 
-    /// The manifest round-trips deterministically with its explicit revision.
     #[test]
     fn manifest_round_trip() {
         let manifest = example_manifest();
@@ -195,7 +193,6 @@ mod tests {
         assert_eq!(decoded.capabilities.revision.get(), 42);
     }
 
-    /// The schema version is an explicit value, not derived from the crate.
     #[test]
     fn manifest_schema_version_is_explicit() {
         let value = serde_json::to_value(example_manifest()).expect("serialize manifest");

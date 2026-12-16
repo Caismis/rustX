@@ -1,10 +1,3 @@
-//! Result materialization: one remote `CallToolResult` or an outcome without
-//! one becomes the canonical [`ToolExecutionResult`], under the shared Tool
-//! Plane capture and MCP's own aggregate content accounting.
-//!
-//! Scripts receive the complete redacted MCP envelope. Direct calls retain a
-//! bounded model preview and publish overflow on the bound Execution Client.
-
 use std::time::Instant;
 
 use base64::Engine;
@@ -68,7 +61,6 @@ pub(super) async fn translate_remote_result(
     let publication = match spill {
         Some((DirectSpill::Text, producer)) => producer.finish().await,
         Some((DirectSpill::Original(reference), producer)) => {
-            // Normalized text cannot recover omitted media or block boundaries.
             drop(producer);
             Some(crate::tools::managed_import::publish_artifact(context, &reference).await)
         }
@@ -92,8 +84,6 @@ pub(super) fn scrub_credentials(
     mut result: CallToolResult,
     credentials: &crate::credentials::SourceCredentials,
 ) -> CallToolResult {
-    // The sealed envelope also exposes protocol metadata and embedded text.
-    // Apply the same redaction before either projection can retain them.
     let scrub_meta = |meta: &mut Option<rmcp::model::MetaObject>| {
         if let Some(meta) = meta {
             let mut value = serde_json::Value::Object(std::mem::take(&mut meta.0));
@@ -206,8 +196,6 @@ fn original_result(
     .map_err(|error| format!("MCP original result storage failed: {error}"))
 }
 
-/// Serialize the native response once, including metadata, block boundaries
-/// and the distinction between absent and explicitly null structured content.
 fn translate_programmatic(
     result: CallToolResult,
     started: Instant,
@@ -308,8 +296,6 @@ fn display_candidate(
     preview: TextPreviewCapture,
     remaining_textual_preview: &mut usize,
 ) -> Option<String> {
-    // Once the shared window is exhausted an empty block contributes no
-    // display payload; retaining it would only spend pending cardinality.
     if preview.total() == 0 && *remaining_textual_preview == 0 {
         return None;
     }
@@ -328,9 +314,6 @@ fn display_candidate(
     Some(text)
 }
 
-/// Materializes the retained semantic blocks in order. Every candidate was
-/// already selected and debited online during capture; this stage only
-/// applies the artifact write and the empty-display emit rule.
 fn materialize_mcp_blocks(
     pending_blocks: Vec<McpPendingBlock>,
     capture_result: &CapturedOutput,
@@ -342,9 +325,6 @@ fn materialize_mcp_blocks(
     for pending in pending_blocks {
         match pending {
             McpPendingBlock::Text(text) => {
-                // An originally empty block retains an empty candidate; the
-                // overflow projection drops it like the bounded-preview path
-                // always did, while a fitting result keeps the empty block.
                 if text.is_empty() && textual_overflow {
                     continue;
                 }
@@ -468,7 +448,6 @@ fn capture_mcp_content(
                     }
                 }
             }
-            // Preserve variants without a model modality in the original envelope.
             _ => {
                 captured.omitted = true;
                 if let Err(error) = validate_other_media(block, &mut remaining_images) {
@@ -743,14 +722,6 @@ mod tests {
         assert!(result.managed_output.is_none());
     }
 
-    /// Issue #240: `structuredContent` is arbitrary JSON at the adapter
-    /// boundary and stays arbitrary JSON in the canonical projection.
-    ///
-    /// The canonical representation is deliberately untyped
-    /// (`ToolResultContent::Json`): rustX projects the remote value
-    /// verbatim and derives nothing from the tool's `outputSchema`. A scalar
-    /// and an array are therefore ordinary values here, not shapes some
-    /// object-only narrowing has to be taught about.
     #[test]
     fn mcp_structured_content_is_not_narrowed_to_a_json_object() {
         for value in [
@@ -784,9 +755,6 @@ mod tests {
         }
     }
 
-    /// Issue #240: the MCP 2026 complete result framing — a `resultType` of
-    /// `complete` alongside both content and structured content — is
-    /// translated as one ordinary successful tool result.
     #[test]
     fn mcp_2026_complete_result_framing_carries_content_and_structured_content() {
         let (_directory, runtime) = runtime("conv_882529ea-9e3c-7445-b7fb-e82d5d7aefa5");
@@ -949,8 +917,6 @@ mod tests {
             &result.content[2],
             ToolResultContent::Text(text) if text.text == second
         ));
-        // The aggregate joined text crossed the bound once across two
-        // fragments: original_bytes counts both blocks plus the separator.
         assert!(
             result
                 .truncation
@@ -1082,9 +1048,6 @@ mod tests {
         assert_unavailable_no_save(&result, runtime.tool_output());
     }
 
-    /// A remote `is_error` verdict is a known business failure: the absent
-    /// save binding adds an `Unavailable` continuation but never rewrites
-    /// the verdict.
     #[test]
     fn foreground_mcp_overflow_keeps_a_reported_remote_error() {
         let (_directory, runtime) = runtime("conv_3f9a2a40-6c51-7b32-9d5e-1a2b3c4d5e6f");
@@ -1126,10 +1089,6 @@ mod tests {
         assert_unavailable_no_save(&result, runtime.tool_output());
     }
 
-    /// Hundreds of large text blocks retain a shared bounded preview
-    /// window, not one bounded capture per block: the summed display bytes
-    /// cannot exceed the preview bound even though every block normalized
-    /// through the aggregate capture.
     #[test]
     fn foreground_mcp_hundreds_of_large_text_blocks_stay_bounded() {
         let (_directory, runtime) = runtime("conv_4d8d0b8b-3d46-74b8-9e29-3c63f3d3f9a1");
@@ -1260,9 +1219,6 @@ mod tests {
         assert_eq!(failed.artifacts, [] as [crate::message::FileReference; 0]);
     }
 
-    /// Empty blocks after the shared preview window is exhausted are skipped
-    /// rather than retained as pending items, so a legitimately overflowing
-    /// result keeps its Success verdict instead of tripping the block cap.
     #[test]
     fn foreground_mcp_empty_blocks_after_exhaustion_never_spill_the_cap() {
         let (_directory, runtime) = runtime("conv_2e9f4a6d-1b7c-7e3f-9a8d-5c6b7a8f9e0d");
@@ -1378,9 +1334,6 @@ mod tests {
         }
     }
 
-    /// Structured content crossing the bound after earlier text blocks is
-    /// rendered into the shared preview window at its own position: the
-    /// JSON preview follows the retained text, ordered by the result.
     #[test]
     fn foreground_mcp_overflowing_json_keeps_position_after_text() {
         let (_directory, runtime) = runtime("conv_8b7c6d5e-4f3a-72b1-90c8-d7e6f5a4b3c2");
@@ -1417,10 +1370,6 @@ mod tests {
         assert_unavailable_no_save(&result, runtime.tool_output());
     }
 
-    /// The raw-Json gate accounts for the COMPLETE normalized total, not
-    /// only the serialization itself: an exact-boundary text prefix plus a
-    /// tiny structured value already overflows through the separator, so the
-    /// JSON becomes a bounded candidate — never a verbatim `Json`.
     #[test]
     fn foreground_mcp_json_gate_counts_preceding_text_and_separators() {
         let (_directory, runtime) = runtime("conv_2f1e0d9c-8b7a-7c6d-b5e4-f3a2b1c0d9e8");
@@ -1444,10 +1393,6 @@ mod tests {
         assert_unavailable_no_save(&result, runtime.tool_output());
     }
 
-    /// Two short texts can leave textual window for a small serialized JSON
-    /// while the separators still push the combined normalized total over
-    /// the preview bound: the JSON is projected as its bounded `Text`
-    /// candidate, not retained verbatim.
     #[test]
     fn foreground_mcp_json_projects_bounded_text_when_separators_push_over() {
         let (_directory, runtime) = runtime("conv_9d8c7b6a-5f4e-7d3c-a2b1-e0f9d8c7b6a5");

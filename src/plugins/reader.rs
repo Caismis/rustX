@@ -162,8 +162,6 @@ impl CollectionAccess<'_> {
                         consider(entry.name, entry.metadata.kind)?;
                     }
                     if !full {
-                        // The visitor read manifests after the page was sent. Fence
-                        // membership changes during the final batch as well.
                         return endpoint.read_workspace_source(
                             path,
                             budget.deadline,
@@ -671,7 +669,6 @@ fn read_marker(
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-            // Unlike a transient EINTR, package cancellation stays interrupted.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => budget.check()?,
             Err(error) => return Err(error),
         }

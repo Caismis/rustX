@@ -412,7 +412,6 @@ fn todo_summary(
         next_offset: (loaded < total).then_some(loaded),
     })
 }
-/// Resolve the immutable native admission at a bounded Journal cut.
 pub(super) fn compaction_start_mode(
     connection: &Connection,
     operation_id: &rustx_types::runtime::identity::CompactionOperationId,

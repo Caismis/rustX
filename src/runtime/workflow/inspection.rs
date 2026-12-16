@@ -10,8 +10,6 @@ use serde_json::json;
 use std::borrow::Cow;
 
 impl WorkflowNodeProgram {
-    /// The final value this node commits, after any internal response mapping.
-    /// A Classifier's routing Model response is not its public node value.
     fn value_schema(&self) -> Option<Value> {
         match self {
             Self::Model(model) => Some(if model.classes.is_empty() {
@@ -208,8 +206,6 @@ impl WorkflowProgram {
     }
 }
 
-// Schema structure is real; authored constant/enum contents and annotations can
-// contain secrets. The report explicitly identifies these redactions.
 fn schema(value: &Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
@@ -314,7 +310,7 @@ fn predicate(value: &WorkflowPredicate) -> Value {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Exhaustive projection of the compiled node families.
+#[allow(clippy::too_many_lines)]
 fn block(program: &WorkflowBlockProgram, path: &str, result: &mut WorkflowInspection) {
     let mut nodes = BTreeMap::new();
     for (id, node) in &program.nodes {
@@ -623,8 +619,6 @@ mod tests {
             ] {
                 assert!(!serialized.contains(marker), "Explain leaked {marker}");
             }
-            // The actual inferred union and both nullable projections remain
-            // visible, including nested object property structure.
             let expected_item = schema(&item);
             let nullable = json!({"anyOf":[expected_item, {"type":"null"}]});
             let node = report.blocks["block"].nodes["list"]

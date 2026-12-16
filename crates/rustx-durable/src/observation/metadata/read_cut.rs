@@ -1,4 +1,3 @@
-//! Ordered read-cut maps share immutable nodes and their wire-size certificates.
 use super::Size;
 use crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
 use crate::observation::cut::CheckpointReadCut;
@@ -67,8 +66,6 @@ struct Header<'a> {
 impl CheckpointReadCut {
     #[must_use]
     pub fn size(&self) -> Size {
-        // Deliberately list all public fields: adding a field requires deciding
-        // how its exact encoding and safe-integer charge are composed.
         let Self {
             canonical_foreground,
             conversation_id,
@@ -95,7 +92,6 @@ impl CheckpointReadCut {
                 .budget
                 .zip(value.budget)
                 .and_then(|(a, b)| a.checked_add(name.len() + 5)?.checked_add(b));
-            // Append ,"name":value to the nonempty Header object.
             size.exact = size
                 .exact
                 .zip(value.exact)

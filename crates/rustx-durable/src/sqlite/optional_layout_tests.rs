@@ -56,8 +56,6 @@ fn cached_layout_savepoints_preserve_nested_failure_and_outer_commit_after_reope
     })
     .unwrap();
     assert!(failed.is_none());
-    // A schema change expires the cached statements. Reuse must still execute
-    // the savepoint against the current connection and transaction.
     transaction
         .execute_batch("CREATE INDEX facts_value ON facts(value)")
         .unwrap();

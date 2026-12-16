@@ -75,8 +75,6 @@ impl FileSink<'_> {
         let page = &mut *self.collector;
         let selecting = page.selected.matches < page.limit;
         if !selecting {
-            // Ignore before-context for later matches. Another match inside
-            // the final window is evidence of more results, shown as context.
             page.selected.hit_limit |= matched;
             if number > self.trailing_end {
                 return !page.selected.hit_limit;

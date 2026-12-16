@@ -37,8 +37,6 @@ async fn agent_bootstrap_ignores_activation_record_iteration_order() {
             .await;
         plane.registry.wait_until_settled(&latest).await.unwrap();
     }
-    // Reproduce recovery's nonchronological finite record order: 1, 3, 2.
-    // The authoritative Agent still names activation 3.
     {
         let mut state = plane.registry.state.lock().unwrap();
         state.records.swap(1, 2);
@@ -172,11 +170,6 @@ fn admitted_catalog(names: &[&str]) -> super::super::super::AgentCatalog {
     .unwrap()
 }
 
-/// Issue #462 A01/A03/A13: one Root decision over one admitted catalog
-/// drives metadata and executable registrations. Zero admissions compose
-/// none of the five controls, any admission composes all five exactly once,
-/// and an admission without the registry service fails composition instead
-/// of publishing a degraded zero-tool state.
 #[tokio::test]
 async fn domain_tool_metadata_matches_registered_authority() {
     use crate::tools::native::{AGENT_CONTROL_TOOL_NAMES, NativeToolPolicies, NativeToolResources};
@@ -239,8 +232,6 @@ async fn domain_tool_metadata_matches_registered_authority() {
         for job in ["job_list", "job_output", "job_kill"] {
             assert!(names.contains(&job));
         }
-        // Both native and Workflow children share the frozen child registration
-        // boundary, which must reject every domain control lacking its owner.
         for definition in executable
             .definitions()
             .into_iter()
@@ -404,10 +395,8 @@ impl Drop for HandoffRelease {
     }
 }
 
-/// The handoff gate parks after ownership commits but before the registry may
-/// install its driver handle and change Starting to Running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // Keep both gates and their one-cut assertions together.
+#[allow(clippy::too_many_lines)]
 async fn starting_owner_publication_is_one_complete_admitting_cut() {
     let plane = plane(4);
     let queue = Arc::new(PendingObservations::new());
@@ -483,8 +472,6 @@ async fn starting_owner_publication_is_one_complete_admitting_cut() {
         queue.drain().is_empty(),
         "there is no trailing second owner publication"
     );
-    // Listing materializes this exact owner cut; later activation progress
-    // cannot change the already captured pairs used by Runtime Client.
     let listing = plane.registry.list_agents(MAX_AGENT_LIST_LIMIT);
     assert_eq!(listing.agents, vec![fresh.clone()]);
     handoff.release();
@@ -650,8 +637,6 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
         .unwrap();
     assert_eq!(source.request_id.as_str(), "child-head-70");
     assert!(source.body.is_none());
-    // Repeated delivery cannot overwrite the exact previous route owner or
-    // consume a new native sequence/generation.
     let _ = plane
         .registry
         .apply_child_interaction_requested(&admitted.subagent_id, first.head[0].clone());
@@ -686,8 +671,6 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
             .unwrap(),
         source
     );
-    // Actual physical Child termination retires the Root observation index;
-    // it does not manufacture an interaction response or terminal audit.
     child
         .complete(ChildResultStatus::Succeeded, Some("done"))
         .await;

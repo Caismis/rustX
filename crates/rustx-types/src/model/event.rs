@@ -126,7 +126,6 @@ mod tests {
     use crate::model::types::ModelUsage;
     use crate::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
 
-    /// `ModelEvent` discriminators are stable strings.
     #[test]
     fn model_event_discriminators_are_stable() {
         let cases = [
@@ -182,7 +181,6 @@ mod tests {
         }
     }
 
-    /// Continuation state is carried as a typed, block-targeted payload.
     #[test]
     fn continuation_state_survives_as_typed_payload() {
         let event = ModelEvent::ContinuationState {
@@ -196,8 +194,6 @@ mod tests {
         assert_eq!(decoded, event);
     }
 
-    /// Streaming deltas are not conversation messages: a text delta cannot
-    /// deserialize as a `MessageBlock`, which requires a `role` discriminator.
     #[test]
     fn model_event_deltas_are_not_message_blocks() {
         for json in [

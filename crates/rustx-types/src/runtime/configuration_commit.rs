@@ -69,8 +69,6 @@ impl BoundedNames {
     fn from_names(mut names: Vec<String>) -> Self {
         names.sort();
         let total = u32::try_from(names.len()).unwrap_or(u32::MAX);
-        // A name that alone would overflow the budget is counted, not
-        // recorded; the shorter names after it still are.
         let mut bytes = 0;
         names.retain(|name| {
             let encoded = serde_json::to_string(name).map_or(usize::MAX, |encoded| encoded.len());

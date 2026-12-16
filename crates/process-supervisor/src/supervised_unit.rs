@@ -65,8 +65,6 @@ pub fn snapshot_command_environment(
     Ok(file)
 }
 
-/// Decode at the final child boundary. Supervisors do not install these values
-/// into their own environment or forward the private pathname to the command.
 pub(crate) fn command_environment() -> Result<Vec<(String, String)>, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let path = std::env::var_os(COMMAND_ENVIRONMENT_FILE_ENV)
@@ -133,12 +131,8 @@ pub(crate) const INNER_EXIT_NORMAL: i32 = 0;
 /// before reaping.
 pub(crate) const INNER_EXIT_CONTAINMENT: i32 = 42;
 
-/// The internal poll cadence of the supervisor loops (an implementation
-/// detail of the grace period and the wait loops — never a test
-/// synchronization mechanism).
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// The `TERM` -> `KILL` grace period.
 pub(crate) const TERM_GRACE: Duration = Duration::from_secs(2);
 
 /// The bounded macOS window in which the group-absence probe must reach
@@ -146,8 +140,6 @@ pub(crate) const TERM_GRACE: Duration = Duration::from_secs(2);
 #[cfg(target_os = "macos")]
 pub(crate) const GROUP_ABSENCE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The deadline after which a missing terminal-ack frame is ignored (the
-/// owner may have disappeared; terminality was already proven).
 pub(crate) const TERMINAL_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Enables the supervisor's orphan-reaping capability where the platform
@@ -177,14 +169,6 @@ pub(crate) fn become_child_subreaper() -> Result<(), String> {
     }
 }
 
-/// The inner supervisor shares the terminal's foreground process group with
-/// owned programs. Terminal signals and group TERM must leave its lifecycle
-/// owner alive while the business program handles or terminates on them.
-///
-/// A **caught** handler (not `SIG_IGN`) is required: `exec` resets caught
-/// dispositions to the default, so the owned child starts with a default
-/// signal dispositions and its own `trap`/signal handlers stay effective.
-/// An ignored signal would be inherited by the child.
 extern "C" fn survive_group_signal(_signal: libc::c_int) {}
 
 #[allow(unsafe_code)]
@@ -248,8 +232,6 @@ pub(crate) fn wait_for_supervisor_event(control: bool) {
     let timeout = PollTimeout::try_from(POLL_INTERVAL).expect("bounded supervisor cadence");
     match poll(descriptors, timeout) {
         Ok(_) | Err(Errno::EINTR) => {}
-        // Resource exhaustion in poll changes no ownership fact. Retain the
-        // bounded cadence so the caller can still reap and drain its control.
         Err(_) => std::thread::sleep(POLL_INTERVAL),
     }
 }
@@ -258,11 +240,11 @@ pub(crate) fn wait_for_supervisor_event(control: bool) {
 /// seccomp filter to reject syscalls from an unexpected ABI before any
 /// other check.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const AUDIT_ARCH: u32 = 0xC000_003E; // AUDIT_ARCH_X86_64
+const AUDIT_ARCH: u32 = 0xC000_003E;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const AUDIT_ARCH: u32 = 0xC000_00B7; // AUDIT_ARCH_AARCH64
+const AUDIT_ARCH: u32 = 0xC000_00B7;
 #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
-const AUDIT_ARCH: u32 = 0xC000_00F3; // AUDIT_ARCH_RISCV64
+const AUDIT_ARCH: u32 = 0xC000_00F3;
 
 /// The `sock_filter` BPF program of the fixed-membership restriction:
 ///
@@ -305,7 +287,7 @@ fn membership_restriction_program() -> [libc::sock_filter; 9] {
             code: (BPF_JMP | BPF_JSET | BPF_K) as u16,
             jt: 3,
             jf: 0,
-            k: 0x4000_0000, // __X32_SYSCALL_BIT
+            k: 0x4000_0000,
         },
         libc::sock_filter {
             code: (BPF_JMP | BPF_JEQ | BPF_K) as u16,
@@ -323,7 +305,7 @@ fn membership_restriction_program() -> [libc::sock_filter; 9] {
             code: (BPF_RET | BPF_K) as u16,
             jt: 0,
             jf: 0,
-            k: 0x7FFF_0000, // SECCOMP_RET_ALLOW
+            k: 0x7FFF_0000,
         },
         libc::sock_filter {
             code: (BPF_RET | BPF_K) as u16,
@@ -335,7 +317,7 @@ fn membership_restriction_program() -> [libc::sock_filter; 9] {
             code: (BPF_RET | BPF_K) as u16,
             jt: 0,
             jf: 0,
-            k: 0x8000_0000, // SECCOMP_RET_KILL_PROCESS
+            k: 0x8000_0000,
         },
     ]
 }
@@ -636,29 +618,20 @@ pub(crate) struct FrameReader {
 }
 
 impl FrameReader {
-    /// Creates an empty frame reader.
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// Feeds newly read bytes **without** consuming any frame: feeding and
-    /// draining are separate steps, so no frame can ever be dropped by
-    /// ignoring a return value.
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
-    /// The bytes this reader still owns: the surplus that a lifecycle phase
-    /// transition must never discard. Test-only observation of the
-    /// ownership invariant itself; the supervisors only ever feed and pop.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn buffered(&self) -> &[u8] {
         &self.buf
     }
 
-    /// Parses the first complete frame out of the buffer. Call after
-    /// [`FrameReader::feed`] fed new bytes; drain with repeated calls.
     pub(crate) fn pop(&mut self) -> Option<(u8, Vec<u8>)> {
         if self.buf.len() < 4 {
             return None;
@@ -674,13 +647,8 @@ impl FrameReader {
     }
 }
 
-/// Maximum time owned by a single control-frame delivery. A peer that stops
-/// draining must not strand the synchronous lifecycle owner. Expiry fails the
-/// channel, never proves physical terminality, and is unrelated to TERM grace.
 const CONTROL_WRITE_BUDGET: Duration = Duration::from_secs(1);
 
-/// Admit one delivery action only while its budget is strictly positive.
-/// The same clock sample classifies expiry and derives the remaining duration.
 fn control_write_remaining(
     now: std::time::Instant,
     deadline: std::time::Instant,
@@ -691,7 +659,6 @@ fn control_write_remaining(
     Ok(deadline.duration_since(now))
 }
 
-/// Owns an encoded frame until all its bytes commit or the channel fails.
 struct FrameWriter {
     bytes: Vec<u8>,
     offset: usize,
@@ -724,8 +691,6 @@ impl FrameWriter {
                 Ok(count) => self.offset += count,
                 Err(Errno::EINTR) => {}
                 Err(Errno::EAGAIN) => {
-                    // Sending may consume the rest of the budget. Readiness
-                    // waiting is a separate action and must be admitted anew.
                     writable(control_write_remaining(
                         std::time::Instant::now(),
                         deadline,
@@ -755,14 +720,11 @@ fn wait_control_writable(
         {
             Err("control channel failed while awaiting writable readiness".to_owned())
         }
-        Ok(_) | Err(Errno::EINTR) => Ok(()), // readiness is a hint; retry the outstanding bytes
+        Ok(_) | Err(Errno::EINTR) => Ok(()),
         Err(error) => Err(format!("cannot await control channel readiness: {error}")),
     }
 }
 
-/// Commits one complete frame, or shuts down the channel on delivery failure.
-/// No caller can append another frame after an abandoned partial prefix.
-/// Per-send nonblocking mode also bounds calls made before `O_NONBLOCK` is set.
 pub(crate) fn write_frame(
     socket: &mut impl std::os::fd::AsFd,
     kind: u8,
@@ -856,9 +818,6 @@ pub fn emergency_contain_group(pgid: i32) -> Result<EmergencyContainment, String
 
     signal_group(pgid, Signal::SIGKILL)?;
     loop {
-        // The group-scoped terminal proof: no adopted child of rustX
-        // remains in the unit group. The anchor itself is released (reaped)
-        // by this same wait, strictly after the fallback signal.
         match waitid(
             Id::PGid(anchor),
             WaitPidFlag::WNOHANG | WaitPidFlag::WEXITED,
@@ -921,9 +880,6 @@ pub fn contain_adopted_group(pgid: i32) -> Result<EmergencyContainment, String> 
             Id::Pid(anchor),
             WaitPidFlag::WNOHANG | WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT,
         ) {
-            // Both outcomes prove the numeric identity is still allocated
-            // and owned here, which is exactly the precondition for
-            // signalling the cached group id.
             Ok(WaitStatus::StillAlive | WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => break,
             Ok(_) | Err(Errno::EINTR) => {}
             Err(Errno::ECHILD) => return Ok(EmergencyContainment::AnchorUnavailable),
@@ -937,9 +893,6 @@ pub fn contain_adopted_group(pgid: i32) -> Result<EmergencyContainment, String> 
 
     signal_group(pgid, Signal::SIGKILL)?;
     loop {
-        // The group-scoped terminal proof: no adopted member of the unit
-        // group remains. This wait also reaps the anchor itself, strictly
-        // after the containment signal.
         match waitid(
             Id::PGid(anchor),
             WaitPidFlag::WNOHANG | WaitPidFlag::WEXITED,
@@ -1084,7 +1037,6 @@ mod signal_contract_tests {
         );
     }
 
-    /// Any other signal error is likewise an explicit containment failure.
     #[test]
     fn other_errors_are_explicit_failures() {
         assert!(classify_signal_result(Err(Errno::EINVAL)).is_err());
@@ -1144,7 +1096,6 @@ mod signal_contract_tests {
         }
     }
 
-    /// Any other containment-signal error is an explicit unproven state.
     #[test]
     fn containment_other_errors_are_unproven() {
         assert!(matches!(

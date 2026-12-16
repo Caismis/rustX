@@ -16,20 +16,16 @@
 
 use std::fmt::Write as _;
 
-/// Narrows a fixture counter whose bound is tiny by construction. The
-/// explicit call documents the invariant instead of scattering `as` casts.
 fn narrow<T: TryFrom<usize>>(value: usize) -> T {
     T::try_from(value)
         .ok()
         .expect("fixture value fits the target integer type")
 }
 
-/// Collects rendered XML fragments into one owned string.
 fn xml_fragments(parts: impl IntoIterator<Item = String>) -> String {
     parts.into_iter().collect()
 }
 
-/// The relative corpus layout of the committed fixture directory.
 pub(super) fn corpus() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         (
@@ -57,11 +53,6 @@ pub(super) fn corpus() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-// ---------------------------------------------------------------------------
-// Minimal PDF writer
-// ---------------------------------------------------------------------------
-
-/// Escapes PDF literal-string bytes.
 fn pdf_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -75,21 +66,14 @@ fn pdf_string(text: &str) -> String {
     out
 }
 
-/// One text run at an absolute position.
 struct TextRun {
     x: u32,
     y: u32,
     text: String,
 }
 
-/// Builds a minimal deterministic PDF: one Helvetica page per `pages`
-/// entry, every run positioned absolutely. An empty `pages` slice produces
-/// a valid PDF whose pages carry no text operators at all (the
-/// scanned/no-text fixture).
 fn pdf_runs(pages: &[&[TextRun]]) -> Vec<u8> {
     let mut objects: Vec<String> = Vec::new();
-    // 1: catalog, 2: page tree, 3: font, then per page: page object +
-    // content stream.
     let page_ids: Vec<usize> = (0..pages.len()).map(|i| 4 + 2 * i).collect();
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_owned());
     let kids: Vec<String> = page_ids.iter().map(|id| format!("{id} 0 R")).collect();
@@ -146,7 +130,6 @@ fn pdf_runs(pages: &[&[TextRun]]) -> Vec<u8> {
     out
 }
 
-/// Renders each `lines` entry as one text line down the page.
 pub(super) fn pdf(pages: &[&[&str]]) -> Vec<u8> {
     let pages: Vec<Vec<TextRun>> = pages
         .iter()
@@ -166,8 +149,6 @@ pub(super) fn pdf(pages: &[&[&str]]) -> Vec<u8> {
     pdf_runs(&page_refs)
 }
 
-/// A three-row two-column table layout: the columns are separate text runs
-/// at fixed x positions, the way a real table-heavy PDF positions cells.
 fn table_pdf() -> Vec<u8> {
     let rows = [("Item", "Price"), ("Widget", "9.99"), ("Gadget", "24.50")];
     let runs: Vec<TextRun> = rows
@@ -234,35 +215,35 @@ fn zip_binary(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         let crc = crc32(data);
         let offset = narrow::<u32>(out.len());
         out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // stored
-        out.extend_from_slice(&0u16.to_le_bytes()); // time
-        out.extend_from_slice(&0x2821u16.to_le_bytes()); // date (1980-01-01)
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0x2821u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&narrow::<u32>(data.len()).to_le_bytes());
         out.extend_from_slice(&narrow::<u32>(data.len()).to_le_bytes());
         out.extend_from_slice(&narrow::<u16>(name.len()).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(data);
 
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
-        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        central.extend_from_slice(&0u16.to_le_bytes()); // flags
-        central.extend_from_slice(&0u16.to_le_bytes()); // stored
-        central.extend_from_slice(&0u16.to_le_bytes()); // time
-        central.extend_from_slice(&0x2821u16.to_le_bytes()); // date
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0x2821u16.to_le_bytes());
         central.extend_from_slice(&crc.to_le_bytes());
         central.extend_from_slice(&narrow::<u32>(data.len()).to_le_bytes());
         central.extend_from_slice(&narrow::<u32>(data.len()).to_le_bytes());
         central.extend_from_slice(&narrow::<u16>(name.len()).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes()); // extra
-        central.extend_from_slice(&0u16.to_le_bytes()); // comment
-        central.extend_from_slice(&0u16.to_le_bytes()); // disk
-        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name.as_bytes());
     }
@@ -270,13 +251,13 @@ fn zip_binary(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let central_size = narrow::<u32>(central.len());
     out.extend_from_slice(&central);
     out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // disk
-    out.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&narrow::<u16>(entries.len()).to_le_bytes());
     out.extend_from_slice(&narrow::<u16>(entries.len()).to_le_bytes());
     out.extend_from_slice(&central_size.to_le_bytes());
     out.extend_from_slice(&central_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // comment
+    out.extend_from_slice(&0u16.to_le_bytes());
     out
 }
 
@@ -313,11 +294,8 @@ fn docx_base_entries(body: &str) -> Vec<(String, Vec<u8>)> {
     ]
 }
 
-/// The number of members every generated DOCX package carries before any
-/// extra entries are added.
 pub(super) const DOCX_BASE_MEMBERS: usize = 5;
 
-/// Wraps DOCX body XML into a minimal complete package.
 fn docx_package(body: &str) -> Vec<u8> {
     zip_binary(&docx_base_entries(body))
 }
@@ -338,10 +316,6 @@ pub(super) fn docx_with_member_count(members: usize) -> Vec<u8> {
     zip_binary(&entries)
 }
 
-/// A valid DOCX whose body shows `body` and which additionally carries one
-/// embedded object under `word/embeddings/` — the entry prefix xberg's
-/// recursive embedded-object path scans for, so the payload is a real
-/// embedded object from the decoder's perspective.
 pub(super) fn docx_with_embedded_object(
     body: &str,
     embedded_name: &str,
@@ -380,7 +354,6 @@ fn docx_table(rows: &[&[&str]]) -> String {
     format!("<w:tbl>{rows}</w:tbl>")
 }
 
-/// A small complete DOCX: heading, paragraphs, bullets, and a table.
 pub(super) fn docx() -> Vec<u8> {
     let body = [
         docx_heading("Quarterly Report"),
@@ -394,7 +367,6 @@ pub(super) fn docx() -> Vec<u8> {
     docx_package(&body)
 }
 
-/// A DOCX with one heading and `count` body paragraphs.
 pub(super) fn docx_with_paragraphs(count: usize) -> Vec<u8> {
     let mut body = docx_heading("Extended Notes");
     for index in 0..count {
@@ -405,8 +377,6 @@ pub(super) fn docx_with_paragraphs(count: usize) -> Vec<u8> {
     docx_package(&body)
 }
 
-/// Wraps XLSX sheet XML parts into a minimal complete workbook package.
-/// `sheets` holds `(name, sheetData XML)` pairs.
 fn xlsx_package(sheets: &[(&str, &str)]) -> Vec<u8> {
     let content_types = {
         let mut overrides = String::new();
@@ -481,7 +451,6 @@ fn xlsx_row(row: u32, cells: &[&str]) -> String {
     format!("<row r=\"{row}\">{cells}</row>")
 }
 
-/// A small two-sheet workbook with inline-string cells.
 pub(super) fn xlsx() -> Vec<u8> {
     let summary = [
         xlsx_row(1, &["Metric", "Value"]),
@@ -497,8 +466,6 @@ pub(super) fn xlsx() -> Vec<u8> {
     xlsx_package(&[("Summary", &summary), ("Data", &data)])
 }
 
-/// A single-sheet workbook with `count` numbered rows, used to prove line
-/// bounds on projected table text.
 pub(super) fn xlsx_with_rows(count: u32) -> Vec<u8> {
     let mut rows = xlsx_row(1, &["Row", "Note"]);
     for index in 1..=count {
@@ -507,8 +474,6 @@ pub(super) fn xlsx_with_rows(count: u32) -> Vec<u8> {
     xlsx_package(&[("Rows", &rows)])
 }
 
-/// Wraps PPTX slide bodies into a minimal complete deck. Each slide is
-/// `(title, body lines)`.
 fn pptx_package(slides: &[(&str, &[&str])]) -> Vec<u8> {
     let content_types = {
         let mut overrides = String::new();
@@ -579,7 +544,6 @@ fn pptx_package(slides: &[(&str, &[&str])]) -> Vec<u8> {
     zip(&entries)
 }
 
-/// A small deck with titled slides and body text.
 pub(super) fn pptx_with_slides(count: usize) -> Vec<u8> {
     let all: [(&str, &[&str]); 4] = [
         (

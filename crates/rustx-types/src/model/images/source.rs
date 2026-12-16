@@ -1,6 +1,3 @@
-//! Source admission is independent of the frozen provider payload. The source
-//! stays with its file owner. Only a verified, orientation-correct PNG crosses
-//! the request boundary, including when reading a managed source directly.
 use std::ffi::OsStr;
 use std::io::{Cursor, Write as _};
 
@@ -91,9 +88,6 @@ pub fn prepare_image(bytes: Vec<u8>, extension: Option<&OsStr>) -> Result<Prepar
     })
 }
 
-// A half-size decode can cover four times the normalized pixel count. Limit
-// the work even for highly compressible streams. Narrow panoramas can use a
-// quarter-size decode. Neither case allocates a full source-sized raster.
 fn source_size(width: u32, height: u32) -> Result<ImageMeasurement, String> {
     if width == 0
         || height == 0
@@ -129,8 +123,6 @@ fn jpeg(bytes: &[u8]) -> Result<Raster, String> {
     {
         return Err("unsupported JPEG color or coding process".into());
     }
-    // Progressive scans retain source-sized i16 coefficients before IDCT.
-    // Account for up to three components and MCU padding before decode.
     if info.coding_process == CodingProcess::DctProgressive
         && u64::from(source.width.next_multiple_of(32))
             * u64::from(source.height.next_multiple_of(32))
@@ -181,8 +173,6 @@ fn raster8(size: ImageMeasurement, channels: usize, data: Vec<u8>) -> Result<Dyn
     .ok_or_else(|| "invalid decoded image layout".into())
 }
 
-// None requests byte-exact validation by the frozen PNG owner. For larger
-// inputs only the normalized raster and a scanline need to be resident.
 fn png_source(bytes: &[u8]) -> Result<Option<Raster>, String> {
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
@@ -273,9 +263,6 @@ fn webp(bytes: &[u8]) -> Result<Raster, String> {
     })
 }
 
-// Extended WebP can declare a small canvas around a larger VP8 frame. The
-// decoder checks that mismatch only after allocating the inner frame. Check
-// its dimensions and the declared metadata lengths before entering the codec.
 fn check_webp_chunks(bytes: &[u8]) -> Result<(), String> {
     let Some((header, mut chunks)) = bytes.split_first_chunk::<12>() else {
         return Err("truncated WebP".into());
@@ -317,8 +304,6 @@ fn check_webp_chunks(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-// Each iteration strictly reduces the raster. PNG preserves screenshot alpha
-// and text without a lossy round trip. Only the final encoding is frozen.
 fn request_png(mut pixels: DynamicImage) -> Result<FrozenImage, String> {
     let mut bytes = vec![0; MAX_REQUEST_PNG_BYTES];
     loop {
@@ -332,7 +317,6 @@ fn request_png(mut pixels: DynamicImage) -> Result<FrozenImage, String> {
             _ => return Err("unsupported normalized color type".into()),
         });
         encoder.set_compression(png::Compression::Fast);
-        // Stop at the carrier boundary instead of staging an oversized PNG.
         let result = (|| -> Result<(), png::EncodingError> {
             let mut writer = encoder.write_header()?;
             let mut stream = writer.stream_writer()?;

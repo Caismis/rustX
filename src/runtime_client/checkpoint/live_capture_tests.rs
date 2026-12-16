@@ -43,8 +43,6 @@ fn variants(text: &str) -> Vec<InFlightBlock> {
                 readable_end: u64::MAX,
             }),
             name: "tool 水".into(),
-            // These are lexical provider fragments, including invalid JSON.
-            // They remain strings rather than being parsed as argument JSON.
             arguments: text.into(),
         },
     ]

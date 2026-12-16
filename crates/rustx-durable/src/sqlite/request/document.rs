@@ -1,5 +1,3 @@
-//! Frozen request bindings written with their request-start fact.
-
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rustx_types::model::images::{ResolvedImages, preserves_frozen_bindings};
 use rustx_types::model::projected::{

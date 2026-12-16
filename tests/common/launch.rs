@@ -1,5 +1,3 @@
-//! Isolated launch fixture for composition tests. All production entry points
-//! receive the same resolver output; this helper supplies explicit test intent.
 #![allow(dead_code)]
 use rustx::local_runtime::{AdmittedSessionConfig, HostEnvironment, LaunchRequest, StartupSession};
 use std::path::{Path, PathBuf};
@@ -12,8 +10,6 @@ pub fn write_roles(workspace: &Path, subagents: &mut serde_json::Value) {
     let roles = roles.as_object().expect("fixture Agents");
     let directory = workspace.join(".agents/agents");
     std::fs::create_dir_all(&directory).unwrap();
-    // This fixture builder authors the complete desired filesystem resource set.
-    // Removing a fixture Agent removes its canonical file, never a settings entry.
     for entry in std::fs::read_dir(&directory).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "toml")
@@ -40,7 +36,6 @@ pub fn write_roles(workspace: &Path, subagents: &mut serde_json::Value) {
     }
 }
 
-/// Author only MCP resource definitions at the selected canonical scope.
 pub fn write_mcp(workspace: &Path, definitions: &serde_json::Value) {
     std::fs::create_dir_all(workspace.join(".agents")).unwrap();
     std::fs::write(
@@ -50,7 +45,6 @@ pub fn write_mcp(workspace: &Path, definitions: &serde_json::Value) {
     .unwrap();
 }
 
-/// Write a complete authored User document. Resource fixtures are authored separately.
 pub fn write_document(config: &Path, source: &str) {
     std::fs::write(config, source).expect("fixture rustx.toml");
 }
@@ -64,8 +58,6 @@ pub struct LaunchFixture {
 }
 
 impl LaunchFixture {
-    /// Composes the fixture's Session-backed runtime through the shared
-    /// public composition owner, with this fixture's explicit startup route.
     pub async fn compose(
         &self,
         dependencies: &rustx::local_runtime::LocalRuntimeDependencies,

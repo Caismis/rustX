@@ -1,18 +1,7 @@
-//! Mixed catalog generations: admitted attempts stay frozen, selections
-//! before and after publication, failed and overtaken generations never
-//! restore authority, and clients agree on the summary policy.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
-/// Issue #459: an Attempt admitted before a mixed publication stays frozen.
-/// It is parked at its first provider response while one generation removes
-/// its `local/a` and changes the instructions; the Session's future selection
-/// authority advances (the catalog, `local/a` unavailable) while the Attempt
-/// snapshot does not, and both its Tool proposal and the continuation are
-/// sent with `local/a` and the instructions it froze. Its settlement commits
-/// the staged instructions; `local/c` is then selected explicitly and the
-/// next Attempt freezes `local/c` with the committed instructions.
-#[allow(clippy::too_many_lines)] // one ordered acceptance sequence
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
     use crate::model::catalog::ModelRef;
@@ -68,7 +57,6 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
             UnitApplication::Ready,
             "{application:?}"
         );
-        // Future selection authority advanced; the admitted Attempt did not.
         assert_eq!(issue459_model_refs(&runtime), ["local/b", "local/c"]);
         assert!(runtime.model_view().unavailable.is_some());
         let running = host
@@ -99,7 +87,6 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
                 .iter()
                 .any(|message| message["role"] == "tool")
         );
-        // The frozen invocation is still the one the Session last resolved.
         assert_eq!(
             runtime.model_view().effective,
             Some(invocation.view().primary)
@@ -135,9 +122,6 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
     .await;
 }
 
-/// Model-bearing observations exactly as a Runtime Client attachment
-/// receives them: `("model", view)` for a selection commit and
-/// `("resources", view)` for a generation commit, in stream order.
 struct Issue459Observations {
     _attachment: crate::runtime_client::RuntimeAttachment,
     subscription: crate::runtime_client::EventSubscription,
@@ -168,8 +152,6 @@ impl Issue459Observations {
         }
     }
 
-    /// Every model-bearing observation through the first selection commit
-    /// that configures `marker`.
     async fn through(
         &mut self,
         marker: &crate::model::session::SessionModelConfig,
@@ -218,8 +200,6 @@ impl Issue459Observations {
                             .snapshot
                             .model_status
                             .and_then(|status| status.binding_revision);
-                        // These are the exact native owner revisions carried by
-                        // the complete replacement, not a guessed event label.
                         let kind = if revision != self.resource_revision {
                             Some("resources")
                         } else if binding != self.model_binding {
@@ -250,12 +230,7 @@ impl Issue459Observations {
     }
 }
 
-/// The two orderings of one race: a generation that removes Profile `fast`,
-/// changes the instructions and admits the Named Agent `reviewer`, and
-/// `session/setModel(fast)` from a Session on `balanced`. The desired Agent
-/// never holds the catalog back and commits with its closure; a commit never
-/// overwrites the newer explicit selection.
-#[allow(clippy::too_many_lines)] // both orderings share one setup and one ledger
+#[allow(clippy::too_many_lines)]
 async fn issue459_publication_selection_race(selection_first: bool) {
     use serde_json::json;
     let fixture = Fixture::new().await;
@@ -338,7 +313,6 @@ async fn issue459_publication_selection_race(selection_first: bool) {
         probe.before_catalog_publication.arm();
         issue459_edit(&fixture, generation).await;
         probe.before_catalog_publication.entered().await;
-        // Linearizes first, against the catalog still published.
         let selected = fixture
             .manager
             .set_model(&id, issue459_pinned(Some("fast")))
@@ -363,8 +337,6 @@ async fn issue459_publication_selection_race(selection_first: bool) {
         let view = runtime.model_view();
         assert_eq!(view.configured, issue459_pinned(Some("fast")));
         assert!(view.unavailable.as_deref().unwrap().contains("fast"));
-        // The published removal now refuses the same selection, changing
-        // nothing.
         let before = retained();
         assert!(matches!(
             fixture
@@ -406,9 +378,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
         );
         assert!(runtime.runtime_resources().revision() > revision);
         assert_eq!(profiles(), ["balanced", "deep"]);
-        // The unselected removal leaves `balanced` available.
         assert!(runtime.model_view().unavailable.is_none());
-        // Linearizes second: the published removal refuses it, changing nothing.
         let view = runtime.model_view();
         let before = retained();
         assert!(matches!(
@@ -457,24 +427,16 @@ async fn issue459_publication_selection_race(selection_first: bool) {
     fixture.close().await;
 }
 
-/// Issue #459: `session/setModel(fast)` linearizes before the publication
-/// that removes `fast`. The selection commits against the published catalog;
-/// the parked generation is overtaken and recaptured, publishes after it and
-/// reports `fast` unavailable; its commit keeps the later explicit selection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_selection_before_mixed_publication_is_reported_unavailable() {
     Box::pin(bounded(issue459_publication_selection_race(true))).await;
 }
 
-/// Issue #459: the publication that removes `fast` linearizes before
-/// `session/setModel(fast)`. The selection is refused against the published
-/// catalog and changes nothing; the generation's commit stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_selection_after_mixed_publication_is_refused_without_effect() {
     Box::pin(bounded(issue459_publication_selection_race(false))).await;
 }
 
-/// Pin `local/a` to `fast` among `balanced`, `fast` and `deep`.
 async fn issue459_pin_fast(fixture: &Fixture) {
     use serde_json::json;
     let id = &fixture.sessions[0].id;
@@ -517,16 +479,7 @@ fn issue459_profile_ids(
         .collect()
 }
 
-/// Issue #459: failed mixed generations keep the last good authority, all
-/// or nothing, and report exactly which units failed. An invalid catalog (a
-/// Model bound to an undeclared Provider) beside a valid Instructions change
-/// is an invalid source document: its context capture fails as a whole, so
-/// every context unit fails and nothing is published. A valid generation
-/// whose retained binding cannot be committed at the fence exposes nothing
-/// either: the unchanged capabilities have nothing to apply, while the
-/// Provider and the Instructions prepared over it fail. A later good
-/// generation publishes.
-#[allow(clippy::too_many_lines)] // two failure modes share one last-good ledger
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_failed_mixed_generations_keep_last_good_authority() {
     Box::pin(bounded(async {
@@ -593,7 +546,6 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
             }
         };
 
-        // An invalid catalog beside a valid Instructions change.
         issue459_edit(&fixture, |document| {
             let mut model = document["models"]["local/b"].clone();
             model
@@ -620,7 +572,6 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
             "issue459 adopted instructions"
         );
 
-        // A valid generation whose retained binding vanishes at the fence.
         probe.before_catalog_publication.arm();
         issue459_edit(&fixture, |document| {
             document["models"]
@@ -652,7 +603,6 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
         );
         assert!(runtime.model_view().unavailable.is_none());
 
-        // With the binding restored, the same sources publish.
         fixture
             .manager
             .sessions
@@ -692,12 +642,6 @@ async fn issue459_failed_mixed_generations_keep_last_good_authority() {
     .await;
 }
 
-/// Issue #459: a valid catalog publishes even when the Capability change of
-/// the same generation fails to prepare. The Session reports its removed
-/// `fast` unavailable and discovers `deep` while the capability closure
-/// stays the committed one; the unchanged instructions are settled. Selecting
-/// `deep` recaptures the generation, and the Capability change then
-/// prepares and commits automatically.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retries() {
     Box::pin(bounded(async {
@@ -776,7 +720,6 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
             [] as [crate::runtime::subagent::catalog::SubagentName; 0]
         );
 
-        // A newer explicit selection recaptures; the Capability change retries.
         fixture
             .manager
             .set_model(&id, issue459_pinned(Some("deep")))
@@ -820,12 +763,7 @@ async fn issue459_failed_capability_preparation_keeps_published_catalog_and_retr
     .await;
 }
 
-/// Issue #459: nothing prepared against older authority can restore it.
-/// Instructions committed before a publication that removes the pinned
-/// `fast` survive it, which keeps the selection explicitly unavailable. A
-/// generation overtaken while parked before its fence never becomes visible:
-/// only the newer one publishes and commits.
-#[allow(clippy::too_many_lines)] // two fencing cases share one ledger
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_older_candidates_and_overtaken_generations_never_restore_authority() {
     Box::pin(bounded(async {
@@ -869,7 +807,6 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
         );
         assert_eq!(root_instructions(), "issue459 first instructions");
 
-        // An overtaken generation never becomes visible.
         let profile = |document: &mut toml::Value, name: &str| {
             let mut table = toml::Table::new();
             table.insert("request_params".into(), "{\"temperature\":0.3}".into());
@@ -917,16 +854,7 @@ async fn issue459_older_candidates_and_overtaken_generations_never_restore_autho
     .await;
 }
 
-/// Issue #459: the explicit Summary policy stays the Session's own across
-/// mixed generations, and both native mutation surfaces judge it alike. A
-/// generation that removes the primary Profile and changes the instructions
-/// keeps the explicit `local/b` Summary configured; recovery keeps it. A
-/// generation that removes `local/b` and changes the instructions again
-/// makes the selection unavailable on the Summary alone; a primary-only
-/// change keeping that Summary is refused identically by `session/setModel`
-/// and Runtime Client `model_set`, changing nothing; a complete correction
-/// resolves to the same view on both.
-#[allow(clippy::too_many_lines)] // one ordered policy contract across two generations
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() {
     use crate::model::catalog::ModelRef;
@@ -958,8 +886,6 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
             .await
             .unwrap();
         settled(&fixture, 0).await;
-        // The Session owner refuses `config` with a diagnostic naming `subject`;
-        // Runtime Client readback and all authority remain unchanged.
         let refused_by_owner = |config: SessionModelConfig, subject: &'static str| {
             let manager = fixture.manager.clone();
             let id = id.clone();
@@ -988,7 +914,6 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
             }
         };
 
-        // The primary Profile goes; the explicit Summary stays configured.
         issue459_edit(&fixture, |document| {
             document["models"]["local/a"]["profiles"]
                 .as_table_mut()
@@ -1028,13 +953,11 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         );
         settled(&fixture, 0).await;
 
-        // The Summary's Model goes; the primary stays valid.
         issue459_edit(&fixture, |document| {
             document["models"].as_table_mut().unwrap().remove("local/b");
             set_file_guidance(&fixture, "issue459 summary instructions 2");
         })
         .await;
-        // The idle Session commits the prepared instructions by itself.
         let application = applied(&fixture, 0).await;
         assert_eq!(
             application.units[&ApplyUnit::Provider],
@@ -1048,7 +971,6 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         );
         refused_by_owner(with_summary(None, summary_on("local/b")), "local/b").await;
 
-        // Catalog primary choice must not silently recover an unavailable explicit Summary.
         let before = runtime.model_view();
         let binding =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
@@ -1082,7 +1004,6 @@ async fn issue459_mixed_generations_keep_the_summary_policy_and_clients_agree() 
         assert_eq!(runtime.model_view(), before);
         assert_eq!(before.configured.auxiliary, summary_on("local/b"));
 
-        // A complete correction committed by the owner is visible on both surfaces.
         let corrected = with_summary(None, summary_on("local/a"));
         let view = fixture
             .manager

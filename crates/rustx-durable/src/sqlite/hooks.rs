@@ -40,8 +40,6 @@ fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, Error> {
     serde_json::from_str(value).map_err(|error| storage(error.to_string()))
 }
 
-/// The record of one occurrence: the frozen plan, the digest that pins it, and
-/// the budget clock. `digest` never changes after admission.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct OccurrenceRecord {
     plan: HookOccurrence,
@@ -49,8 +47,6 @@ struct OccurrenceRecord {
     budget: Budget,
 }
 
-/// The record of one hook run. `state` is the durable 0..3 state machine; the
-/// task status is only its open/terminal projection.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RunRecord {
     rule: FrozenHook,
@@ -100,7 +96,6 @@ impl RunRecord {
     }
 }
 
-/// The record of one prompt submission.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SubmissionRecord {
     submission: crate::hooks::HookSubmission,
@@ -109,7 +104,6 @@ struct SubmissionRecord {
     gates: Vec<(HookFence, HookDisposition)>,
 }
 
-/// A submission is unfinished while it is Checking or Authorized.
 fn submission_task_status(status: &crate::hooks::HookSubmissionStatus) -> &'static str {
     use crate::hooks::HookSubmissionStatus as Status;
     match status {
@@ -122,12 +116,10 @@ fn run_id(key: &str, ordinal: usize) -> String {
     format!("{key}/{ordinal:0ORDINAL_WIDTH$}")
 }
 
-/// The id range of one occurrence's runs, ordered by ordinal.
 fn run_range(key: &str) -> (String, String) {
     (format!("{key}/"), format!("{key}0"))
 }
 
-/// The task id of one occurrence is its key.
 fn occurrence_of(conn: &Connection, key: &str) -> Result<OccurrenceRecord, Error> {
     let task =
         crate::records::tasks::read_task(conn, &store_conversation(conn)?, OCCURRENCE_KIND, key)?
@@ -135,7 +127,6 @@ fn occurrence_of(conn: &Connection, key: &str) -> Result<OccurrenceRecord, Error
     decode(&task.record)
 }
 
-/// The conversation of the store that owns this connection.
 fn store_conversation(conn: &Connection) -> Result<ConversationId, Error> {
     let id: String = conn
         .query_row("SELECT rustx_conversation()", [], |row| row.get(0))
@@ -166,14 +157,12 @@ fn put_occurrence(tx: &Transaction<'_>, key: &str, record: &OccurrenceRecord) ->
     )
 }
 
-/// Store the budget of one occurrence, keeping its plan and digest.
 fn put_budget(tx: &Transaction<'_>, key: &str, budget: &Budget) -> Result<(), Error> {
     let mut record = occurrence_of(tx, key)?;
     record.budget = budget.clone();
     put_occurrence(tx, key, &record)
 }
 
-/// Read one run of an occurrence, or `None`.
 fn run_of(
     conn: &Connection,
     key: &str,
@@ -189,7 +178,6 @@ fn run_of(
     .transpose()
 }
 
-/// Read all runs of an occurrence, ordered by ordinal.
 fn runs_of(conn: &Connection, key: &str) -> Result<Vec<(usize, RunRecord)>, Error> {
     let conversation = store_conversation(conn)?;
     let (from, before) = run_range(key);
@@ -217,7 +205,6 @@ fn ordinal_of_run(id: &str) -> Result<usize, Error> {
         .ok_or_else(|| storage("invalid hook run identity"))
 }
 
-/// Write one run record in place.
 fn put_run(
     tx: &Transaction<'_>,
     key: &str,
@@ -236,8 +223,6 @@ fn put_run(
     )
 }
 
-/// Update one run under its fence, or return `None` when the update did not
-/// apply (a stale claim, a retired run). `predicate` gates the update.
 fn update_run(
     tx: &Transaction<'_>,
     key: &str,
@@ -256,8 +241,6 @@ fn update_run(
     Ok(true)
 }
 
-/// Reserve one occurrence and its runs. Repeating the identical plan is a
-/// no-op; a different plan under the same key is an error.
 pub(super) fn reserve(
     tx: &Transaction<'_>,
     plan: &HookOccurrence,
@@ -330,8 +313,6 @@ impl SqliteConversationStore {
         }
     }
 
-    /// Finish one prompt submission under its gates, or retire its pending
-    /// runs when it is displaced.
     pub(super) fn finish_submission(
         &self,
         tx: &Transaction<'_>,
@@ -405,8 +386,6 @@ impl SqliteConversationStore {
         key: &str,
         record: &SubmissionRecord,
     ) -> Result<(), Error> {
-        // The correlation is the primary identity; the record holds the rest.
-        // Admission is an exact-retry put; a decision updates the same row.
         let existing = crate::records::submissions::read_by_correlation(
             tx,
             &self.conversation_id,
@@ -444,7 +423,6 @@ impl SqliteConversationStore {
     }
 }
 
-/// The ordinals of an occurrence's runs that are not settled yet.
 fn open_runs(conn: &Connection, key: &str) -> Result<Vec<usize>, Error> {
     Ok(runs_of(conn, key)?
         .into_iter()
@@ -870,9 +848,6 @@ impl HookStore for SqliteConversationStore {
     }
 
     fn checkpoint_hook_budget(&self, key: &str, now: DateTime<Utc>) -> Result<u64, Error> {
-        // Recovery must checkpoint the wall-clock estimate before waiting for
-        // readiness. Subsequent time belongs to this writer's monotonic clock;
-        // another wall-clock sample cannot grant that wait back to the phase.
         let key = key.to_owned();
         self.hook_write(move |store, tx| {
             let key = key.as_str();

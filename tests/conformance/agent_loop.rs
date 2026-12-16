@@ -106,23 +106,14 @@ const CHUNKED_SUMMARY: &str = "chunked compaction kept the user's goal";
 const PRIMARY_REASONING: &str = "private-primary-reasoning-522";
 const SUMMARY_REASONING: &str = "private-summary-reasoning-522";
 
-/// The compaction window and reserve.
-/// The emulator's scripted turn-one reply is about 200 KB; this context
-/// window exercises compaction against the provider fixture.
 const COMPACTION_CONTEXT_WINDOW: u64 = 56_000;
 
-// ---------------------------------------------------------------------------
-// The composed driver
-// ---------------------------------------------------------------------------
-
-/// One composed runtime plus the attachment and subscription a driver needs.
 struct Driver {
     /// The admitted Execution Client child, when `setup.execution` bound a
     /// real Session execution route. `kill_on_drop` applies; declared
     /// first so the child is reaped before the temporary root is removed.
     #[allow(dead_code)]
     execution_client: Option<tokio::process::Child>,
-    /// The temporary root, kept alive for the fixture lifetime.
     #[allow(dead_code)]
     root: tempfile::TempDir,
     manager: SessionRuntimeManager,
@@ -137,7 +128,6 @@ struct Driver {
     relay: tokio::task::JoinHandle<()>,
 }
 
-/// Retain complete wire records; semantic assertions borrow their original facts.
 #[derive(Debug, Default)]
 struct ObservedEvents {
     records: Vec<NotificationMethod>,
@@ -161,29 +151,20 @@ enum SummaryScenario {
     CrossProvider,
 }
 
-/// How a driver's catalog and session are shaped.
 #[allow(clippy::struct_excessive_bools)]
 struct Setup {
-    /// The model the session selects.
     model: String,
     images: bool,
     image_cap: Option<usize>,
-    /// The declared context window of every catalog model.
     context_window: u64,
-    /// The explicit summary-model policy, when the session declares one.
     auxiliary: Option<String>,
-    /// The Summary model and profile arrangement exercised by this fixture.
     summary_scenario: SummaryScenario,
     native_summary_model: Option<&'static str>,
     responses_summary_verbosity: bool,
     initial_history: Vec<MessageBlock>,
     summary_window: Option<u64>,
-    /// Explicit Skill resources for this isolated provider fixture.
     skill_paths: Vec<PathBuf>,
     responses_stateless: bool,
-    /// Whether the Session binds a real admitted Execution Client — the
-    /// production route native `read` requires. Off by default so drivers
-    /// whose scenarios never dispatch `read` spawn no Client.
     execution: bool,
 }
 
@@ -208,14 +189,10 @@ impl Setup {
 }
 
 impl Driver {
-    /// Composes the real runtime against a running emulator.
     async fn start(emulator: &ProviderEmulator, setup: &Setup) -> Self {
         Self::start_in(tempfile::tempdir().expect("temp root"), emulator, setup).await
     }
 
-    /// Composes the real runtime over a root a test has already populated
-    /// (a Skill package must exist before the capability candidate is
-    /// prepared, which happens inside composition).
     async fn start_in(root: tempfile::TempDir, emulator: &ProviderEmulator, setup: &Setup) -> Self {
         Self::start_in_with_status_clock(
             root,
@@ -307,8 +284,6 @@ impl Driver {
             .append_canonical_batch(&setup.initial_history)
             .unwrap();
         }
-        // These strict scripts exercise primary/Summary execution. Their saved
-        // fixture label suppresses independent automatic Title inference.
         sessions
             .rename_session(&session.id, "Provider conformance fixture")
             .await
@@ -518,8 +493,6 @@ impl Driver {
             .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
     }
 
-    /// Explicit original-history oracle, independent of the checkpoint's body cache.
-    /// Every selected immutable body belongs to one captured native Ledger prefix.
     fn canonical_history(&self) -> Vec<MessageBlock> {
         let cut = self
             .store
@@ -648,7 +621,6 @@ impl Driver {
         self.manager.unload(&self.target.conversation_id).await
     }
 
-    /// Submits one fixed user turn.
     fn submit(&self, text: &str) {
         self.submitted_after.store(
             self.store
@@ -665,20 +637,12 @@ impl Driver {
         .expect("inbound accepted");
     }
 
-    /// Consumes the observation stream up to and including the attempt's one
-    /// terminal settlement.
-    ///
-    /// The settlement uniqueness invariant is asserted here rather than
-    /// assumed: a second `AttemptSettled` fails, and the terminal event must
-    /// be the last event of the attempt.
     fn submitted_attempt(&self) -> Option<(u64, rustx::runtime::identity::AttemptId)> {
         use rustx::durable::presentation::{FactQuery, FactScope};
         let through = self
             .store
             .presentation_frontier()
             .expect("original attempt Journal frontier");
-        // The original start is immutable J evidence. Pending adoption may
-        // expire an independent transcript cut while this attempt executes.
         let starts = self
             .store
             .read_presentation_events(&FactQuery {
@@ -748,8 +712,6 @@ impl Driver {
         assert_eq!(terminal[0].attempt_id.as_ref(), Some(owner));
         assert_eq!(terminal[0].conversation_id, self.target.conversation_id);
         assert!(start < terminal[0].sequence && terminal[0].sequence <= through);
-        // This independent oracle reads every original J kind through the
-        // same captured immutable frontier, including nonterminal owner facts.
         let mut after = start;
         let mut last_owned = None;
         let mut original_terminals = Vec::new();
@@ -893,7 +855,6 @@ impl Driver {
         }
     }
 
-    /// The committed Assistant text of the conversation, concatenated.
     fn committed_assistant_text(&self) -> String {
         let (snapshot, _) = self.snapshot().expect("snapshot");
         snapshot
@@ -1065,14 +1026,9 @@ fn session_json(setup: &Setup) -> String {
     toml::to_string_pretty(&document).unwrap()
 }
 
-/// The provider-request bodies the emulator recorded, as raw JSON text.
 fn body_text(request: &serde_json::Value) -> String {
     serde_json::to_string(&request["body"]).expect("serialize the recorded body")
 }
-
-// ---------------------------------------------------------------------------
-// Scenario A — a normal streamed turn, on every supported protocol
-// ---------------------------------------------------------------------------
 
 /// Changing protocols affects request serialization, never accepted history.
 /// Exercise the reported Responses -> Chat Completions -> Responses sequence
@@ -1168,7 +1124,6 @@ async fn responses_chat_responses_switch_preserves_history_and_tool_results() {
     emulator.finish().await;
 }
 
-/// Every directed protocol switch goes through real admission and tool execution.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_protocol_switch_keeps_native_owners_history_and_tools() {
     use rustx::message::types::AssistantContentBlock;
@@ -1275,9 +1230,6 @@ async fn every_protocol_switch_keeps_native_owners_history_and_tools() {
     }
 }
 
-/// One fixed user input produces exactly one provider request, one canonical
-/// agent commit, and exactly one successful terminal settlement — over each
-/// of the three real provider protocols.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
     for (scenario, model) in [
@@ -1311,9 +1263,6 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
             "Hello world",
             "{scenario}: the streamed deltas commit as one canonical message"
         );
-        // Short streamed responses can settle without any intermediate partial.
-        // Verify the actual canonical client notification and its original native
-        // body, rather than requiring a transient inline-delta representation.
         let committed: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -1393,7 +1342,6 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
             "{scenario}: the default System Prompt needs no authored instructions"
         );
         let expected_credentials = if scenario == "anthropic_streamed_turn" {
-            // Compatible Messages services use either authentication spelling.
             serde_json::json!(["authorization", "x-api-key"])
         } else {
             serde_json::json!(["authorization"])
@@ -1414,8 +1362,6 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
     }
 }
 
-/// Built-in guidance and global and workspace AGENTS.md cross
-/// every provider boundary in the same order and survive frozen reconstruction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn default_system_prompt_layers_project_instructions_on_every_protocol() {
     for (scenario, model) in [
@@ -1522,18 +1468,8 @@ fn model_id(reference: &str) -> &str {
     reference.split_once('/').expect("provider/model").1
 }
 
-// ---------------------------------------------------------------------------
-// Scenario B — provider tool call -> real tool -> continuation
-// ---------------------------------------------------------------------------
-
-/// The provider requests a tool; rustX executes the **real** native Read
-/// through `ConversationToolRuntime`; the continuation request carries the
-/// real tool result. The emulator never touches the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tool_call_runs_the_real_tool_and_continues() {
-    // The workspace exists before the emulator starts: the scripted tool
-    // call carries the fixture's absolute path so the emulator can substitute
-    // the concrete root at scenario build time.
     let root = tempfile::tempdir().expect("temp root");
     let workspace = root.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -1576,19 +1512,11 @@ async fn a_tool_call_runs_the_real_tool_and_continues() {
     emulator.finish().await;
 }
 
-// ---------------------------------------------------------------------------
-// Scenario C — a real workspace Skill
-// ---------------------------------------------------------------------------
-
 /// rustX discovers a real workspace Skill, renders its compact catalog through
 /// the normal Effective System Prompt path, and executes the real Read of the
 /// Skill's own `SKILL.md`. Python implements no part of that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_skill_reaches_the_provider_and_is_read_by_the_real_tool() {
-    // The Skill must exist before composition: the capability candidate is
-    // prepared and committed during `compose`. The workspace also exists
-    // before the emulator starts so the capability snapshot can publish the
-    // host location the scripted Read call uses.
     let root = tempfile::tempdir().expect("temp root");
     let workspace = root.path().join("workspace");
     let package = workspace.join(".agents/skills").join(SKILL_NAME);
@@ -1670,10 +1598,6 @@ async fn a_real_skill_reaches_the_provider_and_is_read_by_the_real_tool() {
     emulator.finish().await;
 }
 
-// ---------------------------------------------------------------------------
-// Scenario D — a deterministic provider failure
-// ---------------------------------------------------------------------------
-
 /// A permanent provider HTTP failure settles the attempt exactly once as a
 /// normalized model failure, with exactly one provider request: no retry and
 /// no extra model turn.
@@ -1730,26 +1654,6 @@ async fn a_provider_failure_settles_once_without_a_retry() {
     emulator.finish().await;
 }
 
-// ---------------------------------------------------------------------------
-// Scenario E — an interrupted stream, ordered by a gate rather than a sleep
-// ---------------------------------------------------------------------------
-
-/// Cancellation lands provably after the first streamed delta and before
-/// anything the gate holds back.
-///
-/// The linearization point is the emulator's `gate_reached` observation, not
-/// a timer: the driver waits for it, cancels, and then waits for the
-/// provider to observe the client disconnect. Nothing sleeps.
-///
-/// This asserts one terminal cancellation settlement, no extra provider
-/// request, and a physically closed provider connection.
-///
-/// Issue #12 (M9b) durable-start facts: the emulator gate is only reachable
-/// **after** the model-turn start commit (the provider is never invoked
-/// before it), so at the gate the request is durably started — exactly one
-/// `ModelRequestStarted` and exactly one started Request Snapshot — and the
-/// later cancellation settles that started request without ever
-/// reclassifying it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
     let Some(emulator) = ProviderEmulator::start("gated_stream_cancellation").await else {
@@ -1759,14 +1663,8 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
 
     driver.submit(TURN_ONE);
 
-    // The provider has flushed "partial" and is suspended. Everything after
-    // this point provably happens after that flush.
     emulator.await_gate("before-remaining-text").await;
 
-    // M9b: the provider is only invoked after the durable model-turn start
-    // commit, so with the request in flight the start fact already exists:
-    // exactly one started Request Snapshot, bound to exactly one
-    // `ModelRequestStarted` event.
     let snapshots = driver
         .request_history()
         .page(None, 32)
@@ -1808,8 +1706,6 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
         MethodResult::CancellationAccepted { .. }
     ));
 
-    // The runtime really dropped the provider connection; this is observed,
-    // not assumed.
     emulator.await_client_disconnect().await;
     emulator.release_gate("before-remaining-text").await;
 
@@ -1839,10 +1735,6 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
     emulator.finish().await;
 }
 
-// ---------------------------------------------------------------------------
-// Scenario F — compaction through the real provider boundary
-// ---------------------------------------------------------------------------
-
 /// Compaction invokes the real provider and the rewritten Conversation
 /// Surface reaches the next primary request, on both summary-model policies.
 ///
@@ -1861,8 +1753,6 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
 /// reserve, the output budget, and the emulator's scripted reply size fix
 /// the threshold crossing exactly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// The composed compaction proof is one scenario observed end to end; keeping
-// it together preserves the request ordering that is the whole point.
 #[allow(clippy::too_many_lines)]
 async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
     for (scenario, auxiliary, expected_auxiliary) in [
@@ -1928,8 +1818,6 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
         assert_eq!(head.activation_id, latest.activation_id);
         assert!(head.destination_installation.is_none());
         assert!(head.summary_preview.is_some());
-        // Compaction never rewrote the ledger: the retired original is still
-        // there, byte for byte.
         assert!(
             canonical.iter().any(|message| matches!(
                 message,
@@ -2098,7 +1986,6 @@ async fn compaction_uses_an_explicit_cross_provider_summary_profile() {
     emulator.finish().await;
 }
 
-/// A native-format rejection downgrades only its current operation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_format_rejections_downgrade_once_per_compaction_operation() {
     assert_compaction_format_rejection(
@@ -2345,9 +2232,6 @@ async fn summary_retry_reuses_frozen_wire_input_and_commits_one_checkpoint() {
     emulator.finish().await;
 }
 
-/// A smaller real summary model processes more than twelve normal fragments
-/// after an explicit native-format rejection. The operation keeps the admitted
-/// model/Profile, accounts for every physical request and activates once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
@@ -2376,9 +2260,6 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
     };
     let driver = Driver::start(&emulator, &setup).await;
-    // Make the first source itself larger than the Summary allowance. This
-    // forces exact prefix pricing rather than leaving whole-message slack
-    // that could hide the added Prompt schema cost after the Native failure.
     let mut source_padding = String::with_capacity(782 * 64);
     for index in 0..782 {
         write!(
@@ -2394,8 +2275,6 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     );
     driver.submit(&prompt);
 
-    // This barrier is reached on the Prompt retry after the Native failure.
-    // A Session update now cannot alter any remaining call in this operation.
     tokio::select! {
         _ = emulator.await_gate_with_timeout("first-prompt-summary", std::time::Duration::from_secs(300)) => {}
         (_, early_outcome) = driver.settle_observing(|event| {
@@ -2461,8 +2340,6 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     )
     .unwrap();
     let prompt_instruction = frozen_schema.prompt_instruction();
-    // Reconstruct the provider-neutral Summary input from the observed wire
-    // body and use the production estimator over the complete frozen request.
     let text_parts = |content: &serde_json::Value| -> Vec<String> {
         match content {
             serde_json::Value::String(text) => vec![text.clone()],
@@ -2612,8 +2489,6 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             .contains("chunked-call-001")
     }));
 
-    // Read the immutable native journal in bounded pages, not the live client
-    // projection. These events carry the accepted ranges and real Call IDs.
     let mut journal = Vec::new();
     let mut after = None;
     loop {
@@ -2862,8 +2737,6 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
             .len(),
         1
     );
-    // Independently enumerate canonical source records at the captured cut.
-    // Every retired occurrence must be covered through its complete rendering.
     let mut at_cut = Vec::new();
     let mut after = rustx::context::resources::LedgerFrontier(0);
     loop {
@@ -2882,9 +2755,6 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
         after = rustx::context::resources::LedgerFrontier(page.rows.last().unwrap().0);
         at_cut.extend(page.rows.into_iter().map(|(_, message)| message));
     }
-    // The installed checkpoint also retains post-capture appends. Identify
-    // the retired prefix against original canonical identities, never by
-    // subtracting its current tail size from the older capture length.
     let installed = driver.store.projection_head().unwrap().unwrap();
     let retained: std::collections::BTreeSet<_> = installed
         .candidate
@@ -2960,22 +2830,7 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     emulator.finish().await;
 }
 
-// ---------------------------------------------------------------------------
-// Scenario F2 — repeated compaction through the real provider boundary
-// ---------------------------------------------------------------------------
-
-/// Two committed compactions through the real provider boundary, on both
-/// summary-model policies (Issue #27).
-///
-/// Where Scenario F proves one compaction, this scenario proves the
-/// composition: the second compaction operates on the already-compacted
-/// surface, its summary input retires the still-active first summary, and
-/// retired bytes never reach the provider again — asserted externally on the
-/// recorded wire bodies and internally on the canonical ledger, the frozen
-/// request snapshots, and their historical reconstructions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// The composed compaction proof is one scenario observed end to end; keeping
-// it together preserves the request ordering that is the whole point.
 #[allow(clippy::too_many_lines)]
 async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies() {
     for (scenario, auxiliary, expected_auxiliary) in [
@@ -3023,7 +2878,6 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             "{scenario}: {outcome:?}"
         );
 
-        // Exactly two committed compactions, in generation order.
         let generations: Vec<u64> = events_two
             .iter()
             .chain(events_three.iter())
@@ -3091,7 +2945,6 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             );
         }
 
-        // The wire: five requests, each exactly what the scenario asserts.
         let requests = emulator.requests().await;
         assert_eq!(
             requests.len(),
@@ -3132,8 +2985,6 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             "{scenario}: the second rewritten surface carries exactly the second summary"
         );
 
-        // The frozen request snapshots reconstruct the three primary
-        // requests through the real provider path, after both compactions.
         await_history_len(&driver, 3).await;
         let history = driver.request_history();
         let snapshots = crate::common::request_snapshots(&history);
@@ -3173,8 +3024,6 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
     }
 }
 
-/// Waits for the post-settlement transfer of frozen request facts to the
-/// runtime-owned append-only history.
 async fn await_history_len(driver: &Driver, expected: usize) {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
@@ -3188,16 +3037,6 @@ async fn await_history_len(driver: &Driver, expected: usize) {
     .expect("request history transfer must settle");
 }
 
-// ---------------------------------------------------------------------------
-// Scenario G — the immutable attempt model, observed from outside rustX
-// ---------------------------------------------------------------------------
-
-/// A session-model update that linearizes after admission never changes the
-/// running attempt's model, and the next attempt uses the new one.
-///
-/// The proof is external: the emulator asserts the `model` field of both
-/// requests, and the gate — not a sleep — establishes that the update
-/// happened while the first attempt was mid-stream.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     let Some(emulator) = ProviderEmulator::start("frozen_attempt_model").await else {
@@ -3208,8 +3047,6 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     driver.submit(FIRST_ATTEMPT);
     emulator.await_gate("session-model-updated").await;
 
-    // The first attempt is provably in flight and has already been billed
-    // its provider request.
     let next_model = SessionModelConfig {
         auxiliary: AuxiliaryModelPolicy::default(),
         ..SessionModelConfig::of(
@@ -3266,10 +3103,6 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
     emulator.finish().await;
 }
 
-// ---------------------------------------------------------------------------
-// Scenario H — durable startup recovery against the real provider (Issue #12)
-// ---------------------------------------------------------------------------
-
 /// A crash after the request-start commit resends nothing, proven at the real
 /// provider boundary.
 ///
@@ -3294,13 +3127,11 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
 /// unexpected provider request and would fail the run rather than pass
 /// quietly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One crash, one recovery, one composed proof.
+#[allow(clippy::too_many_lines)]
 async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     let Some(emulator) = ProviderEmulator::start("restart_after_request_start").await else {
         return;
     };
-    // The root outlives both runtimes: instance #2 reopens the exact same
-    // durable conversation instance #1 died in.
     let root = tempfile::tempdir().expect("temp root");
     let setup = Setup::new(&format!("emulator/{CHAT_MODEL}"));
     let workspace = root.path().join("workspace");
@@ -3321,7 +3152,6 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
         runtime_root: root.path().join("private"),
     };
 
-    // ---- runtime instance #1, in its own execution runtime ----
     let (crash_tx, crash_rx) = tokio::sync::oneshot::channel::<()>();
     let first_paths = paths.clone();
     let first = std::thread::spawn(move || {
@@ -3341,8 +3171,6 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
                 })])
                 .await
                 .expect("inbound accepted");
-            // Park until the driver has observed the provider gate. The
-            // attempt is in flight, parked on the provider stream.
             let _ = crash_rx.await;
         });
         // Dropping the execution runtime drops every runtime-owned task —
@@ -3351,28 +3179,21 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
         drop(execution);
     });
 
-    // The provider has received request #1 and flushed its first delta.
-    // Everything after this point provably happens after that.
     emulator.await_gate("before-remaining-text").await;
     let requests_before_crash = emulator.requests().await;
     assert_eq!(requests_before_crash.len(), 1, "exactly one request so far");
 
-    // Crash.
     crash_tx
         .send(())
         .expect("the first runtime is still parked");
     first.join().expect("the first runtime's thread exits");
-    // The connection really went away; this is observed, not assumed.
     emulator.await_client_disconnect().await;
     emulator.release_gate("before-remaining-text").await;
 
-    // ---- runtime instance #2 over the same durable conversation ----
     let catalog = rustx::local_runtime::SessionCatalog::open_existing(&paths.runtime_root)
         .unwrap()
         .unwrap();
     let session = catalog.persisted_session_ids()[0].clone();
-    // The provider disconnect proves the Attempt stopped. The independent
-    // Execution Client supervisor still has to publish physical settlement.
     #[cfg(target_os = "linux")]
     tokio::time::timeout(
         rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT,
@@ -3410,9 +3231,6 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     .expect("the second runtime recovers the durable conversation");
     let report = recovered.runtime().recovery();
 
-    // All request tasks stopped at the provider gate. No worker could run
-    // their graceful cancellation epilogue during executor teardown, so the
-    // durable prefix has a started request with no externally known outcome.
     match report.attempt_class() {
         AttemptRecoveryClass::IndeterminateExternalOutcome {
             attempt_id,
@@ -3433,10 +3251,6 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
                 "the interrupted attempt is settled exactly once by recovery"
             );
 
-            // The historical provider-neutral request reconstructs exactly,
-            // from frozen durable facts alone — and reconstructability is
-            // still not permission to replay. The identity comes from the
-            // retained snapshot itself, never from a guessed turn ordinal.
             let history = recovered.runtime().request_history();
             let page = history.page(None, 8).expect("the retained snapshot page");
             let snapshot = page
@@ -3471,10 +3285,6 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
         }
     }
 
-    // The provider saw the request exactly once. The scenario declares
-    // exactly one step, so any
-    // resend would have been an unexpected provider request and would have
-    // failed the run rather than pass quietly.
     assert_eq!(
         emulator.requests().await.len(),
         1,
@@ -3483,7 +3293,6 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     emulator.finish().await;
 }
 
-/// The composition dependencies shared by both runtime instances above.
 fn dependencies() -> LocalRuntimeDependencies {
     LocalRuntimeDependencies {
         credentials: Some(Arc::new(MapCredentialEnvironment::new([(
@@ -3627,8 +3436,6 @@ async fn image_tool_round_trip_and_text_model_switch() {
         body_text(&requests[3]).contains(&data),
         "canonical image survives text projection and source deletion"
     );
-    // The real child process owns a different conversation and a text-only
-    // invocation. Parent image history must not leak across that boundary.
     driver.model_set(text_model).await.unwrap();
     driver.submit("delegate the retained image context as text");
     let (_, outcome) = driver.settle().await;
@@ -3655,8 +3462,6 @@ async fn image_tool_round_trip_and_text_model_switch() {
     );
     assert!(driver.canonical_history().contains(&canonical_image));
 
-    // The terminal event can precede return of the native Attempt owner.
-    // Observe this exact runtime's idle cut before submitting compaction.
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             match rpc(
@@ -3687,19 +3492,13 @@ async fn image_tool_round_trip_and_text_model_switch() {
     })
     .await
     .expect("native owners must return before manual compaction");
-    // The first shortest valid prefix covers ingress context. A second real
-    // compaction advances over the image ToolCall/result and retained Summary.
-    // Both invoke the production summary builder and provider adapter.
     let canonical_before_compaction = driver.canonical_history();
     for settled_provider_count in [7, 8] {
-        // Logical Attempt settlement can precede its physical tail. Busy admits
-        // no provider call; every error after an invocation is substantive.
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let result = if settled_provider_count == 7 {
                     driver.compact_context().await
                 } else {
-                    // A new operation needs its own idempotency key.
                     rpc(
                         &driver.connection,
                         Method::CompactContext {
@@ -3836,8 +3635,6 @@ async fn cross_turn_image_projection_reconciles_native_coverage_before_frozen_re
             requests[2]["body"].get("previous_response_id").is_none(),
             "stale stored coverage was cleared"
         );
-        // Accepted-output uniqueness belongs to the complete original Ledger,
-        // independently of the bounded checkpoint body cache.
         let canonical = driver.canonical_history();
         assert_eq!(
             canonical
@@ -3951,9 +3748,6 @@ async fn retired_native_coverage_does_not_anchor_overflow_compaction_or_frozen_r
     else {
         return;
     };
-    // The selected old prefix must be larger than the deterministic rendered
-    // JSON summary, so this overflow recovery can make actual progress while
-    // retaining the image call/result groups whose coverage is under test.
     driver.submit(&format!(
         "Read sixteen images, then one more. {}",
         "Retain the image review context and its source. ".repeat(40)
@@ -3979,7 +3773,6 @@ async fn retired_native_coverage_does_not_anchor_overflow_compaction_or_frozen_r
             .contains("seventeenth-image"),
         "summary selection did not receive the retired continuation anchor"
     );
-    // Count immutable accepted output, not the bounded checkpoint head.
     let canonical = driver.canonical_history();
     assert_eq!(
         canonical
@@ -4208,9 +4001,6 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         } else {
             (body["messages"].as_array().unwrap(), "tool", "tool_call_id")
         };
-        // Stored Responses sends only the tail after its continuation boundary.
-        // Chat retains initial User/runtime context and projects tool images
-        // into labelled User media after the complete text-only result group.
         let chat = !text_model.contains("responses");
         let expected_context_users = if body.get("previous_response_id").is_some() {
             0
@@ -4333,7 +4123,6 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         17,
         "request projection never edits successful canonical results"
     );
-    // Remove the original filesystem source before either later model request.
     std::fs::write(workspace.join("sample.png"), b"changed").unwrap();
     std::fs::remove_file(workspace.join("sample.png")).unwrap();
     if let Some(text_model) = text_model {
@@ -4363,7 +4152,6 @@ async fn image_budget_continuation(scenario: &str, image_model: &str, text_model
         assert_eq!(requests.len(), 4);
         assert!(!body_text(&requests[2]).contains(&encoded));
         assert_eq!(body_text(&requests[3]).matches(&encoded).count(), cap);
-        // Original successful canonical Tool results remain immutable.
         let after = driver.canonical_history();
         for message in &canonical {
             assert!(after.contains(message));

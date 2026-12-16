@@ -1,6 +1,3 @@
-//! Only the latest immutable attempt owns these finite item preparations.
-//! Admission is replayed against the current shared budget; source references
-//! and deferred evidence are always assembled from the current seed.
 use super::shared_attempt::SharedAttempt;
 use super::{ForegroundToolExecution, ForegroundToolState, InFlightBlock};
 use crate::model::session::{AttemptModelView, AuxiliaryModelView};
@@ -13,8 +10,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 type Item<T> = Arc<OnceLock<T>>;
 
-/// Attempt fields contribute to the final attempt budget together. They need
-/// admission replay, but no separate structural-fit walk that is then discarded.
 pub(super) struct PreparedItem<T> {
     value: Arc<T>,
     capture: Capture,
@@ -122,8 +117,6 @@ fn live_block_view_with<'a>(
             }));
         });
         let value = match &normalized {
-            // These DTOs contain strings, identities and integer coordinates;
-            // native equality is exact for every field, including raw arguments.
             Some((value, encoded, required)) if value == block => PreparedLiveBlock::Source {
                 encoded: *encoded,
                 required: *required,
@@ -132,8 +125,6 @@ fn live_block_view_with<'a>(
             Some(_) => PreparedLiveBlock::Normalize,
             None => PreparedLiveBlock::Rejected,
         };
-        // Move this allocation into the first output instead of cloning it from
-        // the cache. OnceLock contenders use the recorded proof below.
         fresh = Some(normalized);
         value
     });
@@ -148,13 +139,10 @@ fn live_block_view_with<'a>(
                     .admit_prepared(*encoded, *required)
                     .then_some(Cow::Borrowed(block));
             }
-            // First-stage rejection must not touch the shared eviction state.
             PreparedLiveBlock::Rejected => return None,
             PreparedLiveBlock::Normalize => prepare(),
         }
     };
-    // Prepare exactly once even when the current shared budget cannot admit it.
-    // These are the same two stages as Capture::live_block, in the same order.
     let (value, encoded, required) = normalized?;
     capture
         .admit_prepared(encoded, required)
@@ -171,8 +159,6 @@ pub(super) struct Items {
     pub model: Item<PreparedItem<Option<Box<AttemptModelView>>>>,
     pub settings: Item<PreparedItem<Option<AdmittedSettings>>>,
     pub blocks: Vec<Item<PreparedLiveBlock>>,
-    // Reserve only: deferred source selection and the public Tool copy must
-    // still use the current row, rather than a cached decorated result.
     pub tools: Vec<Item<PreparedItem<bool>>>,
 }
 
@@ -220,8 +206,6 @@ impl PreparedAttemptItems {
                 .take(CHECKPOINT_PAGE_ITEMS)
                 .enumerate()
                 .map(|(i, block)| {
-                    // InFlightBlock contains strings, identities and integer
-                    // coordinates only: native equality is exact wire equality.
                     reused(
                         latest.items.blocks.get(i),
                         old_blocks.is_some_and(|old| old.same_block(blocks, i))
@@ -289,8 +273,6 @@ fn same_invocation(
     left: &crate::model::invocation::ModelInvocationView,
     right: &crate::model::invocation::ModelInvocationView,
 ) -> bool {
-    // Exhaustive destructuring makes additions to this DTO require a deliberate
-    // equality decision. Only request_params contains ordered maps/floats.
     let crate::model::invocation::ModelInvocationView {
         model,
         protocol,
@@ -399,8 +381,6 @@ fn same_tool(left: &ForegroundToolExecution, right: &ForegroundToolExecution) ->
         (ForegroundToolState::Assembled { .. }, ForegroundToolState::Assembled { .. }) => true,
         _ => false,
     };
-    // Reject pathological JSON depth before PartialEq descends into it. Native
-    // equality then covers every remaining field, including authoritative refs.
     committed && state && left == right
 }
 

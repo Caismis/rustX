@@ -1,7 +1,4 @@
-//! Zero-Session source authority: commits transfer ownership before a lost
-//! response, inert isolated sources, hot restart and validated repair, and
-//! source authoring disjoint from model selection.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test]
@@ -106,7 +103,7 @@ async fn c07_zero_session_commit_transfers_ownership_before_lost_response() {
                 )
                 .await
         });
-        waiting.await.unwrap(); // Persistence and transfer happened; RPC has not returned.
+        waiting.await.unwrap();
         rpc.abort();
         assert!(rpc.await.unwrap_err().is_cancelled());
         let applied = source_settled(&f, &SourceTarget::User).await;
@@ -331,8 +328,6 @@ async fn c05_broken_source_retains_revision_inventory_and_explicit_validated_rep
         let repaired = repaired_projection;
         assert!(repaired.user.authored.is_some());
         assert!(repaired.user.diagnostic.is_none());
-        // Missing defaults are valid setup in progress. A dangling selection
-        // still diagnoses the reference without taking away the editor.
         let mut document: toml::Value =
             toml::from_str(&std::fs::read_to_string(&repaired.user.path).unwrap()).unwrap();
         document["agent"].as_table_mut().unwrap().remove("model");

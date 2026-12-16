@@ -1199,8 +1199,6 @@ async fn terminal_returned_by_a_poll_crossing_the_deadline_is_evidence_not_succe
     ])
     .inspect(move |item| {
         if matches!(item, ModelStreamItem::Event(ModelEvent::Completed { .. })) {
-            // The timer branch was pending before the provider was polled.
-            // Reaching the idle boundary inside that poll must not bypass it.
             during_poll.advance(15);
         }
     })

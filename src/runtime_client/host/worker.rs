@@ -1,5 +1,3 @@
-//! The projection worker lifecycle: state locks, worker admission, presentation
-//! reads and drain. The worker never owns runtime cancellation or settlement.
 use super::super::projection::LiveReadError;
 use super::publication::commit_display;
 use super::publication::prepared_lock;
@@ -104,8 +102,6 @@ impl ClientInner {
             .cloned()
     }
 
-    /// Prepares queued evidence for explicit worker/control operations.
-    /// Public observation reads use the already published cut without draining.
     pub(crate) fn lock_state(&self) -> MutexGuard<'_, ClientState> {
         prepared_lock(
             &self.state,
@@ -119,14 +115,10 @@ impl ClientInner {
         )
     }
 
-    /// Capture published read authority without preparing or publishing work.
     pub(super) fn lock_published_state(&self) -> MutexGuard<'_, ClientState> {
         self.state.lock().expect("published native read state")
     }
 
-    /// Pending readback is advisory repair at its captured fence. A raced or
-    /// unpublished mutation uses the already represented semantic pending view;
-    /// candidate acquisition never retries to catch the head.
     #[cfg(test)]
     pub(super) fn snapshot_candidate(
         &self,
@@ -158,8 +150,6 @@ impl ClientInner {
             hook();
         }
         let candidate = candidate.materialize(self.store.as_ref())?;
-        // Completion belongs to C, regardless of whether C may still repair live
-        // state. Reuse the background installation owner after folding new facts.
         drop(self.lock_state());
         let trace_total = self
             .store
@@ -192,8 +182,6 @@ impl ClientInner {
         Ok(candidate)
     }
 
-    /// A bound live projection can expose interactions to a future client.
-    /// Admission follows runtime binding, never external attachment presence.
     pub(crate) fn admits_interaction_publication(&self) -> bool {
         self.runtime.is_some() && !self.read_only
     }
@@ -219,11 +207,7 @@ impl ClientInner {
             .map(|runtime| runtime.tool_runtime().workflows().clone())
     }
 
-    /// Advances source-backed Journal and read-domain observations for idle subscribers.
-    /// Native owner callbacks publish their finite receipts synchronously; this worker
-    /// reads remaining indexed sources outside the Projection lock. Its cancellable
-    /// blocking read is joined before shutdown releases physical source ownership.
-    #[allow(clippy::too_many_lines)] // Test-only stage probes preserve the production owner sequence.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn ensure_worker(self: &Arc<Self>) {
         let Some(mut worker_slot) = self.claim_worker() else {
             return;
@@ -306,8 +290,6 @@ impl ClientInner {
                     let Some(store) = store.upgrade() else {
                         break;
                     };
-                    // One bounded read in flight. It owns no host/runtime or
-                    // projection lock; semantic delivery continues while it waits.
                     #[cfg(test)]
                     let hook = read_domain_hook.lock().unwrap().take();
                     let mut read_slot = reads.lock().await;
@@ -339,7 +321,6 @@ impl ClientInner {
                 store.close_presentation_reader();
             }
             let _ = drain_projection_read(&reads).await;
-            // Cancellation is followed by terminal proof, not handle detachment.
             #[cfg(test)]
             pending.signal_worker_exit();
         });
@@ -350,7 +331,6 @@ impl ClientInner {
         self.read_store.close_presentation_reader();
     }
 
-    /// Cancel Store waits/queries, then join semantic delivery and its finite read.
     pub(crate) async fn drain_projection(&self) -> Result<(), tokio::task::JoinError> {
         self.read_store.close_presentation_reader();
         self.pending.close();
@@ -360,8 +340,6 @@ impl ClientInner {
         if let ProjectionWorker::Running(worker) = &mut *worker_slot {
             *worker_slot = ProjectionWorker::Joined(worker.await);
         }
-        // The read slot outlives worker panic/abort. Neither await removes its
-        // original handle until completion, including a cancelled drain waiter.
         let read_result = drain_projection_read(&self.projection_read).await;
         let worker_result = match std::mem::take(&mut *worker_slot) {
             ProjectionWorker::Joined(result) => result,
@@ -371,15 +349,6 @@ impl ClientInner {
         worker_result.and(read_result)
     }
 
-    /// Drains the conversation runtime and returns only after it is
-    /// quiescent. Runtime Client remains a control adapter: the semantic
-    /// lifecycle and all settlement ownership remain in `ConversationRuntime`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::InvalidState`] while the runtime is
-    /// not yet activated: an inert conversation has no runtime lifecycle
-    /// to end, so the request is refused and nothing is published.
     pub(crate) async fn shutdown(&self) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.ensure_writable_runtime()?;
         self.runtime

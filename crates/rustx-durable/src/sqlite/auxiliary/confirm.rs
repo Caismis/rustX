@@ -1,5 +1,3 @@
-//! Exact authoritative confirmation of previously attempted auxiliary commits.
-
 use super::{
     AuxiliaryAuditCut, AuxiliaryCallStart, AuxiliaryCallStartCommit, AuxiliaryCommitConfirmation,
     AuxiliaryCommitDisposition, AuxiliaryRequestStart, AuxiliaryRequestStartCommit,

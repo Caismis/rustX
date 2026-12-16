@@ -1,4 +1,3 @@
-//! Event observation and subscriptions over the projection replay ring.
 use super::{
     Arc, AttachmentId, ClientInner, EventDelivery, EventSubscription, RuntimeClientCursor,
     RuntimeClientError, RuntimeClientResult, SubscriberPoll, SubscriptionInner,
@@ -22,8 +21,6 @@ impl core::fmt::Debug for EventSubscription {
 }
 
 impl ClientInner {
-    /// A request-owned wait reads the Child Projection's native ring. There
-    /// is no Parent mirror and no event queue beyond this finite result batch.
     pub(crate) async fn observe_events(
         self: &Arc<Self>,
         attachment_id: &AttachmentId,
@@ -106,18 +103,6 @@ impl ClientInner {
         self.pending.committed_journal_frontier()
     }
 
-    /// Subscribes one attachment to the observation stream after a
-    /// serviceable cursor.
-    ///
-    /// The returned subscription receives every subsequently published
-    /// event (and the retained replay gap) or fails explicitly with
-    /// [`RuntimeClientError::ResyncRequired`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::NotAttached`] for an unknown
-    /// attachment identity and [`RuntimeClientError::ResyncRequired`] for
-    /// an unserviceable cursor.
     pub(crate) fn subscribe_events(
         self: &Arc<Self>,
         attachment_id: &AttachmentId,
@@ -140,8 +125,6 @@ impl ClientInner {
             .expect("admitted attachment")
             .subscriber_id = Some(subscriber_id);
         drop(state);
-        // Registration creates display demand without doing Store I/O under
-        // the attachment lock. Retained semantic replay is unchanged.
         self.pending
             .push(ConversationObservation::JournalSourceReady);
         Ok((
@@ -161,10 +144,6 @@ impl ClientInner {
         ))
     }
 
-    /// Subscription replacement and removal of the previous registration
-    /// share this host lock. A transport can observe the old handle closing
-    /// before the attachment has stored its new handle, so retirement must
-    /// consult this owner rather than the attachment's delivery-handle cache.
     pub(crate) fn subscription_superseded(
         &self,
         attachment_id: &AttachmentId,
@@ -202,7 +181,6 @@ impl EventSubscription {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// Polls the projection once for the next retained event.
     fn poll(&self) -> EventDelivery {
         let Some(host) = self.inner.host.upgrade() else {
             return EventDelivery::Closed;

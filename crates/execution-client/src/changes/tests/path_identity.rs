@@ -62,8 +62,6 @@ async fn git_and_ignored_capture_paths_keep_both_comparisons() {
     let literal = root.join(r"a\b.txt");
     fs::write(&nested, "nested before\n").unwrap();
     fs::write(&literal, "literal before\n").unwrap();
-    // Force-track the nested path; the literal-backslash path remains ignored
-    // and can only be observed through its native first-mutation capture.
     fs::write(root.join(".gitignore"), "*.txt\n").unwrap();
     git(root, &["add", "-f", "--", "a/b.txt"]);
     git(root, &["check-ignore", "--quiet", "--", r"a\b.txt"]);
@@ -133,8 +131,6 @@ async fn native_paths_with_identical_lossy_labels_keep_both_comparisons() {
     let store = Arc::default();
     let record = start(root, &store, "lossy-paths");
     record.before_tools().await;
-    // Reverse capture order to verify deterministic ordering comes from the
-    // real paths even when every serialized path/display string is identical.
     record.capture(&second);
     record.capture(&first);
     fs::write(&first, "first after\n").unwrap();

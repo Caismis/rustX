@@ -68,12 +68,6 @@ pub use schema::{
     ELEVATION_REASON_FIELD, SchemaError, compile_model_definition, resolve_invocation_metadata,
     validate_business_arguments, validate_canonical_schema,
 };
-// The task list is split at the authority boundary rather than exported as
-// one surface. What a consumer may hold is the *derived* list and the rules
-// for reading one out of canonical history; what mutates or settles it is
-// the Agent Loop's, because settlement is the claim that the Ledger already
-// carries the list being installed, and nothing outside the loop can make
-// that claim truthfully.
 pub use todo::{
     TODO_TOOL_ID, TodoCounts, TodoEffect, TodoRebuildError, TodoSnapshot, TodoSnapshotError,
     TodoStatus, TodoTask, published_snapshot,

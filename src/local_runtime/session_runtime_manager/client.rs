@@ -1,7 +1,3 @@
-//! The non-owning managed-runtime client: registry-admitted operation leases
-//! and configuration observation sources. Dropping any of them has no runtime
-//! side effects beyond releasing its own lease.
-
 use super::super::session::SessionId;
 use super::Entry;
 use super::ManagedRuntime;
@@ -15,7 +11,6 @@ use std::sync::Arc;
 use std::sync::Weak;
 use std::sync::atomic::Ordering;
 
-/// Private, non-cloneable server-operation ownership. Never lent to a client.
 pub(crate) struct OperationLease(Option<Arc<ResidentRuntime>>);
 
 impl OperationLease {
@@ -42,7 +37,6 @@ impl OperationLease {
             })
     }
 
-    /// Select the already-admitted incarnation without retaining another owner.
     pub(crate) fn configuration_source(&self) -> ConfigurationObservationSource {
         ConfigurationObservationSource {
             resident: Arc::downgrade(self.0.as_ref().expect("operation resident")),
@@ -50,15 +44,11 @@ impl OperationLease {
     }
 }
 
-/// A read selector lent only to the server operation whose lease owns its
-/// lifetime. It cannot admit work, extend residency, or expose a runtime handle.
 pub(crate) struct ConfigurationObservationSource {
     resident: Weak<ResidentRuntime>,
 }
 
 impl ConfigurationObservationSource {
-    /// Preserve the original native application publication fence while reading
-    /// the admitted incarnation, including while registry retirement drains it.
     pub(crate) fn read(
         &self,
         manager: &SessionRuntimeManager,
@@ -87,7 +77,6 @@ impl Drop for OperationLease {
     fn drop(&mut self) {
         let resident = self.0.take().expect("operation resident");
         let operations = resident.operations.clone();
-        // Release strong ownership before publishing the drain acknowledgement.
         drop(resident);
         operations.send_modify(|count| *count -= 1);
     }
@@ -124,14 +113,11 @@ impl ManagedRuntimeClient {
         {
             return Err(RuntimeManagerError::StaleIncarnation);
         }
-        // Same lock as Loaded -> Unloading: no late increment is possible.
         resident.activity.fetch_add(1, Ordering::Relaxed);
         resident.operations.send_modify(|count| *count += 1);
         Ok(OperationLease(Some(resident.clone())))
     }
 
-    /// Admit work to a server-owned task. The caller receives only a reply channel;
-    /// cancellation or retention of that receiver cannot retain the operation lease.
     pub(crate) fn start_operation<T, F, Fut>(
         &self,
         operation: F,
@@ -156,9 +142,6 @@ impl ManagedRuntimeClient {
                 .get(&identity.conversation)
                 .cloned()
         };
-        // The synchronous factory selects only the original admitted owner;
-        // it cannot borrow this lease into its static execution future. Full
-        // reads run later in the server task, whose lease covers retirement.
         let operation = operation(&lease);
         let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -173,9 +156,6 @@ impl ManagedRuntimeClient {
         Ok(receiver)
     }
 
-    /// Native execution and terminal observation retain their own business tails.
-    /// The manager lease covers native admission only; the reply cannot pin
-    /// residency or prevent an explicit unload from draining that native tail.
     pub(crate) fn start_native_tail_operation<F, Fut>(
         &self,
         admission: F,
@@ -229,11 +209,6 @@ impl ManagedRuntimeClient {
         self.current().map(|_| ())
     }
 
-    /// Admit a non-owning controller and linearize its snapshot/subscription.
-    /// # Errors
-    /// Stale incarnations and conflicting controllers are rejected.
-    /// # Panics
-    /// Panics if a composition mutex is poisoned.
     pub(crate) fn attach(
         &self,
     ) -> Result<
@@ -256,7 +231,6 @@ impl ManagedRuntimeClient {
         {
             return Err(RuntimeManagerError::StaleIncarnation);
         }
-        // Pin acquisition shares registry publication with idle eviction.
         runtime.external.fetch_add(1, Ordering::Relaxed);
         let external = RuntimeResidencyPin {
             registry: Arc::downgrade(&registry),

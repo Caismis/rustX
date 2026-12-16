@@ -1,5 +1,3 @@
-//! Pure Workflow data nodes. Configuration follows Dify's Template, List
-//! Operator and grouped Variable Aggregator; execution stays native to rustX.
 use self::WorkflowListOperator as O;
 use super::{
     BTreeMap, BTreeSet, MAX_REFERENCE_COMPONENTS, MAX_VALUE_BYTES, SchemaMap, Value,
@@ -83,9 +81,6 @@ fn runtime(message: impl Into<String>) -> WorkflowRunError {
 
 fn environment() -> minijinja::Environment<'static> {
     let mut env = minijinja::Environment::new();
-    // Dify's SandboxedEnvironment uses ordinary Jinja Undefined: an absent
-    // name prints empty and can be tested/defaulted, but invalid operations
-    // on it still fail. Keep JSON inputs typed for filters and conditions.
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_auto_escape_callback(|_| minijinja::AutoEscape::None);
     env.set_unknown_method_callback(|state, value, method, args| {
@@ -103,8 +98,6 @@ fn environment() -> minijinja::Environment<'static> {
     });
     env.set_recursion_limit(32);
     env.set_fuel(Some(50_000));
-    // No source loader or host objects. MiniJinja's built-in range is bounded
-    // to 100,000 entries; iteration also consumes the native fuel budget.
     env
 }
 
@@ -128,9 +121,6 @@ pub(super) fn validate_template(
     }) {
         return Err(invalid("template input names must be ASCII identifiers").at("variables"));
     }
-    // Compilation constant-folds expressions before fuel or output limits
-    // apply. Admission parses syntax only; the isolated renderer owns all
-    // compilation and evaluation of authored expressions.
     minijinja::machinery::parse(
         template,
         "workflow",
@@ -372,8 +362,6 @@ fn matches(item: &Value, filter: &WorkflowListFilter, expected: &Value) -> bool 
     }
 }
 
-/// Compare integer and fractional parts without rounding a JSON integer to f64.
-/// The saturating cast also orders floats beyond every JSON i64/u64 value.
 #[allow(clippy::cast_possible_truncation)]
 fn compare_integer_float(integer: i128, float: f64) -> Ordering {
     let order = integer.cmp(&(float as i128));
@@ -419,7 +407,6 @@ pub(super) fn list(
     let Value::Array(mut items) = input else {
         return Err(runtime("List input must be an array"));
     };
-    // Dify returns an empty input directly, including null endpoint records.
     if !items.is_empty() {
         if let Some(filter) = filter {
             let mut expected = if matches!(filter.operator, O::Empty | O::NotEmpty) {
@@ -439,7 +426,6 @@ pub(super) fn list(
             }
             items.retain(|item| matches(item, filter, &expected));
         }
-        // Serial extraction is 1-based, after filtering and before sorting.
         if let Some(extract) = extract {
             let value = resolve(extract)?;
             let serial = value
@@ -493,7 +479,6 @@ pub(super) fn list(
     Ok(Value::Object(result))
 }
 
-/// Dify's public classification result, independent of the model's routing JSON.
 pub(super) fn classifier_result_schema() -> Value {
     let usage = WorkflowModelOutput::Text {}.schema()["properties"]["usage"].clone();
     json!({"type":"object","properties":{"class_id":{"type":"string"},"class_name":{"type":"string"},"class_label":{"type":"string"},"usage":usage},"required":["class_id","class_name","class_label","usage"],"additionalProperties":false})
@@ -563,9 +548,6 @@ pub(super) fn classifier(
     let messages = classifier_messages(input, instruction, classes);
     let output = classifier_output(classes);
     let model = model.lower().map_err(|e| e.at("model"))?;
-    // User-authored parts were checked in their own classifier scope above.
-    // The generated system message contains typed JSON topic records, rather
-    // than the text/reference-only parts authored by an ordinary Model node.
     super::validate_model_policy(&model).map_err(|e| e.at("model"))?;
     super::validate_model_output(&output, id)?;
     Ok(WorkflowModelProgram {

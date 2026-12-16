@@ -1,4 +1,3 @@
-//! Small bounded directory IO shared by the fixed canonical resource readers.
 use crate::catalog_index::PathIndex;
 use crate::runtime::resources::{RuntimeResourceLoadError, validate_project_resource_path};
 use sha2::{Digest, Sha256};
@@ -9,9 +8,6 @@ mod evidence;
 
 pub(super) use bound_definitions::BoundDefinitions;
 
-/// Capture equality uses complete bytes, or the independently complete finite
-/// domain fence carried by an incomplete observation. The incomplete tree's
-/// fresh observation identity itself never certifies equality.
 pub(crate) fn capture_token(observation: &str) -> Option<&str> {
     if !observation.starts_with("incomplete:") {
         return Some(observation);
@@ -27,8 +23,6 @@ pub(crate) fn same_capture(before: &str, after: &str) -> bool {
     capture_token(before).is_some_and(|token| Some(token) == capture_token(after))
 }
 
-/// Visit names through the retained directory descriptor. Filter unrelated
-/// entries before allocating paths, and publish only a complete observation.
 pub(crate) fn matching_entries(
     boundary: &Path,
     root: &Path,
@@ -75,7 +69,6 @@ pub(crate) fn files(
     })
 }
 
-/// Read only a winning resource. Invalid Workspace identities still shadow User.
 pub(crate) fn read_resource(
     boundary: &Path,
     path: &Path,
@@ -94,12 +87,8 @@ pub(crate) fn read_resource(
         .map_err(|e| RuntimeResourceLoadError::new(e).at(path, "resources"))
 }
 
-/// The entries of a resource root (`.agents`) that configuration reads.
 pub(crate) const SOURCE_ENTRIES: [&str; 5] = ["agents", "hooks", "mcp.toml", "tools", "workflows"];
 
-/// The names, directly under a resource root, that configuration reads: the
-/// source entries and the guidance files. Anything else there — Session
-/// uploads in particular — is not configuration input.
 fn source_entry_names() -> impl Iterator<Item = &'static str> {
     SOURCE_ENTRIES
         .into_iter()
@@ -219,7 +208,6 @@ fn revision_walk(
         }
         let directory =
             crate::package_io::PackageDirectory::open(path).map_err(|e| e.to_string())?;
-        // This inexpensive observation may fall back to the domain fence below.
         for name in directory.names(4096).map_err(|e| e.to_string())? {
             let name = name.as_os_str();
             if depth <= 1
@@ -284,9 +272,6 @@ pub(super) fn resource_revision(
     mut workflows: Option<&mut WorkflowRevision>,
 ) -> String {
     let mut hash = Sha256::new();
-    // Bound arbitrary unused/malformed tree observation. Overflow is not an
-    // admission refusal: accepted domain readers still inspect every accepted
-    // byte for the independent complete fence below, without this work budget.
     match revision_walk(
         root,
         &mut hash,
@@ -297,8 +282,6 @@ pub(super) fn resource_revision(
         workflows.as_deref_mut(),
     ) {
         Ok(()) => format!("sha256:{:x}", hash.finalize()),
-        // An incomplete inspection is explicitly not evidence of equality.
-        // A later verification cannot certify an unchanged tree from a marker.
         Err(reason) => {
             let fence = evidence::capture(root, scope, cancellation, workflows)
                 .unwrap_or_else(|_| "unavailable".into());
@@ -337,8 +320,6 @@ mod tests {
         assert_ne!(initial, observe(&mut digest));
     }
 
-    /// Session uploads and other entries configuration never reads leave the
-    /// revision alone; a source entry or a guidance file changes it.
     #[test]
     fn only_configuration_entries_change_the_revision() {
         let directory = tempfile::tempdir().unwrap();
@@ -561,8 +542,6 @@ mod revision_tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap().join(".agents");
         std::fs::create_dir_all(&root).unwrap();
-        // A non-Skill malformed source exhausts generic byte observation;
-        // Skill asset depth is deliberately no longer an observation input.
         std::fs::File::create(root.join("AGENTS.md"))
             .unwrap()
             .set_len(65 * 1024 * 1024)
@@ -691,9 +670,6 @@ mod revision_tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod case_insensitive_tests {
-    /// On a case-insensitive volume the loaders open `.agents/skills` and
-    /// read the directory named `Skills`: editing a Skill there changes the
-    /// revision exactly as it changes what they load.
     #[test]
     fn a_case_variant_the_loaders_open_is_configuration() {
         let volume = crate::local_runtime::case_insensitive_volume::CaseInsensitiveVolume::new();

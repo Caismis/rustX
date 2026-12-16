@@ -52,11 +52,6 @@ use crate::tools::types::{
 };
 use crate::tools::workspace::Workspace;
 
-/// The SEP-2663 task tool, written against the `fastmcp-tasks` 4.0.3 API.
-///
-/// `task=True` is a declaration of intent — the server decides per call —
-/// and the client's per-request Tasks capability is what makes tasking
-/// applicable at all. rustX advertises it on every `2026-07-28` request.
 const TASK_SERVER: &str = r#"from pathlib import Path
 from fastmcp import FastMCP
 from fastmcp_tasks import TasksExtension
@@ -79,8 +74,6 @@ impl ProgressReporter for NoProgress {
     fn report(&self, _progress: crate::tools::types::ToolProgress) {}
 }
 
-/// A real managed `FastMCP` 4 task tool completes through the generic MCP
-/// path: one `tools/call`, one remote task, one rustX poll loop, one result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_managed_fastmcp_task_completes_through_one_tool_result() {
     if super::common::provider_emulator::required_uv("the real managed FastMCP 4 Tasks acceptance")
@@ -132,8 +125,6 @@ async fn a_real_managed_fastmcp_task_completes_through_one_tool_result() {
     )
     .await
     .expect("the managed FastMCP child connects");
-    // The negotiated revision of this connection, not the installed package
-    // version, is what makes SEP-2663 applicable at all.
     assert_eq!(
         runtime.protocol_version().as_str(),
         rmcp::model::ProtocolVersion::V_2026_07_28.as_str(),
@@ -164,9 +155,6 @@ async fn a_real_managed_fastmcp_task_completes_through_one_tool_result() {
         crate::runtime::types::CancellationReason::UserRequested,
     );
     let progress = NoProgress;
-    // Deliberately **no** Questionnaire authority: this task needs no human,
-    // and driving it proves Tasks and Elicitation are advertised — and
-    // required — independently.
     let context = ToolExecutionContext::new(
         bundle.conversation_id(),
         None,

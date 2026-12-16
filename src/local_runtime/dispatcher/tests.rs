@@ -29,12 +29,9 @@ fn activity(revision: u64) -> ActivityFrame {
     }
 }
 
-/// Two units may have offers outstanding at once, and each ACK opens
-/// exactly its own gate: routing is by typed identity, never by order.
 #[tokio::test]
 async fn acknowledgements_route_by_exact_unit_identity() {
     let (mut parent, child) = pair();
-    // The observation channel is held open but carries nothing here.
     let (_observation_parent, observation_child) = pair();
     let dispatcher = ChildControlDispatcher::start(child, observation_child);
     let authority = dispatcher.anchor_authority();
@@ -52,8 +49,6 @@ async fn acknowledgements_route_by_exact_unit_identity() {
         async move { authority.offer(unit, 22).await }
     });
 
-    // Collect both offers before answering, so the answers are
-    // deliberately delivered in the opposite order.
     let mut offered = Vec::new();
     for _ in 0..2 {
         match read_child_frame(&mut parent).await.expect("offer") {
@@ -90,7 +85,6 @@ async fn acknowledgements_route_by_exact_unit_identity() {
     assert_eq!(offer_first.await.expect("join"), Ok(()));
 }
 
-/// A refusal fails exactly the refused unit's gate with its reason.
 #[tokio::test]
 async fn a_refusal_fails_only_that_unit() {
     let (mut parent, child) = pair();
@@ -139,7 +133,6 @@ async fn parent_eof_fails_every_outstanding_offer() {
         let authority = authority.clone();
         async move { authority.offer(ProcessUnitId::new("unit-a"), 11).await }
     });
-    // Drop the parent end only after the offer is provably outstanding.
     let mut parent = parent;
     assert!(matches!(
         read_child_frame(&mut parent).await.expect("offer"),
@@ -151,7 +144,6 @@ async fn parent_eof_fails_every_outstanding_offer() {
     assert!(handle.parent_lost());
 }
 
-/// An offer made after parent loss fails immediately: nothing may start.
 #[tokio::test]
 async fn an_offer_after_parent_loss_fails_immediately() {
     let (parent, child) = pair();
@@ -167,21 +159,11 @@ async fn an_offer_after_parent_loss_fails_immediately() {
     );
 }
 
-/// The child's drain must complete even while other owners still hold
-/// outbound senders.
-///
-/// The nested anchor authority is installed **process-wide** and every
-/// live supervised unit lease holds a clone, so "the writer ends when
-/// every sender drops" would never happen: the child would hang at exit
-/// instead of letting the parent observe its drain. Drain therefore
-/// closes the queue explicitly, flushing what is already queued.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drain_completes_while_other_owners_still_hold_senders() {
     let (mut parent, child) = pair();
     let (_observation_parent, observation_child) = pair();
     let dispatcher = ChildControlDispatcher::start(child, observation_child);
-    // Two independent owners keep senders alive across the drain,
-    // exactly as the installed authority and a live unit lease would.
     let authority = dispatcher.anchor_authority();
     let handle = dispatcher.handle();
     handle
@@ -207,8 +189,6 @@ async fn drain_completes_while_other_owners_still_hold_senders() {
         Some(ChildFrame::Result(_))
     ));
     assert_eq!(read_child_frame(&mut parent).await.expect("eof"), None);
-    // The surviving owners are inert rather than dangling: a release on
-    // a drained transport is a no-op, not a panic or a hang.
     authority.release(ProcessUnitId::new("unit-a"), 11).await;
     assert_eq!(
         handle
@@ -221,8 +201,6 @@ async fn drain_completes_while_other_owners_still_hold_senders() {
     );
 }
 
-/// Delegate and Cancel reach the semantic driver as events; the raw
-/// stream is never exposed.
 #[tokio::test]
 async fn semantic_frames_become_control_events() {
     let (mut parent, child) = pair();
@@ -259,9 +237,6 @@ async fn semantic_frames_become_control_events() {
     );
 }
 
-/// A mismatched admission result is rejected by the child-side transport
-/// correlation and cannot authorize a different routed interaction. A
-/// later exact response still resolves only its own request.
 #[tokio::test]
 async fn publication_admission_requires_exact_routed_identity() {
     let (mut parent, child) = pair();
@@ -351,9 +326,6 @@ async fn a_proven_terminal_release_survives_bounded_backpressure() {
     let handle = dispatcher.handle();
     let authority = dispatcher.anchor_authority();
 
-    // Fill the bounded outbound queue exactly. The writer is gated
-    // before its first receive, so these completed sends are the proof
-    // that the queue is now full — no timing is involved.
     for index in 0..super::OUTBOUND_CAPACITY {
         handle
             .send_reliable(ChildFrame::Diagnostic(DiagnosticFrame {
@@ -399,7 +371,6 @@ async fn a_proven_terminal_release_survives_bounded_backpressure() {
         )),
         "the exact AnchorReleased arrives once the backpressure clears"
     );
-    // The parent applies exactly this release to exactly this anchor.
     assert!(retained.release(&unit, 4242));
     assert!(retained.is_empty());
 
@@ -435,15 +406,10 @@ async fn stalled_observation_transport_never_delays_the_terminal_result() {
     );
     let handle = dispatcher.handle();
 
-    // Saturate the disposable lane: every publication overwrites the
-    // previous unpublished value in place, synchronously.
     for revision in 1..=100u64 {
         handle.publish_activity(activity(revision));
     }
 
-    // The terminal result never waits on activity capacity: the
-    // reliable queue is provably empty, so this send resolves
-    // immediately even though both writers are parked.
     let result = crate::runtime::subagent::ipc::ResultFrame {
         status: crate::runtime::subagent::ipc::ChildResultStatus::Succeeded,
         content: Some("the terminal answer".to_owned()),
@@ -461,8 +427,6 @@ async fn stalled_observation_transport_never_delays_the_terminal_result() {
         "the gated reliable writer has written nothing yet"
     );
 
-    // The observation transport stays stalled: the Result still
-    // crosses the reliable control channel immediately and intact.
     writer_gate.open();
     assert_eq!(
         read_child_frame(&mut parent).await.expect("result frame"),
@@ -476,8 +440,6 @@ async fn stalled_observation_transport_never_delays_the_terminal_result() {
         "the stalled observation channel carries nothing"
     );
 
-    // Once the stall clears, exactly one activity frame arrives on the
-    // observation channel: the latest revision, never an intermediate.
     observation_gate.open();
     assert_eq!(
         read_activity_frame(&mut observation_parent)
@@ -500,12 +462,8 @@ async fn stalled_observation_transport_never_delays_the_terminal_result() {
     dispatcher.shutdown().await;
 }
 
-/// Routed interaction requests and settlements use the reliable control
-/// lane, even while the disposable observation writer is stalled and its
-/// latest-value slot is being overwritten. The exact pair identity and
-/// both interaction kinds stay intact on the semantic lane.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one deterministic two-lane transport proof
+#[allow(clippy::too_many_lines)]
 async fn routed_interactions_are_reliable_and_observation_independent() {
     let (mut parent, child) = pair();
     let (mut observation_parent, observation_child) = pair();
@@ -683,12 +641,6 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
     dispatcher.shutdown().await;
 }
 
-/// Transport isolation of containment ownership (Issue #178): with the
-/// observation transport stalled and the activity lane saturated, a
-/// proven-terminal `release` resolves immediately — the reliable lane
-/// has capacity by construction — and the exact `AnchorReleased` frame
-/// crosses the control channel while the observation transport stays
-/// stalled, releasing exactly the parent's retained anchor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_observation_transport_never_delays_a_containment_release() {
     use futures_util::FutureExt;
@@ -705,15 +657,10 @@ async fn stalled_observation_transport_never_delays_a_containment_release() {
     let handle = dispatcher.handle();
     let authority = dispatcher.anchor_authority();
 
-    // Saturate the disposable lane.
     for revision in 1..=100u64 {
         handle.publish_activity(activity(revision));
     }
 
-    // The parent retains this exact anchor; the child has just proven
-    // the unit physically terminal. The release resolves immediately
-    // and crosses the control channel even though the observation
-    // transport never accepts another byte.
     let unit = ProcessUnitId::new("unit-a");
     let mut retained = crate::runtime::subagent::anchors::RetainedProcessUnits::default();
     retained.retain(unit.clone(), 4242).expect("retained");
@@ -734,12 +681,9 @@ async fn stalled_observation_transport_never_delays_a_containment_release() {
             .is_none(),
         "the stalled observation channel carries nothing"
     );
-    // The parent applies exactly this release to exactly this anchor.
     assert!(retained.release(&unit, 4242));
     assert!(retained.is_empty());
 
-    // Once the stall clears, the coalesced activity arrives on the
-    // observation channel only.
     observation_gate.open();
     assert_eq!(
         read_activity_frame(&mut observation_parent)
@@ -770,13 +714,11 @@ async fn observation_transport_loss_is_diagnostics_only() {
     let handle = dispatcher.handle();
     let authority = dispatcher.anchor_authority();
 
-    // The observation transport is gone. Publication is unaffected.
     drop(observation_parent);
     for revision in 1..=10u64 {
         handle.publish_activity(activity(revision));
     }
 
-    // The reliable channel is untouched: an anchor offer round-trips...
     let offer = tokio::spawn({
         let authority = authority.clone();
         async move { authority.offer(ProcessUnitId::new("unit-a"), 11).await }
@@ -795,7 +737,6 @@ async fn observation_transport_loss_is_diagnostics_only() {
     .expect("ack");
     assert_eq!(offer.await.expect("join"), Ok(()));
 
-    // ...and the terminal result arrives.
     handle
         .send_reliable(ChildFrame::Result(
             crate::runtime::subagent::ipc::ResultFrame {
@@ -814,7 +755,6 @@ async fn observation_transport_loss_is_diagnostics_only() {
         Some(ChildFrame::Result(_))
     ));
 
-    // Observation EOF is never parent loss.
     assert!(
         !handle.parent_lost(),
         "observation transport loss is not lifecycle evidence"
@@ -823,10 +763,6 @@ async fn observation_transport_loss_is_diagnostics_only() {
     dispatcher.shutdown().await;
 }
 
-/// Destroying a held anchor's owner — by plain drop or by task abort —
-/// is **not** terminal proof: no `AnchorReleased` may be emitted, and
-/// the parent's retained anchor (its catastrophic containment authority
-/// for that exact unit) must survive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unproven_owner_loss_never_releases_the_retained_anchor() {
     let (mut parent, child) = pair();
@@ -835,9 +771,6 @@ async fn an_unproven_owner_loss_never_releases_the_retained_anchor() {
     let authority = dispatcher.anchor_authority();
     let handle = dispatcher.handle();
 
-    // The parent-side view: both offered anchors are ACKed and
-    // retained. Each lease comes from the real `retain_with` path a
-    // supervised-unit owner uses.
     let mut retained = crate::runtime::subagent::anchors::RetainedProcessUnits::default();
     let mut acknowledge = async |unit: &ProcessUnitId, pgid: i32| {
         let pending = tokio::spawn({
@@ -871,11 +804,9 @@ async fn an_unproven_owner_loss_never_releases_the_retained_anchor() {
             .expect("acknowledged lease")
     };
 
-    // 1. A held lease destroyed by plain owner drop.
     let dropped = acknowledge(&ProcessUnitId::new("unit-drop"), 11).await;
     drop(dropped);
 
-    // 2. A held lease destroyed by owner task abort mid-park.
     let aborted = acknowledge(&ProcessUnitId::new("unit-abort"), 22).await;
     let owner = tokio::spawn(async move {
         let _held = aborted;
@@ -884,8 +815,6 @@ async fn an_unproven_owner_loss_never_releases_the_retained_anchor() {
     owner.abort();
     let _ = owner.await;
 
-    // The wire proves the silence: frames are totally ordered, so any
-    // manufactured release would arrive before this trailing frame.
     handle
         .send_reliable(ChildFrame::Diagnostic(DiagnosticFrame {
             message: "after both owner losses".to_owned(),
@@ -900,8 +829,6 @@ async fn an_unproven_owner_loss_never_releases_the_retained_anchor() {
         "no AnchorReleased was manufactured by drop or abort"
     );
 
-    // The parent still retains both exact anchors: catastrophic
-    // containment authority for both units remains available.
     assert_eq!(retained.len(), 2);
     assert!(!retained.release(&ProcessUnitId::new("unit-drop"), 99));
     assert!(!retained.release(&ProcessUnitId::new("unit-abort"), 99));

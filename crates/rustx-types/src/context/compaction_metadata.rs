@@ -84,7 +84,6 @@ pub fn render_summary_text(body: &str, metadata: &CompactionSummaryMetadata) -> 
     text
 }
 
-/// Appends one XML file-list section, or nothing when the list is empty.
 fn render_section(text: &mut String, tag: &str, paths: &[String]) {
     if paths.is_empty() {
         return;
@@ -127,9 +126,6 @@ mod tests {
         }
     }
 
-    /// The first-compaction extraction contract: reads and modifications are
-    /// classified from canonical tool-call structure, deduplicated, ordered,
-    /// and modification wins over read.
     #[test]
     fn extraction_classifies_native_file_calls() {
         let retired = vec![
@@ -145,7 +141,6 @@ mod tests {
             assistant_with_calls(
                 "a2",
                 vec![
-                    // Repeated operations never duplicate a path.
                     call("c5", "tool-read", "read", "/src/a.rs"),
                     call("c6", "tool-edit", "edit", "/src/b.rs"),
                 ],
@@ -159,9 +154,6 @@ mod tests {
         );
     }
 
-    /// Only the native tool identities classify: a foreign tool that happens
-    /// to be named `read`, a native call without a decodable path, and
-    /// assistant prose mentioning paths contribute nothing.
     #[test]
     fn extraction_ignores_foreign_tools_and_prose() {
         let retired = vec![
@@ -192,9 +184,6 @@ mod tests {
         );
     }
 
-    /// Cumulative lineage: a previous summary inside the retired span merges
-    /// its metadata, and a path it listed as read is reclassified when the
-    /// new history modifies it.
     #[test]
     fn extraction_merges_inherited_metadata_over_the_lineage() {
         let inherited =
@@ -219,7 +208,6 @@ mod tests {
         );
     }
 
-    /// A previous summary outside the retired span contributes nothing.
     #[test]
     fn extraction_never_reaches_outside_the_retired_span() {
         let outside =
@@ -234,8 +222,6 @@ mod tests {
         drop(outside);
     }
 
-    /// The rendering is the deterministic projection of the metadata: exact
-    /// order, exact paths, empty sections omitted.
     #[test]
     fn rendering_projects_the_metadata_exactly() {
         let metadata = CompactionSummaryMetadata::new(
@@ -247,14 +233,12 @@ mod tests {
             render_summary_text("## Goal\n\nbody", &metadata),
             "## Goal\n\nbody\n\n<read-files>\n/read-only-a\n/read-only-b\n</read-files>\n\n<modified-files>\n/edited-a\n/written-b\n</modified-files>"
         );
-        // An empty section is omitted entirely.
         let read_only = CompactionSummaryMetadata::new(vec!["/a".to_owned()], Vec::new())
             .expect("valid metadata");
         assert_eq!(
             render_summary_text("body", &read_only),
             "body\n\n<read-files>\n/a\n</read-files>"
         );
-        // Empty metadata renders no sections at all.
         assert_eq!(
             render_summary_text("body", &CompactionSummaryMetadata::empty()),
             "body"

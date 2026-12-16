@@ -1,5 +1,3 @@
-//! Scoped native wait registration for one admitted tool occurrence. Each
-//! producer retains its own authority to choose a subject and a wake.
 use crate::durable::{
     ConversationStore, ConversationStoreError,
     wait::{Observation, ObservationWait, WaitOwner},

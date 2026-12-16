@@ -208,8 +208,6 @@ fn fixture_in_process(
         CompactionOperationId::new(uuid::Uuid::now_v7().to_string()),
         clock.clone(),
     );
-    // This fixture admits one normal request. Any physical technical retry
-    // charges its own recovery slot under the same original deadline.
     budget.admit_work(1).unwrap();
     let scope = AuxiliaryExecutor::scope(&budget, &CancellationSignal::new());
     let reservation = executor.reserve_general(&scope).unwrap();
@@ -417,7 +415,6 @@ async fn waiter_loss_and_parent_close_leave_cleanup_under_the_native_owner() {
     fixture.executor.drain().await;
 }
 
-/// Exact native facts, not only the latest audit projection, are the oracle.
 fn assert_completed_journal(store: &SqliteConversationStore, call_id: &AuxiliaryCallId) {
     use crate::events::types::RuntimeEvent;
     use crate::model::ModelRequestOwner;
@@ -504,8 +501,6 @@ struct OwnerExitGate {
 impl Drop for OwnerExitGate {
     fn drop(&mut self) {
         let _ = self.entered.take().unwrap().send(());
-        // Never panic in a thread destructor; the test asserts the release was
-        // explicit. Dropping the sender also unblocks failure-path cleanup.
         self.explicitly_released.store(
             self.release
                 .recv_timeout(std::time::Duration::from_secs(10))
@@ -516,7 +511,7 @@ impl Drop for OwnerExitGate {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[allow(clippy::too_many_lines)] // One real ownership chain, including its deliberately failed confirmation.
+#[allow(clippy::too_many_lines)]
 async fn saturated_native_owner_retains_permits_through_lost_settlement_ack_and_confirmation() {
     use super::super::capacity::CapacityDomain;
     use futures_util::FutureExt as _;
@@ -552,7 +547,6 @@ async fn saturated_native_owner_retains_permits_through_lost_settlement_ack_and_
                 let (confirming, release_confirmation) = writer.hold_confirmation_for_test();
                 (committed, lose_ack, confirming, release_confirmation)
             };
-            // 31 other live reservations leave exactly this Call's slot occupied.
             let mut retained = (0..2)
                 .map(|_| fixture.executor.0.capacity.reserve_general().unwrap())
                 .collect::<Vec<_>>();
@@ -596,7 +590,7 @@ async fn saturated_native_owner_retains_permits_through_lost_settlement_ack_and_
                 unrelated.reserve_compaction().unwrap_err().domain,
                 CapacityDomain::ProcessTotal
             );
-            drop(lose_ack); // Panic only after the real settlement committed and returned its lease.
+            drop(lose_ack);
             tokio::time::timeout(std::time::Duration::from_secs(10), confirming)
                 .await
                 .unwrap()
@@ -716,8 +710,6 @@ async fn rejected_frozen_authority_never_starts_a_call_or_leaks_native_reservati
             3 => fixture.frozen.request.invocation.model = "another-model".into(),
             4 => fixture.frozen.timeout.response_start_timeout = std::time::Duration::ZERO,
             5 => fixture.frozen.timeout.stream_idle_timeout = std::time::Duration::ZERO,
-            // Frozen model authority is valid; the real Store refuses this
-            // nonexistent historical input reference without poisoning health.
             6 => fixture
                 .frozen
                 .start
@@ -844,7 +836,7 @@ async fn adapter_entry_panic_consumes_dispatch_and_preserves_unreported_remote_u
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[allow(clippy::too_many_lines)] // One held physical owner versus independent retirement in the same saturated process.
+#[allow(clippy::too_many_lines)]
 async fn an_unexited_owner_does_not_block_another_conversations_retirement() {
     use super::super::capacity::{CapacityDomain, ProcessCapacity};
     use futures_util::FutureExt as _;
@@ -1075,8 +1067,6 @@ async fn submit_with_known_failure_cancellation(
             .await
             .unwrap()
             .unwrap();
-        // The real Storage error and proven rollback precede cancellation;
-        // its evidence is still awaiting delivery to the native owner.
         record.scope.cancellation.cancel();
         tokio::time::timeout(std::time::Duration::from_secs(10), cancelled)
             .await
@@ -1285,8 +1275,6 @@ async fn cancellation_during_shared_start_probes_refunds_budget_without_durabili
             .await
             .unwrap()
             .unwrap();
-        // The native cancellation reached this exact active connection lease
-        // while its real SELECT/progress callback remained parked.
         drop(release);
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), reply)
             .await
@@ -1454,8 +1442,6 @@ async fn historical_summary_call_start_cancellation_preserves_native_health() {
             record.call_id.to_string(),
             probe,
         );
-        // Exercise the production Summary adapter, Historical input, and native
-        // Compaction attribution, rather than rewriting a Temporary FrozenCall.
         let reply = tokio::spawn(prepared.summarize(input, Some(cut)));
         tokio::time::timeout(std::time::Duration::from_secs(10), entered)
             .await
@@ -1645,7 +1631,6 @@ async fn proactive_summary_uses_general_capacity_and_preserves_foreground_reserv
     foreground.push(executors[8].reserve(&scope).unwrap());
     drop(foreground);
     drop(general);
-    // Failed and released reservations return all general and protected capacity.
     let ordinary = executors[8].general_scope(3, &cancellation);
     let remaining: Vec<_> = (0..3)
         .map(|_| executors[8].reserve_general(&ordinary).unwrap())
@@ -1660,8 +1645,6 @@ async fn proactive_summary_uses_general_capacity_and_preserves_foreground_reserv
 
 #[tokio::test(flavor = "current_thread")]
 async fn asynchronous_dispatch_guard_fences_request_start_and_physical_grant() {
-    // 0: eligibility already lost before RequestStarted; 1: lost after the
-    // durable start but before the physical grant; 2: lost after the grant.
     for boundary in 0..3 {
         let mut fixture = fixture(Script::Complete);
         let budget = CompactionBudget::asynchronous(

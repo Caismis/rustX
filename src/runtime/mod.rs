@@ -31,14 +31,8 @@ pub mod continuation;
 pub mod conversation_runtime;
 pub use rustx_identity as identity;
 pub mod inbound;
-/// The native provider-independent human interaction rendezvous and pending
-/// interaction projection facts (Issue #100). Internal ownership primitives
-/// stay behind the runtime facade; the public domain values are re-exported
-/// below.
 pub(crate) mod interaction;
 pub(crate) mod wait;
-/// The rustX-side driver of one long-lived interactive process (MCP stdio
-/// servers), owning physical settlement of the interactive supervisor unit.
 /// Runtime-owned monotonic elapsed time for deterministic policy deadlines.
 /// This is separate from the UTC [`RuntimeClock`] timestamp boundary.
 pub use rustx_types::runtime::monotonic;
@@ -46,17 +40,7 @@ pub use rustx_types::runtime::monotonic;
 /// permission matrix (Issue #544).
 pub mod permission;
 
-/// The runtime-owned semantic observation contract (Issue #61): the
-/// observation vocabulary and the leaf pending-observation queue. Runtime
-/// Client projection types never appear here; the Runtime Client adapter
-/// translates these shapes, and it owns the only fold of the stream.
 pub(crate) mod observation;
-/// The `cfg(test)`-only real-process-death seam (Issue #111, FND-06): the
-/// named durable boundaries a conformance child parks at, and the control
-/// channel back to the owning parent test. Outside this crate's test build
-/// its two entry points are empty `const fn`s. Implemented in `rustx_durable`
-/// so the durable crate's own gate call sites and the monolith's share a
-/// single control connection per process.
 pub(crate) use rustx_durable::process_death;
 pub mod hooks;
 pub(crate) mod process_output;

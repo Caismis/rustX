@@ -86,7 +86,6 @@ pub(in crate::sqlite) fn validate_previous_summary(
     Ok(())
 }
 
-/// Read one completed operation-owned Summary at its exact visible cut.
 pub(in crate::sqlite) fn progress_call(
     connection: &Connection,
     scope: &ConversationId,

@@ -214,7 +214,6 @@ mod tests {
     use super::{ExecutionState, ExecutionStateMachine};
     use crate::runtime::types::RuntimeError;
 
-    /// The initial state is idle and active.
     #[test]
     fn machine_starts_idle() {
         let machine = ExecutionStateMachine::new();
@@ -223,8 +222,6 @@ mod tests {
         assert!(!machine.state().is_terminal());
     }
 
-    /// The happy path stays non-terminal after the model finishes and
-    /// settles only through `complete`, which is then absorbing.
     #[test]
     fn happy_path_settles_only_through_complete() {
         let mut machine = ExecutionStateMachine::new();
@@ -261,8 +258,6 @@ mod tests {
         );
     }
 
-    /// A tool turn goes through `WaitingForTool` and back into the model;
-    /// only `complete` settles the final turn.
     #[test]
     fn tool_turn_returns_to_running_model() {
         let mut machine = ExecutionStateMachine::new();
@@ -285,8 +280,6 @@ mod tests {
         assert_eq!(machine.state(), ExecutionState::Completed);
     }
 
-    /// `complete` requires the model phase: it cannot settle from `Idle` or
-    /// `WaitingForTool`.
     #[test]
     fn complete_requires_running_model() {
         let mut idle = ExecutionStateMachine::new();
@@ -300,7 +293,6 @@ mod tests {
         );
     }
 
-    /// Tools cannot run before the model requested them.
     #[test]
     fn tools_cannot_finish_before_the_model_requested_them() {
         let mut machine = ExecutionStateMachine::new();
@@ -315,7 +307,6 @@ mod tests {
         );
     }
 
-    /// A model turn cannot finish before the attempt started.
     #[test]
     fn model_turn_cannot_finish_before_start() {
         let mut machine = ExecutionStateMachine::new();
@@ -323,7 +314,6 @@ mod tests {
         assert!(matches!(error, RuntimeError::InvalidState { .. }));
     }
 
-    /// Failure settles from every active state exactly once.
     #[test]
     fn failure_settles_exactly_once_from_any_active_state() {
         for state in [
@@ -357,7 +347,6 @@ mod tests {
         }
     }
 
-    /// The rejected-transition error is a typed invalid-state runtime error.
     #[test]
     fn rejected_transitions_are_typed() {
         let mut machine = ExecutionStateMachine::new();

@@ -1,11 +1,3 @@
-//! Native Edit tool.
-//!
-//! Edit is a precise, atomic mutation primitive. All anchors are resolved
-//! against one original snapshot, exact matching is preferred, and a
-//! NFKC-based fuzzy fallback is used only when exact matching cannot find an
-//! anchor for that individual edit. Any validation failure leaves the target
-//! unchanged; runtime-owned `ManagedToolOutput` paths are read-only.
-
 mod input;
 
 use rustx_text_edit::EditFailure;
@@ -19,16 +11,11 @@ use crate::tools::types::{ToolExecutionResult, ToolInvocation};
 
 use input::EditInput;
 
-// Compaction file-operation metadata decodes the path of a historical
-// canonical Edit call through this tool-owned boundary (Issue #140).
-
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "edit";
 
-/// The canonical identity of the rustX native Edit capability.
 pub(crate) const TOOL_ID: &str = "tool-edit";
 
-/// The tool-owned registration of the native Edit tool.
 #[must_use]
 pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
     native_definition::<EditInput>(
@@ -78,8 +65,6 @@ pub(super) async fn run_edit(
             "edit mutation target was not bound at authorization; refusing to resolve independently",
         );
     };
-    // Every prepare failure short-circuited at bind — a bound target
-    // always holds the live ticketed owner for this exact invocation.
     let owner = bound.prepared();
     if let Err(error) = owner.commit(&context.cancellation).await {
         return crate::tools::native::mutation::commit_error_result(
@@ -145,8 +130,6 @@ fn unsafe_fuzzy_error(path: &str, index: usize, total: usize) -> String {
     }
 }
 
-/// Renders one typed [`EditFailure`] with this invocation's path and
-/// edit count — the historical wording the model sees, unchanged.
 pub(crate) fn edit_failure(path: &str, total: usize, failure: EditFailure) -> String {
     let index = |index: u32| usize::try_from(index).unwrap_or(usize::MAX);
     match failure {

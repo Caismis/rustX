@@ -1,7 +1,3 @@
-//! Terminal settlement: physical outcome -> terminal candidate -> exactly-once
-//! durable terminal publication (with bounded retry and abandonment) ->
-//! capacity release.
-
 use super::super::SubagentTerminalState as TerminalState;
 use super::super::bound_utf8;
 use super::super::ipc::{ChildResultStatus, ResultFrame};
@@ -26,7 +22,6 @@ use rustx_types::runtime::subagent::ChildReport;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
-/// Ownership of one immutable terminal append across the unlocked I/O phase.
 struct TerminalPublicationClaim {
     registry: SubagentRegistry,
     activation: SubagentId,
@@ -43,11 +38,6 @@ impl Drop for TerminalPublicationClaim {
     }
 }
 
-/// Revalidates a Workflow terminal candidate at the parent boundary before
-/// it is durably accepted. The child already validates against its frozen
-/// latch, but the parent owns the cross-process result and must not commit a
-/// malformed or schema-invalid value merely because a peer sent a successful
-/// frame.
 fn validate_workflow_candidate(
     terminal: &SubagentTerminalMode,
     candidate: TerminalCandidate,
@@ -58,7 +48,6 @@ fn validate_workflow_candidate(
     if candidate.state != TerminalState::Succeeded {
         return candidate;
     }
-    // Without a schema the child's final reply is the value.
     let Some(output_schema) = output_schema else {
         let workflow_value = candidate.content.clone().map(serde_json::Value::String);
         return TerminalCandidate {
@@ -163,16 +152,6 @@ fn terminal_blocks(
     )]
 }
 
-/// The runtime-authored terminal notice of a successful normal child
-/// (Issue #192): the parent-model correlation projection naming the exact
-/// typed execution handle the creation result returned.
-///
-/// The success report stays purely child-authored; this adjacent
-/// `UserSource::Runtime` item commits in the same durable transaction,
-/// ordered before the report, so authorship and ordering are both
-/// preserved. A failed/cancelled/interrupted terminal is already one
-/// runtime-authored message that names the child execution, so it
-/// deliberately carries no separate notice.
 fn success_terminal_notice(
     conversation_id: &crate::runtime::identity::ConversationId,
     record: &SubagentRecord,
@@ -193,15 +172,12 @@ fn success_terminal_notice(
     })
 }
 
-/// Stops the record-owned deadline task after its cancellation/terminal winner
-/// has been selected under the registry mutex.
 pub(super) fn abort_deadline_task(task: Option<tokio::task::JoinHandle<()>>) {
     if let Some(task) = task {
         task.abort();
     }
 }
 
-/// Maps a typed cancellation reason to the parent-facing diagnostic.
 const fn reason_text(reason: CancellationReason) -> &'static str {
     match reason {
         CancellationReason::UserRequested => "requested by the user",
@@ -214,8 +190,6 @@ const fn reason_text(reason: CancellationReason) -> &'static str {
 }
 
 impl SubagentRegistry {
-    /// Resolve a reference only through the owned activation. Workflow text
-    /// must fit the complete node value, including its JSON envelope.
     async fn prepare_report(
         &self,
         activation: &SubagentId,
@@ -316,27 +290,13 @@ impl SubagentRegistry {
         Ok(Some(report))
     }
 
-    /// **Settlement.** Canonicalizes the driver's physical outcome against
-    /// the lifecycle, then drives the durable result acceptance.
-    ///
-    /// Cancellation intent is canonical once its typed frame is delivered:
-    /// a physical loss caused by that cancellation settles as cancelled with
-    /// the registry's committed reason. An unexpected loss with proven
-    /// physical settlement is Interrupted; a low-level control or
-    /// containment failure stays an explicit Failed infrastructure
-    /// outcome. The durable compound transaction makes the publication
-    /// exactly-once.
-    #[allow(clippy::too_many_lines)] // one coherent physical-to-durable settlement pipeline
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn settle_from_driver(
         &self,
         subagent_id: &SubagentId,
         settlement: PhysicalSettlement,
         reader: crate::capabilities::selection::SourceExposure,
     ) {
-        // Child death is the end of interaction actionability even when the
-        // parent mailbox has already entered a degraded/draining state and
-        // cannot accept another lifecycle publication. Remove presentation
-        // entries first; the terminal lifecycle snapshot below is separate.
         self.remove_child_interactions(subagent_id);
         if self.config.mailbox.begin_settlement_admission().is_err() {
             return;
@@ -346,10 +306,6 @@ impl SubagentRegistry {
             nested,
             runtime_root_cleanup_error,
         } = settlement;
-        // An unproven nested settlement or failed exact-root cleanup is a
-        // terminal classification input, not an ignorable warning. A
-        // successful semantic frame cannot become a parent-facing success
-        // until every required physical boundary is proven settled.
         let settlement_diagnostic = [
             nested.unproven_diagnostic(),
             runtime_root_cleanup_error
@@ -365,7 +321,6 @@ impl SubagentRegistry {
             matches!(&outcome, PhysicalOutcome::ControlFailure { .. })
                 || !nested.unproven.is_empty()
                 || runtime_root_cleanup_error.is_some();
-        // Resolve before locking registry state. Publication retries reuse the frozen handle.
         let mut delivery = None;
         if !physical_settlement_unproven
             && let PhysicalOutcome::Completed(frame) = &mut outcome
@@ -380,14 +335,6 @@ impl SubagentRegistry {
                 }
             }
         }
-        // Test-only: park the terminal settlement path after every physical
-        // boundary (nested containment, runtime root)
-        // is settled and immediately before the registry mutex that creates
-        // the terminal candidate and commits `... -> PublishingTerminal`.
-        // The pause holds no registry lock: while the terminal authority
-        // contender is parked here, a concurrent deadline can race the exact
-        // authority boundary and commit `Running -> Cancelling` first; the
-        // released settlement then observes that intent and must honor it.
         #[cfg(test)]
         let terminal_authority_hook = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -407,39 +354,15 @@ impl SubagentRegistry {
             {
                 return;
             }
-            // An unproven settlement needs no separate Agent mark: the
-            // terminal activation's own unproven physical fact keeps its
-            // durable Agent Unavailable until native proof arrives.
             let record = &mut state.records[index];
-            // Terminal candidate creation and timer invalidation share this
-            // registry mutex. A deadline that has not already committed
-            // cancellation is stopped before this child can publish any
-            // terminal fact; a timer that acquired the mutex first has
-            // already made the record Cancelling and is reflected below.
             let deadline_task = record.deadline_task.take();
-            // Lifecycle is the terminal truth; activity is live-only. Every
-            // terminal settlement resets the projection to neutral (with a
-            // bumped revision, so the reset itself is observable) while
-            // keeping the counters and last-activity timestamp as the final
-            // record of what the child did.
             record.observation.settle_neutral();
             let cancelling = matches!(record.lifecycle, SubagentLifecycle::Cancelling);
             let workflow_output = record.ownership == SubagentOwnershipKind::Workflow;
-            // The publication timestamp freezes at canonicalization: every
-            // later bounded retry rebuilds the byte-identical draft, so an
-            // ambiguous commit resolves as the idempotent correlation
-            // retry, never a conflict.
             let timestamp = self.config.clock.now();
             let candidate = match outcome {
                 PhysicalOutcome::Completed(frame) => {
                     match (workflow_output, cancelling, frame.status) {
-                        // A Workflow Agent can report `Succeeded` only after the
-                        // child Agent Loop has committed the reserved
-                        // `workflow_output` latch. That frame is the
-                        // cross-process observation of the output/cancellation
-                        // linearization point, so a cancellation request that
-                        // arrived while the frame was in flight cannot rewrite
-                        // the committed value.
                         (true, _, super::super::ipc::ChildResultStatus::Succeeded)
                         | (false, false, super::super::ipc::ChildResultStatus::Succeeded) => {
                             TerminalCandidate {
@@ -486,15 +409,10 @@ impl SubagentRegistry {
                                 report: None,
                                 workflow_value: None,
                                 diagnostic: None,
-                                // A child result without a committed parent
-                                // cancellation has no semantic reason in its wire
-                                // envelope. Do not fabricate UserRequested.
                                 reason: None,
                                 timestamp,
                             }
                         }
-                        // Cancellation intent is canonical: a completed frame
-                        // after the intent settles as cancelled.
                         (_, true, _) => TerminalCandidate {
                             physical_settlement_proven: false,
                             state: TerminalState::Cancelled,
@@ -513,10 +431,6 @@ impl SubagentRegistry {
                     ..
                 } => {
                     if physical_settlement_unproven {
-                        // A missing semantic result plus an unproven
-                        // containment/cleanup boundary is an explicit
-                        // infrastructure failure, never a clean
-                        // Interrupted state.
                         TerminalCandidate {
                             physical_settlement_proven: false,
                             state: TerminalState::Failed,
@@ -528,10 +442,6 @@ impl SubagentRegistry {
                             timestamp,
                         }
                     } else if cancelling && cancellation_delivered {
-                        // The child died after the registry's committed
-                        // cancellation was delivered. This includes driver
-                        // escalation: physical death cannot erase the
-                        // logical cancellation cause.
                         TerminalCandidate {
                             physical_settlement_proven: false,
                             state: TerminalState::Cancelled,
@@ -543,9 +453,6 @@ impl SubagentRegistry {
                             timestamp,
                         }
                     } else {
-                        // The direct process/control plane settled, but no
-                        // valid semantic terminal arrived. The outcome is
-                        // unknown, not a known model failure.
                         TerminalCandidate {
                             physical_settlement_proven: false,
                             state: TerminalState::Interrupted,
@@ -559,9 +466,6 @@ impl SubagentRegistry {
                     }
                 }
                 PhysicalOutcome::ControlFailure { diagnostic } => TerminalCandidate {
-                    // A required process/control operation was not proven.
-                    // This is an explicit infrastructure failure, including
-                    // after a cancellation intent.
                     physical_settlement_proven: false,
                     state: TerminalState::Failed,
                     content: None,
@@ -575,10 +479,6 @@ impl SubagentRegistry {
             let candidate = match settlement_diagnostic {
                 None => candidate,
                 Some(diagnostic) if physical_settlement_unproven => {
-                    // Physical settlement failure is an infrastructure
-                    // failure even when the child emitted a semantic success
-                    // (or a cancellation frame). Never carry successful
-                    // child content across this failed provenance boundary.
                     let diagnostic = match candidate.diagnostic {
                         Some(existing) => format!("{existing}; {diagnostic}"),
                         None => diagnostic,
@@ -620,36 +520,8 @@ impl SubagentRegistry {
             candidate.physical_settlement_proven = !physical_settlement_unproven;
             record.physical_settlement_proven = candidate.physical_settlement_proven;
             record.pending_terminal = Some(candidate.clone());
-            // Terminal authority linearizes under the same registry mutex as
-            // cancellation. Once this transition commits, a late deadline
-            // or explicit cancel can only observe PublishingTerminal; it
-            // cannot create a second cancellation intent or send a driver
-            // command after physical settlement has already won.
             record.lifecycle = SubagentLifecycle::PublishingTerminal;
-            // The same instant is the steer invalidation commit (Issue
-            // #193): every steer ticket admitted but not yet committed is
-            // cleared here, under this mutex, in **either** phase — so no
-            // terminal record ever retains live steering arbitration state.
-            // Clearing a ticket is registry **lifecycle cleanup**: it never
-            // erases an acceptance. A steer whose child never answered is
-            // refused at its own commit through the child-side refusal its
-            // caller observes (the driver dropped the waiter on exit); a
-            // steer whose child durably accepted — whether or not that
-            // acceptance had already reached the registry and advanced the
-            // ticket to `ChildAcceptedPendingParentCommit` — is still
-            // reported accepted at its own commit, because the acceptance
-            // predates this natural terminal and is carried by the caller
-            // into the commit, which this cleanup cannot touch. Cancellation
-            // (`SubagentRegistry::cancel`) clears the same vector at its own
-            // commit.
             record.steer_tickets.clear();
-            // Issue #178: the successful answer content never rides the live
-            // observation/control projection. It exists only in the durable
-            // terminal publication draft (`terminal_publication`, unchanged);
-            // `detail` keeps failure/cancellation diagnostics only. The
-            // Workflow output value is the separate live Workflow result
-            // channel (`workflow_agent_output`), equally kept out of the
-            // snapshot.
             record.detail = candidate.diagnostic.as_deref().map(Arc::from).or_else(|| {
                 candidate
                     .reason
@@ -666,14 +538,10 @@ impl SubagentRegistry {
         self.publish_terminal(subagent_id, &candidate);
     }
 
-    /// Attempts the durable terminal publication; on failure, enters
-    /// `PublishingTerminal` and schedules the bounded retry.
     fn publish_terminal(&self, subagent_id: &SubagentId, _candidate: &TerminalCandidate) {
         let Err(initial_failure) = self.retry_terminal_publication(subagent_id) else {
             return;
         };
-        // Bounded publication retry; the candidate is stable from
-        // pending_terminal.
         let registry = self.clone_for_task();
         let id = subagent_id.clone();
         tokio::spawn(async move {
@@ -685,17 +553,11 @@ impl SubagentRegistry {
                     Err(error) => diagnostic = error,
                 }
             }
-            // Reporting exhausted terminal durability is a callback into the
-            // owning ConversationRuntime. It happens only after the bounded
-            // retry budget is spent and never while the registry mutex is
-            // held; the candidate remains retained as PublishingTerminal.
             registry.report_terminal_publication_failure(&id, &diagnostic);
         });
     }
 
-    /// One bounded publication retry. Returns whether the terminal is now
-    /// durably committed.
-    #[allow(clippy::too_many_lines)] // capture, append and publish one immutable terminal
+    #[allow(clippy::too_many_lines)]
     pub(super) fn retry_terminal_publication(
         &self,
         subagent_id: &SubagentId,
@@ -860,11 +722,6 @@ impl SubagentRegistry {
         }
     }
 
-    /// Reports an exhausted terminal-publication budget to the owning
-    /// runtime and only then exposes the explicit abandoned/unresolved fact.
-    /// The failure sink is copied while the registry is locked, but invoked
-    /// after that guard is dropped: the lock graph is
-    /// `ConversationRuntime -> SubagentRegistry`, never the reverse.
     fn report_terminal_publication_failure(&self, subagent_id: &SubagentId, diagnostic: &str) {
         let Ok(_settlement) = self.config.mailbox.begin_settlement_admission() else {
             return;
@@ -879,7 +736,6 @@ impl SubagentRegistry {
         self.mark_publication_abandoned(subagent_id);
     }
 
-    /// Marks a terminal publication abandoned after the bounded retry.
     fn mark_publication_abandoned(&self, subagent_id: &SubagentId) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(&index) = state.index.get(subagent_id) else {

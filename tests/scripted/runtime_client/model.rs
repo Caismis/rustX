@@ -211,26 +211,19 @@ fn catalog_value(
 
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(45);
 
-/// The literal credential the fixture catalog binds. It must never appear in
-/// any client-visible value.
 const FIXTURE_SECRET: &str = "fixture-key-alpha";
 
-/// The fixture catalog: a reasoning-capable primary model, a second model on
-/// another provider, and a summary model — all with explicit endpoints and
-/// explicit credentials.
 fn fixture_models() -> Vec<FixtureModel> {
     vec![
         FixtureModel::text("alpha/model-a", ModelProtocol::OpenAiChatCompletions)
             .with_context_window(128_000)
             .with_max_output_tokens(4_096)
 
-            // Each profile is a complete preset: both repeat the sampling key.
             .with_profiles("on", serde_json::json!({
                 "off": {"maxOutputTokens": 2_048,
                         "requestParams": {"thinking": {"type": "disabled"}, "temperature": 0.2}},
                 "on": {"requestParams": {"thinking": {"type": "enabled"}, "temperature": 0.2}}
             }))
-            // Explicit Image intent is supported by the Chat adapter/runtime.
             .claiming_input("image"),
         FixtureModel::text("beta/model-b", ModelProtocol::OpenAiChatCompletions)
             .with_context_window(32_000)
@@ -252,8 +245,6 @@ fn model_ref(value: &str) -> ModelRef {
     ModelRef::parse(value).expect("valid fixture reference")
 }
 
-/// Builds the session model authority over the fixture catalog, with one
-/// scripted adapter shared by every provider.
 fn session_model(scripts: Vec<Vec<FakeStep>>) -> (Arc<FakeModel>, SessionModelState) {
     let handle = Arc::new(FakeModel::new(scripts));
     let adapter: Arc<dyn ModelAdapter> = Arc::clone(&handle) as Arc<dyn ModelAdapter>;
@@ -286,8 +277,6 @@ pub(super) async fn runtime(scripts: Vec<Vec<FakeStep>>) -> (Arc<FakeModel>, Run
     (handle, host)
 }
 
-/// Standalone construction deliberately has no durable Session selection
-/// owner. Every supported Runtime Client control reaches the same runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn standalone_model_selection_remains_writable_through_host_attachment_and_request() {
     let (provider, host) = runtime(vec![]).await;
@@ -352,8 +341,6 @@ fn text(value: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// An identity receipt and its independent bounded checkpoint preserve the
-/// exact redacted session model state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_identity_receipt_and_checkpoint_keep_the_redacted_session_model() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -386,7 +373,6 @@ async fn the_identity_receipt_and_checkpoint_keep_the_redacted_session_model() {
         Some(AuxiliaryModelView::Session { .. })
     ));
 
-    // The effective capabilities are the intersection, not the raw claim.
     assert!(
         model
             .effective
@@ -408,8 +394,6 @@ async fn the_identity_receipt_and_checkpoint_keep_the_redacted_session_model() {
         "declared Image input is admitted by the implemented Chat image path"
     );
 
-    // The effective request parameters are provider-owned config and carry no
-    // credential material.
     assert_eq!(
         model.effective.as_ref().unwrap().request_params["temperature"],
         serde_json::json!(0.2)
@@ -427,8 +411,6 @@ async fn the_identity_receipt_and_checkpoint_keep_the_redacted_session_model() {
     assert!(!serialized.contains("apiKey") && !serialized.contains("api_key"));
 }
 
-/// `model_catalog_get` exposes exactly the data a client needs to select a
-/// model and a profile, and never a credential value.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_catalog_query_exposes_safe_selectable_models() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -482,7 +464,6 @@ async fn the_catalog_query_exposes_safe_selectable_models() {
                 .contains(&rustx::model::Modality::Image),
         "the view reports both the declared Image intent and effective Chat Image support"
     );
-    // The credential *source kind* is safe; the value never is.
     assert_eq!(primary.credential_source, CredentialSourceView::Literal);
 
     let serialized = serde_json::to_string(&catalog).expect("the catalog view serializes");
@@ -497,8 +478,6 @@ async fn the_catalog_query_exposes_safe_selectable_models() {
     );
 }
 
-/// A valid `model_set` publishes exactly one coherent model-configuration
-/// change, and the result and the snapshot agree.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_valid_update_publishes_exactly_one_coherent_change() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -580,7 +559,6 @@ async fn a_valid_update_publishes_exactly_one_coherent_change() {
         "the event carries the same state"
     );
 
-    // The snapshot folds to the same value.
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -590,8 +568,6 @@ async fn a_valid_update_publishes_exactly_one_coherent_change() {
     assert!(!serialized.contains(FIXTURE_SECRET));
 }
 
-/// `model_get` returns the authoritative session state, and switching models
-/// updates every derived field coherently.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_get_returns_the_authoritative_session_state() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -631,9 +607,6 @@ async fn model_get_returns_the_authoritative_session_state() {
     );
 }
 
-/// The TUI `/model X` operation sends a complete replacement: primary
-/// overrides reset to the selected model defaults while an independent summary
-/// policy remains exactly the one the authoritative session already held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn primary_model_selection_resets_primary_overrides_and_preserves_summary_policy() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -706,8 +679,6 @@ async fn primary_model_selection_resets_primary_overrides_and_preserves_summary_
     );
 }
 
-/// Runtime Client model projections preserve always-on reasoning as enabled
-/// without inventing a selectable profile or a provider wire field.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_client_lists_a_model_without_synthetic_profiles() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -741,9 +712,6 @@ async fn runtime_client_lists_a_model_without_synthetic_profiles() {
     assert_eq!(always_on.default_profile, None);
 }
 
-/// A reconnecting client recovers the complete model state from the
-/// authoritative snapshot alone — no client-side file read, no replay of the
-/// update it missed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reconnecting_client_recovers_model_state_from_the_snapshot() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -763,7 +731,6 @@ async fn a_reconnecting_client_recovers_model_state_from_the_snapshot() {
             .error
             .is_none()
     );
-    // The client disconnects without ever having subscribed.
     drop(first);
 
     let (_second, result) = host
@@ -801,8 +768,6 @@ async fn a_reconnecting_client_recovers_model_state_from_the_snapshot() {
     );
 }
 
-/// The attempt read model carries the model the attempt was admitted with for
-/// the attempt's whole lifetime, including after it settles.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_attempt_view_reports_the_model_it_was_admitted_with() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -832,7 +797,6 @@ async fn the_attempt_view_reports_the_model_it_was_admitted_with() {
     })
     .await;
 
-    // Switch the session after the attempt settled.
     assert!(
         attachment
             .handle_request(RuntimeClientRequest::ModelSet {
@@ -901,7 +865,6 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    // The first attempt is admitted while the session model is A.
     assert!(
         attachment
             .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -941,11 +904,8 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
         "the start event carries the model the attempt froze at admission"
     );
 
-    // The model is parked, so the set of publications so far is fixed: the
-    // switch below cannot race with an unobserved attempt transition.
     support::runtime_client_conformance::await_model_parked(&model).await;
 
-    // Switch the session to B *while* the attempt runs.
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
         config: Box::new(SessionModelConfig::of(model_ref("beta/model-b"))),
@@ -971,7 +931,6 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
         "selection does not readmit or rewrite the running Attempt"
     );
 
-    // The running attempt is still, truthfully, on A.
     let (during, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -1007,7 +966,6 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
             .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
     );
 
-    // The next admission uses B, announced on the same self-contained event.
     assert!(
         attachment
             .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -1050,8 +1008,6 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
     assert_eq!(second_model.primary.context_window, 32_000);
 }
 
-/// Model requests before `initialize` are rejected like every other method:
-/// the model contract adds no out-of-band path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_methods_require_an_admitted_attachment() {
     let (_model, host) = runtime(vec![one_turn_stop()]).await;
@@ -1076,8 +1032,6 @@ async fn model_methods_require_an_admitted_attachment() {
     }
 }
 
-/// The new methods round-trip through the wire contract with their stable
-/// discriminators, and unknown fields are still rejected.
 #[test]
 fn the_new_methods_round_trip_on_the_wire() {
     let cases = [
@@ -1116,7 +1070,6 @@ fn the_new_methods_round_trip_on_the_wire() {
     assert!(serde_json::from_str::<RuntimeClientRequest>(unknown_config_field).is_err());
 }
 
-/// Runtime Client failures describe Session semantics independently of authoring syntax.
 #[tokio::test]
 async fn model_set_protected_keys_use_serialization_neutral_diagnostics() {
     let (_model, host) = runtime(vec![]).await;

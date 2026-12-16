@@ -66,8 +66,6 @@ fn compile_launch_recorder() -> PathBuf {
     library
 }
 
-/// The preloaded recorder must be mapped. An absent recorder is a failure,
-/// never an empty launch log.
 #[cfg(target_os = "linux")]
 fn launch_log_path() -> PathBuf {
     let path = std::env::var("RUSTX_LAUNCH_LOG").expect("RUSTX_LAUNCH_LOG");
@@ -79,13 +77,11 @@ fn launch_log_path() -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Reads the launch log after every launch the caller awaited has returned.
 #[cfg(target_os = "linux")]
 fn drain_launch_log(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).expect("launch log")
 }
 
-/// Spawns `python3 --version`, waits until it has exited, and returns its pid.
 #[cfg(target_os = "linux")]
 fn await_exited_python_probe(fork_exec: bool) -> u32 {
     use std::os::unix::process::CommandExt;
@@ -96,8 +92,6 @@ fn await_exited_python_probe(fork_exec: bool) -> u32 {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     if fork_exec {
-        // An empty `pre_exec` selects std's fork/`execvp` path. The closure
-        // runs between fork and exec and performs no work.
         #[allow(unsafe_code)]
         unsafe {
             command.pre_exec(|| Ok(()));
@@ -145,8 +139,6 @@ fn prove_exited_probes_stay_in_the_log(path: &std::path::Path) {
     );
 }
 
-/// S01/S02: the recorder sees an exited interpreter, and Skill discovery,
-/// preparation, and reload record no later launch.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn skill_discovery_launches_nothing_and_the_recorder_sees_an_exited_probe() {

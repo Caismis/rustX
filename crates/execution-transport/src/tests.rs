@@ -98,8 +98,6 @@ fn pinned_tls_certificate_names_the_advertised_ip() {
     );
 }
 
-/// Pairs two channels over a real loopback `ws://` handshake and returns
-/// them plus the server's revoke handle.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 struct Probe {
     value: String,
@@ -128,7 +126,6 @@ fn websocket_channel_carries_one_record_per_binary_message() {
     client.send(&record, deadline).unwrap();
     let echoed: Probe = server.receive(deadline).unwrap();
     assert_eq!(echoed.value, "héllo → snowman ☃");
-    // The reply direction is symmetric.
     server.send(&record, deadline).unwrap();
     let back: Probe = client.receive(deadline).unwrap();
     assert_eq!(back.value, "héllo → snowman ☃");
@@ -148,7 +145,6 @@ fn websocket_raw_eof_and_truncated_frame_are_never_clean_closes() {
     use std::io::Write;
     let deadline = Some(Instant::now() + Duration::from_secs(5));
 
-    // A peer that sends a proper Close frame is the clean close.
     let (address, server) = ws_pair_with_raw_client();
     let mut raw = raw_ws_client(address);
     raw.close(None).unwrap();
@@ -174,19 +170,14 @@ fn websocket_raw_eof_and_truncated_frame_are_never_clean_closes() {
         std::io::ErrorKind::UnexpectedEof
     );
 
-    // Half a binary frame then disconnect is a transport failure the
-    // same way — truncation is never a clean close, and nothing
-    // outstanding is retained.
     let (address, server) = ws_pair_with_raw_client();
     let mut raw = raw_ws_client(address);
-    // FIN + opcode 0x2, 16-bit length 512, only 5 payload bytes.
     raw.get_mut()
         .write_all(&[0x82, 126, 0, 2, 0, 1, 2, 3, 4])
         .unwrap();
     raw.get_mut().flush().unwrap();
     drop(raw);
     let mut server = server.join().unwrap();
-    // An error kind is expected; what matters is it is never Ok(None).
     assert!(server.receive_optional::<Probe>(deadline).is_err());
 }
 
@@ -197,8 +188,6 @@ fn raw_ws_client(address: std::net::SocketAddr) -> tungstenite::WebSocket<std::n
     tungstenite::client::client_with_config(
         format!("ws://{address}/execution/v11").as_str(),
         stream,
-        // The probe client is unbounded so it can send what the contract
-        // forbids; the *server* config stays bound and must reject it.
         Some(
             tungstenite::protocol::WebSocketConfig::default()
                 .max_message_size(None)
@@ -247,17 +236,12 @@ fn websocket_rejects_oversize_binary_before_deserialize() {
 #[test]
 fn websocket_deadline_expires_on_a_silent_peer() {
     let (mut server, mut client) = ws_pair();
-    // No peer ever sends: the armed deadline must fire, not block forever.
     let deadline = Instant::now() + Duration::from_millis(150);
     let error = client
         .receive::<serde_json::Value>(Some(deadline))
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    // Poll timeouts are millisecond-granularity; the expiry lands within
-    // a few ms of the armed instant.
     assert!(Instant::now() + Duration::from_millis(10) >= deadline);
-    // Sending a record still works — the channel itself is unharmed by the
-    // peer's silence; the server receives it on its own deadline.
     let record = encode_record(&serde_json::json!({"ping": true})).unwrap();
     client
         .send(&record, Some(Instant::now() + Duration::from_secs(5)))
@@ -357,9 +341,6 @@ fn websocket_server_rejects_wrong_path_and_origin() {
     }
 }
 
-// ---- wss: real loopback TLS with a fixture CA and IP-SAN leaf ----
-
-/// A fixture CA plus a leaf certificate for the given IP SANs, all PEM.
 struct TlsFixture {
     ca: String,
     leaf: String,
@@ -386,10 +367,6 @@ fn tls_fixture(ips: &[std::net::IpAddr]) -> TlsFixture {
     }
 }
 
-/// A blocking TLS server side — the trusted ingress shape: TLS terminates
-/// on the leaf+fixture CA, and the plaintext stream behind it is where the
-/// real `tungstenite::accept` upgrade runs. Returns the first record
-/// payload the client ever wrote, or the TLS/handshake error.
 fn tls_server_side(
     listener: TcpListener,
     leaf_pem: &str,
@@ -449,8 +426,6 @@ fn wss_connect_validates_against_a_private_ca_and_sends_after_tls() {
         Some(&ca_file),
     )
     .unwrap();
-    // The credential-bearing record flows only after TLS validation —
-    // the server side sees it as the first message on the secure stream.
     let record = encode_record(&serde_json::json!({"credential": "secret-marker"})).unwrap();
     client
         .send(&record, Some(Instant::now() + Duration::from_secs(5)))
@@ -470,7 +445,6 @@ fn wss_wrong_ca_and_wrong_ip_san_fail_before_any_record() {
     let ca_file = private.path().join("ca.pem");
     std::fs::write(&ca_file, &good.ca).unwrap();
 
-    // Certificate chains to a different CA: validation fails.
     for (name, ca, leaf, key) in [
         (
             "wrong CA",
@@ -497,9 +471,6 @@ fn wss_wrong_ca_and_wrong_ip_san_fail_before_any_record() {
             Some(&wrong_ca_file),
         );
         assert!(outcome.is_err(), "{name}: TLS validation must fail");
-        // No record — and therefore no credential — ever reached the
-        // plaintext side: the server's first-read attempt fails inside
-        // the TLS handshake.
         assert!(server.join().unwrap().is_err(), "{name}");
     }
 }
@@ -511,7 +482,6 @@ fn wss_without_a_matching_ca_file_fails() {
     let address = listener.local_addr().unwrap();
     let server = tls_server_side(listener, &fixture.leaf, &fixture.key);
     let endpoint = ExecutionUrl::validate(&format!("wss://{address}/execution/v11")).unwrap();
-    // The WebPKI roots alone cannot trust a private fixture CA.
     assert!(connect(&endpoint, Instant::now() + Duration::from_secs(10), None).is_err());
     assert!(server.join().unwrap().is_err());
 }

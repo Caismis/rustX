@@ -63,7 +63,7 @@ fn commit_boundary_message(
         .unwrap();
 }
 
-#[allow(clippy::too_many_lines)] // One fixture proves raw, public and prepared read invariants.
+#[allow(clippy::too_many_lines)]
 fn boundary_failure(target: usize) -> Option<String> {
     let store = store();
     store.initialize(&[]).unwrap();
@@ -485,8 +485,6 @@ fn transaction_cut_proof_rejects_writes_and_savepoint_rollback_without_reusing_f
         }
         let error = super::super::observation_statistics::read_validated(&proof).unwrap_err();
         assert!(matches!(error, ConversationStoreError::Storage(ref text) if text == "validated observation transaction changed"));
-        // Revalidation in the current write transaction remains supported. It
-        // cannot admit response cache entries, but its native reads are valid.
         let fresh = super::super::observation::ValidatedCut::new(&transaction, store.conversation_id(), &cut).unwrap();
         assert_eq!(super::super::observation_statistics::read_validated(&fresh).unwrap(), expected);
     }
@@ -533,8 +531,6 @@ fn checkpoint_complete_rows_reuse_only_verified_body_and_response_owners() {
     let historical = store.observation_checkpoint_head(&before, before.read.journal, 32, &|| false).unwrap();
     assert_eq!(historical.transcript, original.transcript);
     assert!(historical.transcript_rows.iter().zip(&original.transcript_rows).all(|(a,b)| a.same_owner(b)));
-    // A coherent descriptor rewrite at the same cursor must not reuse the old
-    // row merely because its response facts/cursor are unchanged.
     {
         let connection = store.lock().unwrap();
         let bytes: Vec<u8> = connection.query_row("SELECT header_json FROM entries WHERE message_ordinal=1", [], |row| row.get(0)).unwrap();
@@ -592,16 +588,12 @@ fn checkpoint_tool_rows_share_cut_proof_but_keep_each_native_tool_validation() {
     assert_eq!(super::super::observation_response::row_work(), (0, 2));
     assert_eq!(super::super::observation::descriptor_work(), (0, 2), "message descriptor decoding is reused while each Tool page is still read and validated");
     assert_eq!(super::super::observation_tools::page_work(), 2, "proof retention reuses the mandatory native encodes, without another encoding pass");
-    // The second Tool's canonical block is invalid. The reader must check
-    // its body independently instead of inheriting the first row's proof.
     assert_eq!(store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].type','invalid'))) WHERE message_ordinal=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     store.lock().unwrap().prepare_cached(query).unwrap().reset_status(rusqlite::StatementStatus::Run);
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());
     assert_eq!(store.lock().unwrap().prepare_cached(query).unwrap().get_status(rusqlite::StatementStatus::Run), 1);
-    // Public historical Tool pages still validate their caller-provided cut,
-    // before exposing either a locator failure or the broken block.
     let mut foreign = cut.clone();
     foreign.read.conversation_id = ConversationId::generate();
     let connection = store.lock().unwrap();
@@ -692,8 +684,6 @@ fn checkpoint_descriptor_reuse_keeps_running_decoration_and_exact_current_bytes(
         complete,
         checkpoint_head_oracle(&store, &cut, cut.read.journal, 8).unwrap()
     );
-    // Actual descriptor bytes, identity, ledger and journal are always read and
-    // compared. A cached typed value cannot cover corrupt or coherently edited storage.
     store
         .lock()
         .unwrap()

@@ -27,8 +27,6 @@ async fn reject_without_effects(plane: &TestPlane, agent: &AgentId) {
     };
     let before_admission = admission();
     let oversized = "x".repeat(MAX_GUIDANCE_BYTES + 1);
-    // This must return before reserving an activation, preparing a child or
-    // scheduling a guidance write. There is no executor yield to hide a task.
     let mut rejected = Box::pin(plane.registry.send_message_with_attachments(
         agent,
         &oversized,
@@ -78,8 +76,6 @@ async fn active_guidance_preserves_text_budget_and_accepts_many_files() {
     let ParentFrame::Guidance(guidance) = child.read_frame().await else {
         panic!("guidance")
     };
-    // The first and only envelope after rejection is the valid input; no
-    // rejected input can reach the child inbox or cause a model request.
     assert_eq!(guidance.attachments, files);
     assert_eq!(guidance.message, "");
     super::super::super::ipc::write_child_frame(
@@ -166,7 +162,6 @@ async fn failed_input_staging_reaps_the_private_child_without_publishing_ownersh
     let plane = plane(4);
     let child = stage_exit0(&plane);
     let root = plane.runtime_root.join(format!("test-child-{}", child.pid));
-    // An existing entry must never be reused as an input store.
     std::fs::write(root.join("delegation"), b"unrelated").unwrap();
     let before = serde_json::to_value(events(&plane)).unwrap();
     let spec = start_spec(&"t".repeat(32 * 1024 + 1));

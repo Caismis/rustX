@@ -37,8 +37,6 @@ fn native_length_matches_exact_and_conservative_budget_boundaries() {
         let bytes = serde_json::to_vec(&value).unwrap();
         assert_eq!(bounded_len(&value, 4096), Some(bytes.len()));
     }
-    // Numbers use a conservative preflight budget; the exact encoded size
-    // alone must not change admission when only the writer is replaced.
     assert_eq!(bounded_len(&1_u64, 1), None);
     for extra in [0, 1, 2] {
         let value = "x".repeat(CHECKPOINT_ITEM_BYTES - 2 + extra);
@@ -111,8 +109,6 @@ fn native_length_keeps_uncertain_keys_and_serializer_failures() {
     assert_eq!(preflight::bounded_fit(&uncertain, 4096), None);
     matches_buffered(&uncertain);
 
-    // Preflight deliberately admits uncertain key shapes, so the native
-    // encoder must still reject this map after counting has started.
     let invalid_key = BTreeMap::from([([1_u8, 2], "value")]);
     assert!(preflight::fits(&invalid_key, 4096));
     assert!(bounded_len(&invalid_key, 4096).is_none());

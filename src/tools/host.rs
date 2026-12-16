@@ -59,8 +59,6 @@ impl HostToolDefinition {
     pub(crate) fn identity(&self) -> (&str, &str) {
         (self.namespace.as_deref().unwrap_or(""), &self.name)
     }
-    /// Provider-neutral canonical key, using the same bounded name on every
-    /// adapter. Full namespace/name remain in the native origin and callback.
     pub(crate) fn canonical_name(&self) -> String {
         let key = serde_json::to_vec(&self.identity()).expect("native tool identity");
         format!("host_{}", &format!("{:x}", Sha256::digest(key))[..56])

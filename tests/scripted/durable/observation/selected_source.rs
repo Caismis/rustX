@@ -1,5 +1,3 @@
-//! Bounded observation regressions: selected source.
-
 use crate::durable::sqlite::test_support::member_completed_lineage;
 use crate::durable::sqlite::test_support::occupancy_origin_cut;
 use crate::durable::sqlite::test_support::*;
@@ -17,10 +15,7 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
     let original = "native-member🙂水".repeat(70_000);
     let inherited = member_completed_lineage(&original);
     let mut canonical = inherited.canonical().to_vec();
-    // An independent user entry has no inherited Assistant membership.
     canonical.push(user_message("other-native-position", "Other body"));
-    // Import all actual immutable C together. This proof never asks the native
-    // model working set to materialize the giant original closing identity.
     let seed = LineageSeed::history(canonical)
         .with_turns(inherited.turns().to_vec())
         .unwrap()
@@ -40,8 +35,6 @@ fn t08_t12_t14_t19_giant_native_membership_witness_binds_exact_numeric_c() {
         process.outcome,
         crate::durable::reading::TurnProcessOutcome::Completed
     );
-    // The sole native member is the completed closing response, so the
-    // intermediate process count excludes it while its final source remains.
     assert_eq!(seed.turns()[0].process_message_ids.len(), 1);
     assert_eq!(process.message_count, 0);
     assert!(process.final_message_id.is_none());

@@ -1,4 +1,3 @@
-//! Cancellation boundaries of the runtime-owned optional workspace observation.
 use crate::runtime::conversation_runtime::test_support::*;
 use std::{fs, path::Path, sync::Mutex, time::Duration};
 
@@ -216,8 +215,6 @@ async fn cancelling_final_observation_releases_terminal_and_handoff_before_obser
     let attempt = runtime.cancel_active_attempt().unwrap();
     let settlement = bounded(runtime.attempt_settlement(0)).await;
     assert_eq!(settlement.attempt_id, attempt);
-    // The successful model selected completion before observation began.
-    // Cancellation releases the optional observation, never relabels it.
     assert!(matches!(
         settlement.outcome,
         crate::runtime::conversation_runtime::NativeAttemptOutcome::Completed
@@ -232,7 +229,6 @@ async fn cancelling_final_observation_releases_terminal_and_handoff_before_obser
             .await
             .is_none()
     );
-    // A new task completes while the old observation is still held.
     runtime
         .submit_inbound(text_content("next task"))
         .await

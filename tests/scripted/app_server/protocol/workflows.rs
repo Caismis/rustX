@@ -1,7 +1,4 @@
-//! Native Workflow file authoring over the real protocol boundary
-//! (Issue #491): exact scoped list/read/check, whole-file writes through the
-//! source commit, typed rejections, and unchanged admission freezes.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 use crate::local_runtime::configuration::settings::{SourceMutation, SourceTarget};
 use crate::local_runtime::workflow_authoring::{
@@ -102,8 +99,6 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
         ));
         assert!(report.explanation.is_some());
 
-        // As a Dify draft, an unfinished save commits; reading it back
-        // keeps the document and names its first problem by path.
         let mut broken: Box<crate::workflow_file::WorkflowFileDocument> =
             Box::new(read_document(&connection, &target, &document).await);
         let start = broken
@@ -186,7 +181,6 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
         else {
             panic!("copied")
         };
-        // A stale delete is a conflict; an exact one removes only its file.
         assert!(matches!(
             rejected(
                 &connection,
@@ -224,7 +218,6 @@ async fn issue491_workflow_files_are_authored_over_the_protocol_without_executio
                 .collect::<Vec<_>>(),
             ["review.yaml"]
         );
-        // Authoring executed nothing and created no Session.
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         assert_eq!(
             f.manager
@@ -248,7 +241,6 @@ async fn issue491_saved_workflow_files_change_only_future_adoption() {
         let target = SourceTarget::Workspace {
             directory: std::fs::canonicalize(&f.workspaces[0]).unwrap(),
         };
-        // The root Agent selects the Workflow, so its program is demand.
         std::fs::write(
             f.workspaces[0].join("rustx.toml"),
             "[environment]\nRESIDENCY_SESSION = \"A\"\n[agent]\nworkflows = [\"fresh\"]\n",
@@ -272,8 +264,6 @@ async fn issue491_saved_workflow_files_change_only_future_adoption() {
         let id = f.sessions[0].id.clone();
         f.manager.load(&id, None).await.unwrap();
         let runtime = f.manager.configuration_runtime(&id).unwrap();
-        // The adopted generation's own compiled program, which an admitted
-        // Attempt freezes.
         let description = || {
             runtime
                 .configuration_cut()
@@ -305,8 +295,6 @@ async fn issue491_saved_workflow_files_change_only_future_adoption() {
             )
             .await
             .unwrap();
-        // File commit is a separate fact from the Session commit, which native
-        // performs automatically at the idle Session's boundary.
         assert!(receipt.configuration_revision.is_some());
         super::super::configuration::applied(&f, 0).await;
         assert_eq!(description().as_deref(), Some("Second description"));

@@ -1,7 +1,3 @@
-//! Session creation and identity allocation: the private conversation
-//! database is prepared and validated before the Catalog visibility commit
-//! can name it.
-
 use super::CatalogDocument;
 use super::PersistedSession;
 use super::RetiredIdentities;
@@ -31,24 +27,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 impl SessionCatalog {
-    /// Creates and publishes the first root Session with an already-validated
-    /// Session-local model.
-    ///
-    /// Model catalog resolution deliberately does not happen here. The
-    /// composition layer owns that authority and must complete it before
-    /// calling this mutating Session-domain operation.
-    ///
-    /// Startup does not take this path: it composes against
-    /// [`Self::create_unpublished`] and commits the first catalog write in
-    /// the same transaction as every other startup decision. Nothing in
-    /// production creates and publishes a first Session in one step, so this
-    /// is the test-only shorthand for "a runtime root that has already
-    /// launched once".
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SessionError`] when the private conversation seed or catalog
-    /// publication cannot be completed.
     #[cfg(test)]
     pub(crate) fn create(
         runtime_root: &Path,
@@ -74,25 +52,6 @@ impl SessionCatalog {
         Ok(catalog)
     }
 
-    /// Builds the first root Session **without** publishing it.
-    ///
-    /// The returned catalog names a root Session that `catalog.json` does
-    /// not yet mention. That is deliberate: a first launch still has to
-    /// compose a runtime for that Session — workspace, capabilities,
-    /// recovery, host binding — and every one of those steps can fail. A
-    /// catalog written before them leaves a visible, resumable Session
-    /// behind a launch that never started, and the next launch resumes into
-    /// it.
-    ///
-    /// The seeded conversation database is not a published fact: a
-    /// conversation the catalog does not name is neither selectable nor
-    /// resumable, so an abandoned first launch leaves an inert file and
-    /// nothing else.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SessionError`] when the private conversation seed cannot be
-    /// created.
     pub(crate) fn create_unpublished(
         runtime_root: &Path,
         state: &SessionPersistentState,
@@ -104,7 +63,7 @@ impl SessionCatalog {
         )
     }
 
-    #[allow(clippy::too_many_lines)] // One first-Session reservation and seed transaction.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn create_unpublished_with_identities(
         runtime_root: &Path,
         state: &SessionPersistentState,
@@ -148,10 +107,6 @@ impl SessionCatalog {
             .map_err(|detail| SessionError::Catalog { detail })?;
         let conversation_id = ConversationId::from_uuid(identities.next_uuid())
             .map_err(|detail| SessionError::Catalog { detail })?;
-        // Reserve the identity before any Session or Conversation directory
-        // exists, so a consumed identity can never leave a half-prepared
-        // allocation behind. A collision is a hard refusal here: this is the
-        // first-Session path and the caller supplied the identity.
         product
             .reserve_conversation(&conversation_id)
             .map_err(|error| SessionError::Io {
@@ -243,7 +198,6 @@ impl SessionCatalog {
         self.write_gate = Some(gate);
     }
 
-    /// Arms one deterministic catalog-write fault for the next mutation.
     #[cfg(test)]
     pub(crate) fn arm_write_fault_before_rename(&self) {
         *self
@@ -252,8 +206,6 @@ impl SessionCatalog {
             .expect("catalog write fault lock poisoned") = Some(CatalogWriteFault::BeforeRename);
     }
 
-    /// Arms one deterministic post-rename durability fault for the next
-    /// mutation.
     #[cfg(test)]
     pub(crate) fn arm_write_fault_after_rename(&self) {
         *self
@@ -262,8 +214,6 @@ impl SessionCatalog {
             .expect("catalog write fault lock poisoned") = Some(CatalogWriteFault::AfterRename);
     }
 
-    /// The catalog generation counter, observed by write-level no-op proofs:
-    /// a declined mutation must leave it untouched.
     #[cfg(test)]
     pub(crate) fn document_generation(&self) -> u64 {
         self.document.generation
@@ -343,9 +293,6 @@ impl SessionCatalog {
         fs::create_dir(allocation)
     }
 
-    /// Called under the controller's preparation lock for an ID reserved by
-    /// the scheduler. A crash before publication can leave an inert private
-    /// seed. Its Conversation reservation stays consumed across the retry.
     pub(crate) fn prepare_scheduled_session(
         &self,
         settings: &SessionPersistentState,
@@ -397,11 +344,6 @@ impl SessionCatalog {
                 && !self.document.private_sessions.contains(&session_id)
                 && !self.root.join(session_id.as_str()).exists()
             {
-                // Identity consumption is owned by local product storage, not
-                // by this in-memory graph check. The exclusive reservation is
-                // the linearization point; a consumed identity simply selects
-                // the next candidate rather than overwriting the prior
-                // reservation.
                 let reservation = self.product.reserve_conversation(&conversation_id);
                 match reservation {
                     Ok(_reservation) => return Ok((session_id, node_id, conversation_id)),
@@ -441,11 +383,6 @@ pub(super) fn conversation_allocation_path(
         .join(conversation_id.as_str())
 }
 
-// One narrow test-only seam: fail the next `count` Conversation
-// initialization attempts after the identity reservation and allocation
-// directory exist, so R12 can prove an initialization failure leaves no
-// visible Session and retains the consumed identity. This is not a generic
-// fault framework.
 #[cfg(test)]
 thread_local! {
     static INITIALIZE_DATABASE_FAILURES: std::cell::Cell<u32> =
@@ -524,8 +461,6 @@ pub(super) fn initialize_database(
             path: allocation.to_path_buf(),
             detail: error.to_string(),
         })?;
-    // The identity was already reserved by the allocation owner; this only
-    // materializes its private allocation directory.
     SessionCatalog::create_conversation_allocation(product, allocation).map_err(|error| {
         SessionError::Io {
             path: allocation.to_path_buf(),
@@ -562,10 +497,6 @@ pub(super) fn initialize_database(
     crate::runtime::local_storage::logical_operations::record_sqlite_store_open_request();
     let store = SqliteConversationStore::open(conversation_id.clone(), path)
         .map_err(SessionError::Store)?;
-    // LineageSeed contains canonical meaning, Surface history and immutable response provenance.
-    // Execution-recovery residue, including a pending unresolved-output
-    // carryover source, belongs exclusively to the source conversation and is
-    // initialized as NULL in this new destination store.
     store
         .with_lifecycle(access)
         .initialize_lineage(seed)

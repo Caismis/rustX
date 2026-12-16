@@ -1,4 +1,3 @@
-//! Retired carriers release `ConnectionLease` while native waits retain the one Host counter.
 use super::*;
 use crate::app_server::transport::websocket;
 use crate::local_runtime::session_runtime_manager::Entry;
@@ -189,7 +188,6 @@ async fn t14_t20_reaped_websockets_preserve_global_control_reserves_over_native_
         eprintln!("global reconnect: ordinary capacity refused; native intents start");
         send(&mut socket, 201, Method::JobCancel { target: target.clone(), job_id: job.clone() }).await;
         send(&mut socket, 202, Method::AgentInterrupt { target: target.clone(), agent_id: child.agent.clone() }).await;
-        // Both complete native intent records must physically reach the fresh carrier.
         let mut receipts = std::collections::BTreeSet::new();
         for _ in 0..2 {
             let Response::Success(value) = next_response(&mut socket).await else { panic!("reserved control receipt") };

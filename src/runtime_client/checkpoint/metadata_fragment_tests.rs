@@ -154,7 +154,6 @@ fn metadata_array_cache_requires_ordered_owners_and_preserves_stable_duplicates(
         );
         compare(repeated, 2);
     }
-    // compare() uses a distinct local cache; reset its independent work here.
     metadata_fragment::take_array_work();
     let mut repeated = original.clone();
     cache.prepare(&repeated).sort_into(&mut repeated);
@@ -594,7 +593,6 @@ fn metadata_fragment_mutation_invalidates_size_and_resolution_without_changing_o
         new_resolution.size().exact,
         Some(encoded(&new_resolution).unwrap().len())
     );
-    // The unique-owner case also clears a previously initialized certificate.
     drop(original);
     value.path = value
         .path

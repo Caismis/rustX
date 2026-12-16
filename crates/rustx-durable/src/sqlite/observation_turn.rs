@@ -70,7 +70,7 @@ pub fn event(
     }
     Ok(())
 }
-#[allow(clippy::too_many_lines)] // One finite Turn transition prepares its independently stored fields.
+#[allow(clippy::too_many_lines)]
 pub fn prepare(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
@@ -105,8 +105,6 @@ pub fn prepare(
     } else {
         layout(connection, start, event.sequence.saturating_sub(1))?
     };
-    // The start layout already reads the prompt at this exact cut. Later
-    // events may add an adopted prompt and must check the stored source again.
     if start != event.sequence
         && (matches!(event.event, RuntimeEvent::InboundTurnAdopted { .. })
             || state.turn.prompt.is_empty())
@@ -248,8 +246,6 @@ fn adoption_prompt(
     Ok(selected)
 }
 
-// Each owner contributes only its earliest positive prompt. A missing owner
-// sorts after every representable wire sequence.
 pub const TURN_PROMPT_SQL: &str = concat!("SELECT observation_turn_prompt FROM entries WHERE conversation_id=rustx_conversation_row() AND wire_sequence=min(
     coalesce((SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_prompt_positive=1 AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1),9223372036854775808),
     coalesce((SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_prompt_positive=1 AND attempt_key IS NULL AND wire_sequence>?3 AND wire_sequence<?4 ORDER BY wire_sequence LIMIT 1),9223372036854775808))");

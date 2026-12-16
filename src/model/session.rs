@@ -188,11 +188,6 @@ impl SessionModelConfig {
         }
     }
 
-    /// Recover an unchanged explicit auxiliary policy when its model is absent
-    /// from the catalog. Called only from explicit recovery opt-in paths
-    /// (`recover_unavailable_auxiliary`); catalog publication, ordinary
-    /// selection, and configuration capture leave an unavailable Explicit
-    /// choice in place (#543).
     pub(crate) fn use_available_auxiliary_models(
         &mut self,
         catalog: &crate::model::catalog::ModelCatalog,
@@ -251,10 +246,6 @@ impl AuxiliaryModelPolicy {
     }
 }
 
-/// Whether `left` resolved against `left_catalog` runs exactly the
-/// invocations `right` resolves to against `right_catalog`: the primary
-/// model and the shared auxiliary policy, over the same provider binding
-/// ([`crate::model::catalog::ModelCatalog::same_invocation`]).
 pub(crate) fn same_session_invocation(
     left_catalog: &crate::model::catalog::ModelCatalog,
     left: &SessionModelConfig,
@@ -281,9 +272,6 @@ pub(crate) fn same_session_invocation(
     }
 }
 
-/// Analyze the complete Session configuration without credentials, bindings, or I/O.
-/// Primary and shared auxiliary selections use the same static semantics and
-/// request-parameter layers as native binding.
 pub(crate) fn analyze_session_model_config(
     catalog: &crate::model::catalog::ModelCatalog,
     config: &SessionModelConfig,
@@ -389,18 +377,9 @@ impl AttemptModelSnapshot {
     }
 }
 
-/// Where a session's model semantics come from.
-///
-/// A normal session owns a mutable catalog authority and can re-resolve a
-/// replacement configuration against it. A session composed from an
-/// already-frozen specification — a subagent child (Issue #144) — owns no
-/// catalog at all: its semantics were decided by the parent, and there is
-/// nothing in-process to resolve a different model against.
 #[derive(Debug, Clone)]
 enum ModelAuthority {
-    /// The mutable catalog authority of an ordinary session.
     Catalog(ModelBindingRegistry),
-    /// The immutable parent-frozen authority of an out-of-process child.
     Frozen(std::sync::Arc<FrozenModelSpec>),
 }
 
@@ -422,10 +401,7 @@ enum ModelAuthority {
 pub struct SessionModelState {
     authority: ModelAuthority,
     config: std::sync::Arc<SessionModelConfig>,
-    /// The primary and shared auxiliary invocations last resolved for `config`;
-    /// absent only when this state was restored with an already unavailable selection.
     resolved: Option<std::sync::Arc<(ResolvedModelInvocation, AttemptSummaryModel)>>,
-    /// Why the authority's catalog does not admit `config`.
     unavailable: Option<std::sync::Arc<ModelInvocationError>>,
 }
 
@@ -533,8 +509,6 @@ impl SessionModelState {
         })
     }
 
-    /// The catalog this Session resolves against; `None` for a child running
-    /// a parent-frozen model.
     pub(crate) fn catalog(&self) -> Option<&crate::model::catalog::ModelCatalog> {
         match &self.authority {
             ModelAuthority::Catalog(registry) => Some(registry.catalog().catalog()),
@@ -632,7 +606,6 @@ impl SessionModelState {
         self.auxiliary_invocation()
     }
 
-    /// Shared auxiliary invocation for every Auxiliary consumer.
     fn auxiliary_invocation(&self) -> Result<&ResolvedModelInvocation, ModelInvocationError> {
         if let Some(error) = self.unavailable.as_deref() {
             return Err(error.clone());
@@ -703,8 +676,6 @@ impl SessionModelState {
             self.unavailable = Some(std::sync::Arc::new(error));
             return true;
         }
-        // Resolve auxiliary independently against each catalog so Lowest
-        // (reasoning_profile_order / default_profile) changes refuse publication.
         if self.unavailable.is_some()
             || !same_session_invocation(old, &self.config, new, &self.config)
         {
@@ -714,7 +685,6 @@ impl SessionModelState {
         true
     }
 
-    /// Capture immutable native read evidence without copying growing fields.
     pub(crate) fn read_source(&self) -> SessionModelReadSource {
         SessionModelReadSource {
             state: self.clone(),
@@ -737,14 +707,10 @@ impl SessionModelState {
     }
 }
 
-/// Resolves one configuration into its primary invocation and summary
-/// policy without touching any existing state.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionModelReadSource {
     state: SessionModelState,
     inline: std::sync::Arc<std::sync::OnceLock<Option<SessionModelView>>>,
-    // Only the native Runtime owns this revision. Standalone catalog/config
-    // sources have no Runtime binding and cannot authorize an ordinal mutation.
     binding_revision: Option<u64>,
 }
 
@@ -928,8 +894,6 @@ impl ModelCatalogReadSource {
         }
         let profiles_deferred = profiles.len() != total;
         model.profiles = super::catalog::ProfilesReadView::Header(profiles);
-        // This bounded selection header carries no complete reasoning metadata.
-        // The ordinary full catalog and source documents expose the order.
         model.reasoning_profile_order = None;
         Some(super::catalog::NativeCatalogModelHeader {
             model,
@@ -1044,8 +1008,6 @@ fn policy_text<'a>(policy: &'a AuxiliaryModelPolicy, path: &[String]) -> Option<
 }
 
 fn parameter_text<'a>(params: &'a RequestParams, path: &[String]) -> Option<&'a str> {
-    // Ordinal object selection is handled by the immutable indexed source.
-    // Named paths borrow the native map in logarithmic work, then return exact bytes.
     let first = path.first()?;
     if first.starts_with('@') {
         return None;
@@ -1079,7 +1041,6 @@ impl Serialize for DisplayReadView<'_> {
     }
 }
 
-/// Build the auxiliary `ModelSelection` for one Session configuration.
 pub(crate) fn auxiliary_selection(
     catalog: &crate::model::catalog::ModelCatalog,
     config: &SessionModelConfig,
@@ -1111,7 +1072,6 @@ pub(crate) fn auxiliary_selection(
     })
 }
 
-/// Resolve Lowest / Model default / Explicit against one Model definition.
 fn resolve_auxiliary_profile(
     model: &crate::model::catalog::ModelDefinition,
     selection: &AuxiliaryProfileSelection,
@@ -1134,7 +1094,6 @@ fn resolve_auxiliary_profile(
     }
 }
 
-/// Resolves one configuration into its primary and shared auxiliary invocations.
 fn resolve(
     registry: &ModelBindingRegistry,
     config: &SessionModelConfig,
@@ -1463,12 +1422,9 @@ request_params = '{{"effort":"high"}}'
         let mut state =
             SessionModelState::new(bind(profiled_catalog(Some(&["lowest", "high"]))), config)
                 .unwrap();
-        // Reordering without moving the first Profile is metadata-only.
         assert!(state.publish_catalog(bind(profiled_catalog(Some(&["lowest", "high"])))));
         assert!(state.publish_catalog(bind(profiled_catalog(Some(&["lowest", "high"])))));
-        // Moving Lowest's first Profile changes the auxiliary invocation.
         assert!(!state.publish_catalog(bind(profiled_catalog(Some(&["high", "lowest"])))));
-        // Clearing the order falls back to default_profile ("high").
         assert!(!state.publish_catalog(bind(profiled_catalog(None))));
     }
 
@@ -1605,7 +1561,6 @@ request_params = '{{"effort":"high"}}'
         config.max_output_tokens = Some(2048);
         let mut state = SessionModelState::new(auxiliary_registry(), config.clone()).unwrap();
         let admitted = state.title_invocation().unwrap();
-        // Follow Session uses the model default budget, not the primary override.
         assert_eq!(admitted.view().max_output_tokens, 4096);
         config.max_output_tokens = Some(512);
         state.apply(config.clone()).unwrap();

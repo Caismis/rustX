@@ -1,10 +1,5 @@
-//! Session model selection: the Session-owned selection authority, its
-//! prepare/capture/commit protocol, approval mode, and model views.
-
 use super::*;
 
-/// Complete selection resolved from one published authority, with the identities
-/// needed to reject any intervening binding or policy/resource publication.
 pub(crate) struct PreparedModelSelection {
     pub(super) owner: Arc<()>,
     pub(crate) baseline: u64,
@@ -34,7 +29,6 @@ impl PreparedModelSelection {
             ModelUpdateError::InvalidConfiguration("catalog model position is unavailable".into())
         })?;
         let mut config = SessionModelConfig::of(row.model.clone());
-        // Preserve the shared auxiliary policy across primary catalog choices.
         config.auxiliary = self.model.config().auxiliary.clone();
         if let Some(position) = choice.profile_position {
             config.profile = Some(
@@ -59,8 +53,6 @@ impl PreparedModelSelection {
     }
 }
 
-/// Whether a completed selection changed Session authority. A successful
-/// validation of an already explicit selection is not an application change.
 pub(crate) struct ModelSelectionCommit {
     pub(crate) view: SessionModelView,
     pub(crate) changed: bool,
@@ -100,23 +92,10 @@ pub enum ApprovalModeUpdateError {
     },
 }
 
-/// Projects a model-resolution failure into a descriptive message.
-///
-/// Resolution errors never carry credential material: the catalog names an
-/// environment variable at most.
 pub(super) fn invalid_model(error: &ModelInvocationError) -> ModelUpdateError {
     ModelUpdateError::InvalidConfiguration(error.to_string())
 }
 
-/// Whether one model snapshot can satisfy the derived dual-model budgets.
-///
-/// Reject impossible capacities when the Session model is constructed or
-/// updated, before an Attempt is admitted with a frozen model selection.
-///
-/// # Errors
-///
-/// Returns the context configuration error. An unavailable selection resolves
-/// no budget and admits no work; its replacement is validated when applied.
 pub(crate) fn validate_model_context(
     model: &SessionModelState,
 ) -> Result<(), crate::context::ContextError> {
@@ -194,8 +173,6 @@ impl ConversationRuntime {
             .map(|commit| commit.view)
     }
 
-    /// Resolve against the exact published authority, off the admission lock.
-    /// Resources are retained, never prepared or replaced by model selection.
     pub(crate) fn prepare_model_selection(
         &self,
         config: SessionModelConfig,
@@ -203,7 +180,6 @@ impl ConversationRuntime {
         Self::resolve_model_selection(self.capture_model_selection()?, config)
     }
 
-    /// Cheap immutable capture; the Session owner calls this under its source fence.
     pub(crate) fn capture_model_selection(
         &self,
     ) -> Result<PreparedModelSelection, ModelUpdateError> {
@@ -242,13 +218,6 @@ impl ConversationRuntime {
         Ok(())
     }
 
-    /// Selection's sole publication boundary, shared with independent Attempt
-    /// admission and retirement. The native Session owner holds its source and
-    /// settings fences and persists/retains in `commit` before this infallible
-    /// publication. An already-admitted Attempt owns its old snapshot and leases.
-    /// No idle or physical-resource replacement is involved.
-    /// `commit` returns whether durable authority changed; the outcome reports
-    /// either that change or a changed runtime selection, never mere success.
     pub(crate) fn commit_model_selection(
         &self,
         candidate: PreparedModelSelection,
@@ -318,8 +287,6 @@ impl ConversationRuntime {
                 .checked_add(1)
                 .expect("Session binding revision exhausted")
         };
-        // Even an unchanged live invocation must visit its durable owner:
-        // a loaded default may not yet be an explicit persisted selection.
         let persisted = commit(revision)?;
         if unchanged {
             return Ok(ModelSelectionCommit {
@@ -353,7 +320,6 @@ impl ConversationRuntime {
         self.inner.lock_state().config.model.registry().is_none()
     }
 
-    /// Immutable native read evidence for transport boundary tests.
     #[cfg(test)]
     pub(crate) fn model_read_source(&self) -> crate::model::session::SessionModelReadSource {
         let state = self.inner.lock_state();
@@ -370,14 +336,11 @@ impl ConversationRuntime {
         self.inner.lock_state().config.model.view()
     }
 
-    /// The authoritative session model configuration (test convenience).
     #[cfg(test)]
     pub(crate) fn model_config(&self) -> SessionModelConfig {
         self.inner.lock_state().config.model.config().clone()
     }
 
-    /// The resolved invocations the next Attempt would freeze, adapter
-    /// bindings included (test convenience).
     #[cfg(test)]
     pub(crate) fn model_snapshot(&self) -> AttemptModelSnapshot {
         self.inner

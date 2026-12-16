@@ -1,7 +1,3 @@
-//! Durable store suites whose assertions exercise the runtime-client evidence
-//! layer (`runtime_client`), provider adapters, or monolith context resources.
-//! They live in the lib test binary with the rest of `scripted_suites` because
-//! they need `pub(crate)` seams on both crates.
 pub use crate::durable::sqlite::test_support::*;
 pub use crate::durable::sqlite::*;
 

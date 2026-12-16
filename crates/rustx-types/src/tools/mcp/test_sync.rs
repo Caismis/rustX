@@ -258,27 +258,10 @@ impl ConnectOwnershipPause {
     }
 }
 
-/// The process-global registry of one kind of installed MCP test probe.
-///
-/// # Why not a single `Option`
-///
-/// Tests in one Rust test binary run concurrently. A single slot makes
-/// installation and removal *ownership bugs*: installing a second probe
-/// silently replaces the first, and either guard's drop clears whichever
-/// probe happens to be current — so one test can uninstall another's
-/// synchronization state and never know.
-///
-/// Every probe is instead registered under its own identity token, and a
-/// guard removes **only the registration it created**. Concurrent probes
-/// coexist; lookup is by the scoped tool name a probe was installed for,
-/// and every MCP fixture mints tool names that belong to exactly one
-/// fixture instance, so a probe can never match another test's call.
 struct ProbeRegistry<T> {
     installed: Mutex<Vec<(u64, Arc<T>)>>,
 }
 
-/// The identity of one probe registration. Monotone for the process, so
-/// a stale guard can never name a live registration.
 static NEXT_PROBE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl<T> ProbeRegistry<T> {
@@ -288,7 +271,6 @@ impl<T> ProbeRegistry<T> {
         }
     }
 
-    /// Registers one probe and returns the identity that owns it.
     fn install(&self, probe: Arc<T>) -> u64 {
         let id = NEXT_PROBE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.installed
@@ -298,7 +280,6 @@ impl<T> ProbeRegistry<T> {
         id
     }
 
-    /// Removes exactly the registration `id` names, and nothing else.
     fn remove(&self, id: u64) {
         self.installed
             .lock()
@@ -306,11 +287,6 @@ impl<T> ProbeRegistry<T> {
             .retain(|(installed, _)| *installed != id);
     }
 
-    /// Every installed probe.
-    ///
-    /// The router's observations carry no tool name, so a fact they
-    /// record is offered to every installed probe; each one keeps only
-    /// what belongs to the requests it actually parked.
     fn all(&self) -> Vec<Arc<T>> {
         self.installed
             .lock()
@@ -320,7 +296,6 @@ impl<T> ProbeRegistry<T> {
             .collect()
     }
 
-    /// The installed probe matching `predicate`, when one is installed.
     fn find(&self, predicate: impl Fn(&T) -> bool) -> Option<Arc<T>> {
         self.installed
             .lock()
@@ -353,38 +328,18 @@ pub struct ProgressSubscriptionRace {
     release: tokio::sync::Notify,
 }
 
-/// One request, qualified by the connection generation that owns it.
-///
-/// rmcp mints request ids and progress tokens per peer, so two live MCP
-/// connections in one test binary share both number spaces. A probe that
-/// keyed facts on the bare id would attribute another connection's
-/// request to its own — which is a flake, not a contract.
 type ProgressRequestKey = (u64, rmcp::model::RequestId);
-/// One progress token, qualified the same way.
 type ProgressTokenKey = (u64, rmcp::model::ProgressToken);
 
 #[derive(Default)]
 struct ProgressRaceState {
     released: bool,
-    /// The requests currently parked between their effect frontier and
-    /// their progress subscription.
     parked: std::collections::HashSet<ProgressRequestKey>,
-    /// Every request this race has ever parked, never cleared, so a
-    /// released call's terminal facts are still attributable.
     seen: std::collections::HashSet<ProgressRequestKey>,
-    /// What the outbound dispatch seam registered for each request.
     tokens: std::collections::HashMap<ProgressRequestKey, rmcp::model::ProgressToken>,
-    /// The tokens whose progress the router observed while no
-    /// subscriber existed for them.
     pre_subscription: std::collections::HashSet<ProgressTokenKey>,
-    /// The requests whose pre-subscription evidence a subscription
-    /// atomically claimed.
     claimed: std::collections::HashSet<ProgressRequestKey>,
-    /// The requests the router reached a terminal forget point for.
     forgotten: std::collections::HashSet<ProgressRequestKey>,
-    /// The requests the inbound seam observed a correlated answer for —
-    /// or that the outbound seam refused, which answers them the same
-    /// way.
     answered: std::collections::HashSet<ProgressRequestKey>,
 }
 
@@ -558,23 +513,11 @@ pub struct OutboundDispatchPause {
 #[derive(Default)]
 struct OutboundPauseState {
     released: bool,
-    /// The requests whose MCP settlement plane has finished everything
-    /// except the local-ownership proof.
     awaiting_local_proof: std::collections::HashSet<rmcp::model::RequestId>,
-    /// The requests currently parked at the outbound seam.
     parked: std::collections::HashSet<rmcp::model::RequestId>,
-    /// Each parked request's own termination token, captured when it
-    /// parked. A cancellation token is **level-triggered**, so awaiting
-    /// one is a proof that cannot be missed however the two tasks
-    /// interleave — which is what makes "the invocation has terminated"
-    /// a fact a test waits for rather than one it assumes from having
-    /// advanced a clock.
     terminations:
         std::collections::HashMap<rmcp::model::RequestId, tokio_util::sync::CancellationToken>,
-    /// The requests whose outbound participant refused to dispatch.
     refused: std::collections::HashSet<rmcp::model::RequestId>,
-    /// The requests whose outbound participant handed the message to the
-    /// inner transport.
     dispatched: std::collections::HashSet<rmcp::model::RequestId>,
 }
 
@@ -649,8 +592,6 @@ impl OutboundDispatchPause {
                 return;
             }
             let Some(pending) = tokens.into_iter().find(|token| !token.is_cancelled()) else {
-                // Fewer parked requests than `count` exist yet; wait for
-                // the next one to park.
                 let entered = self.entered.notified();
                 tokio::pin!(entered);
                 entered.as_mut().enable();
@@ -947,8 +888,6 @@ pub struct MrtrContinuationBarrier {
 #[derive(Default)]
 struct MrtrBarrierState {
     released: bool,
-    /// How many continuations have reached the barrier, and how many
-    /// input requests each of them answered.
     arrivals: Vec<usize>,
 }
 
@@ -1057,10 +996,6 @@ pub async fn park_before_mrtr_continuation(tool: &str, answered_requests: usize)
 pub struct TaskRequestBarrier {
     server: String,
     method: &'static str,
-    /// The 1-based arrival from which requests are held. Earlier
-    /// arrivals are counted and pass straight through, so a regression
-    /// can let a known number of requests complete and then hold exactly
-    /// the next one at its frontier.
     first_held: usize,
     state: Mutex<TaskUpdateBarrierState>,
     entered: tokio::sync::Notify,
@@ -1070,7 +1005,6 @@ pub struct TaskRequestBarrier {
 #[derive(Default)]
 struct TaskUpdateBarrierState {
     released: bool,
-    /// The task id of every request that reached the barrier.
     arrivals: Vec<String>,
 }
 

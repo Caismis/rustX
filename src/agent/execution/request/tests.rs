@@ -174,8 +174,6 @@ async fn failed_summary_attempt_with_feedback(
     let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
         .await
         .into_lease();
-    // Model an existing unchanged-mode context so this fixture isolates exact
-    // admission and feedback boundaries from first-context reminder cost.
     let mut policy = crate::scripted_suites::support::default_execution_policy();
     policy.last_permission_reminder_mode = Some(policy.approval_mode);
     let mut execution = AgentExecution::new(
@@ -234,7 +232,7 @@ async fn native_summary_manifest_rollback() {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Keep both failure points on the identical native request path.
+#[allow(clippy::too_many_lines)]
 async fn native_summary_case(count: usize, reject: Option<&str>) {
     use crate::context::{CompactionBudgets, ContextConfig, ContextEngine};
     use crate::durable::SqliteConversationStore;
@@ -464,9 +462,6 @@ async fn assert_large_provenance_compacts(mandatory: bool) {
     let selected: Vec<_> = history.iter().cloned().map(Into::into).collect();
     let estimated_input =
         DefaultTokenEstimator.estimate_input(&selected, "", &tools.model_definitions());
-    // The optional case has headroom for the tool continuation while both
-    // requests remain above the 90% proactive threshold. The mandatory case
-    // exceeds the hard limit before any primary start.
     let hard_input_limit = if mandatory {
         estimated_input - 1
     } else {
@@ -550,8 +545,6 @@ async fn large_provenance_compacts_before_mandatory_and_optional_primary_request
 #[tokio::test]
 async fn optional_summary_failure_reuses_the_once_accepted_staged_context() {
     use std::sync::atomic::Ordering;
-    // Two historical messages make the request proactively full while still
-    // leaving room for the minimum structured Summary and staged context.
     let (result, adapter, summarizer, invocations) = failed_summary_attempt(2, true, 160).await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(adapter.request_count(), 1);
@@ -623,9 +616,6 @@ async fn a_failed_optional_summary_does_not_reject_exact_hard_limit_equality() {
     use crate::context::TokenEstimator;
     use crate::scripted_suites::support::context::ScriptedEstimator;
 
-    // Four 50-token history records keep the unchanged request exactly at
-    // admission while permitting a real Summary attempt with its prospective
-    // native reminder. A planning refusal must not stand in for SummaryFailed.
     let hard_input_limit = 200;
     let (result, adapter, summarizer, _) = failed_summary_attempt(4, false, hard_input_limit).await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
@@ -948,8 +938,6 @@ async fn overflow_recovery_keeps_request_only_feedback_in_the_compaction_fit() {
     let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
         .await
         .into_lease();
-    // Model an existing unchanged-mode context so this fixture isolates exact
-    // admission and feedback boundaries from first-context reminder cost.
     let mut policy = crate::scripted_suites::support::default_execution_policy();
     policy.last_permission_reminder_mode = Some(policy.approval_mode);
     let mut execution = AgentExecution::new(
@@ -1022,7 +1010,7 @@ impl crate::context::ContextContributor for AwaitingContributor {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // One contributor gate proves ordering across assembly, compaction and activation.
+#[allow(clippy::too_many_lines)]
 async fn complete_context_assembly_precedes_any_compaction_activation() {
     use crate::context::{
         CompactionBudgets, ContextConfig, ContextEngine, ContextError, ContextErrorKind,
@@ -1207,8 +1195,6 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    // Price the complete two-source native request, including its structured
-    // output contract, then make it just too large so a second Call is needed.
     let selected: crate::model::SelectedModelInput = request
         .conversation
         .ledger()
@@ -1300,11 +1286,6 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
     assert!(store.projection_head().unwrap().is_none());
 }
 
-/// Cancellation may become observable while a contributor is awaiting
-/// bounded work. The contributor still settles its transient proposal,
-/// then the one start arbitration linearizes cancellation before any
-/// canonical context, Surface revision, snapshot, or provider request
-/// exists (Issue #12, M9b).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_during_awaited_context_assembly_commits_nothing() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Completed {
@@ -1391,15 +1372,11 @@ async fn cancellation_during_awaited_context_assembly_commits_nothing() {
     assert_eq!(adapter.request_count(), 0);
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
     use crate::durable::CanonicalStore;
     use crate::durable::sqlite::request::snapshot::take_request_input_reconstructions;
 
-    /// Exercise real preparation, native start, publication and provider dispatch after
-    /// a warmed historical request. Only the explicit final oracle discloses history.
     #[tokio::test]
     async fn full_agent_plain_text_append_reuses_native_input_at_100_300_1000() {
         for count in [100usize, 300, 1000] {
@@ -1639,8 +1616,6 @@ async fn automatic_compaction_reminder_case(
         hard_input_limit + 1,
         1,
     );
-    // The previously consumed mode keeps initial assembly quiet. Historical
-    // input is already pressured before this preparation starts.
     first.conversation = ConversationState::from_messages(
         (0..if mandatory { 13 } else { 11 })
             .map(|index| {
@@ -1763,8 +1738,6 @@ async fn automatic_compaction_reminder_case(
             1
         );
     }
-    // Another admitted execution inherits the actual consumption result. A
-    // cancelled prepared request must leave the activated reminder eligible.
     let mut next = request(&adapter);
     next.attempt_id = AttemptId::new("attempt-2");
     next.model = crate::scripted_suites::support::attempt_model_with_window(

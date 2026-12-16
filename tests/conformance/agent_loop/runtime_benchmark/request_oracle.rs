@@ -171,9 +171,6 @@ pub(super) fn expected_body(case: &str, index: usize) -> Value {
         "tools":expected_tools()})
 }
 
-/// JSON argument spelling is transport-only. Workspace-path normalization is
-/// applied only for the independent expectation, never between wire and frozen
-/// equivalence. Model-facing timestamps stay the exact fixed fixture clock.
 fn normalize(body: &Value, workspace: &str, dynamic: bool) -> Value {
     let mut body = body.clone();
     let workspace_line = format!("{WORKSPACE_CWD_PREFIX}{workspace}");
@@ -233,8 +230,6 @@ fn normalize(body: &Value, workspace: &str, dynamic: bool) -> Value {
     body
 }
 
-/// Deliberately small independent projection of this fixture's supported
-/// semantic vocabulary. It does not call the production provider translator.
 pub(super) fn reconstructed_body(request: &Value, provider: &str, endpoint: &str) -> Value {
     assert_eq!(
         request["invocation"],

@@ -1,5 +1,3 @@
-//! Physical candidate ownership must settle even when its external holder
-//! retains the rejected or unadopted configuration beyond Conversation drain.
 use super::*;
 use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
 
@@ -24,9 +22,6 @@ async fn drain_settles_retained_candidate_and_late_generation_registration() {
     let retained = coordinator.prepare_candidate().await.unwrap();
     assert!(!retained.mcp_runtimes.is_empty());
     let connection = retained.mcp_runtimes[0].connection().clone();
-    // Candidate transfer can wake this waiter before prepare_owned releases
-    // its active admission. Wait for those owners to settle while retaining
-    // both physical generations, which must not prevent idle adoption.
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
         lifecycle.wait_for_no_active_operations(),
@@ -38,8 +33,6 @@ async fn drain_settles_retained_candidate_and_late_generation_registration() {
         "ready resources allow adoption"
     );
 
-    // A connect owner admitted before drain may return after the ownership
-    // scan. Registration must observe the closed fence, not escape that scan.
     let late_admission = lifecycle.try_enter_preparation().unwrap();
     let binding = coordinator
         .inner

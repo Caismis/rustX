@@ -5,8 +5,6 @@ use std::{io, pin::Pin, sync::Arc};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
-/// Read at most the payload limit and request no buffer capacity above it.
-/// Allocator size-class or page rounding is outside this retention bound.
 async fn record(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Option<String>> {
     let mut bytes = Vec::new();
     loop {
@@ -125,8 +123,6 @@ mod tests {
         let mut input = vec![b' '; MAX_MESSAGE_BYTES];
         input.extend_from_slice(b"\n{}\n");
         for first_read in [5_001, 8_191] {
-            // The non-power-of-two first read followed by ordinary 8KiB
-            // buffers formerly caused amortized Vec growth above the limit.
             let (first, rest) = input.split_at(first_read);
             let mut reader = BufReader::new(first.chain(rest));
             let captured = record(&mut reader).await.unwrap().unwrap();
@@ -153,8 +149,6 @@ mod tests {
         let HostUploadMethod::Chunk(chunk) = &mut upload.call else {
             unreachable!();
         };
-        // Include multibyte text, quotes, slash, newline and an ASCII control.
-        // Raw bytes are bounded independently of their JSON representation.
         let raw = "🍀\"\\\n\u{0001}".repeat(MAX_CHUNK_BYTES / 8);
         assert_eq!(raw.len(), MAX_CHUNK_BYTES);
         chunk.data_base64 = base64::engine::general_purpose::STANDARD.encode(raw);
@@ -180,8 +174,6 @@ mod tests {
         );
         assert!(framed.capacity() <= MAX_MESSAGE_BYTES);
 
-        // The same JSON with one additional whitespace byte parses, but
-        // the real record reader must refuse it before JSON decoding.
         *encoded.last_mut().unwrap() = b' ';
         encoded.push(b'\n');
         assert_eq!(

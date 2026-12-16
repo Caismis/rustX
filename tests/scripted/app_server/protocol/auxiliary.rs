@@ -1,4 +1,3 @@
-//! Native handoff and exact negative evidence through actual App Server admission.
 use super::*;
 use crate::runtime::auxiliary::external::AuxiliarySubmissionLookup;
 use crate::runtime::auxiliary::submission::{BtwSubmission, CorrelationId};
@@ -267,8 +266,6 @@ async fn admitted_auxiliary_receipt_revocation_before_writer_acceptance_is_unkno
                 if let Some(data) = &uncertain {
                     reply.force_uncertain_failure_for_test(data.clone());
                 }
-                // Both native admission and inference have occurred. The real
-                // publication owner has offered no accepted byte yet.
                 let (mut outbound, direct) = if writer {
                     let mut outbound =
                         crate::app_server::transport::Outbound::reply(reply).unwrap();

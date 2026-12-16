@@ -32,8 +32,6 @@ pub(super) async fn run(
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let _lifetime = CancelOnDrop(spec.cancellation.clone());
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    // The detached driver, not the caller's abortable baseline task, owns
-    // physical settlement. Even an output error must keep driving settle().
     std::mem::drop(tokio::spawn(async move {
         let result = drive(spec, limit).await;
         // Input files and the private Git directory outlive physical reaping,

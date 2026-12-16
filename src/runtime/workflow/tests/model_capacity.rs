@@ -1,4 +1,3 @@
-//! Cross-Conversation reservation rollback must not strand a native Model owner.
 use super::*;
 use crate::runtime::auxiliary::capacity::{CapacityDomain, ConversationCapacity, ProcessCapacity};
 
@@ -72,9 +71,9 @@ async fn another_conversation_dispatches_after_partial_rollback_without_a_call_r
     let runtime_b = workflow_runtime(&plane_b);
     let (cancel_a, cancellation_a) = workflow_cancellation();
     let run_a = start(&runtime_a, context_a, cancellation_a);
-    owner_gate(gate.entered).await; // A owns the last process-general slot.
+    owner_gate(gate.entered).await;
     let run_b = start(&runtime_b, context_b, workflow_cancellation().1);
-    owner_gate(lock_blocked).await; // B actually encounters the composite-reservation lock.
+    owner_gate(lock_blocked).await;
     assert!(entries_b.try_recv().is_err());
     gate.release.send(()).unwrap();
 

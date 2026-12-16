@@ -1,4 +1,3 @@
-//! Physical co-location must preserve native and observation authority separately.
 use crate::sqlite::test_support::*;
 use crate::sqlite::{observation, query_work};
 use crate::{CanonicalStore, ConversationStore, InboxStore, ObservationStore};

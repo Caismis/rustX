@@ -1,6 +1,3 @@
-//! Frozen MCP Resource grants share the same lazy connection owners as ordinary tools.
-//! An opaque URI or cursor can never select a different peer.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -90,8 +87,6 @@ impl ResourceTool {
     }
 }
 
-/// The output owner must verify the sealed artifact and return the bound Client's
-/// absolute path only after publication. The peer's URI is never a destination.
 type FilePublisher = for<'a> fn(
     &'a ToolExecutionContext<'_>,
     &'a FileReference,
@@ -117,8 +112,6 @@ impl McpResourceBinding {
         }
     }
 
-    /// Apply the frozen server grant, independently of any raw tool overrides.
-    /// A directory can pass its existing lazy runtime without binding the catalog.
     #[must_use]
     pub(crate) fn for_grant(mut self, route: ToolRoute) -> Option<Self> {
         if !route.reachable() {
@@ -146,7 +139,6 @@ impl McpResourceBinding {
     }
 }
 
-/// Build one stable group. Group visibility belongs to the caller's registry.
 pub(crate) fn resource_definitions(
     sources: BTreeMap<ToolSourceId, McpResourceBinding>,
 ) -> Vec<ToolRegistration> {
@@ -306,8 +298,6 @@ impl ResourceExecutor {
     }
 }
 
-/// A truncated page owns its sealed JSON first, followed by decoded binaries
-/// in response order. Never infer file ownership from peer-controlled metadata.
 async fn publish_files(
     result: &mut ToolExecutionResult,
     publish: Option<FilePublisher>,

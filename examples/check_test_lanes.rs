@@ -41,14 +41,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Suites whose disappearance must fail even when every remaining test runs.
 const REQUIREMENTS: &[Requirement] = &[
     Requirement::new(Profile::Fast, Platform::Linux, "test contracts", ""),
     // FULL executes the whole capacity suite (Linux completeness covers it
     // too; this names it so an emptied or renamed suite fails).
     Requirement::new(Profile::Full, Platform::Linux, "lib", SCALE_SUITE),
-    // Stage 3/4 modularized and hardened namespaces whose silent disappearance
-    // or accidental skip must fail immediately.
     Requirement::new(
         Profile::Full,
         Platform::Linux,
@@ -75,8 +72,6 @@ const REQUIREMENTS: &[Requirement] = &[
         "test conformance",
         "agent_loop::runtime_benchmark::",
     ),
-    // Explicit doctests (not covered by `--all-targets`) including paired
-    // positive API examples and negative compile/import `compile_fail` proofs.
     Requirement::new(Profile::Full, Platform::Linux, "doc", ""),
     Requirement::new(
         Profile::Full,
@@ -126,9 +121,6 @@ const REQUIREMENTS: &[Requirement] = &[
         "rustx-execution-client:test websocket",
         "",
     ),
-    // The extracted process-supervisor package carries the supervisor
-    // fixture suites; a dropped step must fail even where completeness
-    // already covers it.
     Requirement::new(
         Profile::Full,
         Platform::Linux,
@@ -137,10 +129,6 @@ const REQUIREMENTS: &[Requirement] = &[
     ),
 ];
 
-/// The module name that marks a capacity test: its value comes from its scale
-/// (a thousand turns, hundreds of messages, deep pagination), so it runs in
-/// FULL, which must execute every one of them, and FAST requirements exclude
-/// it. FAST lanes skip it by this name.
 const SCALE_SUITE: &str = "::scale::";
 
 /// Command prefixes that only measure or prepare the Cargo process they wrap.
@@ -277,7 +265,6 @@ struct Target {
 }
 
 impl Target {
-    /// A target of the workspace-root package `package`.
     fn root_in(package: &str, kind: Kind, name: &str) -> Self {
         Self {
             package: package.into(),
@@ -287,7 +274,6 @@ impl Target {
         }
     }
 
-    /// A target of a non-root workspace member `package`.
     fn member(package: &str, kind: Kind, name: &str) -> Self {
         Self {
             package: package.into(),
@@ -386,7 +372,6 @@ struct Step {
     name: String,
     platform: Platform,
     profile: Profile,
-    /// `--no-run` compiles without executing; it assigns nothing.
     executes: bool,
     features: Vec<String>,
     targets: Vec<Target>,
@@ -432,14 +417,11 @@ struct WorkspaceMetadata {
     /// The package whose manifest is the workspace root's own Cargo.toml;
     /// its targets keep the legacy unprefixed display.
     root: String,
-    /// Every workspace member, keyed by its metadata `name`.
     packages: BTreeMap<String, PackageMetadata>,
     /// The package names `workspace_default_members` selects when a `cargo
     /// test` step gives no `-p` or `--workspace`.
     default_members: BTreeSet<String>,
-    /// Every member's testable targets, sorted and unique.
     targets: Vec<Target>,
-    /// Each target's canonical manifest-declared source file.
     sources: BTreeMap<Target, PathBuf>,
 }
 
@@ -471,9 +453,6 @@ fn metadata_targets(cargo: &str, root: &Path) -> Result<WorkspaceMetadata, Strin
 }
 
 fn parse_metadata(metadata: &serde_json::Value) -> Result<WorkspaceMetadata, String> {
-    // Every workspace member's targets are lane business: a member the
-    // workflow never selects would silently ship untested code. Bare
-    // selectors still reach only `workspace_default_members`.
     let packages = metadata["packages"]
         .as_array()
         .ok_or("cargo metadata has no package list")?;
@@ -599,9 +578,6 @@ fn parse_workflow(text: &str, scope: &TargetScope) -> Result<Vec<Step>, Vec<Stri
                     continue;
                 }
             };
-            // A shard job fans its spec out over a matrix; every leg runs the
-            // same step with its own slice, so `strategy` is the mechanism,
-            // not a coverage hazard. Everything else stays rejected.
             for (key, value) in [
                 ("strategy", &job["strategy"]),
                 ("continue-on-error", &job["continue-on-error"]),
@@ -640,7 +616,6 @@ fn parse_workflow(text: &str, scope: &TargetScope) -> Result<Vec<Step>, Vec<Stri
                 continue;
             }
             match parse_command(run, scope) {
-                // A job in both profiles contributes its steps to each.
                 Ok(command) => steps.extend(profiles.iter().map(|profile| Step {
                     job: id.into(),
                     name: name.clone(),
@@ -763,10 +738,6 @@ fn platform_of(job: &serde_yaml_ng::Value) -> Result<Platform, String> {
     }
 }
 
-/// A test job's profiles (`VERIFICATION_PROFILE`: `fast`, `full`, or both), and the
-/// one job condition the check understands: selection by the `plan` job's
-/// `run` map under the job's own id. Any other condition would make the job's
-/// selection something this check cannot see.
 fn profiles_of(id: &str, job: &serde_yaml_ng::Value) -> Result<Vec<Profile>, String> {
     let gate = format!("fromJSON(needs.plan.outputs.run)['{id}']");
     if job["if"].as_str() != Some(gate.as_str()) {
@@ -815,8 +786,6 @@ fn mentions_cargo_test(run: &str) -> bool {
     })
 }
 
-/// One `workspace_members`-style package-ID array: present, every entry a
-/// non-empty string, no duplicates.
 fn member_ids<'a>(metadata: &'a serde_json::Value, key: &str) -> Result<BTreeSet<&'a str>, String> {
     let ids = metadata[key]
         .as_array()
@@ -834,9 +803,6 @@ fn member_ids<'a>(metadata: &'a serde_json::Value, key: &str) -> Result<BTreeSet
     Ok(set)
 }
 
-/// Classifies one member package's `targets` array into lane targets and
-/// their canonical sources. Build scripts are skipped; a lib target also
-/// produces the package's Doc target unless `doctest = false`.
 fn classify_targets(
     package_name: &str,
     package: &serde_json::Value,
@@ -897,12 +863,8 @@ fn classify_targets(
 /// One target selector of a `cargo test` command, resolved against the
 /// package pool after the whole option scan.
 enum Selector<'a> {
-    /// Every pool target of one kind (`--lib`, `--doc`, ...).
     Kind(Kind),
-    /// Every pool target but doctests (`--all-targets`).
     AllTargets,
-    /// Every pool target with this kind and name (`--test bootstrap`
-    /// may match identically named targets across the pool).
     Named(&'a str, Kind, &'a str),
 }
 
@@ -953,8 +915,6 @@ fn parse_command(run: &str, scope: &TargetScope) -> Result<Step, String> {
         exact: false,
         profile: Profile::Full,
     };
-    // Selectors resolve against the package pool only after the scan: `-p`
-    // or `--workspace`/`--exclude` narrows every selector regardless of order.
     let mut selectors: Vec<Selector<'_>> = Vec::new();
     let mut packages: Vec<(&str, &str)> = Vec::new();
     let mut workspace = false;
@@ -1027,11 +987,6 @@ fn parse_libtest_arguments(step: &mut Step, libtest: &[&str]) -> Result<(), Stri
     Ok(())
 }
 
-/// Resolves the collected selectors against the package pool: a bare command
-/// reaches only `workspace_default_members`, `--workspace` selects every
-/// workspace member minus `--exclude`, `-p` restricts the pool to the named
-/// packages, and a named selector may match identically named targets across
-/// the pool. The union is sorted and unique.
 fn resolve_selectors(
     step: &mut Step,
     selectors: Vec<Selector<'_>>,
@@ -1102,7 +1057,6 @@ fn resolve_selectors(
     Ok(())
 }
 
-/// libtest's own view of one harness.
 trait Discovery {
     /// The tests `cargo test <features> <target> -- <libtest> --list` prints;
     /// with `ignored`, only the `#[ignore]`d ones.
@@ -1114,7 +1068,6 @@ trait Discovery {
         ignored: bool,
     ) -> Result<BTreeSet<String>, String>;
 
-    /// Selected tests that an ordinary run executes: listed minus ignored.
     fn runnable(
         &self,
         features: &[String],
@@ -1209,8 +1162,6 @@ impl<'a> CargoDiscovery<'a> {
         #[cfg(test)]
         self.acquire_count.set(self.acquire_count.get() + 1);
         let mut command = Command::new(&self.cargo);
-        // `-p` names the target's own package: identical target names in
-        // sibling packages can never cross-attribute an artifact.
         command
             .args([
                 "test",
@@ -1598,8 +1549,6 @@ fn parse_artifact_build_with(
     }
 }
 
-/// Parses `--list --format terse` output emitted directly by one compiled
-/// libtest executable.
 fn parse_libtest_terse(
     success: bool,
     stdout: &str,
@@ -1680,8 +1629,6 @@ fn parse_doctest_list_with(
         .lines()
         .filter(|line| line.trim_start().starts_with("Doc-tests "))
         .count();
-    // `--workspace` emits one `Doc-tests <crate>` banner per member library;
-    // crates without doctests still count.
     if running != 0 || doc_banners == 0 {
         return Err(format!(
             "expected Doc-tests banners and no unit harness in doctest stderr \
@@ -1735,7 +1682,7 @@ struct Report {
     findings: Vec<String>,
 }
 
-#[allow(clippy::too_many_lines)] // one linear pass over the documented rules
+#[allow(clippy::too_many_lines)]
 fn check(
     steps: &[Step],
     targets: &[Target],
@@ -1747,9 +1694,6 @@ fn check(
     let mut report = Report::default();
     let executing: Vec<&Step> = steps.iter().filter(|step| step.executes).collect();
 
-    // Assignment and requirement placement need no discovery; every host
-    // checks them for the whole workflow. FULL is the complete profile: a
-    // target only FAST selects is not assigned.
     for target in targets {
         if !executing.iter().any(|step| {
             step.platform == Platform::Linux
@@ -1826,7 +1770,6 @@ fn check(
         .copied()
         .filter(|step| step.platform == host && (jobs.is_empty() || jobs.contains(&step.job)))
         .collect();
-    // Each profile's coverage is its own: FAST never borrows FULL's steps.
     let evaluated: BTreeSet<(Profile, &Target)> = focus
         .iter()
         .flat_map(|step| step.targets.iter().map(|target| (step.profile, target)))
@@ -1985,7 +1928,6 @@ fn check(
     report
 }
 
-/// Runnable and ignored counts over every target of `step`.
 fn sum(
     discovery: &dyn Discovery,
     step: &Step,
@@ -2004,8 +1946,6 @@ fn sum(
 mod tests {
     use super::*;
 
-    /// A libtest stand-in: substring (or `--exact`) filters, `--skip`, and
-    /// `--ignored`, over a fixed per-target inventory of `(name, ignored)`.
     struct Fake(BTreeMap<Target, Vec<(&'static str, bool)>>);
 
     impl Discovery for Fake {
@@ -2090,7 +2030,6 @@ mod tests {
         ]))
     }
 
-    /// The repository's lane shape in miniature.
     const WORKFLOW: &str = r"
 jobs:
   fast:
@@ -2158,8 +2097,6 @@ jobs:
         Requirement::new(Profile::Full, Platform::Linux, "doc", "negative::Api"),
     ];
 
-    /// The test miniature's scope: every target's package is a default
-    /// member, the shape the real all-default-members workspace has.
     fn scope_of(targets: &[Target]) -> TargetScope {
         let packages: BTreeSet<String> = targets
             .iter()
@@ -2259,8 +2196,6 @@ jobs:
         );
     }
 
-    /// A workspace miniature: the root package and member `memberlib`
-    /// both declare an integration target named `shared`.
     fn workspace_targets() -> Vec<Target> {
         let mut targets = targets();
         targets.extend([
@@ -2277,9 +2212,6 @@ jobs:
         scope_of(&workspace_targets())
     }
 
-    /// The member workflow executes root `shared` through a `-p` selector
-    /// and the rest through default-member expansion — every target but
-    /// `memberlib:test shared` is covered.
     const MEMBER_WORKFLOW: &str = r"
 jobs:
   full:
@@ -2313,7 +2245,6 @@ jobs:
             Target::member("memberlib", Kind::Test, "shared"),
             vec![("member_shared", false)],
         );
-        // A member crate may genuinely have no doc examples.
         fake.0
             .insert(Target::member("memberlib", Kind::Doc, "memberlib"), vec![]);
         fake
@@ -2323,14 +2254,11 @@ jobs:
     fn same_named_member_targets_need_scoped_selection() {
         let scope = workspace_scope();
         let steps = parse_workflow(MEMBER_WORKFLOW, &scope).unwrap();
-        // `-p rustx --test shared` names exactly the root target.
         let root_step = steps.iter().find(|step| step.name == "SharedRoot").unwrap();
         assert_eq!(
             root_step.targets,
             [Target::root_in("rustx", Kind::Test, "shared")]
         );
-        // The identically named member target is a distinct assignment: a
-        // root-only lane leaves it unassigned.
         let findings = check(
             &steps,
             &scope.targets,
@@ -2349,8 +2277,6 @@ jobs:
             ]
         );
 
-        // Selecting the member by package assigns it — and still names
-        // exactly that package's target.
         let workflow = MEMBER_WORKFLOW.replace(
             "      - name: External",
             "      - name: SharedMember\n        run: cargo test -p memberlib --test shared --all-features --locked\n      - name: External",
@@ -2381,8 +2307,6 @@ jobs:
     #[test]
     fn named_selectors_union_across_the_selected_packages() {
         let scope = workspace_scope();
-        // A bare `--test shared` matches both same-named targets: the
-        // union is sorted and unique.
         let step = parse_command("cargo test --test shared", &scope).unwrap();
         assert_eq!(
             step.targets,
@@ -2391,8 +2315,6 @@ jobs:
                 Target::root_in("rustx", Kind::Test, "shared"),
             ]
         );
-        // Explicit `-p` in either form scopes to exactly that package;
-        // repeated `-p` unions.
         let step = parse_command("cargo test -p memberlib --test shared", &scope).unwrap();
         assert_eq!(
             step.targets,
@@ -2405,8 +2327,6 @@ jobs:
         );
         let step = parse_command("cargo test -p rustx -p memberlib --test shared", &scope).unwrap();
         assert_eq!(step.targets.len(), 2);
-        // An unknown package fails strictly rather than expanding to the
-        // default members.
         assert_eq!(
             parse_command("cargo test -p ghost --test shared", &scope).unwrap_err(),
             "-p `ghost` names no workspace package"
@@ -2416,7 +2336,6 @@ jobs:
     #[test]
     fn bare_selectors_expand_only_over_default_members() {
         let mut scope = workspace_scope();
-        // `memberlib` is a workspace member but not a default member.
         scope.default_members.remove("memberlib");
         let step = parse_command("cargo test --lib", &scope).unwrap();
         assert_eq!(step.targets, [Target::new(Kind::Lib, "rustx")]);
@@ -2425,8 +2344,6 @@ jobs:
             step.targets,
             [Target::member("memberlib", Kind::Lib, "memberlib")]
         );
-        // A named selector outside the default members still does not
-        // reach a non-default package.
         assert_eq!(
             parse_command("cargo test --test shared", &scope)
                 .unwrap()
@@ -2437,8 +2354,6 @@ jobs:
 
     #[test]
     fn a_member_doc_target_may_be_empty_but_the_root_one_may_not() {
-        // memberlib:doc is empty in the inventory and a member doc target
-        // may legitimately be; no step selecting it is flagged.
         let scope = workspace_scope();
         let steps = parse_workflow(MEMBER_WORKFLOW, &scope).unwrap();
         let findings = check(
@@ -2455,8 +2370,6 @@ jobs:
             0
         );
 
-        // The root package's doc target never may be: an empty root
-        // doctest inventory fails the selecting step.
         let mut fake = workspace_inventory();
         fake.0.insert(Target::new(Kind::Doc, "rustx"), vec![]);
         let findings = check(&steps, &scope.targets, Platform::Linux, &[], &[], &fake).findings;
@@ -2487,8 +2400,6 @@ jobs:
             findings_containing(&findings, "filter `boundary_conformance::` matches no test"),
             1
         );
-        // The populated sibling lib step does not hide it: the step itself
-        // selects nothing, and the old namespace now runs nowhere.
         assert_eq!(
             findings_containing(&findings, "selects no runnable test of lib"),
             1
@@ -2573,7 +2484,6 @@ jobs:
 
     #[test]
     fn cross_platform_overlap_is_allowed() {
-        // `test durable` and the boundary suites run on both platforms.
         let steps = parse_workflow(WORKFLOW, &scope()).unwrap();
         let durable = Target::new(Kind::Test, "durable");
         let platforms: BTreeSet<Platform> = steps
@@ -2682,8 +2592,6 @@ jobs:
             &member_inventory(true),
         )
         .findings;
-        // `--lib` selects the member's lib on both platforms but never its
-        // integration target.
         assert!(
             !findings
                 .iter()
@@ -2735,8 +2643,6 @@ jobs:
         assert!(findings.is_empty(), "{findings:?}");
     }
 
-    /// A member lane in FAST profile: the member step alone (the FULL member
-    /// coverage tests live on their own fixtures).
     const MEMBER_FAST: &str = r"
 jobs:
   fast:
@@ -2770,7 +2676,6 @@ jobs:
             findings_containing(&member_findings(MEMBER_FAST), "FAST must not run them"),
             1
         );
-        // Skipping the capacity suite makes the same member step clean.
         let workflow = MEMBER_FAST.replace("--locked'", "--locked -- --skip ::scale::'");
         let findings = member_findings(&workflow);
         assert_eq!(findings_containing(&findings, "FAST must not run them"), 0);
@@ -2792,7 +2697,6 @@ jobs:
 
     #[test]
     fn a_full_member_step_must_cover_the_whole_member_lib() {
-        // A member selection that drops tests leaves FULL coverage incomplete.
         let workflow = MEMBER_FAST
             .replace("VERIFICATION_PROFILE: fast", "VERIFICATION_PROFILE: full")
             .replace("--locked'", "--locked -- member::unit'");
@@ -2808,7 +2712,6 @@ jobs:
 
     #[test]
     fn a_dropped_full_member_step_is_not_substituted_by_fast() {
-        // Only FAST covers rustx-foo:lib: FULL coverage still demands it.
         let findings = member_findings(MEMBER_FAST);
         assert_eq!(
             findings_containing(
@@ -2821,7 +2724,6 @@ jobs:
 
     #[test]
     fn a_full_step_excluding_a_member_leaves_its_lib_uncovered() {
-        // FULL --exclude drops rustx-foo while keeping rustx-bar; FAST covers both.
         let full = MEMBER_FAST
             .replace("  fast:", "  full:")
             .replace("['fast']", "['full']")
@@ -2991,7 +2893,6 @@ jobs:
 
     #[test]
     fn fast_steps_never_count_as_full_coverage() {
-        // The model tests now run only in FAST: FULL is incomplete.
         let workflow = WORKFLOW.replace(
             "-- --skip boundary_suites::'",
             "-- --skip boundary_suites:: --skip model::'",
@@ -3004,7 +2905,6 @@ jobs:
             ),
             1
         );
-        // ... including the scale suite, which FAST deliberately skips.
         assert_eq!(
             findings_containing(&findings, "required suite lib `::scale::` on linux FULL: 1"),
             1
@@ -3016,8 +2916,6 @@ jobs:
         let mut fake = inventory();
         let lib = fake.0.get_mut(&Target::new(Kind::Lib, "rustx")).unwrap();
         lib.push(("boundary_suites::scale::million_rows", false));
-        // FAST skips nothing of it and FULL's in-crate boundary step runs it:
-        // complete. Skipping it from that step leaves it unassigned.
         assert!(run(WORKFLOW, Platform::Linux, &fake).is_empty());
         let workflow = WORKFLOW.replace(
             "-- boundary_suites::'",
@@ -3037,7 +2935,6 @@ jobs:
 
     #[test]
     fn a_fast_requirement_is_not_satisfied_by_full() {
-        // The FAST lane loses its core selector; FULL still runs the tests.
         let workflow = WORKFLOW.replace("-- model:: --skip ::scale::'", "-- boundary_suites::'");
         let findings = run(&workflow, Platform::Linux, &inventory());
         assert_eq!(
@@ -3131,15 +3028,11 @@ all doctests ran in 1.40s; merged doctests compilation took 1.38s
                 "src/b.rs - b::Neg2 (line 25)".to_owned(),
             ])
         );
-        // Zero matches across multiple blocks (`--ignored`) still produces valid summaries.
         let zero = "0 tests, 0 benchmarks\n0 tests, 0 benchmarks\nall doctests ran in 0.10s\n";
         assert_eq!(
             parse_doctest_list(true, zero, banner).unwrap().blocks,
             vec![(0, 0), (0, 0)]
         );
-        // `--workspace`: every member library prints a `Doc-tests` banner;
-        // crates carrying doctests end with a timing line while empty crates
-        // only emit their `(0, 0)` summary between them.
         let workspace_stdout = "\
 src/a.rs - a::Pos (line 10): test
 1 test, 0 benchmarks
@@ -3166,8 +3059,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             parse_doctest_list(true, without_timing, banner).unwrap(),
             single_parsed
         );
-        // Unit harness output, a missing count summary, a count mismatch, or
-        // garbage lines must fail closed.
         assert!(parse_doctest_list(true, zero, "   Running unittests src/lib.rs\n").is_err());
         assert!(parse_doctest_list(true, zero, "").is_err());
         assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n", banner).is_err());
@@ -3299,7 +3190,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             exe
         );
 
-        // Wrong role (`profile.test == false` only, no libtest harness built) fails closed.
         let non_test_only = format!(
             "{}\n{}\n",
             artifact(
@@ -3315,7 +3205,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         );
         assert!(parse_artifact_build(true, &non_test_only, "", &identity).is_err());
 
-        // Wrong package ID fails closed even when manifest/target match.
         let wrong_pkg = format!(
             "{}\n{}\n",
             artifact(
@@ -3331,7 +3220,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         );
         assert!(parse_artifact_build(true, &wrong_pkg, "", &identity).is_err());
 
-        // Wrong target source path fails closed even when package/manifest/name match.
         let wrong_src = format!(
             "{}\n{}\n",
             artifact(
@@ -3351,7 +3239,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             "{src_err}"
         );
 
-        // Incomplete stream (`build-finished` missing), failed build-finished, or missing executable fails closed.
         let incomplete = format!(
             "{}\n",
             artifact(
@@ -3395,7 +3282,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         );
         assert!(parse_artifact_build(true, &missing_exe_json, "", &identity).is_err());
 
-        // Duplicate matching test artifacts fail closed.
         let duplicate = format!(
             "{}\n{}\n{}\n",
             artifact(
@@ -3421,7 +3307,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         let dup_err = parse_artifact_build(true, &duplicate, "", &identity).unwrap_err();
         assert!(dup_err.contains("found 2"), "{dup_err}");
 
-        // Duplicate `build-finished` records (including `false` followed by `true`) fail closed.
         let duplicate_finish = format!(
             "{}\n{}\n{}\n",
             artifact(
@@ -3443,7 +3328,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             "{dup_finish_err}"
         );
 
-        // Mismatched manifest fails closed.
         let other = dir.path().join("other/Cargo.toml");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, "[package]\nname = \"x\"\nversion = \"0.1.0\"\n").unwrap();
@@ -3518,7 +3402,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
                 .all(|line| !line.contains("compiler-artifact"))
         );
 
-        // Warning followed by a late malformed JSON record still emits both stderr and warning.
         let late_parse_err_json = format!("{warn_line}\n{{not-json\n");
         let mut partial = Vec::new();
         let err = parse_artifact_build_with(
@@ -3538,7 +3421,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             ]
         );
 
-        // Successful native libtest binary stderr and doctest warning stderr are also relayed.
         let mut libtest_emitted = Vec::new();
         let listed = parse_libtest_terse_with(
             true,
@@ -3632,10 +3514,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             [Target::root_in("rustx", Kind::Lib, "rustx")]
         );
 
-        // Every workspace member contributes targets, each annotated with
-        // its own package identity; `workspace_default_members` scopes what
-        // a bare selector reaches. Identically named member targets stay
-        // distinct.
         std::fs::create_dir_all(dir.path().join("member/tests")).unwrap();
         let member_manifest = dir.path().join("member/Cargo.toml");
         let member_lib = dir.path().join("member/src/lib.rs");
@@ -3680,8 +3558,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         assert_eq!(parsed.root, "rustx");
         assert_eq!(parsed.default_members, BTreeSet::from(["rustx".to_owned()]));
         assert_eq!(parsed.packages.len(), 2);
-        // The two `durable` targets share only a name: display and lookup
-        // stay package-qualified.
         assert_eq!(
             Target::member("member", Kind::Test, "durable").to_string(),
             "member:test durable"
@@ -3714,7 +3590,6 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
             "manifest_path": "x",
             "targets": [],
         });
-        // Missing, mistyped and duplicated membership is never guessed.
         for metadata in [
             serde_json::json!({"packages": [package.clone()]}),
             serde_json::json!({
@@ -3753,13 +3628,8 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         );
     }
 
-    /// Selects [`real_cargo_discovery_child`] and names the fixture package
-    /// it discovers.
     const FIXTURE_ENV: &str = "RUSTX_LANE_CHECK_FIXTURE";
 
-    /// A dependency-free package with one ordinary lib test pair, one ignored
-    /// test, one integration test and deliberately empty bin and example
-    /// harnesses. Every test body leaves an `executed` marker.
     const FIXTURE: &[(&str, &str)] = &[
         (
             "Cargo.toml",
@@ -3826,11 +3696,6 @@ fn flow_runs() {
 
     type Probes = BTreeMap<String, Result<BTreeSet<String>, String>>;
 
-    /// Fixture child entry point of
-    /// [`real_cargo_discovery_is_independent_of_inherited_color`]. It runs
-    /// the production [`CargoDiscovery`] over the fixture under
-    /// the environment its parent chose, and writes what it discovered to
-    /// `probes.json` there. It never launches itself.
     #[test]
     #[ignore = "fixture subprocess, invoked by its parent test"]
     fn real_cargo_discovery_child() {
@@ -3902,8 +3767,6 @@ fn flow_runs() {
         // harness binary rather than spawning Cargo per query.
         assert_eq!(discovery.acquire_count.get(), 4);
         assert_eq!(discovery.harnesses.borrow().len(), 4);
-        // Replay every observed query against one multi-target preparation.
-        // This compares exact names (including ignored tests), not just totals.
         let receipt = root.join("artifacts.json");
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/prepare_native_tests.py");
@@ -3938,8 +3801,6 @@ fn flow_runs() {
         }
         assert_eq!(reused.acquire_count.get(), 0);
         assert_eq!(reused.harnesses.borrow().len(), 4);
-        // Distinct feature argument sets trigger separate harness acquisitions,
-        // while another query with that same feature set reuses the cached binary.
         assert!(discovery.runnable(&[], &lib, &[]).is_ok());
         assert_eq!(discovery.acquire_count.get(), 5);
         assert_eq!(discovery.harnesses.borrow().len(), 5);
@@ -4047,7 +3908,6 @@ fn flow_runs() {
             assert_eq!(probes, expected, "CARGO_TERM_COLOR={color}");
         }
 
-        // Listing ran no test body; running one does leave the marker.
         let marker = root.join("executed");
         assert!(!marker.exists());
         let mut run = Command::new(cargo_program());
@@ -4293,7 +4153,6 @@ fn flow_runs() {
         let features = to_strings(&["--all-features"]);
         let doc = Target::new(Kind::Doc, "lane_fixture");
 
-        // Populate global doc inventory (`ignored=false` and `ignored=true`, where ignored is empty).
         let (all_runnable, all_ignored) = discovery.runnable(&features, &doc, &[]).unwrap();
         assert_eq!(all_runnable.len(), 2);
         assert_eq!(all_ignored, 0);
@@ -4305,7 +4164,6 @@ fn flow_runs() {
             ]
         );
 
-        // Single plain ASCII identifier filter: positive query runs natively, ignored reuses empty global.
         let filtered = discovery
             .runnable(&features, &doc, &to_strings(&["api_value"]))
             .unwrap();
@@ -4318,7 +4176,6 @@ fn flow_runs() {
             )]
         );
 
-        // Must match an uncached fresh native CargoDiscovery exactly.
         let native_wrapper = CargoWrapper::new(&root.join("target"));
         let uncached = CargoDiscovery::new(native_wrapper.cargo(), root).unwrap();
         let expected = uncached
@@ -4326,7 +4183,6 @@ fn flow_runs() {
             .unwrap();
         assert_eq!(filtered, expected);
 
-        // Single `::`-separated owner symbol atom also reuses empty global ignored with 0 spawns.
         assert_eq!(
             discovery
                 .list(
@@ -4343,7 +4199,6 @@ fn flow_runs() {
 
     #[test]
     fn absent_or_nonempty_global_ignored_runs_native_without_prefetch() {
-        // 1. Absent global cache -> native filtered query with NO speculative global prefetch.
         let empty_doc_fixture = create_fixture(false);
         let empty_root = empty_doc_fixture.path();
         let wrapper = CargoWrapper::new(&empty_root.join("target"));
@@ -4365,7 +4220,6 @@ fn flow_runs() {
             vec![expected_doc_args(&["--all-features"], &["api_value"], true)]
         );
 
-        // 2. Non-empty global ignored on `lib` -> native filtered queries (matching & non-matching).
         assert_eq!(
             absent_discovery.list(&features, &lib, &[], true).unwrap(),
             BTreeSet::from(["tests::alpha_measured".to_owned()])
@@ -4389,7 +4243,6 @@ fn flow_runs() {
             (BTreeSet::from(["tests::alpha_runs".to_owned()]), 0)
         );
 
-        // 3. Non-empty global ignored on `doc` (fixture created BEFORE fresh discovery owner).
         let ignored_doc_fixture = create_fixture(true);
         let ignored_root = ignored_doc_fixture.path();
         let doc_wrapper = CargoWrapper::new(&ignored_root.join("target"));
@@ -4445,7 +4298,6 @@ fn flow_runs() {
         let bin = Target::new(Kind::Bin, "lane_fixture");
         let lib = Target::new(Kind::Lib, "lane_fixture");
 
-        // Populate empty global ignored for `(&["--all-features"], &doc)` and `(&["--all-features"], &bin)`.
         assert_eq!(
             discovery.list(&all_features, &doc, &[], true).unwrap(),
             BTreeSet::new()
@@ -4456,7 +4308,6 @@ fn flow_runs() {
         );
         let _ = wrapper.take_calls();
 
-        // Different features vectors never borrow `(&["--all-features"], &doc)`.
         assert_eq!(
             discovery
                 .list(&[], &doc, &to_strings(&["api_value"]), true)
@@ -4484,7 +4335,6 @@ fn flow_runs() {
             )]
         );
 
-        // Different target with same features never borrows `doc` or `bin` empty sets.
         assert_eq!(
             discovery
                 .list(&all_features, &lib, &to_strings(&["measured"]), true)
@@ -4492,7 +4342,6 @@ fn flow_runs() {
             BTreeSet::from(["tests::alpha_measured".to_owned()])
         );
 
-        // Failed global producer never inserts empty into cache.
         let fail_wrapper = CargoWrapper::new(&root.join("target"));
         let fail_discovery = CargoDiscovery::new(fail_wrapper.cargo(), root).unwrap();
         let _ = fail_wrapper.take_calls();
@@ -4532,7 +4381,6 @@ fn flow_runs() {
         let features = to_strings(&["--all-features"]);
         let doc = Target::new(Kind::Doc, "lane_fixture");
 
-        // 1. Successful global ignored query relays warning stderr.
         wrapper.set_warn(Some("warning: global-ignored-diag\n"));
         assert_eq!(
             discovery.list(&features, &doc, &[], true).unwrap(),
@@ -4540,7 +4388,6 @@ fn flow_runs() {
         );
         let _ = wrapper.take_calls();
 
-        // 2. Positive query still runs natively and relays warning stderr, while ignored reuses cache.
         wrapper.set_warn(Some("warning: positive-query-diag\n"));
         let (runnable, ignored) = discovery
             .runnable(&features, &doc, &to_strings(&["api_value"]))
@@ -4557,7 +4404,6 @@ fn flow_runs() {
         );
         wrapper.set_warn(None);
 
-        // 3. Failed global query relays diagnostic stderr both in Err and process stderr.
         let failing = CargoDiscovery::new(wrapper.cargo(), &root).unwrap();
         wrapper.set_fail(Some("error: global-failure-diag\n"));
         let err = failing.list(&features, &doc, &[], true).unwrap_err();
@@ -4622,7 +4468,6 @@ fn flow_runs() {
         let doc = Target::new(Kind::Doc, "lane_fixture");
         let flow = Target::root_in("lane_fixture", Kind::Test, "flow");
 
-        // Populate empty global ignored for both `doc` and `flow`.
         assert_eq!(
             cached.list(&features, &doc, &[], true).unwrap(),
             BTreeSet::new()

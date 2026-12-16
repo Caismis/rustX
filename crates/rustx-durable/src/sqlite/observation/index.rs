@@ -179,7 +179,7 @@ struct CapturedMessageHeader {
     bytes: Option<Vec<u8>>,
 }
 
-#[allow(clippy::too_many_lines)] // One native descriptor with its original bounded admission.
+#[allow(clippy::too_many_lines)]
 pub fn index_message_capture(
     connection: &Connection,
     message: &MessageBlock,
@@ -214,7 +214,6 @@ pub fn index_message_capture(
         true => {
             if let Some(bytes) = bytes {
                 ensure_message_header_renderable(&header)?;
-                // The common path moves its exact admitted draft.
                 (
                     bytes,
                     Some(PublicationHeader {
@@ -223,8 +222,6 @@ pub fn index_message_capture(
                     }),
                 )
             } else {
-                // Only a head that needs trimming retains a bounded pre-trim copy.
-                // This private limit never narrows the public header admission.
                 let prepared =
                     (rustx_types::observation::preflight::bounded_fit(&header, 128 * 1024)
                         == Some(true))
@@ -240,8 +237,6 @@ pub fn index_message_capture(
                 let cursor = header.transcript_cursor.take();
                 let admitted = bounded_bytes(&header, HEADER_ENCODED_MAX).is_some();
                 header.transcript_cursor = cursor;
-                // The cursor used to be added after admission. Keep that display
-                // whenever the final JSON also fits the byte cap.
                 admitted
                     .then(|| serde_json::to_vec(&header).ok())
                     .flatten()
@@ -314,8 +309,6 @@ fn captured_message_header(
 ) -> Result<CapturedMessageHeader, ConversationStoreError> {
     let (role, kind, count) = kind(message);
     let mut capture = Capture::new(1);
-    // A descriptor must never change a native semantic family when growing
-    // metadata cannot fit. Keep its exact kind/identity and mark it deferred.
     let semantic_fits = match message {
         MessageBlock::User(value) => {
             bounded_bytes(&value.kind, 1024).is_some()
@@ -358,7 +351,6 @@ fn captured_message_header(
     if position.is_some() {
         canonical_bindings(connection, conversation, &mut capture)?;
     } else {
-        // Pending inbound is not canonical content; no locator may claim otherwise.
         capture.content.clear();
     }
     #[cfg(any(test, feature = "test-hooks"))]

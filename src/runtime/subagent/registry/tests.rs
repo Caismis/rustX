@@ -1,7 +1,3 @@
-//! Shared deterministic fixtures of the registry tests: a registry over a real
-//! durable store, scripted staged children, and observers. Each child module
-//! holds the regressions of one registry responsibility.
-
 use crate::durable::JournalStore;
 mod agent_bootstrap;
 mod agent_duration;
@@ -36,8 +32,6 @@ use crate::durable::ConversationStore;
 use crate::runtime::ToolCallId;
 use crate::runtime::types::{CancellationReason, SystemClock};
 
-/// A registry over a real (in-memory) durable store with a test seam
-/// for staged children.
 struct TestPlane {
     dir: tempfile::TempDir,
     registry: SubagentRegistry,
@@ -105,22 +99,14 @@ struct ScriptedChild {
     pid: u32,
 }
 
-/// Stages a scripted child whose process exits immediately; the test
-/// drives the protocol over `peer`.
 fn stage_exit0(plane: &TestPlane) -> ScriptedChild {
     stage_process(plane, "true")
 }
 
-/// Stages a child with an intentionally uncontainable nested anchor. The
-/// impossible group id is accepted by the wire-shape seam but cannot be
-/// adopted by this process, so terminal workspace settlement must remain
-/// explicitly unresolved.
 fn stage_with_unresolved_anchor(plane: &TestPlane) -> ScriptedChild {
     stage_process_inner(plane, "true", true)
 }
 
-/// Stages a scripted child whose process ignores everything and must be
-/// killed; used for cancellation-escalation tests.
 fn stage_stubborn(plane: &TestPlane) -> ScriptedChild {
     stage_process(plane, "trap '' TERM; exec sleep 60")
 }
@@ -189,8 +175,6 @@ impl ScriptedChild {
         delegate
     }
 
-    /// Sends the child's terminal frame after the test has established
-    /// the intended lifecycle ordering.
     async fn send_result(&mut self, status: ChildResultStatus, content: Option<&str>) {
         super::super::ipc::write_child_frame(
             &mut self.peer,
@@ -205,7 +189,6 @@ impl ScriptedChild {
         .expect("result frame");
     }
 
-    /// Awaits the delegated task and answers with one terminal result.
     async fn complete(mut self, status: ChildResultStatus, content: Option<&str>) {
         let frame = self.read_frame().await;
         assert!(
@@ -246,8 +229,6 @@ impl ScriptedChild {
     }
 }
 
-/// A Builtin-only frozen specification: the registry owns live child
-/// lifecycle, so resolution is already complete before it is involved.
 fn resolved(agent: &str) -> ResolvedSubagentSpec {
     ResolvedSubagentSpec {
         resource_sources: std::collections::BTreeSet::new(),
@@ -369,12 +350,6 @@ fn published_terminal_states(
         .collect()
 }
 
-/// Records every snapshot the registry publishes, in publish order. The
-/// callback runs synchronously under the registry lock (never
-/// coalesced), so the log is an exact observable sequence of lifecycle
-/// transitions — the deterministic side-effect counter for the deadline
-/// race regressions. Activity/workspace projections are never published
-/// by these races, so the sequence is purely lifecycle.
 #[derive(Default)]
 struct RecordingObserver(std::sync::Mutex<Vec<SubagentSnapshot>>);
 
@@ -404,9 +379,6 @@ impl RecordingObserver {
     }
 }
 
-/// Installs a recording observer on a fresh plane (no records yet), so
-/// the published lifecycle sequence from the ownership commit onward is
-/// captured exactly.
 fn recording_observer(plane: &TestPlane) -> Arc<RecordingObserver> {
     let recorded = Arc::new(RecordingObserver::default());
     plane
@@ -478,7 +450,6 @@ fn recovered_registry(plane: &TestPlane) -> SubagentRegistry {
     registry
 }
 
-/// Reads the durable event journal.
 fn events(plane: &TestPlane) -> Vec<crate::events::types::RuntimeEvent> {
     let mut all = Vec::new();
     let mut cursor = None;

@@ -1,8 +1,3 @@
-//! The one ownership commit/rollback linearization point of a prepared child,
-//! including the capacity bound and ordered capacity waiting. A failed or
-//! cancelled commit tears the staged child down completely; a successful one
-//! moves the process handle into the driver task.
-
 use super::super::activity::SubagentObservation;
 use super::super::ownership_event;
 use super::super::process::PhysicalOutcome;
@@ -31,8 +26,6 @@ use crate::runtime::types::CancellationReason;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
-/// Removes precisely one native waiting position on every exit. This is only
-/// coordination state: no record, durable ownership or active capacity.
 struct CapacityWaitTicket<'a> {
     registry: &'a SubagentRegistry,
     ordinal: u64,
@@ -53,9 +46,6 @@ impl Drop for CapacityWaitTicket<'_> {
     }
 }
 
-/// A dropped waiting caller requests cancellation, not abandonment of staged
-/// physical ownership. The native task retains the counted admission until
-/// commit/rollback completes; accepted work still uses native settlement.
 struct CapacityWaitCaller {
     signal: CancellationSignal,
     registry: SubagentRegistry,
@@ -67,8 +57,6 @@ impl Drop for CapacityWaitCaller {
     fn drop(&mut self) {
         if self.armed {
             self.signal.cancel();
-            // Serializes with the real commit, covering abandonment after
-            // commit but before the caller consumes the acceptance value.
             let _ = self
                 .registry
                 .cancel(&self.subagent_id, CancellationReason::ParentCancelled);
@@ -96,7 +84,7 @@ impl SubagentRegistry {
     /// Panics only if the registry loses its accepted ownership record between
     /// the durable commit and control-handle publication, which would violate
     /// the registry's own ownership invariant.
-    #[allow(clippy::too_many_lines)] // One commit path, asserted end to end.
+    #[allow(clippy::too_many_lines)]
     pub async fn commit(
         &self,
         prepared: PreparedSubagent,
@@ -106,14 +94,6 @@ impl SubagentRegistry {
             .await
     }
 
-    /// Commits an actual prepared child in registered native ordinal order.
-    /// The first blocked decision inserts its position under `RegistryState`;
-    /// only the smallest registered ordinal may attempt ownership commit.
-    /// Watch notifications only trigger eligibility rechecks, never reordering.
-    /// The staged child holds no active capacity. Cancellation conclusively
-    /// rolls it back; the caller must await this operation to settlement.
-    /// Waiting is bounded by the invoking foreground execution's cancellation
-    /// authority (including its finite execution deadline).
     pub(crate) async fn commit_waiting(
         &self,
         prepared: PreparedSubagent,
@@ -136,8 +116,6 @@ impl SubagentRegistry {
         };
         let signal = caller.signal.clone();
         let registry = self.clone_for_task();
-        // Count synchronously before task handoff: drain must not observe a
-        // gap while this privately staged child still requires rollback.
         let admission = self.config.mailbox.begin_running_admission();
         let operation_registry = registry.clone_for_task();
         let mut operation = Box::pin(async move {
@@ -145,11 +123,6 @@ impl SubagentRegistry {
                 .commit_with_capacity_policy(prepared, &signal, wait_for_capacity, admission)
                 .await
         });
-        // Preserve the existing synchronous initial ownership/registration
-        // frontier. Task handoff must not delay that decision behind later
-        // native submissions. Only an operation that actually suspends needs
-        // an independent owner for abandonment-safe rollback. Subsequent
-        // eligibility is still exclusively the registry's ordinal rule.
         if let std::task::Poll::Ready(result) = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(std::future::Future::poll(operation.as_mut(), cx))
         })
@@ -213,12 +186,6 @@ impl SubagentRegistry {
             crate::runtime::inbound::MailboxError,
         >,
     ) -> Result<SubagentStartOutcome, SubagentStartError> {
-        // Retain the counted lifecycle admission through the entire
-        // prepared-to-driver handoff, including conclusive rollback. This
-        // prevents runtime drain from declaring quiescence between the
-        // durable ownership decision and publication of the driver control
-        // path; the registry's own cancellation state still handles a drain
-        // that wins after the record is visible.
         let Ok(_admission) = admission else {
             return match prepared.staged.rollback().await {
                 Ok(()) => Err(SubagentStartError::ConversationInactive),
@@ -256,11 +223,6 @@ impl SubagentRegistry {
         let mut capacity_changes = self.state_version.subscribe();
         let decision = loop {
             capacity_changes.borrow_and_update();
-            // Product ownership admission precedes every registry, durability
-            // and lifecycle commit mutex. A read-only snapshot delays this
-            // transition without making the staged child fail. The existing
-            // arbitration below rechecks cancellation, capacity, drain and
-            // durability after admission, before any ownership publication.
             let ownership_admission = match self
                 .config
                 .spawn
@@ -414,9 +376,6 @@ impl SubagentRegistry {
                             .ownership_committing
                             .remove(&subagent_id)
                             .expect("exact ownership committer retains its capacity reservation");
-                        // A first commit turns its name reservation into the
-                        // permanent binding. An unknown durable outcome keeps
-                        // the name quarantined; every other failure frees it.
                         if first_admission && let Some(name) = &task_name {
                             match &decision {
                                 Decision::Accepted { .. } => {
@@ -522,9 +481,6 @@ impl SubagentRegistry {
                     })
                 }
             };
-            // The durable event and Starting record are now one published fact.
-            // Never retain this guard during capacity waits, rollback or driver
-            // handoff. Archive may capture before or after this whole transition.
             drop(ownership_admission);
             if matches!(decision, Decision::WaitingForGoalIdle)
                 || (wait_for_capacity
@@ -563,9 +519,6 @@ impl SubagentRegistry {
                 break decision;
             }
         };
-        // Success has published its record before freeing the coordination
-        // position. Failure/cancellation frees it before physical rollback.
-        // Removal notifies the successor even if no child is active.
         drop(ticket);
         match decision {
             Decision::WaitingForGoalIdle => {
@@ -586,9 +539,6 @@ impl SubagentRegistry {
             Decision::Accepted {
                 deadline_at_millis, ..
             } => {
-                // The driver routes the child's live activity frames into
-                // the registry read model through this narrow sink; it is
-                // observation-plane traffic only.
                 let activity = SubagentActivitySink {
                     subagent_id: subagent_id.clone(),
                     registry: self.clone_for_task(),
@@ -606,18 +556,10 @@ impl SubagentRegistry {
                 );
                 let execution = driver.execution();
                 let (commands, start_gate, task) = driver.split();
-                // The task is created only after the durable ownership event
-                // and Starting record exist. It calls the same synchronous
-                // registry cancellation authority as an explicit cancel;
-                // it never creates a terminal result or sends a driver
-                // command directly.
                 let deadline_task = deadline_at_millis.map(|deadline_at_millis| {
                     let clock = self.config.monotonic_clock.clone();
                     let registry = self.clone_for_task();
                     let deadline_id = subagent_id.clone();
-                    // Test-only: claim the test's one-shot completion latch
-                    // (if any) for this child, so a fired deadline's full
-                    // return is awaitable by the race regression.
                     #[cfg(test)]
                     let completion = {
                         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -629,20 +571,12 @@ impl SubagentRegistry {
                             &deadline_id,
                             CancellationReason::SubagentExecutionDeadlineExceeded,
                         );
-                        // Test-only: fires only after the deadline's
-                        // cancellation call has fully returned.
                         #[cfg(test)]
                         if let Some(completion) = completion {
                             let _ = completion.send(());
                         }
                     })
                 });
-                // This hook is outside the registry lock and after the
-                // durable ownership fact, the Starting record, and the
-                // driver task all exist. It pauses before the gate-release
-                // critical section, so a concurrent cancellation commits
-                // while the command handle is still None — the
-                // deterministic "cancel lock wins first" edge.
                 #[cfg(test)]
                 let control_handoff_hook = {
                     self.state
@@ -656,25 +590,8 @@ impl SubagentRegistry {
                     hook.wait();
                 }
 
-                // Point of no return: the child is conversation-owned. The
-                // OS handle moves into the driver task; the registry keeps
-                // only the narrow command handle.
-                //
-                // One synchronization point: the command-handle install,
-                // the lifecycle read, and the start-gate release all happen
-                // under the registry mutex, so the mutex is the exact
-                // arbitration boundary between start-gate release and
-                // explicit cancellation. A cancellation that acquired the
-                // mutex first resolved the gate cancelled — the driver
-                // sends Cancel before Delegate and never allows child
-                // semantic work to begin. A gate release that acquired the
-                // mutex first defines an already-started child whose later
-                // cancellation is in-flight cancellation.
                 let deadline_task_to_abort = {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    // Test-only: extract the pause handle before the record
-                    // borrow so the gate-release section is one critical
-                    // section.
                     #[cfg(test)]
                     let gate_release_hook = state.gate_release_hook.clone();
                     let index = *state
@@ -688,12 +605,6 @@ impl SubagentRegistry {
                         record.lifecycle = SubagentLifecycle::Running;
                     }
                     record.deadline_task = deadline_task;
-                    // Test-only: the exact remaining edge — the command
-                    // handle is installed but the start gate is not yet
-                    // released. The pause parks while holding the registry
-                    // mutex, so a concurrent `cancel` provably blocks: the
-                    // edge is unobservable, never best-effort. Production
-                    // has no pause and no equivalent semantic state.
                     #[cfg(test)]
                     if let Some(hook) = gate_release_hook {
                         hook.wait();
@@ -708,12 +619,6 @@ impl SubagentRegistry {
                         .is_some()
                         .then(|| record.deadline_task.take())
                         .flatten();
-                    // Sending `Some(reason)` resolves the gate cancelled:
-                    // the driver sends that exact reason before Delegate
-                    // and never allows child semantic work to begin.
-                    // Sending `None` opens the normal gate. The release is
-                    // synchronous under the same mutex acquisition, so
-                    // start-vs-cancel has exactly one arbitration boundary.
                     let _ = start_gate.send(cancel_before_start);
                     publish_snapshot(&mut state, &self.state_version, index);
                     deadline_task_to_abort

@@ -1,5 +1,3 @@
-//! Request snapshot and model-turn start regressions: fragment.
-
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -15,8 +13,6 @@ use rustx_types::message::types::{MessageBlock, UserContentBlock};
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::{ConversationId, ToolId};
 
-// These exercise actual native RequestStart commits; the comparison producer
-// never reads a cache entry or a previously captured request-field SQL row.
 pub(super) fn fragment_fixture() -> SqliteConversationStore {
     let store = store();
     let mut messages = (0..12)
@@ -395,8 +391,6 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
     assert_fragment_oracle(&store, &retry, retried.started.sequence);
 }
 
-// Exact canonical text workload from the native reading fixture. This is a
-// counter/oracle proof, not an execution or wall-clock performance benchmark.
 pub(super) fn reading_fragment_fixture() -> SqliteConversationStore {
     let store = store();
     let mut messages = Vec::with_capacity(600);
@@ -465,8 +459,6 @@ pub(super) fn assert_reading_fragment_source(
         offset = next;
     }
 }
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
 

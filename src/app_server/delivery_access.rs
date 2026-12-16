@@ -42,13 +42,10 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Native authority over the exact physical root used by the descriptor walk.
 pub(crate) enum Roots {
     /// Current Product Host registrations. Child reads require shared native ownership;
     /// a registered parent does not authorize an isolated Git Worktree.
     Registered(Vec<PathBuf>),
-    /// The original Session mapping and its exact registry-owned child workspace.
-    /// Delivery access is native-process authority; no external registration applies.
     OriginalMapping,
 }
 
@@ -56,11 +53,8 @@ pub(crate) enum Roots {
 pub(crate) enum Access {
     AgentBytes(crate::runtime::identity::AgentId),
     AgentLocation(crate::runtime::identity::AgentId),
-    /// Whole snapshot bytes within the inline RPC budget.
     Bytes,
-    /// The verified absolute path and leaf identity; no bytes.
     Location,
-    /// Seal-verified reads for native previews and public byte ranges.
     Preview {
         agent_id: Option<crate::runtime::identity::AgentId>,
         options: crate::tools::session_files::preview::ReadOptions,
@@ -85,7 +79,6 @@ pub(crate) fn unauthorized() -> RpcError {
     })
 }
 
-/// A selected coordinate must be representable by the browser.
 fn validate_index(index: usize) -> Result<(), RpcError> {
     let index = u64::try_from(index).map_err(|_| domain(ErrorData::InvalidParams))?;
     if index > crate::observation::content::CONTENT_SAFE_INTEGER_MAX {
@@ -94,9 +87,6 @@ fn validate_index(index: usize) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Admit one access as a detached native operation on the exact attachment.
-/// Dropping the caller's waiter never cancels it: physical settlement, not the
-/// response, releases the native read permit.
 pub(super) async fn request(
     host: AppServerHost,
     route: Arc<Route>,
@@ -217,8 +207,6 @@ pub(super) async fn request_data(
         .map_err(|_| domain(ErrorData::OperationFailed))?
 }
 
-/// Inputs come from the current Session allocation and the attached parent's
-/// native Agent registry, never from a browser's paths or claimed Agent identity.
 fn workspace_root(
     mapped_root: &std::path::Path,
     child: Option<&std::path::PathBuf>,
@@ -244,9 +232,6 @@ fn workspace_root(
     Ok(root.to_path_buf())
 }
 
-/// Every fence runs here: authenticated admission, before lookup/allocation,
-/// before open, after leaf open immediately before bytes or identity, after
-/// edge verification, and before publication.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn resolve(
     host: AppServerHost,
@@ -306,8 +291,6 @@ async fn resolve(
         .await
         .file_source(&mapping_conversation)
         .map_err(|_| failed(FileFailure::Unavailable))?;
-    // Native allocation access excludes Session deletion while the read
-    // is owned; acquiring it does not compose or start an Agent.
     let access_lease = sessions
         .acquire_session(&session, Some(&node))
         .await
@@ -326,8 +309,6 @@ async fn resolve(
         #[cfg(test)]
         let fences = std::sync::atomic::AtomicUsize::new(0);
         let authorized = || {
-            // Admission, then an additional fence immediately after opening
-            // the owned snapshot and before reading bytes or publishing identity.
             #[cfg(test)]
             match fences.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => probe.before_open.enter(),
@@ -422,7 +403,6 @@ async fn resolve(
     })
 }
 
-/// Authenticate every preview span against the seal, including text pages.
 struct SnapshotReader<'a> {
     offset: u64,
     sealed: &'a rustx_durable::artifacts::ArtifactReadHandle,
@@ -470,7 +450,6 @@ pub(super) enum Resolved {
 pub(crate) struct Revocations {
     order: RwLock<()>,
     changed: tokio::sync::watch::Sender<u64>,
-    /// How many revocations found a publication in progress and waited.
     #[cfg(test)]
     pub(crate) waited: tokio::sync::watch::Sender<usize>,
 }
@@ -480,9 +459,6 @@ impl std::fmt::Debug for Revocations {
     }
 }
 impl Revocations {
-    /// Revokes delivery authority: `revoke` runs once no publication is
-    /// between its decision and its acceptance, and before any later one
-    /// decides.
     pub(crate) fn revoke<T>(&self, revoke: impl FnOnce() -> T) -> T {
         #[cfg(test)]
         if self.order.try_write().is_err() {
@@ -504,30 +480,20 @@ impl Revocations {
     }
 }
 
-/// Where one delivery request stands relative to its publication.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Running,
-    /// `delivery/cancel` won: the terminal response is `delivery_cancelled`.
     Cancelled,
-    /// The transport accepted the decided response; nothing applies any more.
     Settled,
 }
 
-/// One in-flight delivery request.
 pub(super) struct Operation {
     state: Mutex<State>,
-    /// A child of the delivery authority. Cancelling it (by `delivery/cancel`,
-    /// credential revocation or close) fails every native fence the request
-    /// has not passed yet.
     token: CancellationToken,
     #[cfg(test)]
     probe: Arc<super::product_host::ReadProbe>,
 }
 
-/// One connection's delivery requests, keyed by their exact JSON-RPC ids.
-/// Only that connection can name them: a cancel from anywhere else finds an
-/// unrelated (or empty) table.
 #[derive(Default)]
 pub(super) struct Operations(Mutex<std::collections::HashMap<String, Arc<Operation>>>);
 
@@ -536,9 +502,6 @@ fn key(id: &RequestId) -> String {
 }
 
 impl Operations {
-    /// Registers one request before its native admission. An id already in
-    /// flight on this connection is refused, so a cancel names exactly one
-    /// operation.
     pub(super) fn register(
         self: &Arc<Self>,
         id: &RequestId,
@@ -570,12 +533,6 @@ impl Operations {
         })
     }
 
-    /// Cancels this connection's exact running request. `true` means the
-    /// cancellation won: that request's only response is `delivery_cancelled`.
-    /// `false` means no such request is running here (unknown, never
-    /// registered, or its publication was already accepted). A cancel that
-    /// arrives during a publication's hand-off waits for it, so it is
-    /// refused exactly when the transport accepted.
     pub(super) fn cancel(&self, id: &RequestId) -> bool {
         let Some(operation) = self
             .0
@@ -603,11 +560,6 @@ impl Operations {
     }
 }
 
-/// The publication owner of one delivery response. It travels with the
-/// serialized response to the transport writer, which settles it when the
-/// transport accepts the response (the in-process caller settles it when it
-/// returns). Dropping it unsettled publishes nothing and unregisters the
-/// request.
 pub(super) struct Publication {
     may_have_committed: bool,
     auxiliary_copy: Mutex<Option<crate::runtime::auxiliary::delivery::ResultCopy>>,
@@ -620,8 +572,6 @@ pub(super) struct Publication {
 }
 
 impl Publication {
-    /// Publication refusal cannot turn an admitted mutation into non-admission.
-    /// This also protects an already uncertain response from a later cancellation.
     pub(super) fn preserve_outcome(&mut self, may_have_committed: bool) {
         self.may_have_committed = may_have_committed;
     }
@@ -635,7 +585,6 @@ impl Publication {
             .lock()
             .expect("auxiliary physical response") = copy;
     }
-    /// The request's cancellation token, passed to every native fence.
     pub(super) fn token(&self) -> CancellationToken {
         self.operation.token.clone()
     }
@@ -645,15 +594,6 @@ impl Publication {
         &self.operation.probe
     }
 
-    /// What publishing now would mean. `Ok` publishes the response as
-    /// produced; `Err` is the typed terminal failure that replaces it.
-    ///
-    /// A cancellation accepted earlier always wins. A success (bytes or a
-    /// native path) additionally requires its authority to be current: the
-    /// authority token and the exact attachment. A failure carries nothing
-    /// sensitive and keeps its own reason. Called only with the operation's
-    /// lock and the shared side of [`Revocations`] held, so neither can
-    /// change before the caller's acceptance.
     fn decide(&self, state: State, success: bool) -> Result<(), RpcError> {
         let decision = match state {
             State::Cancelled => Err(domain(ErrorData::DeliveryCancelled)),
@@ -675,8 +615,6 @@ impl Publication {
         })
     }
 
-    /// Commits a typed response for the in-process caller, whose return is
-    /// its acceptance.
     pub(super) fn publish(&self, response: Response) -> Response {
         let success = matches!(response, Response::Success(_));
         let decision = self.revocations.publish(|| {
@@ -691,16 +629,6 @@ impl Publication {
         }
     }
 
-    /// The publication linearization point for a transport writer.
-    ///
-    /// `accept` is the transport's non-suspending acceptance of a record:
-    /// `Pending` means it took nothing. Holding the operation's lock and the
-    /// shared side of [`Revocations`], this decides which record to publish
-    /// (`record` as produced, or the same id's typed failure), offers it to
-    /// `accept`, and settles the request only when `accept` is ready. A
-    /// cancellation or revocation either completed before, and is observed
-    /// by the decision, or waits until the transport has accepted. Returns
-    /// the replacement record, if any, and what `accept` returned.
     pub(super) fn poll_hand_off<T>(
         &self,
         record: &str,

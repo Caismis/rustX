@@ -20,7 +20,6 @@ pub use inspection::{adoption_page, tool_definition};
 pub(super) use request::previous_primary;
 pub use request::{context, predecessor, retry_failure};
 
-/// Count at the journal cut and seek the requested page on the same operation index.
 pub(super) fn compaction_call_ids(
     connection: &Connection,
     cut: &ObservationReadCut,
@@ -291,7 +290,7 @@ pub fn header(
     Ok(value)
 }
 
-#[allow(clippy::too_many_lines)] // Select, order and validate the candidates within the requested cut.
+#[allow(clippy::too_many_lines)]
 pub fn facts(
     connection: &Connection,
     cut: &ObservationReadCut,

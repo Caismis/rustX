@@ -1,5 +1,3 @@
-//! Local MCP integration using the official rmcp server implementation.
-
 #[cfg(all(unix, feature = "mcp-fixture"))]
 mod unix_tests {
     use std::sync::Arc;
@@ -134,10 +132,6 @@ mod unix_tests {
         )
         .completion;
         tokio::pin!(mutate);
-        // rmcp dispatches notification handlers independently of responses.
-        // A response can settle the call before its earlier wire notification
-        // reaches rustX, so progress is asserted while this caller still owns
-        // it. The fixture cannot answer until this explicit acknowledgement.
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             tokio::select! {
                 () = progress.notified.notified() => {}
@@ -203,9 +197,6 @@ mod unix_tests {
         }
         slow_cancellation.cancel();
         let slow_result = slow_future.await;
-        // The call was already dispatched, so an accepted cancellation
-        // notification proves only that the request reached the peer — never
-        // that the remote operation terminated. The outcome is unknown.
         let rustx::tools::types::ToolExecutionStatus::OutcomeUnknown { detail } =
             &slow_result.status
         else {
@@ -218,9 +209,6 @@ mod unix_tests {
             detail.contains("cancellation was requested after dispatch"),
             "the detail names the unconfirmed remote termination: {detail}"
         );
-        // The server-side cancellation context must become observable in
-        // the fixture process, not only that rustX admitted the outcome is
-        // unknown.
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             wait_for_file(&cancel_marker),
@@ -249,10 +237,6 @@ mod unix_tests {
             .expect("the owned stdio unit must publish physical settlement");
     }
 
-    /// The real rmcp stdio boundary feeds complete MCP text into the shared
-    /// Tool Plane normalizer. Exact-boundary output remains direct JSON-like
-    /// text. Overflow is published directly in Session storage, including
-    /// when the aggregate crosses the threshold between blocks.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[allow(clippy::too_many_lines)]
     async fn foreground_mcp_result_normalization_is_collective_and_complete() {
@@ -435,7 +419,6 @@ mod unix_tests {
                 .contains("Full output unavailable")
         );
 
-        // The separating newline puts the collective result over the bound.
         let first = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES / 2;
         let second = rustx::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES - first;
         let (_aggregate_directory, _aggregate_artifacts, aggregate) = Box::pin(invoke(
@@ -458,8 +441,6 @@ mod unix_tests {
         );
     }
 
-    /// Even callers using the executor directly cannot invoke an MCP tool in
-    /// the background. The effectful fixture tool leaves a catalog change.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn mcp_executor_refuses_background_before_the_remote_call() {
         use rustx::tools::types::{
@@ -745,9 +726,6 @@ mod unix_tests {
         let _ = server_task.await;
     }
 
-    /// Pagination: the official-rmcp fixture serves a five-tool catalog two
-    /// tools per page; the canonical registry contains the finite complete
-    /// sorted catalog.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn paginated_tools_list_produces_the_finite_complete_sorted_catalog() {
         if rustx::tools::mcp::fixture::serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -822,21 +800,9 @@ mod unix_tests {
             .expect("the owned stdio unit must publish physical settlement");
     }
 
-    // ---------------------------------------------------------------------
-    // Issue #202: a peer that never answers a dispatched `tools/call`
-    // ---------------------------------------------------------------------
-
-    /// The environment variable selecting the dangling-call scripted fixture
-    /// when the test binary is re-executed as its own MCP server.
     const DANGLING_FIXTURE_MODE_ENV: &str = "RUSTX_M7_DANGLING_MCP_FIXTURE";
-    /// The environment variable naming the marker file the fixture touches
-    /// once it has observed the dispatched `tools/call` request.
     const DANGLING_MARKER_ENV: &str = "RUSTX_M7_DANGLING_FIXTURE_MARKER";
 
-    /// Runs the current test binary as the dangling-call fixture when
-    /// [`DANGLING_FIXTURE_MODE_ENV`] selects it. The fixture serves exactly
-    /// the handshake and catalog the client needs, then deliberately never
-    /// answers the one `echo` call it accepts.
     async fn serve_if_dangling_fixture_mode() -> bool {
         if std::env::var_os(DANGLING_FIXTURE_MODE_ENV).is_none() {
             return false;
@@ -941,9 +907,6 @@ mod unix_tests {
                     .await;
                 }
                 ClientRequest::CallToolRequest(_) => {
-                    // The dispatched call provably crossed the wire before
-                    // the fixture strands it; exiting closes the transport
-                    // without any response.
                     if let Some(marker) = marker {
                         std::fs::write(marker, "dispatched").expect("marker write");
                     }
@@ -965,8 +928,6 @@ mod unix_tests {
         }
     }
 
-    /// Connects the dangling-call fixture and returns the runtime plus the
-    /// canonical `echo` definition and executor pair.
     async fn connect_dangling_fixture(
         test_name: &str,
         workspace_dir: &tempfile::TempDir,
@@ -1014,8 +975,6 @@ mod unix_tests {
         (runtime, definition, executor)
     }
 
-    /// Executes the fixture's `echo` tool through the canonical executor
-    /// boundary, the same path the Agent Loop uses.
     async fn execute_dangling_echo(
         definition: &rustx::tools::types::ToolDefinition,
         executor: &dyn rustx::tools::executor::ToolExecutor,
@@ -1061,10 +1020,6 @@ mod unix_tests {
         .await
     }
 
-    /// Issue #202: the transport closing after dispatch without a response is
-    /// an unknown outcome, never a known failure. The remote operation may
-    /// have partially or fully completed, so the model-facing feedback must
-    /// communicate uncertainty and the possibility of side effects.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn mcp_transport_close_after_dispatch_is_outcome_unknown() {
         if serve_if_dangling_fixture_mode().await {
@@ -1087,8 +1042,6 @@ mod unix_tests {
             rustx::runtime::CancellationSignal::new(),
         )
         .await;
-        // The fixture touched the marker only after observing the dispatched
-        // request, and the marker exists once the transport closed.
         assert!(
             marker.exists(),
             "the tools/call request provably crossed the wire before the close"
@@ -1124,8 +1077,6 @@ mod unix_tests {
             .expect("the owned stdio unit must publish physical settlement");
     }
 
-    /// Waits for a marker file with a strict deadline (a deadlock guard,
-    /// never a synchronization mechanism).
     async fn wait_for_file(path: &std::path::Path) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !path.exists() {

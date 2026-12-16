@@ -12,8 +12,6 @@ use crate::runtime::interaction::{InteractionOutcome, InteractionResponse};
 
 pub use rustx_workflow::review::{MAX_REVIEW_ACTIONS, REVIEW_TIMEOUT_PORT, WorkflowReviewAction};
 
-/// `action` is the chosen action's ID, or `timeout`; `content` is what the
-/// person was shown.
 pub(super) fn result_schema(actions: &[WorkflowReviewAction]) -> Value {
     let ids = actions
         .iter()
@@ -23,7 +21,6 @@ pub(super) fn result_schema(actions: &[WorkflowReviewAction]) -> Value {
     serde_json::json!({"type":"object","properties":{"action":{"type":"string","enum":ids},"content":{"type":"string"}},"required":["action","content"],"additionalProperties":false})
 }
 
-/// The rendering frontier uses the same character contract as the published DTO.
 pub(super) fn render_content(
     parts: &[super::WorkflowValue],
     mut resolve: impl FnMut(&super::WorkflowValue) -> Result<Value, WorkflowRunError>,
@@ -73,8 +70,6 @@ impl WorkflowRuntime {
                 reason: super::read_model::WorkflowWait::Review,
             };
         });
-        // The node's own deadline settles the question as expired; an
-        // ancestor's cancellation still wins over it.
         let (deadline, waiting) = cancellation.child_execution();
         let request =
             coordinator.request_review(specification.clone(), services.execution.clone(), waiting);

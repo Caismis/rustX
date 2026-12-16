@@ -1,4 +1,3 @@
-//! The shared root and body executor. Native children settle inline.
 mod locals;
 use super::expressions::{bounded_value_bytes, construction_bytes, reference_value};
 use super::read_model::{WorkflowInstanceView, WorkflowState};
@@ -28,9 +27,6 @@ pub(super) struct IterationFrontierHook {
     pub release: tokio::sync::oneshot::Receiver<()>,
 }
 
-/// An Iteration's value, as Dify's `output`: the rounds' values in order. A
-/// round left out by `continue_on_error` is `null`, so its items are open;
-/// flattening joins rounds that produced arrays.
 pub(super) fn iteration_result_schema(
     produced: Option<&Value>,
     mode: super::WorkflowIterationErrorMode,
@@ -52,9 +48,6 @@ pub(super) fn iteration_result_schema(
     serde_json::json!({"type": "object", "properties": {"output": array}, "required": ["output"], "additionalProperties": false})
 }
 
-/// Conservative *admissible* maxima, not an up-front bill. A branch may be
-/// inactive and even a `u32::MAX` Loop may break immediately. Saturating an
-/// expansion above the finite run policy cannot change the admitted maximum.
 pub(super) fn static_execution_bound(
     block: &WorkflowBlockProgram,
     policy: WorkflowRunPolicy,
@@ -75,14 +68,11 @@ pub(super) fn static_execution_bound(
                 let (nested_steps, nested_agents, nested_calls) =
                     static_execution_bound(body, policy);
                 let rounds = *loop_count as usize;
-                // Each round has its own admission before the body starts.
                 steps = steps.saturating_add(nested_steps.saturating_add(1).saturating_mul(rounds));
                 agents = agents.saturating_add(nested_agents.saturating_mul(rounds));
                 calls = calls.saturating_add(nested_calls.saturating_mul(rounds));
             }
             WorkflowNodeProgram::Iteration { body, .. } => {
-                // Array length is dynamic. Only dimensions used by this body
-                // become runtime-bounded, independent of sibling traversal order.
                 let (_, nested_agents, nested_calls) = static_execution_bound(body, policy);
                 steps = policy.steps as usize;
                 if nested_agents != 0 {
@@ -134,7 +124,6 @@ impl RunBudgets {
         }
     }
 
-    /// A preflight check never reserves a call across a retry delay.
     fn check_model_retry(
         &self,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
@@ -150,7 +139,6 @@ impl RunBudgets {
         Ok(())
     }
 
-    /// Charge a new logical call without admitting the same node twice.
     fn admit_model_retry(
         &mut self,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
@@ -191,8 +179,6 @@ impl RunBudgets {
     }
 }
 
-/// Only reserve peers that can construct their results together. Dynamic
-/// containers run their own frontier against the same run budget.
 fn result_bound(node: &WorkflowNodeProgram) -> usize {
     match node {
         WorkflowNodeProgram::Start
@@ -216,9 +202,6 @@ fn result_bound(node: &WorkflowNodeProgram) -> usize {
     }
 }
 
-/// Charge copies that coexist with a result. A Model transfers its final
-/// prompt to the provider before constructing the output, so only a saved
-/// retry prompt needs additional space beside its result reservation.
 fn scratch_bytes(
     node: &WorkflowNodeProgram,
     values: &Variables,
@@ -299,8 +282,6 @@ fn reserve_node(
 
 fn schema_value_bound(schema: &Value) -> usize {
     if let Some(values) = super::finite_schema_values(schema) {
-        // JSON Schema considers integral float and integer encodings equal.
-        // Their serialized sizes can differ, including inside containers.
         let mut pending = values.iter().collect::<Vec<_>>();
         while let Some(value) = pending.pop() {
             match value {
@@ -339,8 +320,6 @@ fn schema_value_bound(schema: &Value) -> usize {
     }
 }
 
-/// Prepare every changed owner before publishing any write. The old versions
-/// stay charged for as long as any admitted reader still holds its snapshot.
 fn merge_writes(
     run: &WorkflowRun,
     values: &mut Variables,
@@ -393,7 +372,6 @@ struct GraphOutcome {
 }
 
 impl WorkflowRuntime {
-    /// The root block: the workflow's input in, its Return's output out.
     pub(super) async fn execute_block<'a>(
         &'a self,
         run: &'a WorkflowRun,
@@ -436,8 +414,6 @@ impl WorkflowRuntime {
                 "no active Return node".into(),
             ));
         }
-        // Move fields and transfer their leases. No second copy of each Return
-        // or of the merged object has to fit beside the originals.
         let mut result = serde_json::Map::new();
         let mut exported = LocalReservation::new(run);
         for local in graph.returned.into_values() {
@@ -468,9 +444,6 @@ impl WorkflowRuntime {
         })
     }
 
-    /// Every block instance, root or body round, enters and exits here.
-    /// Boxed only because bodies recursively invoke the same executor. A body
-    /// exports only the variables consumed by its enclosing exit expression.
     #[allow(clippy::too_many_arguments)]
     fn execute_graph<'a>(
         &'a self,
@@ -555,8 +528,6 @@ impl WorkflowRuntime {
         }
         let mut active = std::collections::BTreeSet::from([block.entry.clone()]);
         let mut ready = std::collections::BTreeSet::from([block.entry.clone()]);
-        // A handled failure keeps its diagnostic value for the fail branch,
-        // but does not publish the producer's successful output contract.
         let mut failed_outputs = imbl::OrdSet::new();
         let admitting = std::sync::atomic::AtomicBool::new(true);
         let mut pending = FuturesUnordered::new();
@@ -564,10 +535,6 @@ impl WorkflowRuntime {
         let mut returned = BTreeMap::new();
         let mut ended = false;
         loop {
-            // Choose a stable wave before polling any of its futures. Refill
-            // only after the wave drains, so a fast sibling cannot win memory
-            // needed by an earlier ordinal. A smaller ready consumer may make
-            // progress and release a producer that a blocked node needs.
             if pending.is_empty() && failures.is_empty() && !ready.is_empty() {
                 context.check_workflow_deadline(cancellation);
                 if cancellation.is_cancelled() {
@@ -577,9 +544,6 @@ impl WorkflowRuntime {
                 let mut candidates = std::mem::take(&mut ready).into_iter();
                 while let Some(id) = candidates.next() {
                     let node = &block.nodes[&id];
-                    // A dynamic node acquires more leases during execution.
-                    // Keep its ordinal between waves so neither a sibling's
-                    // release nor a racing write can decide if it fits.
                     let dynamic = dynamic_reservations(node);
                     if pending.len() >= width || (dynamic && !pending.is_empty()) {
                         ready.insert(id);
@@ -691,9 +655,6 @@ impl WorkflowRuntime {
                     }
                     drop(completed);
                     ended |= exit;
-                    // Resolve every edge, including inactive outcomes. A join is
-                    // admitted once all incoming paths are settled, and runs once
-                    // if at least one incoming path was selected.
                     let mut resolved = std::collections::VecDeque::from([(id, Some(port))]);
                     while let Some((from, port)) = resolved.pop_front() {
                         live.resolve(&from, &mut values);
@@ -715,8 +676,6 @@ impl WorkflowRuntime {
                 }
             }
         }
-        // FuturesUnordered is drained before propagating failure/cancellation;
-        // every admitted native child keeps its physical settlement owner.
         if let Some(error) = merged_failures(failures) {
             return Err(error);
         }
@@ -730,7 +689,6 @@ impl WorkflowRuntime {
         })
     }
 
-    /// Pause before admission, including before the graph's failure gate.
     #[cfg(test)]
     async fn node_frontier(&self, node: &str) {
         let hook = {
@@ -747,7 +705,6 @@ impl WorkflowRuntime {
         }
     }
 
-    /// Test-only pause before round `round` is admitted.
     #[cfg(test)]
     async fn round_frontier(&self, round: u32) {
         let hook = {
@@ -764,8 +721,6 @@ impl WorkflowRuntime {
         }
     }
 
-    /// Admit one Loop or Iteration round: one step, under the same lock
-    /// that orders every other admission, then its block instance.
     fn admit_round(
         &self,
         run: &WorkflowRun,
@@ -841,8 +796,6 @@ impl WorkflowRuntime {
         let mut started = false;
         let mut effect_started = false;
         let result = Box::pin(async {
-            // Node admission frontier: cancellation observation and aggregate
-            // count reservation are synchronous, before any child preparation.
             {
                 let mut budgets = run.budgets.lock().expect("run budgets");
                 let charge = match node {
@@ -851,16 +804,10 @@ impl WorkflowRuntime {
                     _ => StepCharge::StepOnly,
                 };
                 budgets.admit(charge, cancellation)?;
-                // Both locks belong to Workflow; no callback or await enters
-                // another owner. Admission and its bounded native cut commit
-                // together before the first poll of any descendant work.
                 self.read_model.update(&run.run_id, |view| {
                     view.steps_consumed = budgets.steps;
                     view.agents_consumed = budgets.agents;
                     view.model_calls_consumed = budgets.model_calls;
-                    // Append only after admission, under the same lock that
-                    // orders parallel starts. Later state updates keep this
-                    // position, including across nested blocks and loops.
                     view.instances.push(WorkflowInstanceView::started(&node_instance, node));
                 });
             }
@@ -872,9 +819,6 @@ impl WorkflowRuntime {
             );
             started = true;
             self.record_node_input(run, &node_instance, node, input, &values);
-            // This lease owns the complete admission/settlement future,
-            // including approval or staged Agent cleanup. It retires only
-            // after the native owner returned; it is not outcome authority.
             let _native_owner = if matches!(
                 node,
                 WorkflowNodeProgram::Agent(_)
@@ -885,8 +829,6 @@ impl WorkflowRuntime {
             } else {
                 None
             };
-            // Construct and validate effect inputs before opening a durable
-            // scheduled receipt. Retry attempts share the same funded owner.
             let mut begin_effect = || -> Result<(), WorkflowRunError> {
                 if let Some(effects) = &run.effects && let Some(kind) = super::scheduled::effects::ScheduledEffects::kind(node) {
                     effects.begin(&node_instance, kind)?;
@@ -903,8 +845,6 @@ impl WorkflowRuntime {
                     validate_commit(output_schema, &current)?;
                     reservation.commit(&current)?;
                     values.insert(node_id.to_owned(), Arc::new(Local { value: current, reservation: reservation.take() }));
-                    // As Dify, a condition on what no round has set yet does
-                    // not break before the first round.
                     let breaks = |values: &Variables| break_condition.as_ref().map_or(Ok(false), |condition| super::expressions::evaluate_condition(condition, input, values, |bytes| LocalReservation::reserve(run, bytes)));
                     let mut status = match breaks(&values) {
                         Ok(true) => Some(super::WorkflowLoopExit::LoopBreak),
@@ -934,7 +874,6 @@ impl WorkflowRuntime {
                         } else if round == *loop_count {
                             status = Some(super::WorkflowLoopExit::LoopCompleted);
                         }
-                        // The round's own locals retire here; its variables carry on.
                         drop(graph);
                         values.insert(node_id.to_owned(), current);
                     }
@@ -961,9 +900,6 @@ impl WorkflowRuntime {
                         let mut rounds = FuturesUnordered::new();
                         let mut outstanding = 0usize;
                         let mut planned = size;
-                        // Containers run alone in a graph wave. Divide its width
-                        // among sibling rounds so nested graphs cannot multiply
-                        // concurrency or hold permits while awaiting children.
                         let fanout = width.min(*parallel as usize).min(items.len() - next);
                         let body_width = width / fanout;
                         while rounds.len() < fanout && next < items.len() {
@@ -971,8 +907,6 @@ impl WorkflowRuntime {
                             let round = u32::try_from(index + 1).map_err(|_| WorkflowRunError::LimitExceeded(super::WorkflowLimit::Steps))?;
                             #[cfg(test)]
                             self.round_frontier(round).await;
-                            // Never return past an admitted sibling. A full wave
-                            // drains before retrying this same ordinal.
                             let prepare = (|| {
                                 #[derive(serde::Serialize)]
                                 struct Item<'a> { item: &'a Value, index: usize }
@@ -980,9 +914,6 @@ impl WorkflowRuntime {
                                 let item = LocalReservation::reserve(run, bytes)?;
                                 let mut scope = values.clone();
                                 scope.insert(node_id.to_owned(), Arc::new(Local { value: serde_json::json!({"item":items[index], "index":index}), reservation: item }));
-                                // A selector of an item or an outer value is known
-                                // before the body runs. Fund that export and check
-                                // its encoded aggregate before admitting effects.
                                 let mut copy_bytes = 0;
                                 if !body.nodes.contains_key(&output_path[0]) {
                                     let selected = reference_value(output_path, input, &scope)?;
@@ -1034,8 +965,6 @@ impl WorkflowRuntime {
                             reservation.absorb(local.reservation);
                             produced.insert(index, local.value);
                         }
-                        // Charge punctuation and continued nulls only after a
-                        // deterministic wave, never in completion order.
                         if failures.is_empty() {
                             let bytes = size.bytes(*flatten_output);
                             if bytes > MAX_VALUE_BYTES { return Err(capacity()); }
@@ -1061,7 +990,6 @@ impl WorkflowRuntime {
                         let [owner, label] = item.variable.as_slice() else {
                             return Err(WorkflowRunError::InvalidProgram("assigned variable".into()));
                         };
-                        // Earlier writes of this node are already visible to later ones.
                         let variables = values.get(owner).ok_or_else(|| WorkflowRunError::InvalidValue("Loop variables are missing".into()))?;
                         let current = variables.value.get(label)
                             .ok_or_else(|| WorkflowRunError::InvalidValue(format!("Loop variable {label:?} is missing")))?;
@@ -1084,8 +1012,6 @@ impl WorkflowRuntime {
                         values.insert(owner.clone(), Arc::new(Local { value: updated, reservation: snapshot }));
                         retained_writes.insert((owner.clone(), label.clone()), (value, retained));
                     }
-                    // The private working copies retire here. Only the final write
-                    // to each variable transfers to the graph's merge owner.
                     values.clear();
                     for ((owner, label), (value, retained)) in retained_writes {
                         reservation.absorb(retained);
@@ -1173,8 +1099,6 @@ impl WorkflowRuntime {
                         };
                         match self.invoke_model(run, context, &node_instance, model, request, cancellation).await {
                             Ok(value) => {
-                                // A deterministic local projection error can use the
-                                // declared fallback, but must not buy another call.
                                 if let Err(error) = bounded_value_bytes(&value) {
                                     if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }
                                     if model.on_error.is_stop() { return Err(error); }
@@ -1182,16 +1106,11 @@ impl WorkflowRuntime {
                                 }
                                 break Ok(value);
                             }
-                            // Only a settled failure or timeout is handled;
-                            // cancellation and unknown outcomes stop the run.
                             Err(WorkflowRunError::ModelFailed { status: status @ (crate::tools::types::ToolExecutionStatus::Failed { .. } | crate::tools::types::ToolExecutionStatus::TimedOut), .. })
                                 if !cancellation.is_cancelled() =>
                             {
                                 if let Some(retry) = model.retry && retries < retry.max_retries {
                                     retries += 1;
-                                    // Fail promptly when no retry can fit. Siblings may
-                                    // consume the last call while we wait, so recheck
-                                    // under the run lock when charging the retry.
                                     context.check_workflow_deadline(cancellation);
                                     run.budgets.lock().expect("run budgets").check_model_retry(cancellation)?;
                                     let delay = tokio::time::sleep(retry.interval_seconds.duration());
@@ -1254,9 +1173,6 @@ impl WorkflowRuntime {
                     if let Some(capability) = &context.agent.workflow_model {
                         capability.frontier(super::model::ModelFrontier::BeforeCommit).await;
                     }
-                    // Share the ancestor cancellation gate with the sole
-                    // local value insertion. A late settled answer cannot
-                    // become a successful node after cancellation won.
                     let _previous = cancellation.child_signal().with_active(|| values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() })))
                         .ok_or_else(|| WorkflowRunError::from_cancellation(cancellation))?;
                     Ok(None)
@@ -1271,11 +1187,7 @@ impl WorkflowRuntime {
                     let arguments = arguments.evaluate(input, &values)?;
                     begin_effect()?;
                     let mut retries = 0;
-                    // Only a proven-settled failure or timeout is retried or
-                    // handled; anything else is projected and stops as before.
                     let outcome = loop {
-                        // Every retry gets a fresh channel. Native diagnostics
-                        // and the Workflow's complete stdout have distinct owners.
                         let stdout = result.stdout_capture(selector);
                         let (native, settled) = self
                             .invoke_tool(run, context, &node_instance, selector, &arguments, stdout.clone(), retries, cancellation)
@@ -1327,9 +1239,6 @@ impl WorkflowRuntime {
                         view.checks_passed = value.get("passed").and_then(Value::as_bool);
                     });
                     reservation.commit(&value)?;
-                    // Physical settlement precedes this sole local commit.
-                    // The value reports what the leaf observed, not a
-                    // durable certification of current workspace bytes.
                     let _previous = cancellation.with_active(|| values.insert(node_id.to_owned(), Arc::new(Local { value, reservation: reservation.take() })))
                         .ok_or_else(|| WorkflowRunError::from_cancellation(cancellation))?;
                     Ok(None)
@@ -1347,9 +1256,6 @@ impl WorkflowRuntime {
                             cancellation,
                         )
                         .await?;
-                    // Only a proven-settled child's own failure or deadline is
-                    // handled; cancellation, unknown outcomes and unproven
-                    // termination stop the run.
                     let failure = match self.settle_agent(run, child, &node_instance, agent, cancellation).await {
                         Ok(value) => Ok(value),
                         Err(WorkflowRunError::ChildFailed { detail, .. }) if !agent.on_error.is_stop() && !cancellation.is_cancelled() => Err(("failed", detail)),
@@ -1367,7 +1273,6 @@ impl WorkflowRuntime {
                     };
                     validate_commit(&schema, &value)?;
                     context.authorize_content(&schema, &value, cancellation).await?;
-                    // As a Branch, a routed Agent records which exit it chose.
                     if selected != WorkflowPort::Fail && !agent.routes.is_empty() {
                         selected = super::WorkflowAgentProgram::chosen_route(&value);
                         for successor in block.outgoing[node_id].iter().filter(|edge| edge.port == selected) {
@@ -1418,7 +1323,6 @@ impl WorkflowRuntime {
         if effect_started && let Some(effects) = &run.effects {
             effects.finish(&node_instance)?;
         }
-        // An Assigner's success is not final until the graph accepts its writes.
         if started && !(result.is_ok() && matches!(node, WorkflowNodeProgram::Assigner { .. })) {
             self.record_node_output(run, &node_instance, &result);
             self.settle_node(run, node_instance, outcome(&result));
@@ -1494,7 +1398,6 @@ impl WorkflowRuntime {
     }
 }
 
-/// Diagnostic capture cannot exceed a bounded body or alter execution admission.
 fn node_trace_json(value: &impl serde::Serialize) -> Option<String> {
     rustx_types::observation::bounded::bounded_bytes(value, 65_536)
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -1515,14 +1418,11 @@ struct NodeCompletion {
     value: Option<Arc<Local>>,
     returned: Option<Local>,
     port: WorkflowPort,
-    /// An Exit Loop node ran.
     ended: bool,
-    /// Loop variables an Assigner wrote: owner, label and value.
     writes: Vec<(String, String, Value)>,
     reservation: LocalReservation,
 }
 
-/// Every admitted failure participates in deterministic certainty aggregation.
 fn merged_failures(failures: BTreeMap<String, WorkflowRunError>) -> Option<WorkflowRunError> {
     match failures.len() {
         0 => None,
@@ -1535,8 +1435,6 @@ fn round_key(index: usize) -> String {
     format!("iteration {:010}", index + 1)
 }
 
-/// Only business-value failures and confirmed native failures are tolerable.
-/// Admission, interaction authority, cancellation and settlement failures propagate.
 fn round_failed(error: &WorkflowRunError) -> bool {
     use crate::tools::types::ToolExecutionStatus as Status;
     match error {
@@ -1555,9 +1453,6 @@ fn round_failed(error: &WorkflowRunError) -> bool {
     }
 }
 
-/// An Iteration output is always a reference. Move a private producer's
-/// selected field out of the body, or copy a shared outer value against the
-/// reservation made before this round was admitted.
 fn export_round(
     mut graph: GraphOutcome,
     path: &[String],
@@ -1603,8 +1498,6 @@ fn dynamic_reservations(node: &WorkflowNodeProgram) -> bool {
     )
 }
 
-/// This estimate determines concurrency only. A single round always gets to
-/// run against actual liveness, even if the estimate includes disjoint paths.
 fn round_working_set(body: &WorkflowBlockProgram, scope: &Variables) -> usize {
     let mut peak = 0usize;
     for node in body.nodes.values() {
@@ -1617,8 +1510,6 @@ fn round_working_set(body: &WorkflowBlockProgram, scope: &Variables) -> usize {
     peak
 }
 
-/// Running encoded sizes include array separators. Flattening is only valid
-/// if every non-null export is an array, which may change on a later round.
 #[derive(Clone, Copy, Default)]
 struct IterationSize {
     regular: usize,
@@ -1650,8 +1541,6 @@ impl IterationSize {
     }
 }
 
-/// As Dify: when every round that produced a value produced an array,
-/// their items form one array.
 fn flatten(outputs: Vec<Value>, flatten: bool) -> Vec<Value> {
     let produced = || outputs.iter().filter(|output| !output.is_null());
     if !flatten || produced().next().is_none() || !produced().all(Value::is_array) {
@@ -1667,7 +1556,6 @@ fn flatten(outputs: Vec<Value>, flatten: bool) -> Vec<Value> {
         .collect()
 }
 
-/// Charge growing arrays before cloning the current value or extending it.
 fn reserve_array_write(
     operation: super::WorkflowWriteMode,
     current: &Value,
@@ -1709,7 +1597,6 @@ fn reserve_array_write(
     Ok(array_bytes.is_some())
 }
 
-/// One Variable Assigner write, as Dify's operations.
 fn assign(
     operation: super::WorkflowWriteMode,
     var_type: super::WorkflowVarType,
@@ -1732,7 +1619,6 @@ fn assign(
             .ok_or_else(|| {
                 WorkflowRunError::InvalidValue("the arithmetic has no finite result".into())
             })?;
-        // Keep integers integral, as JSON numbers.
         #[allow(clippy::cast_possible_truncation)]
         Ok(if result.fract() == 0.0 && result.abs() < 9.0e15 {
             serde_json::json!(result as i64)

@@ -1,4 +1,3 @@
-//! Attempt-bound direct Calls through the existing Auxiliary physical owner.
 use std::sync::{Arc, Mutex};
 
 use super::WorkflowExecutionContext;
@@ -24,16 +23,12 @@ use super::{
 
 use crate::runtime::auxiliary::PROVIDER_BODY_BYTES;
 
-/// A Model prompt with its references resolved: the system text, then the
-/// user and assistant turns in authored order.
 #[derive(Clone)]
 pub(super) struct RenderedPrompt {
     system: String,
     turns: Vec<(WorkflowModelRole, String)>,
 }
 
-/// Render one prompt's parts in order. Fixed text stays as written; a
-/// referenced string is inserted as itself and any other value as JSON text.
 pub(super) fn render_parts(
     parts: &[WorkflowValue],
     resolve: impl FnMut(&WorkflowValue) -> Result<Value, WorkflowRunError>,
@@ -65,7 +60,6 @@ pub(super) fn rendered_value(value: Value) -> String {
     }
 }
 
-/// Render each message with [`render_parts`].
 pub(super) fn render_prompt(
     messages: &[WorkflowModelMessage],
     mut remaining: usize,
@@ -80,7 +74,6 @@ pub(super) fn render_prompt(
             ))
         })
         .collect::<Result<Vec<_>, WorkflowRunError>>()?;
-    // The compiler admits exactly one leading system message.
     let (_, system) = rendered.remove(0);
     Ok(RenderedPrompt {
         system,
@@ -88,8 +81,6 @@ pub(super) fn render_prompt(
     })
 }
 
-/// Only Workflow knows how to turn trusted compiled intent into a model Call.
-/// This capability retains the Conversation's existing owner, never a new one.
 #[derive(Clone)]
 pub(crate) struct WorkflowModelCapability {
     executor: AuxiliaryExecutor,
@@ -139,8 +130,6 @@ pub(super) struct ModelFrontierHook {
     pub(super) release: tokio::sync::oneshot::Receiver<()>,
 }
 
-/// Retained by the actual Auxiliary record until its worker and writer join.
-/// Abandoning a Workflow wait cancels that Call but cannot retire this lease.
 struct ModelConsumer {
     lease: Mutex<Option<crate::tools::invocation::NativeChildLease>>,
 }
@@ -150,8 +139,6 @@ impl AuxiliaryConsumer for ModelConsumer {
         MAX_VALUE_BYTES
     }
     fn generation_limit(&self) -> u64 {
-        // Permit finite private reasoning in addition to the separately
-        // bounded visible value; it can never enter Workflow locals.
         (4 * MAX_VALUE_BYTES) as u64
     }
     fn stopped(&self) {}
@@ -170,8 +157,6 @@ impl Drop for CloseScope {
     }
 }
 
-/// Resolve every static policy before graph progression, including unselected
-/// paths. This generation never consults runtime-current configuration.
 pub(super) fn freeze_models(
     block: &super::WorkflowBlockProgram,
     context: &WorkflowExecutionContext,
@@ -210,8 +195,6 @@ pub(super) fn freeze_models(
 }
 
 impl WorkflowRuntime {
-    /// Publish only through the existing durable Workflow progress frontier.
-    /// Call identity is a reservation association, not an Auxiliary start fact.
     fn publish_model_wait(
         &self,
         run: &WorkflowRun,
@@ -233,7 +216,7 @@ impl WorkflowRuntime {
         );
     }
 
-    #[allow(clippy::too_many_lines)] // One linear admission, physical join and acceptance protocol.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn invoke_model(
         &self,
         run: &WorkflowRun,
@@ -291,8 +274,6 @@ impl WorkflowRuntime {
                 continuation_source: None,
             })
             .map_err(|_| failure(node, failed("cannot prepare frozen Model output contract")))?;
-        // Bound the fully prepared request (including Prompt schema fallback)
-        // before a permit, worker or durable start can exist.
         crate::model::adapter::validation::validate_bounded_prepared_request(
             &request,
             PROVIDER_BODY_BYTES,
@@ -323,8 +304,6 @@ impl WorkflowRuntime {
             &cancellation.child_signal(),
         );
         let _close = CloseScope(scope.clone());
-        // Subscribe before checking capacity: a release between the check and
-        // the await remains visible. Busy is unchanged in the shared Executor.
         let mut changed = capability.executor.capacity_changes();
         let mut admission_waiting = false;
         let reservation = loop {
@@ -348,10 +327,6 @@ impl WorkflowRuntime {
                         );
                         admission_waiting = true;
                     }
-                    // A refused lifecycle grant reserves no permits and emits
-                    // no capacity notification. Its existing waiter registers
-                    // before inspecting the lock, including a release between
-                    // reserve_general's refusal and the wait's first poll.
                     let available = async {
                         if error.kind == ContextErrorKind::AuxiliaryLifecycleBusy {
                             capability.executor.admission_commit_available().await;
@@ -387,8 +362,6 @@ impl WorkflowRuntime {
             super::read_model::WorkflowWait::Model,
             Some(call_id.clone()),
         );
-        // Opaque attribution hashes the complete native instance identity;
-        // the read model supplies its exact CallId association without input.
         let reference = {
             use sha2::{Digest, Sha256};
             format!(
@@ -478,7 +451,6 @@ impl WorkflowRuntime {
         if cancellation.is_cancelled() {
             return Err(WorkflowRunError::from_cancellation(cancellation));
         }
-        // Tokens a provider did not report count as zero.
         let usage = serde_json::json!({
             "input_tokens": completed.usage.input_tokens.unwrap_or(0),
             "output_tokens": completed.usage.output_tokens.unwrap_or(0),
@@ -528,8 +500,6 @@ fn context_failure(
     cancellation: &ExecutionCancellation,
 ) -> WorkflowRunError {
     use ContextErrorKind as Kind;
-    // Unknown settlement outranks cancellation: neither a cancelled wait nor a
-    // business failure can prove the owner completed its durable obligations.
     match error.kind {
         Kind::AuxiliaryDurabilityFailed | Kind::AuxiliarySupervisionFailed => failure(
             node,

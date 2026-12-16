@@ -83,9 +83,6 @@ impl Workspace {
         })?;
         Ok(Self {
             root: canonical,
-            // A bare workspace is always unbound: composition binds the
-            // route through `bind_execution_scope` before the runtime —
-            // and therefore this workspace — is published.
             execution_scope: None,
         })
     }
@@ -114,11 +111,6 @@ impl Workspace {
         &self.root
     }
 
-    /// Binds the Session's execution route — construction-time only.
-    ///
-    /// Called by the conversation runtime composition before the runtime
-    /// is published; there is no post-construction mutation path and no
-    /// caller outside the crate can attach a route.
     #[cfg(test)]
     pub(crate) fn bind_execution_scope(&mut self, scope: Option<SessionExecutionScope>) {
         self.execution_scope = scope;

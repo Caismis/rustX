@@ -1,5 +1,3 @@
-//! Classify a prepared tool invocation into a built-in matrix family.
-
 use std::path::Path;
 
 use super::bash::{BashReadonlyClass, analyze_bash_readonly};
@@ -243,8 +241,6 @@ mod tests {
 
     #[test]
     fn a_symlinked_plan_file_still_classifies_as_the_plan_file() {
-        // The logical comparison never follows the link: the Client's
-        // no-follow leaf open is what refuses the physical mutation.
         let workspace = tempfile::tempdir().expect("workspace");
         let outside = tempfile::tempdir().expect("outside");
         let dangling = outside.path().join("new.txt");

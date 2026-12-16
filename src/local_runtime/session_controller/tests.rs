@@ -4,10 +4,6 @@ include!("cold_statistics_tests.rs");
 use super::super::configuration::SessionConfigInput;
 use super::super::session::deletion::SessionDeleteResult;
 use super::*;
-/// Durable Session creation is independent of execution: while another
-/// Session's runtime holds an in-flight provider request, the native
-/// catalog owner still publishes a new Session without touching that
-/// runtime or issuing a model request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_create_publishes_while_another_session_provider_is_blocked() {
     use crate::model::{ModelEvent, ModelFinishReason};
@@ -108,7 +104,7 @@ fn settings(path: &std::path::Path) -> SessionPersistentState {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Exercise a retry family across real durable copies and reopen.
+#[allow(clippy::too_many_lines)]
 async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
     use crate::local_runtime::session::LineageSide;
     use crate::local_runtime::session::observation::{
@@ -228,8 +224,6 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
             .unwrap()
             .is_none()
     );
-    // The first real prompt continues the cut, including recovery after an
-    // empty editor or an unsuccessful submit.
     append(&controller, &retry, user("replacement prompt")).await;
     append(&controller, &retry, user("later prompt")).await;
     let replacement = boundary(&controller, &retry, 3).await;
@@ -382,7 +376,6 @@ async fn cancelled_create_retains_allocation_exclusion_until_preparation_finishe
         .await
         .unwrap()
         .session;
-    // The cancelled preparation's private storage cannot be reused or published.
     assert!(!reserved.iter().any(|name| name == created.id.as_str()));
     assert_eq!(
         controller
@@ -689,8 +682,6 @@ async fn r04_concurrent_distinct_session_creates_preserve_both_publications() {
         let path = root.path().to_path_buf();
         tokio::spawn(async move { controller.create_session(settings(&path)).await })
     };
-    // Park the first request inside preparation and prove it holds the
-    // preparation reservation while the second request is in flight.
     let entered = gate.clone();
     tokio::task::spawn_blocking(move || entered.wait_entered())
         .await
@@ -724,7 +715,6 @@ async fn r04_concurrent_distinct_session_creates_preserve_both_publications() {
     assert_eq!(listed.len(), 2, "a Catalog publication was lost");
     assert!(listed.iter().any(|row| row.id == a.id));
     assert!(listed.iter().any(|row| row.id == b.id));
-    // Both destinations are complete and valid, not just visible.
     for session in [&a, &b] {
         let access = controller.acquire_session(&session.id, None).await.unwrap();
         assert!(access.database_path.is_file());
@@ -739,10 +729,6 @@ async fn r04_concurrent_distinct_session_creates_preserve_both_publications() {
         );
     }
 }
-/// R04 companion: two creates prepare from snapshots taken before either
-/// competing publication, then both publish. Publishing must build from
-/// the current Catalog document rather than a stale pre-publication whole
-/// document, so neither publication is lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r04_pre_publication_snapshots_preserve_both_publications() {
     let root = tempfile::tempdir().unwrap();
@@ -979,9 +965,6 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
     );
 }
 
-/// Writes one message into the Session's root conversation store, the way
-/// the crash-window state (boundary committed, projection never
-/// published) is built.
 async fn append_root_history(
     controller: &SessionController,
     id: &SessionId,
@@ -1071,7 +1054,6 @@ async fn activity_reopen_repairs_a_committed_message_without_changing_metadata()
     );
 }
 
-// P12
 #[tokio::test]
 async fn display_preview_repair_is_idempotent_and_never_manufactures_a_subject() {
     let root = tempfile::tempdir().unwrap();
@@ -1113,8 +1095,6 @@ async fn display_preview_repair_is_idempotent_and_never_manufactures_a_subject()
         "the repeated repair is a write-level no-op"
     );
 
-    // An image-only first boundary is a settled `None`: every repair
-    // reports the empty subject and writes nothing, forever.
     let image_session = controller
         .create_session(settings(root.path()))
         .await
@@ -1146,16 +1126,8 @@ async fn display_preview_repair_is_idempotent_and_never_manufactures_a_subject()
     );
 }
 
-// P13: the first projection write versus an independent rename and a
-// settings commit, at the exact interleaving.
-//
-// The publication is parked *after* the root subject is derived and
-// *before* the catalog mutex is acquired, which is the only window in which
-// a competing metadata mutation can reach the catalog first. The gate holds
-// no catalog lock, so the competing writes are genuinely concurrent with a
-// repair that has already decided to publish.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One exact interleaving, asserted end to end.
+#[allow(clippy::too_many_lines)]
 async fn a_parked_first_publication_still_performs_the_first_projection_write() {
     let root = tempfile::tempdir().unwrap();
     let controller = SessionController::open(root.path()).unwrap();
@@ -1184,8 +1156,6 @@ async fn a_parked_first_publication_still_performs_the_first_projection_write() 
     });
     gate.parked(1).await;
 
-    // The parked publication holds no catalog mutex: the competing writes
-    // below acquire it while the repair is still parked.
     let generation = controller.catalog.lock().await.document_generation();
     let before = controller.read_session(&session.id).await.unwrap();
     let (revision, _) = controller.read_settings(&session.id).await.unwrap();
@@ -1306,8 +1276,6 @@ async fn racing_repairs_commit_the_projection_exactly_once() {
         let id = session.id.clone();
         racers.spawn(async move { controller.repair_display_preview(&id).await });
     }
-    // Neither racer can publish until both have read absence and derived
-    // the same subject.
     gate.parked(2).await;
     gate.release();
     let mut outcomes = Vec::new();
@@ -1348,9 +1316,6 @@ async fn racing_repairs_commit_the_projection_exactly_once() {
     );
 }
 
-// P13 (deletion half): deletion wins at its real visibility point while a
-// repair is parked past its read. The resumed publication must not
-// resurrect the Session and must not announce a metadata change.
 #[tokio::test]
 async fn a_repair_parked_past_deletion_neither_resurrects_nor_announces() {
     let root = tempfile::tempdir().unwrap();

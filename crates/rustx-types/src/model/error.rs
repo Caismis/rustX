@@ -211,8 +211,6 @@ pub struct ModelError {
 /// The bound covers the whole stored message, truncation marker included.
 pub const MAX_MALFORMED_TOOL_PROPOSAL_MESSAGE_BYTES: usize = 512;
 
-/// The marker appended to a malformed diagnostic that had to be shortened.
-/// It is part of the bound, never an addition to it.
 const MALFORMED_TOOL_PROPOSAL_TRUNCATION_MARKER: &str = "\u{2026}[truncated]";
 
 /// Bounds one malformed-proposal diagnostic to
@@ -372,9 +370,6 @@ impl ModelError {
 pub fn is_context_window_error(message: &str, provider_code: Option<&str>) -> bool {
     let message = message.to_ascii_lowercase();
 
-    // Some throttling responses use phrases such as "too many tokens" for a
-    // rate limit. Those must remain retryable provider failures, not trigger
-    // destructive conversation compaction.
     if [
         "rate limit",
         "too many requests",
@@ -485,15 +480,12 @@ pub fn context_overflow_report(message: &str) -> ContextOverflowReport {
     }
 }
 
-/// The first number recoverable from any of `markers`, in order.
 fn marked_number(lowered: &str, markers: &[&str]) -> Option<u64> {
     markers
         .iter()
         .find_map(|marker| number_near(lowered, marker))
 }
 
-/// The number adjacent to `marker`: the first number after it, or — for a
-/// trailing marker such as `in the messages` — the last number before it.
 fn number_near(haystack: &str, marker: &str) -> Option<u64> {
     let at = haystack.find(marker)?;
     if marker.starts_with("in the") {
@@ -502,18 +494,14 @@ fn number_near(haystack: &str, marker: &str) -> Option<u64> {
     first_number(&haystack[at + marker.len()..])
 }
 
-/// Parses the first decimal number of `text`, tolerating digit grouping.
 fn first_number(text: &str) -> Option<u64> {
     let mut digits = String::new();
     for character in text.chars() {
         if character.is_ascii_digit() {
             digits.push(character);
         } else if character == ',' && !digits.is_empty() {
-            // A digit separator inside a number; a trailing comma simply
-            // ends it, which the parse below tolerates.
         } else if digits.is_empty() {
             if character.is_alphabetic() {
-                // The marker was not immediately followed by a count.
                 return None;
             }
         } else {
@@ -523,7 +511,6 @@ fn first_number(text: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// Parses the last decimal number of `text`.
 fn last_number(text: &str) -> Option<u64> {
     let mut best = None;
     let mut digits = String::new();
@@ -550,7 +537,6 @@ mod tests {
         context_overflow_report, is_context_window_error,
     };
 
-    /// Model errors round-trip with stable kind discriminators.
     #[test]
     fn model_error_round_trip() {
         let error = ModelError {
@@ -570,7 +556,6 @@ mod tests {
         assert_eq!(decoded, error);
     }
 
-    /// Every error kind serializes to a stable string, not a Rust debug name.
     #[test]
     fn error_kind_discriminators_are_stable() {
         let cases = [
@@ -597,8 +582,6 @@ mod tests {
         }
     }
 
-    /// A refused tool proposal is always non-retryable, always carries its
-    /// provenance, and round-trips with both facts intact.
     #[test]
     fn malformed_tool_proposal_carries_its_provenance() {
         for source in [
@@ -617,12 +600,6 @@ mod tests {
         }
     }
 
-    /// Provider/model-derived evidence cannot author an unbounded runtime
-    /// diagnostic. The bound is enforced at construction — before the class
-    /// crosses into the corrective prompt, the Event Journal, or terminal
-    /// diagnostics — and it covers the truncation marker rather than being
-    /// exceeded by it. Class, provenance, and disposition are untouched, and
-    /// the bounded error still round-trips.
     #[test]
     fn a_malformed_diagnostic_is_bounded_at_construction() {
         let oversized = "provider evidence ".repeat(4_096);
@@ -665,8 +642,6 @@ mod tests {
         }
     }
 
-    /// A diagnostic already within the bound is stored verbatim, with no
-    /// marker and no reallocation of meaning.
     #[test]
     fn a_short_malformed_diagnostic_is_unchanged() {
         let error = ModelError::malformed_tool_proposal(
@@ -679,8 +654,6 @@ mod tests {
         );
     }
 
-    /// The typed generation payload round-trips, is present for exactly the
-    /// generation classes, and is absent for every other one.
     #[test]
     fn the_generation_payload_is_present_for_exactly_its_classes() {
         let cases = [
@@ -741,10 +714,6 @@ mod tests {
         assert!(value.get("timeout_phase").is_none());
     }
 
-    /// A runtime-owned timeout is a *liveness* fact: it carries a typed
-    /// phase, keeps the transient transport disposition, and carries no
-    /// generation detail at all. The two constructors cannot produce each
-    /// other's shape.
     #[test]
     fn a_timeout_is_a_liveness_fact_and_never_a_generation_fact() {
         for phase in [
@@ -770,9 +739,6 @@ mod tests {
         }
     }
 
-    /// Normalization re-bounds the class as well, so an error assembled from
-    /// its public fields rather than through the constructor still cannot
-    /// carry unbounded provider text past the model boundary.
     #[test]
     fn normalization_re_bounds_a_literal_malformed_error() {
         let error = ModelError {
@@ -794,8 +760,6 @@ mod tests {
         );
     }
 
-    /// Every other class leaves the provenance field absent on the wire, so a
-    /// reader can never mistake an unrelated failure for a refused proposal.
     #[test]
     fn other_error_classes_carry_no_malformed_provenance() {
         let error = ModelError {
@@ -865,8 +829,6 @@ mod tests {
         }
     }
 
-    /// The provider-reported input size is recovered from every spelling
-    /// this runtime knows, and is never below the real input count.
     #[test]
     fn context_overflow_report_recovers_the_provider_count() {
         for (message, expected) in [
@@ -904,8 +866,6 @@ mod tests {
         }
     }
 
-    /// The stated limit is recovered alongside the input count, and stays a
-    /// separate number: it is never mistaken for what the request measured.
     #[test]
     fn context_overflow_report_separates_the_stated_limit() {
         let report = context_overflow_report(
@@ -915,8 +875,6 @@ mod tests {
         assert_eq!(report.context_limit, Some(262_144));
     }
 
-    /// A message with no usable count reports nothing rather than a
-    /// fabricated one.
     #[test]
     fn context_overflow_report_declines_a_countless_message() {
         assert!(context_overflow_report("context length exceeded").is_empty());
@@ -926,10 +884,6 @@ mod tests {
         );
     }
 
-    /// An unrelated large integer in a provider diagnostic is never read as
-    /// an input-token count. The removed "largest number wins" fallback
-    /// turned a request id into a measurement, and the correction derived
-    /// from that ratio collapsed the compaction budget.
     #[test]
     fn unrelated_large_numbers_are_never_read_as_a_token_count() {
         for message in [

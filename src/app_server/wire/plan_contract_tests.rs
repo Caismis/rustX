@@ -1,5 +1,3 @@
-//! Compare every reachable plan edge, including every method and nested variant,
-//! with the old schema interpreter. Fixtures alone select only a few branches.
 use super::*;
 use crate::observation::structural_json::plan::{Plan, Unsigned};
 use std::collections::HashSet;
@@ -132,8 +130,6 @@ fn audit(schema: &Value, root: &Value, view: View<'_>, seen: &mut HashSet<(usize
         assert_eq!(named_node, expected_node, "sorted lookup for {key}");
         assert_eq!(view.tag(key), property.get("const"));
         audit(property, root, child, seen);
-        // Multiple invalid fields exercise the original error/check ordering
-        // and the state of fields converted before an error.
         for replacement in probes() {
             let mut source = source.clone();
             source
@@ -157,7 +153,6 @@ fn audit(schema: &Value, root: &Value, view: View<'_>, seen: &mut HashSet<(usize
         for (index, branch) in branches.into_iter().flatten().enumerate() {
             audit(branch, root, view.branch(kind, index).unwrap(), seen);
             let branch = fixture(branch, root, 12);
-            // Apply each alternative through the parent, not just in isolation.
             let mut envelope = source.clone();
             if let (Some(object), Some(fields)) = (envelope.as_object_mut(), branch.as_object()) {
                 object.extend(fields.clone());
@@ -198,7 +193,6 @@ fn every_closed_envelope_method_and_recursive_schema_edge_matches_the_oracle() {
     audit_envelope::<super::super::protocol::Notification>();
     audit_envelope::<super::super::protocol::ServerRequest>();
     audit_envelope::<super::super::product_host::FileRead>();
-    // Export-only definitions also remain in the differential vocabulary.
     let schema = serde_json::to_value(schemars::schema_for!(
         super::super::protocol::ProtocolMessage
     ))

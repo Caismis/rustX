@@ -1,5 +1,3 @@
-//! Compaction resource accounting suites (context-owned resources).
-
 mod tests {
     use crate::context::resources::CompactionResources;
     use crate::durable::ConversationStoreError;
@@ -72,8 +70,6 @@ mod tests {
                 },
             ))
             .unwrap();
-        // Capturing this cut is the SQL read linearization point. Complete
-        // afterward, then deliberately delay the first trajectory page read.
         let mut resources =
             CompactionResources::capture(&store, ResourceLimits::default()).unwrap();
         store
@@ -112,7 +108,6 @@ mod tests {
             .trajectory(LedgerFrontier(0))
             .unwrap();
         assert_eq!(now.rows[0].1.tools[0].facts.len(), 2);
-        // Mutating the detached working copy never touches source facts.
         let mut working = page.rows.into_iter().next().unwrap().1;
         working.tools.clear();
         assert_eq!(

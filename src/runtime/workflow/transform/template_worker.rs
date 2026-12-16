@@ -12,8 +12,6 @@ use rustx_process_supervisor::process_runner::{
 use std::{io::Read, path::PathBuf, time::Duration};
 
 const WALL_LIMIT: Duration = Duration::from_secs(2);
-// A per-worker limit must also bound the server's aggregate renderer memory.
-// The permit belongs to the physical driver through cleanup, not its waiter.
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub(in crate::runtime::workflow) async fn render_isolated(
@@ -75,15 +73,10 @@ pub(super) async fn render_with_control(
         timeout: Some(WALL_LIMIT),
         cancellation: cancellation.child_signal().physical(),
     };
-    // The driver retains the input files through physical settlement even if
-    // its result waiter is dropped. The existing runner owns every process;
-    // this task only retains/cleans its private transport resources.
     let (send, receive) = tokio::sync::oneshot::channel();
     std::mem::drop(tokio::spawn(async move {
         let _permit = permit;
         let result = RunnerBackedProcessRunner.run(spec, control).await;
-        // The runner's stdout is a 64 KiB diagnostic preview. Read the
-        // complete private result only after a successful physical exit.
         let result = tokio::task::spawn_blocking(move || {
             let output = result.and_then(|process| {
                 let bytes = if process.intent == ProcessOutcomeIntent::Completed
@@ -108,8 +101,6 @@ pub(super) async fn render_with_control(
         .await
         .map_err(|error| runtime(error.to_string()))?
         .map_err(|error| runtime(format!("Template renderer supervision failed: {error}")))?;
-    // The shared runner has already settled and reaped the owned invocation.
-    // Its control failure outranks a cancellation that became visible later.
     if let ProcessOutcomeIntent::ProcessControlFailed(message) = &result.intent {
         let detail = crate::runtime::workflow::bound_workflow_diagnostic(message);
         return Err(runtime(format!(
@@ -137,7 +128,6 @@ fn renderer_binary() -> PathBuf {
     rustx_process_supervisor::invocation::companion_binary("workflow-renderer")
 }
 
-/// Called only by the dedicated single-threaded renderer binary.
 pub(in crate::runtime::workflow) fn run_worker() -> i32 {
     match worker() {
         Ok(()) => 0,

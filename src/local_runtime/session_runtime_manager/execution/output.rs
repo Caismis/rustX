@@ -10,8 +10,6 @@ use super::{
     SessionExecutionScope, SessionId, cancelled_before_dispatch, io,
 };
 
-/// One optional-save selection. All steps use the exact endpoint selected at
-/// the preview crossing, even if a Session subsequently loses its Client.
 pub(crate) struct OutputBinding {
     pub(crate) owner: SaveOwner,
     endpoint: Arc<LocalExecutionEndpoint>,

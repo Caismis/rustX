@@ -23,14 +23,8 @@ use std::sync::Arc;
 
 use crate::parent::{Parent, ParentBindings};
 
-/// The outer subprocess conformance guard. The inherited 300ms response-start
-/// policy completes the scripted run in roughly 16s (2s + 4s + 8s of real
-/// retry backoff plus four short deadlines). It is deliberately below the
-/// default 300s response-start timeout: if child composition re-defaults the
-/// policy, the first gated request cannot settle before this guard expires.
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(27);
 
-/// A catalog pointing at the local fixture server.
 fn models_json(base_url: &str) -> String {
     format!(
         r#"[providers.fixture]
@@ -53,8 +47,6 @@ chat_reasoning_replay = "omit"
     )
 }
 
-/// The launch configuration with the deliberately tiny frozen timeout
-/// policy that every launched child must inherit.
 const SESSION_TOML: &str = r#"agent_id = "agent-parent"
 approval_mode = "full_access"
 
@@ -88,8 +80,6 @@ mode = "direct"
 native = {read = 'direct'}
 "#;
 
-/// Writes the named child definition and Skill, then launches the real App
-/// Server parent over a new Session in `<root>/workspace`.
 async fn spawn_parent(
     root: &std::path::Path,
     models: &str,
@@ -147,33 +137,19 @@ async fn spawn_parent(
     .await
 }
 
-/// Routes one provider request by body content. The parent and the child
-/// runtime share this fixture, so attempt order is NOT the routing key.
-/// Every child request hits the gate that is never released; the child's
-/// inherited response-start deadline is what ends each attempt request.
 fn route(body: &str, gate: &Arc<crate::common::HeaderGate>) -> crate::common::FixtureReply {
     let has_tool_history =
         body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"");
     if body.contains("count the workspace files") && !body.contains("please delegate") {
-        // The child runtime's own model call: the delegated task is its
-        // user message. The response headers never arrive.
         crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
             .with_header_gate(Arc::clone(gate))
     } else if has_tool_history {
-        // The parent's turn after the child's terminal notice arrived.
         crate::common::sse_fixture("openai_chat", "plain_text.sse")
     } else {
-        // The parent's first turn: delegate.
         crate::common::sse_fixture("openai_chat", "issue138_subagent_tool_call.sse")
     }
 }
 
-/// The child inherits the frozen timeout policy, times out on the gated
-/// provider response, and fails within a bound impossible with default policy.
-/// The deterministic Agent Loop suite owns exact retry cardinality. The parent receives
-/// exactly one Runtime-authored failure notice with a timeout diagnostic
-/// and consumes it in an ordinary continuation turn. Nothing about the
-/// retries — ordinals, delays, a "retrying" state — is parent-visible.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_child_inherits_the_frozen_timeout_policy_and_retries_locally() {
     tokio::time::timeout(
@@ -186,8 +162,6 @@ async fn a_real_child_inherits_the_frozen_timeout_policy_and_retries_locally() {
     );
 }
 
-/// Large-resource work has its own process contract; its I/O must not consume
-/// the timeout-inheritance test's deliberately sub-default 27-second guard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_child_reuses_large_skill_resources_without_copying_or_prompt_injection() {
     fn assert_no_skill_copy(root: &std::path::Path) {
@@ -223,8 +197,6 @@ async fn a_real_child_reuses_large_skill_resources_without_copying_or_prompt_inj
         process.attach().await;
         process.start_turn("please delegate").await;
         gate.wait_entered().await;
-        // The child is alive at its first provider request, so cleanup cannot
-        // conceal a copied package. Inspect only its private controlled tree.
         assert_no_skill_copy(&root.path().join("private"));
         gate.release();
         loop {
@@ -279,15 +251,10 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
     process.attach().await;
     process.start_turn("please delegate").await;
 
-    // The child request reaching the never-released gate is the
-    // deterministic frontier: from here on, only the child's inherited
-    // deadline can move the run forward.
     tokio::time::timeout(LIVENESS, gate.wait_entered())
         .await
         .expect("the child must reach the gated provider response");
 
-    // Poll the authoritative snapshot until the child settles Failed and
-    // the parent consumed the notice in an ordinary continuation turn.
     let mut final_snapshot = None;
     for _ in 0..8_000 {
         let snapshot = process.snapshot().await;
@@ -328,7 +295,6 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         panic!("the child timeout/retry chain must settle within the liveness guard");
     };
 
-    // Exactly one child, Failed, carrying the bounded timeout diagnostic.
     assert_eq!(snapshot.agents.len(), 1, "exactly one child was owned");
     let subagent = &snapshot.agents[0];
     assert_eq!(
@@ -397,9 +363,6 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
     );
     assert!(original.message.contains("deadline"), "{original:?}");
 
-    // Exactly one Runtime-authored failure notice exists, and it contains
-    // no child publication content (the child never produced any: every
-    // request died at the response-start frontier).
     let notices: Vec<_> = snapshot
         .messages
         .iter()
@@ -427,10 +390,6 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
         "no child publication content crosses: {notice_json}"
     );
 
-    // HeaderGate is entered only after one complete child body is recorded.
-    // That body proves a genuine provider invocation with child materialization,
-    // not how many Agent Loop attempts occurred. Deadlines may abort other
-    // connections before the fixture records their complete bodies.
     let bodies = server.request_bodies();
     let first_child_request = bodies
         .iter()
@@ -459,8 +418,6 @@ async fn run_real_child_inherits_the_frozen_timeout_policy_and_retries_locally()
             .contains("CHILD-ANSWER")
     );
 
-    // Release the gate so the fixture server's held handlers can finish,
-    // then shut the parent down cleanly.
     gate.release();
     let (status, stderr) = process.shutdown().await;
     assert!(

@@ -1,11 +1,9 @@
-//! The persisted recovery frontier is exact, atomic and fails closed.
 use super::super::test_support::*;
 use super::super::*;
 use crate::CanonicalStore;
 use crate::recovery::RecoveryEvidence;
 use crate::sqlite::test_support::response_start;
 
-/// Three completed tool turns followed by one open attempt.
 fn history() -> SqliteConversationStore {
     let store = store();
     store.initialize(&[]).unwrap();
@@ -65,7 +63,6 @@ fn every_native_append_advances_the_frontier_exactly() {
     assert_eq!(value["through"], next_event_sequence(&store));
     assert_eq!(value["attempts"].as_object().unwrap().len(), 1);
     assert!(value.get("repairs").is_none());
-    // The test oracle recomputes the whole fold in both debug and release tests.
     RecoveryEvidence::reconstruct(&store).unwrap();
 }
 
@@ -193,8 +190,6 @@ fn tampered_fold_state_is_caught_by_the_debug_oracle() {
 fn a_journal_row_missing_behind_the_frontier_is_caught_by_the_debug_oracle() {
     let store = history();
     {
-        // The first completed attempt's terminal fact disappears: the full
-        // fold would reopen that attempt, the frontier has it closed.
         let connection = store.lock().unwrap();
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         let terminal: u64 = connection

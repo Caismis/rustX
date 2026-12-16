@@ -1,12 +1,8 @@
-//! Copies keep their meaning across the compaction that retires their facts,
-//! and branch where their source branches.
-
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
 
-/// A failed Code Mode result retains the successful child Todo replacement.
 pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
     MessageBlock::Tool(ToolMessageBlock {
         occurrence: crate::message::types::ToolCallOccurrenceRef::new(
@@ -47,7 +43,6 @@ pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
     })
 }
 
-/// The sole Assistant call owns the programmatic Todo effect.
 pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -62,8 +57,6 @@ pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
     })
 }
 
-/// What a lineage's conversation-owned task list rebuilds to, read the
-/// way a runtime opening that lineage reads it.
 pub(super) fn todo_list_of(store: &SqliteConversationStore) -> crate::tools::todo::TodoSnapshot {
     crate::tools::todo::ConversationTodoList::rebuilt(
         store.conversation_id().clone(),
@@ -75,9 +68,6 @@ pub(super) fn todo_list_of(store: &SqliteConversationStore) -> crate::tools::tod
     .committed()
 }
 
-/// The same invariant on the other lineage constructor: a fork cuts the
-/// canonical history at the boundary it selected, and inherits the
-/// retired facts below that cut.
 #[test]
 fn a_fork_inherits_the_canonical_state_of_the_boundary_it_cuts_at() {
     let (_directory, catalog, _config) = open_catalog();
@@ -137,8 +127,6 @@ fn a_fork_inherits_the_canonical_state_of_the_boundary_it_cuts_at() {
     );
 }
 
-/// A compaction of the span `[A ..= todo_result]`, committed exactly as
-/// the runtime commits one.
 fn compact_the_retired_span(store: &SqliteConversationStore) -> SurfaceRevision {
     let _head = store.load_head().expect("source head");
     store
@@ -158,9 +146,6 @@ fn compact_the_retired_span(store: &SqliteConversationStore) -> SurfaceRevision 
     store.load_head().expect("compacted head").revision
 }
 
-/// What a lineage carries, in a form two different lineages can be
-/// compared in: identities are lineage-owned and deliberately differ, so
-/// the comparable fact is the content.
 pub(super) fn shape(message: &MessageBlock) -> String {
     match message {
         MessageBlock::User(user) => {
@@ -184,12 +169,10 @@ fn shapes(messages: &[MessageBlock]) -> Vec<String> {
     messages.iter().map(shape).collect()
 }
 
-/// What a lineage durably carries, retired facts included.
 fn canonical_shapes(store: &SqliteConversationStore) -> Vec<String> {
     shapes(&store.load_canonical().expect("canonical history"))
 }
 
-/// What a lineage currently shows the model.
 fn surface_shapes(store: &SqliteConversationStore) -> Vec<String> {
     let head = store.load_head().expect("head");
     shapes(
@@ -199,11 +182,8 @@ fn surface_shapes(store: &SqliteConversationStore) -> Vec<String> {
     )
 }
 
-/// The shape of the user message both lineages are branched at.
 const SELECTED_BOUNDARY: &str = "user(Message, C)";
 
-/// The branch points a lineage reports for its own current head, in the
-/// form two different lineages can be compared in.
 fn reported_boundaries(
     store: &SqliteConversationStore,
 ) -> Vec<(SurfaceRevision, String, MessageId)> {
@@ -222,8 +202,6 @@ fn reported_boundaries(
         .collect()
 }
 
-/// The fork of a compacted source that carries a `todo` result its
-/// Surface no longer shows: the shape every test below branches.
 fn compacted_source_and_its_fork(
     catalog: &SessionCatalog,
 ) -> (
@@ -297,32 +275,12 @@ fn compacted_source_and_its_fork(
     )
 }
 
-/// Copying a lineage is closed under the lineage operations that follow
-/// the copy.
-///
-/// The two earlier lineage invariants say a copy keeps what the source
-/// currently *means* and currently *shows*. Neither is enough on its own,
-/// because a copy is not a terminal object: the user forks and branches
-/// the copy afterwards, and those operations read the copy's *history*,
-/// not its current state.
-///
-/// A copy must retain canonical boundaries and independent projection
-/// activations. Rebuilding only the current projection would lose historical
-/// choices needed by subsequent forks, including two activations at one frontier.
-///
-/// So the invariant is stated on the composition, not on the copy: a
-/// fork taken on a copy, at a boundary the copy itself reports, means
-/// what the same fork taken on the source means.
 #[test]
 fn a_copy_branches_where_its_source_branches() {
     let (_directory, catalog, _config) = open_catalog();
     let (source_store, source_conversation, clone_store, clone, expected) =
         compacted_source_and_its_fork(&catalog);
 
-    // The copy reports the source's branch points, at the source's
-    // revisions. A copy rebuilt from the final projection reports `C` at
-    // the revision it was re-appended in, which is a branch point the
-    // source never had.
     let source_boundaries = reported_boundaries(&source_store);
     let clone_boundaries = reported_boundaries(&clone_store);
     let positions = |boundaries: &[(SurfaceRevision, String, MessageId)]| {
@@ -338,8 +296,6 @@ fn a_copy_branches_where_its_source_branches() {
              historical positions"
     );
 
-    // Each lineage is forked at its own reported boundary, through the
-    // ordinary path: no revision is hand-constructed here.
     let fork = |store: &SqliteConversationStore,
                 conversation: &ConversationId,
                 boundaries: &[(SurfaceRevision, String, MessageId)]| {
@@ -387,10 +343,6 @@ fn a_copy_branches_where_its_source_branches() {
         "and shows what that fork shows"
     );
 
-    // The specific failure the composition exists to catch: the boundary
-    // is what the fork cuts *before*, so it can never also be a canonical
-    // fact the fork inherits — otherwise the same message is at once
-    // committed history and an uncommitted prompt.
     assert!(
         !canonical_shapes(&clone_fork_store)
             .iter()
@@ -408,9 +360,6 @@ fn a_copy_branches_where_its_source_branches() {
     );
 }
 
-/// A tree node shares the fork's boundary semantics, so it shares the
-/// closure property: branching a copy at a copied boundary means what
-/// branching the source at that boundary means.
 #[test]
 fn a_tree_node_of_a_copy_branches_where_its_source_branches() {
     let (_directory, mut catalog, _config) = open_catalog();

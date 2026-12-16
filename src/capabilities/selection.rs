@@ -10,22 +10,15 @@ pub use rustx_types::capabilities::selection::{
     ToolOwner, ToolRoute, ToolRouteProjection, ToolSelectionDocument,
 };
 
-/// How the native Tool domain classifies one root `tools.native` entry.
-///
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinSelectionClass {
-    /// An ordinary native Tool a root profile may select.
     Ordinary,
-    /// Composed automatically when the Agent Profile admits agents.
     AgentControl,
     Derived,
-    /// Owned by the named Plugin; selected through `tools.native.<group>`.
     PluginOwned(&'static str),
-    /// No native Tool of the root selection plane has this name.
     Unknown,
 }
 
-/// Classify one root `tools.native` entry against the native Tool domain.
 pub(crate) fn classify_builtin_selection(name: &str) -> BuiltinSelectionClass {
     if crate::tools::native::is_agent_control(name) {
         return BuiltinSelectionClass::AgentControl;
@@ -292,8 +285,6 @@ fn project_resources(
     ToolRoute::project(owner, configured, exposure, selection.mode)
 }
 
-/// Resolve a single qualified grant without initiating discovery. A pending
-/// namespace is sufficient for script discovery, never for direct dispatch.
 pub(crate) fn project_source(
     source: &ToolSourceId,
     selection: &ToolSelectionDocument,

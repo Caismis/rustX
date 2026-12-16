@@ -1,6 +1,4 @@
-//! Attachment routes: reservation, capacity, detach, close and stale-route
-//! fencing, plus subscription registration across attach receipts.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
@@ -14,8 +12,6 @@ async fn detach_during_unloading_needs_no_operation_lease() {
         initialize(&connection).await;
         let old = attach(&connection, &f, 0).await;
         let probe = f.manager.probe(&old.conversation_id);
-        // The attachment helper's independent checkpoint already used this gate.
-        // Rearm it: a wrongly admitted detach would now park instead of passing.
         probe.before_operation.arm();
         probe.before_shutdown.arm();
         let unload = super::super::unload_task(&f, old.conversation_id.clone());
@@ -301,7 +297,6 @@ async fn attachment_capacity_rejection_never_composes_and_detach_reclaims_withou
         }
         assert_eq!(connection.attachment_counts(), (1, 0));
         assert_eq!(f.host.diagnostics().external_attachments, 1);
-        // No next_notification call: unload's response is the terminal acknowledgement.
         for session in &sessions[2..] {
             targets.push(attach_session(&connection, session).await);
         }
@@ -443,7 +438,6 @@ async fn cancelled_attach_releases_reservation_but_not_manager_owned_load() {
         attaching.abort();
         assert!(attaching.await.unwrap_err().is_cancelled());
         assert_eq!(connection.attachment_counts(), (0, 0));
-        // Observe the already-claimed flight without initiating another load.
         let id = f.id(0).await;
         let flight = {
             let registry = f.manager.registry.0.lock().unwrap();
@@ -523,10 +517,6 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
         let (a, b) = tokio::join!(attach(&connection, &f, 0), attach(&connection, &f, 1));
-        // Both root runtimes were composed with no ordinary user boundary,
-        // so each armed the one-shot display-projection publisher (Issue
-        // #386). Awaiting its probe is the deterministic replacement for
-        // observing the derived preview at list time.
         let mut projection_probe =
             crate::local_runtime::session_display_projection::display_projection_probe(
                 &a.session_id,
@@ -586,10 +576,6 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
         )
         .await;
         let residency_before = f.manager.diagnostics();
-        // The preview is published by the armed one-shot publisher after the
-        // canonical root-lineage commit, which provably precedes the parked
-        // provider request the gates observed above. Await the publisher
-        // deterministically — no sleeps.
         projection_probe
             .wait_for(|probe| probe.finished)
             .await
@@ -643,9 +629,6 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
         let mut seen = std::collections::BTreeSet::new();
         while seen.len() != 2 || checked_cursor < after_cursor {
             let notification = connection.next_notification().await.notification;
-            // Session metadata invalidation is not a Conversation event: it
-            // carries no cursor and no attachment target (Issue #386); nor is
-            // a source-scoped repair level (Issue #464).
             if matches!(
                 notification,
                 NotificationMethod::SummaryInvalidated { .. }
@@ -870,8 +853,6 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
             checkpoint.snapshot.inbound.pending,
             [] as [crate::runtime_client::snapshot::InboundItemView; 0]
         );
-        // Publication between C and registration remains in native Replay;
-        // explicit subscribe(C) does not jump to latest.
         let accepted = runtime.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
         call(
@@ -888,10 +869,6 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
         f.gates[0].release();
         loop {
             let notification = connection.next_notification().await.notification;
-            // Session metadata invalidation is not a Conversation event: it
-            // carries no cursor, so it never participates in this cursor
-            // monotonicity check (Issue #386); nor does a source-scoped repair
-            // level (Issue #464).
             if matches!(
                 notification,
                 NotificationMethod::SummaryInvalidated { .. }
@@ -1133,8 +1110,6 @@ async fn retained_huge_root(fixture: &Fixture) -> Vec<(crate::runtime::identity:
         &access.database_path,
     )
     .unwrap();
-    // The model admission limit is per immutable record. Keep the retained
-    // aggregate above 2 MiB while each original is a legal native input.
     let mut originals = Vec::new();
     for index in 0..4 {
         let text = "水\n".repeat(150_000);
@@ -1180,7 +1155,6 @@ async fn t13_lost_huge_root_attach_receipt_is_reconciled_without_second_admissio
             .await;
         let mut lost = crate::app_server::transport::Outbound::reply(reply).unwrap();
         let mut receipt_bytes = 0;
-        // Attach is committed, but the physical attempt accepts no bytes.
         assert!(matches!(
             lost.poll_hand_off::<()>(|record| {
                 receipt_bytes = record.len();
@@ -1305,8 +1279,6 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         };
         let slot = connection.registration_for_test(&target);
         assert_eq!(slot.accepted_cursor(), Some(checkpoint.cursor));
-        // Retain a real derived Source fault while explicit checkpoint repair
-        // uses the original worker. Canonical/J/operation authority is untouched.
         let access=fixture.manager.session_controller().acquire_read(&target.session_id,Some(&fixture.sessions[0].active_node)).await.unwrap();
         let fault = OccupancySourceFault::new(&access.database_path);
         let store=crate::durable::SqliteConversationStore::open_existing(target.conversation_id.clone(),&access.database_path).unwrap();

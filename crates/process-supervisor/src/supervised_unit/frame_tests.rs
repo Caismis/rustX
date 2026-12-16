@@ -15,8 +15,6 @@ fn pair() -> (UnixStream, UnixStream) {
 fn nonblocking_frame_never_reports_partial_success() {
     let (mut sender, mut receiver) = pair();
     let payload = vec![0x5a; 1024 * 1024];
-    // No receiver runs during this call: a frame larger than the constrained
-    // send buffer cannot be committed by one nonblocking write.
     let result = write_frame(&mut sender, MSG_PROCESS_CONTROL_FAILURE, &payload);
     let _ = sender.shutdown(Shutdown::Write);
     let mut bytes = Vec::new();
@@ -199,8 +197,6 @@ fn expired_budget_never_attempts_another_write() {
     let mut frame = super::FrameWriter::new(MSG_PROCESS_CONTROL_FAILURE, b"failure").unwrap();
     let mut sends = 0;
     let mut waits = 0;
-    // A monotonic clock sample inside complete is equal to or later than this
-    // deadline. Both cases must expire; no clock tick needs to elapse.
     let deadline = std::time::Instant::now();
     let result = frame.complete(
         |bytes| {

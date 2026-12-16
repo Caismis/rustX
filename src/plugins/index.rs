@@ -220,8 +220,6 @@ impl PluginIndex {
                 catalog.installations.insert(binding, installation);
                 Ok(())
             })?;
-            // Hash the sorted generation, independent of native enumeration
-            // order. The head transitively commits to all refresh pages.
             let mut digest = Sha256::new();
             digest.update(b"rustx plugin index v2\0");
             serde_json::to_writer(&mut digest, &authority).map_err(io::Error::other)?;

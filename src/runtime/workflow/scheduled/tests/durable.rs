@@ -1,4 +1,3 @@
-//! The durable/native ownership seam, using real compilation and SQLite.
 #![allow(clippy::too_many_lines)] // Real SQLite interruption/proof fixtures keep each transaction scenario together.
 use super::*;
 use crate::durable::{InboxStore, JournalStore};
@@ -680,8 +679,6 @@ fn scheduler85_missing_native_proof_stays_blocked_until_the_actual_owner_settles
         assert!(view.capacity_blocked && view.deletion_blocked);
         assert!(!view.effects[0].physical_settlement_proven);
     }
-    // Only the retained, unique native claim can publish this completion.
-    // The operator RPC has no corresponding bool/proof input.
     store
         .scheduled_workflow_effect_settled(
             &claim,

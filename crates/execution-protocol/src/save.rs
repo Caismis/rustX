@@ -685,8 +685,6 @@ struct LastChunk {
     sha256: Sha256Hex,
 }
 
-/// The byte ledger of one candidate: an incremental digest, a count, the
-/// trailing incomplete scalar, and the last chunk's identity. Never the bytes.
 #[derive(Debug, Clone)]
 struct Stream {
     format: ContentFormat,
@@ -699,7 +697,6 @@ struct Stream {
     last: Option<LastChunk>,
 }
 
-/// The outcome of one accepted or replayed chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChunkOutcome {
     Appended { next_offset: u64 },
@@ -1047,9 +1044,6 @@ impl SaveCapture {
         }
     }
 
-    /// Publishes only an approved, sealed candidate whose evidence matches the
-    /// seal exactly. The physical callback runs after every check and never on a
-    /// rejected request; a refused receipt leaves the candidate sealed.
     fn publish(
         &mut self,
         key: &SaveKey,
@@ -1105,8 +1099,6 @@ impl SaveCapture {
         }
     }
 
-    /// Reports readability of a published candidate, observed from storage
-    /// independently of any earlier verdict.
     fn probe(&mut self, key: &SaveKey, storage: &mut impl SaveStorage) -> SaveReply {
         let stream = match self.live(key) {
             Ok(stream) => stream,
@@ -1126,8 +1118,6 @@ impl SaveCapture {
         }
     }
 
-    /// Aborts a live candidate; cleanup is whatever storage reports. A published
-    /// candidate is terminal. Repeating Abort may finish pending cleanup.
     fn abort(&mut self, key: &SaveKey, storage: &mut impl SaveStorage) -> SaveReply {
         let stream = match self.live(key) {
             Ok(stream) => stream,
@@ -1209,8 +1199,6 @@ mod tests {
         }
     }
 
-    /// Serializes `value` to JSON text, parses it back, and drives the typed
-    /// request through the capture — the outer envelope is what the wire carries.
     fn over_json(capture: &mut SaveCapture, request: &ClientRequest) -> SaveReply {
         let text = serde_json::to_string(request).unwrap();
         let parsed: ClientRequest = serde_json::from_str(&text).unwrap();
@@ -1220,7 +1208,6 @@ mod tests {
         capture.apply(&save, Instant::now(), &mut FixtureStorage)
     }
 
-    /// Fixture storage returns a Client path for the test operation.
     #[derive(Default)]
     struct FixtureStorage;
 
@@ -1268,7 +1255,6 @@ mod tests {
         })
     }
 
-    /// A capture whose selection is bound to `owner` at a 4-byte threshold.
     fn bound_capture(owner: &SaveOwner) -> (SaveCapture, Instant) {
         let now = Instant::now();
         let mut selection = SaveSelection::new(4);
@@ -1320,8 +1306,6 @@ mod tests {
                 .unwrap(),
             Step::Absent
         );
-        // A replacement owner is offered on every later advance; the lookup is
-        // never consulted again and the decision stays absent.
         for _ in 0..3 {
             let step = selection
                 .observe(1, now, now + Duration::from_secs(60), || {
@@ -1364,7 +1348,6 @@ mod tests {
     #[test]
     fn selection_alone_never_extends_the_initial_idle_or_call_deadline() {
         let start = Instant::now();
-        // A call deadline shorter than the five-second window wins.
         let mut shorter = SaveSelection::new(0);
         let call_deadline = start + Duration::from_secs(2);
         shorter
@@ -1375,7 +1358,6 @@ mod tests {
         };
         assert_eq!(*deadline, call_deadline);
 
-        // Otherwise the five-second window from the crossing wins.
         let mut longer = SaveSelection::new(0);
         longer
             .observe(1, start, start + Duration::from_secs(60), || Some(owner()))
@@ -1385,7 +1367,6 @@ mod tests {
         };
         assert_eq!(*deadline, start + OPTIONAL_SAVE_DEADLINE);
 
-        // A slow advance, and a later call with a generous deadline, never renew it.
         let slow = start + OPTIONAL_SAVE_DEADLINE;
         assert_eq!(
             longer
@@ -1468,14 +1449,12 @@ mod tests {
                 content_format: ContentFormat::NormalizedUtf8V1,
             }),
         );
-        // "hé!" with the two bytes of U+00E9 split across chunks.
         let first = [b'h', 0xC3];
         let second = [0xA9, b'!'];
         assert!(matches!(
             over_json(&mut capture, &chunk_request(&key, 1, 0, &first)),
             SaveReply::Chunked { next_offset, .. } if next_offset.get() == 2
         ));
-        // Sealing while a scalar is incomplete is refused: the candidate is not complete.
         let whole = "hé!".as_bytes();
         assert_eq!(
             over_json(
@@ -1497,7 +1476,6 @@ mod tests {
             ),
             SaveReply::Sealed { .. }
         ));
-        // Publish is refused until the bound owner approves.
         assert_eq!(
             over_json(
                 &mut capture,
@@ -1546,7 +1524,6 @@ mod tests {
                 code: SaveCode::Gap
             }
         );
-        // A digest over the wrong bytes is a mismatch, and sequence 1 is still free.
         let wrong = ClientRequest::Save(SaveRequest::Chunk {
             key: key.clone(),
             sequence: DecimalU64::new(1),
@@ -1621,8 +1598,6 @@ mod tests {
         );
     }
 
-    /// The shown prefix, its separators, and the remainder make up one import
-    /// whose digest is specified independently of the chunking.
     #[test]
     fn a_shown_prefix_with_quotes_slashes_and_separators_seals_to_the_whole_digest() {
         let shown = "Shown: \"quoted\" \\ path/to\n";
@@ -1672,7 +1647,6 @@ mod tests {
                 "/{}/rx-00000000000000e1/{name}",
                 "a".repeat(crate::MAX_RESOURCE_PATH_BYTES)
             ),
-            // The superseded operation-derived and Session-derived shapes.
             "/tmp/rustx-save-example/00000000000000000000000000000002.png".into(),
             "/tmp/rx-00000000000000e1/00000000000000000000000000000002.png".into(),
             "/tmp/rx-00000000000000e1/e-00000000000000a2.output".into(),
@@ -1735,7 +1709,6 @@ mod lifecycle_tests {
 
     use super::*;
 
-    /// A storage double recording exactly how often each physical call ran.
     #[derive(Default)]
     struct Recording {
         publishes: usize,
@@ -1781,7 +1754,6 @@ mod lifecycle_tests {
         }
     }
 
-    /// A bound capture whose deadline is `start + five seconds`.
     fn bound(start: Instant) -> SaveCapture {
         let mut selection = SaveSelection::new(0);
         selection
@@ -1903,8 +1875,6 @@ mod lifecycle_tests {
             storage.publishes, 1,
             "the physical publish was attempted once"
         );
-        // The candidate stays sealed: no locator was ever produced, and a retry
-        // still reaches storage rather than reporting a publication.
         let retry = capture.apply(&publish(data), start, &mut storage);
         assert!(matches!(retry, SaveReply::Refused { .. }));
     }
@@ -1938,7 +1908,6 @@ mod lifecycle_tests {
             panic!("a physical receipt publishes");
         };
         assert_eq!(locator, receipt, "not derived from the candidate id");
-        // Probe reports whatever storage observes, independently of any verdict.
         storage.readable = Some(Readability::Missing);
         assert_eq!(
             capture.apply(&SaveRequest::Probe { key: key() }, start, &mut storage),
@@ -2035,7 +2004,6 @@ mod lifecycle_tests {
             },
             "a chunk at the expired instant is refused"
         );
-        // The refused chunk changed nothing: sequence 1 is still the next chunk.
         assert!(matches!(
             capture.apply(&chunk(1, 0, data), start, &mut storage),
             SaveReply::Chunked { .. }
@@ -2058,7 +2026,6 @@ mod lifecycle_tests {
             storage.publishes, 0,
             "no physical publish after the deadline"
         );
-        // Abort remains valid after the deadline and reports storage's cleanup.
         storage.cleanup = Some(Cleanup::Removed);
         assert_eq!(
             capture.apply(&SaveRequest::Abort { key: key() }, expired, &mut storage),
@@ -2090,7 +2057,6 @@ mod lifecycle_tests {
             capture.apply(&publish(data), start, &mut storage),
             SaveReply::Refused { .. }
         ));
-        // No later success: the publish keeps failing without a receipt.
         storage.receipt =
             Some(Locator::parse("/tmp/rx-0000000000000003/r-0000000000000004.txt").unwrap());
         assert!(matches!(

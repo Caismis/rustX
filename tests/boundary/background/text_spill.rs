@@ -39,13 +39,8 @@ use rustx::tools::types::{
     ToolCall, ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
 };
 
-/// A background Bash command whose combined output provably crosses the
-/// 16 KiB preview bound by two orders of magnitude (300000 lines of ~13
-/// bytes, ~4 MB), so the canonical terminal record staying small proves
-/// the complete output is never duplicated into it.
 const BIG_OUTPUT_COMMAND: &str = "for i in $(seq 1 300000); do echo line-$i; done";
 
-/// One conversation runtime with the native tool plane registered.
 struct IssueFixture {
     runtime: ConversationToolRuntime,
     registry: ToolRegistry,
@@ -133,10 +128,6 @@ fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
     }
 }
 
-/// Dispatches one background Bash call with the oversized-output command
-/// through the real preflight/dispatch path, waits for its terminal
-/// settlement, and returns the execution identity plus the live-output
-/// locator the accepted result advertised at dispatch time.
 async fn dispatch_big_background_bash(
     fixture: &IssueFixture,
 ) -> (rustx::runtime::identity::ToolExecutionId, String) {
@@ -178,8 +169,6 @@ async fn dispatch_big_background_bash(
     else {
         panic!("the dispatch is accepted");
     };
-    // The accepted result advertises the live-output locator immediately,
-    // before the process completes (Issue #86).
     let advertised = match &result.content[0] {
         rustx::tools::types::ToolResultContent::Json { value } => value["full_output_path"]
             .as_str()
@@ -203,7 +192,6 @@ async fn dispatch_big_background_bash(
     (execution_id, advertised)
 }
 
-/// The one pending terminal inbound message of the mailbox.
 fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
     let batch = fixture
         .runtime
@@ -215,17 +203,12 @@ fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
     batch.items()[0].message().clone()
 }
 
-/// Oversized textual output of a background Bash execution stays on the
-/// Session Execution Client and publishes a text-only terminal inbound
-/// message: no `UserContentBlock::File` is created by textual overflow.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
     let fixture = fixture();
     let (execution_id, advertised) = dispatch_big_background_bash(&fixture).await;
 
-    // The settled result is ordinary bounded text plus the absolute spill
-    // locator; it carries no semantic artifact.
     let snapshot = fixture
         .runtime
         .background()
@@ -236,8 +219,6 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
         result.artifacts.is_empty(),
         "textual overflow never enters the semantic artifact domain"
     );
-    // The complete-vs-partial output truth is typed runtime-owned
-    // continuation metadata; the tool-owned JSON carries no magic keys.
     for block in &result.content {
         if let rustx::tools::types::ToolResultContent::Json { value } = block {
             assert!(
@@ -263,8 +244,6 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
         "settlement reuses the dispatch-time live-output locator: no second file for the same payload"
     );
     assert!(std::path::Path::new(full_output).is_file());
-    // A very large background output is exactly one file: no duplicate
-    // result spill was created for the same payload.
     assert!(
         std::fs::read_dir(fixture.runtime.tool_output().root().unwrap())
             .expect("results dir")
@@ -283,9 +262,6 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
     assert_eq!(first.original_bytes, 3_488_895);
     assert_eq!(last.original_bytes, first.original_bytes);
 
-    // The terminal inbound message is text-only AND carries the exact
-    // absolute spill locator:
-    // the canonical next-turn input lets the model inspect the spill.
     let message = terminal_message(&fixture);
     let mut saw_locator = false;
     for block in &message.content {
@@ -337,7 +313,6 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
 async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_model() {
     let fixture = fixture();
     let (execution_id, _) = dispatch_big_background_bash(&fixture).await;
-    // The exact absolute spill locator of the settled result.
     let snapshot = fixture
         .runtime
         .background()
@@ -416,7 +391,6 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         "the text-only attempt completes after adopting the textual spill terminal: {:?}",
         result.outcome
     );
-    // The adopted terminal message is part of the canonical conversation.
     let adopted = result.messages().iter().any(|message| {
         matches!(
             message,
@@ -431,9 +405,6 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         adopted,
         "the terminal inbound was adopted into canonical conversation state"
     );
-    // Turn one runs first; the adopted batch then drives exactly one further
-    // turn whose request carries the terminal text. Both requests passed
-    // local modality validation and reached the provider boundary.
     assert_eq!(
         server.attempt_count(),
         2,
@@ -743,8 +714,6 @@ async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
             bash: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
             ..NativeToolPolicies::default()
         });
-        // Keep the background command pending until the foreground Attempt
-        // has made its two requests. A completed job can supply another turn.
         let (command, _) = blocked_bash(&fixture);
         let mut bash = serde_json::json!({"command":command});
         if let Some(flag) = flag {
@@ -858,8 +827,6 @@ async fn promoted_bash_keeps_the_same_log_until_natural_completion() {
     let id = &jobs[0].execution_id;
     assert_eq!(accepted["job_id"], jobs[0].job_id.to_string());
 
-    // Opening both ends avoids waiting for the reader on the test thread.
-    // Keep the write open until Bash consumes the release and settles.
     let mut release = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -884,8 +851,6 @@ async fn promoted_bash_keeps_the_same_log_until_natural_completion() {
     );
 }
 
-/// The provider receives the live output locator while an explicit Bash job
-/// is still running. Its terminal message references the same locator.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_background_live_output_path_reaches_the_provider_before_completion() {
@@ -1048,13 +1013,8 @@ async fn a_genuine_file_block_is_still_rejected_locally_for_a_text_only_model() 
     );
 }
 
-/// The terminal-inbound artifact publication is preserved for genuine
-/// semantic artifacts: a tool result carrying a real `FileReference` still
-/// publishes a `UserContentBlock::File`. Only textual overflow left that
-/// domain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn genuine_artifacts_still_publish_as_file_blocks_in_the_terminal_inbound() {
-    /// A stub executor whose result carries one genuine semantic artifact.
     struct ArtifactExecutor;
     impl ToolExecutor for ArtifactExecutor {
         fn start<'a>(

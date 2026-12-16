@@ -1,4 +1,3 @@
-//! Optional observation failures cannot split a native canonical transaction.
 use crate::sqlite::test_support::{assistant_message, envelope, store, user_message};
 use crate::sqlite::*;
 use crate::{CanonicalStore, ConversationStore, JournalStore};
@@ -23,8 +22,6 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
         let prior = user_message("prior", "already committed history");
         store.initialize(std::slice::from_ref(&prior)).unwrap();
         if probe == AuxiliaryStartProbe::ObservationFields {
-            // A custom trigger selects native-first isolation. Prepared
-            // Assistant observation fields are built without a SQL statement.
             store.lock().unwrap().execute_batch(
                 "CREATE TEMP TRIGGER isolated_layout_probe AFTER INSERT ON entries BEGIN SELECT 1; END;",
             ).unwrap();
@@ -70,7 +67,6 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
         assert_eq!(store.auxiliary_integrity_counts_for_test(), (0, [0; 5]));
         assert_eq!(notifications.0.load(Ordering::SeqCst), 0);
 
-        // The original uncancelled owner can commit the exact same identities.
         let (committed, receipt) = store.append_canonical_with_event(&message, event).unwrap();
         assert_eq!(committed.sequence, 1);
         assert_eq!(

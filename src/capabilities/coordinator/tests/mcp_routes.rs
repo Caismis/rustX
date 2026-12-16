@@ -1,5 +1,3 @@
-//! Exercise the admitted registries against real MCP peers, including calls made
-//! after an outer Code Mode review. The parent module owns the plugin fixtures.
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -160,8 +158,6 @@ async fn direct_call(
     .status
 }
 
-// Each peer has an independently counted catalog and Resources implementation.
-// Prefixes keep the standalone declarations disjoint even before selection.
 fn policy(label: &str) -> SourcePolicyDocument {
     use SourceExposure::{CodeMode as Script, Direct, Disabled};
     let echo = format!("{label}-echo");
@@ -547,8 +543,6 @@ async fn check_permissions(
         let permission = expected.for_mode(mode);
         if let Some(prepared) = &prepared {
             assert_eq!(resource_permission(prepared, None, mode), permission);
-            // No human or Auxiliary reviewer is bound. Default MCP calls need
-            // elevation in Plan and a reviewer in Automatic, while Ask fails closed.
             let allowed = permission == ResourcePermissionValue::Allow
                 || (permission == ResourcePermissionValue::Default
                     && mode == ApprovalMode::FullAccess);
@@ -627,7 +621,6 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
     }
     let runtime = runtime(&dir, &owner.current_snapshot());
     let cancellation = context(&runtime).cancellation;
-    // Re-admit after replacing the raw-name object, then remove it to restore inheritance.
     for overrides in [
         [None, None],
         [Some(plugin_policy), Some(native_policy)],

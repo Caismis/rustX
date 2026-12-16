@@ -1,5 +1,3 @@
-//! One native traversal, then local pages. Only redacted descriptors enter the
-//! private temporary index. A failed scan drops it before it can be published.
 use super::{
     CatalogKind, CatalogPage, ResourceDescriptor, TOOL_PAGE_BYTES, TemplateDescriptor,
     ToolCatalogCursor,
@@ -40,7 +38,6 @@ struct Builder {
 
 impl Builder {
     fn new(page: CatalogPage) -> Self {
-        // The cursor reserves the largest possible offset until the page closes.
         let envelope = serde_json::to_vec(&page)
             .expect("inventory envelope encodes")
             .len();
@@ -55,8 +52,6 @@ impl Builder {
     }
 
     async fn push(&mut self, descriptor: Descriptor) -> Result<(), InventoryError> {
-        // Like tools, one indivisible descriptor may occupy a frame by itself.
-        // Redaction and JSON escaping can expand a small peer response.
         let frame = crate::app_server::transport::MAX_MESSAGE_BYTES - 1024;
         let mut encoded =
             rustx_bounded_file::LimitedWriter::new(Vec::new(), frame.saturating_sub(self.envelope));
@@ -149,8 +144,6 @@ fn check_page(
     next: Option<&str>,
     seen: &mut BTreeSet<[u8; 32]>,
 ) -> Result<(), InventoryError> {
-    // Bound a single peer response, including metadata omitted by the projection.
-    // An empty opaque cursor is legal and participates in cycle detection.
     if !rustx_bounded_file::json_fits(page, rustx_execution_protocol::mcp::MAX_RECORD_BYTES)
         || next.is_some_and(|value| {
             value.len() > 4096 || !seen.insert(Sha256::digest(value.as_bytes()).into())
@@ -183,8 +176,6 @@ impl McpServerRuntime {
                     .is_some_and(|resources| resources.list_changed == Some(true))
             })
         {
-            // The modern stream is scoped to this scan. Its only requested
-            // notification invalidates the observation, as does losing the stream.
             let mut changes = self
                 .peer
                 .listen(

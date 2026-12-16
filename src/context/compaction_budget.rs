@@ -60,8 +60,6 @@ impl CompactionBudget {
         }))
     }
 
-    /// Independent asynchronous work shares finite start/recovery accounting
-    /// while retaining only the native Auxiliary scope's original timer.
     #[must_use]
     pub(crate) fn asynchronous(id: CompactionOperationId, clock: Arc<dyn MonotonicClock>) -> Self {
         Self(Arc::new(Operation {
@@ -89,9 +87,6 @@ impl CompactionBudget {
         self.0.authority.charge_recovery(cancellation)
     }
 
-    /// A later checkpoint operation in the same logical business owner keeps
-    /// the original deadline, starts and learned shrink bound. Only its receipt
-    /// identity is new; no capacity is manufactured.
     pub(crate) fn next_operation(&self, id: CompactionOperationId) -> Self {
         Self(Arc::new(Operation {
             id,
@@ -113,7 +108,6 @@ impl CompactionBudget {
         Ok(())
     }
 
-    /// Remaining admitted physical starts, including charged recovery slots.
     #[must_use]
     pub(crate) fn remaining_starts(&self) -> usize {
         self.0.authority.remaining_starts()
@@ -261,8 +255,6 @@ mod tests {
         (budget, clock, cancellation)
     }
 
-    // Existing accounting tests exercise eight physical slots with the
-    // original five-minute clock: one normal slot and seven charged recoveries.
     fn admit_one_with_recoveries(budget: &CompactionBudget, cancellation: &CancellationSignal) {
         budget.admit_work(1).unwrap();
         for _ in 0..COMPACTION_RECOVERY_LIMIT {
@@ -550,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Compare confirmed, rolled back and unresolved starts under one original authority.
+    #[allow(clippy::too_many_lines)]
     fn mixed_sqlite_receipts_rollback_unknown_and_waiter_loss_share_one_reentry_budget() {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         let clock = Arc::new(ManualMonotonicClock::new());
@@ -616,8 +608,6 @@ mod tests {
                 .reserve_start(unknown.request_id.clone(), &cancellation)
                 .unwrap();
             commit_and_lose_receipt(&store, &unknown);
-            // The delivery failure is synthetic; the committed start behind
-            // the missing receipt is real. Uncertainty must not refund it.
             let failure = AuxiliaryWriteFailure::Unknown {
                 error: ConversationStoreError::InvalidReference("start receipt lost".into()),
             };
@@ -700,8 +690,6 @@ mod tests {
                         .expect("spawn budget contender")
                 })
                 .collect();
-            // If spawning fails, dropping the unsent channels releases all
-            // existing workers before the scoped threads are joined.
             let start = Arc::new(Barrier::new(workers.len() + 1));
             for release in releases {
                 release.send(start.clone()).unwrap();

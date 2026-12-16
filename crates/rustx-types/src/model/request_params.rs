@@ -163,9 +163,6 @@ pub fn append_content_modalities<'a>(
                     }
                 }
             }
-            // Every request-only context item is a runtime-authored textual
-            // narration. It never carries image/file semantics or a
-            // canonical identity.
             ModelMessageView::RequestOnly(_) => require(crate::model::capabilities::Modality::Text),
         }
     }

@@ -132,7 +132,6 @@ async fn sse_heartbeats_keep_streaming_alive_without_changing_output_timing() {
         .await;
         let cancellation = CancellationSignal::new();
         let clock = std::sync::Arc::new(ManualMonotonicClock::new());
-        // Use the fixture's scheduled intervals, independent of socket scheduling.
         let stream_clock = clock.clone();
         let mut deltas = 0;
         let mut in_silence = false;
@@ -290,9 +289,6 @@ async fn broad_permanent_http_types_preserve_context_codes_in_every_adapter() {
     }
 }
 
-/// Every provider adapter receives the already ordered provider-neutral
-/// request-only item and translates it as runtime-authored user context. The
-/// adapters do not select, order, load, or consume the Publication Audit.
 #[tokio::test]
 async fn every_adapter_translates_request_only_carryover_without_canonical_identity() {
     let chat_server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -403,7 +399,6 @@ async fn openai_chat_one_attempt_on_429() {
     assert_eq!(last_error_kind(&events), ModelErrorKind::RateLimit);
 }
 
-/// The same one-attempt invariant holds for a simulated 5xx.
 #[tokio::test]
 async fn openai_chat_one_attempt_on_500() {
     let server =
@@ -472,8 +467,6 @@ async fn anthropic_one_attempt_on_500() {
     assert_eq!(last_error_kind(&events), ModelErrorKind::ProviderError);
 }
 
-/// Cancelling before any network request must not create a provider request:
-/// the terminal event is Failed(Cancelled) without Started.
 #[tokio::test]
 async fn cancellation_before_network_creates_no_request() {
     let chat_server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -575,7 +568,6 @@ async fn cancellation_in_flight_openai_chat() {
         second,
         Some(ModelStreamItem::Event(ModelEvent::TextDelta { .. }))
     ));
-    // Cancel while the provider stream is actually in flight.
     cancellation.cancel();
     let usage_or_terminal = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
@@ -594,7 +586,6 @@ async fn cancellation_in_flight_openai_chat() {
         Some(ModelStreamItem::Event(ModelEvent::Failed { error }))
             if error.kind == ModelErrorKind::Cancelled
     ));
-    // The stream terminates; nothing is emitted after the terminal event.
     let after = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("stream ends promptly");
@@ -737,8 +728,6 @@ async fn assert_cancelled_while_headers_gated(
         stream.next().await,
         Some(ModelStreamItem::Event(ModelEvent::Started))
     );
-    // Drive the stream in the background so the connection reaches the gated
-    // response-header boundary.
     let collector = tokio::spawn(async move {
         let mut events = Vec::new();
         while let Some(item) = stream.next().await {
@@ -748,8 +737,6 @@ async fn assert_cancelled_while_headers_gated(
         }
         events
     });
-    // Wait until the provider has reached the withheld-header response
-    // boundary, then cancel while the gate remains held.
     tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
         .await
         .expect("provider reached gated response headers");
@@ -758,9 +745,6 @@ async fn assert_cancelled_while_headers_gated(
         .await
         .expect("collection finished promptly")
         .expect("collector did not panic");
-    // The test itself consumed Started; the collector sees exactly the
-    // terminal Failed(Cancelled) and nothing after it, all while the
-    // response-header gate remains held.
     assert_eq!(
         events,
         vec![ModelEvent::Failed {
@@ -785,9 +769,6 @@ async fn assert_cancelled_while_headers_gated(
     );
 }
 
-/// Cancellation while the provider has reached the withheld-header response
-/// boundary terminates the invocation promptly with exactly one provider
-/// attempt, no retry, and no later events.
 #[tokio::test]
 async fn cancellation_while_headers_delayed_anthropic() {
     assert_cancelled_while_headers_gated("anthropic", "text.sse", |server, cancellation| {
@@ -834,8 +815,6 @@ async fn auxiliary_raw_response_budget_allows_escaped_reasoning_and_provider_exh
     use rustx::model::ModelFinishReason;
     use rustx_types::model::adapter::response_budget::auxiliary_limit;
 
-    // Responses repeats both channels in item snapshots and the terminal event.
-    // Keep the normalized payload fixed even when the wire representation triples.
     const COUNT: usize = 180_000;
     let limit = auxiliary_limit(2 * COUNT as u64 + 64, 32_768);
     for (protocol, dir, file, reasoning, answer) in [
@@ -924,8 +903,6 @@ async fn auxiliary_raw_response_budget_precedes_success_and_error_parsers() {
                     }
                     body
                 } else {
-                    // Leading JSON whitespace is valid and must not hide the
-                    // final provider code in the unbounded negative control.
                     format!("{}{{\"error\":{{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"budget sentinel\"}}}}", " ".repeat(2 * 1024 * 1024)).into_bytes()
                 };
                 crate::common::FixtureReply::body(

@@ -98,18 +98,12 @@ pub(crate) struct ConfigurationApplications {
 
 #[derive(Default)]
 pub(crate) struct ApplicationState {
-    // Source authority survives Session retirement and runtime eviction. Keys
-    // are canonical execution/configuration directories within this User owner.
     membership: BTreeMap<String, Arc<AtomicU64>>,
     membership_documents: BTreeMap<String, String>,
     registered_sources: BTreeMap<std::path::PathBuf, uuid::Uuid>,
     available: BTreeMap<std::path::PathBuf, super::ProspectiveSessionConfig>,
     desired_sources: BTreeMap<std::path::PathBuf, Result<CapturedApplication, String>>,
     scope_sources: BTreeMap<String, std::path::PathBuf>,
-    // The exact authored source target each application scope was captured
-    // from. A Session scope is keyed by its Session identity but owned by the
-    // Workspace source at its configuration directory; an application scope key
-    // is never itself a source owner.
     scope_targets: BTreeMap<String, super::settings::SourceTarget>,
     deferred: BTreeSet<String>,
     desired_process: Option<super::super::app_server_policy::AppServerPolicy>,
@@ -130,17 +124,9 @@ pub(crate) struct ApplicationState {
     worker_running: bool,
     #[cfg(test)]
     worker_starts: usize,
-    // The latest desired attempt per scope, shared with the candidate a
-    // runtime holds staged so a superseded candidate can never commit.
     fences: BTreeMap<String, Arc<AtomicU64>>,
     reasons: BTreeMap<String, ConfigurationChangeReason>,
-    // The runtime allocation each scope's Ready candidate is staged in, with
-    // the application that staged it; only that application's settlement
-    // clears it.
     pub(crate) staged_in: BTreeMap<String, (Arc<()>, ApplicationIdentity)>,
-    // The native authority of each scope's attached runtime allocation over
-    // unrecorded commits. Views read it directly, so an application never
-    // reports success over a commit that allocation could not record.
     health: BTreeMap<String, crate::runtime::conversation_runtime::ConfigurationHealth>,
 }
 
@@ -166,15 +152,11 @@ pub(crate) struct CapturedApplication {
     pub(crate) context: Result<super::ProspectiveSessionConfig, String>,
 }
 
-/// Physical reads from one bound capture, including reads that preceded a
-/// rejected configuration.
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct BoundSourceReads {
     pub(crate) documents: BTreeMap<std::path::PathBuf, String>,
     pub(crate) skills: Option<crate::skills::SkillWatchObservation>,
     pub(crate) instructions: std::collections::BTreeSet<std::path::PathBuf>,
-    /// Fingerprint of the observed package content, permissions and watch
-    /// dependencies. Kept even if document verification rejects the capture.
     pub(crate) python_manifest: Option<String>,
 }
 
@@ -240,9 +222,6 @@ impl ConfigurationApplications {
         self.lock().deferred.contains(scope)
     }
 
-    /// The state a superseded candidate leaves when its allocation unloads
-    /// before the successor desire reaches a runtime: its marker names a
-    /// replaced allocation and the successor deferred cold.
     #[cfg(test)]
     pub(crate) fn strand_in_replaced_allocation(&self, scope: &str) {
         let mut state = self.lock();
@@ -266,9 +245,6 @@ impl ConfigurationApplications {
         }
     }
 
-    /// Attach `runtime` to its scope's application when `current` confirms,
-    /// under this lock, that it is still the scope's resident: a replaced
-    /// allocation's late rebind never takes the application back.
     pub(crate) fn rebind_runtime(
         &self,
         scope: &str,
@@ -280,9 +256,6 @@ impl ConfigurationApplications {
             return false;
         }
         let attached = state.attach(scope, runtime);
-        // A candidate staged in a replaced runtime can never commit into its
-        // successor; the current input is prepared again for this allocation.
-        // Attaching the allocation that already holds it changes nothing.
         let obsolete = state
             .staged_in
             .get(scope)
@@ -290,12 +263,8 @@ impl ConfigurationApplications {
         if obsolete {
             state.staged_in.remove(scope);
         }
-        // This rebind consumes a cold deferral whether or not the staged
-        // candidate is obsolete, so a later attach to the same allocation
-        // finds nothing to prepare again.
         let deferred = state.deferred.remove(scope);
         if !obsolete && !deferred {
-            // A new allocation changes the views even with nothing to prepare.
             if attached {
                 self.notify(&state);
             }
@@ -496,8 +465,6 @@ impl ApplicationState {
         .then_some((capture, self.scopes.get(scope)?.desired.attempt))
     }
 
-    /// Records the source facts used by a settings write and which capture
-    /// had most recently started when validation began.
     pub(crate) fn bound_source_cut(
         &self,
         session: &crate::runtime::identity::SessionId,
@@ -520,8 +487,6 @@ impl ApplicationState {
         (desired, observation, started): BoundSourceCut,
     ) -> bool {
         let (current_desired, current_observation, _) = self.bound_source_cut(session);
-        // A newer in-flight capture can own a consumed native hint. Once
-        // it finishes without changing the source facts, it no longer fences.
         current_desired != desired
             || current_observation != observation
             || self
@@ -550,9 +515,6 @@ impl ApplicationState {
         })
     }
 
-    /// Retain observed facts independently of the application's diagnostic.
-    /// A repeated failure can reuse its semantic application, but cannot
-    /// certify an unchanged source to a settings write already in flight.
     pub(crate) fn publish_bound_observation(
         &mut self,
         scope: String,
@@ -612,12 +574,7 @@ impl ApplicationState {
         true
     }
 
-    /// Runtime catalog publication changes the native baseline, not authored
-    /// intent. Reprepare the latest captured input, including its model choice.
     pub(crate) fn rebase_runtime_catalog(&mut self, scope: &str) -> bool {
-        // A staged candidate prepared against an older binding is superseded
-        // by the runtime itself at its commit point; only in-flight
-        // preparation must be redone against the published catalog.
         let needs_rebase = self.scopes.get(scope).is_some_and(|application| {
             [
                 ApplyUnit::Capabilities,
@@ -652,8 +609,6 @@ impl ApplicationState {
         }
     }
 
-    /// Capture Session-authored inputs without consulting or populating the
-    /// Workspace's Session creation cache.
     pub(crate) fn initial_bound_session(
         configuration: &super::UserConfigManager,
         input: &super::SessionConfigInput,
@@ -757,10 +712,6 @@ impl ApplicationState {
         capture.admit(|| credentials.clone())
     }
 
-    /// Join the captured desired source without rereading authored files. The
-    /// caller publishes the retained binding under this same coordinator lock.
-    /// Allocation work waits for natural residency, including when creation
-    /// straddles source preparation/publication.
     pub(crate) fn register_session_scope(
         &mut self,
         scope: String,
@@ -778,12 +729,6 @@ impl ApplicationState {
             {
                 context.input.model = Some(adopted.session_model().clone());
             }
-            // Membership is unconditional; only unresolved Session-owned units
-            // require an application. Failed capture remains unresolved, while
-            // process restart alone never creates allocation work.
-            // Session-effective equality settles only this joining Session. A
-            // desired source generation that never published still owes this
-            // Workspace native publication, so that work rides this scope.
             if let Ok(captured) = &input
                 && let Ok(context) = &captured.context
                 && context.same_capabilities(adopted)
@@ -838,7 +783,6 @@ impl ApplicationState {
             crate::model::session::SessionModelState::new(models, selection)
         }
         .map_err(|error| error.to_string())?;
-        // The same native budget validator used at runtime composition.
         crate::runtime::conversation_runtime::validate_model_context(&model)
             .map_err(|error| error.message)
     }
@@ -880,8 +824,6 @@ impl ApplicationState {
         Ok(())
     }
 
-    /// Called while the native source commit lock is held. Retry deliberately
-    /// allocates a new identity even when the input digest did not change.
     pub(crate) fn desire(
         &mut self,
         scope: String,
@@ -926,7 +868,6 @@ impl ApplicationState {
         identity
     }
 
-    /// The currency fence a staged candidate of `identity` carries.
     pub(crate) fn desired(
         &mut self,
         scope: &str,
@@ -938,7 +879,6 @@ impl ApplicationState {
         )
     }
 
-    /// Why the scope's current application exists.
     pub(crate) fn reason(&self, scope: &str) -> ConfigurationChangeReason {
         self.reasons
             .get(scope)
@@ -946,8 +886,6 @@ impl ApplicationState {
             .unwrap_or(ConfigurationChangeReason::Source)
     }
 
-    /// A bound Session never publishes its Client's view into the
-    /// path-keyed authoring cache or reloads from that cache.
     pub(crate) fn capture_bound_source(
         &mut self,
         scope: String,
@@ -981,8 +919,6 @@ impl ApplicationState {
         self.capture_binding(scope, input)
     }
 
-    /// A different Session model or physical allocation needs a new fenced
-    /// application even when its source manifest is unchanged.
     pub(crate) fn capture_binding(
         &mut self,
         scope: String,
@@ -994,16 +930,11 @@ impl ApplicationState {
         identity
     }
 
-    /// Reconsider an existing captured source after explicit Session intent
-    /// changes. Selection never ingests source files or adopts pending context.
     pub(crate) fn selection_changed(
         &mut self,
         scope: &str,
         selection: crate::model::session::SessionModelConfig,
     ) {
-        // A Session with no source application has nothing to reconsider.
-        // Selection must not manufacture a failed application or ingest files
-        // merely to populate one.
         let Some(mut input) = self.inputs.get(scope).cloned() else {
             return;
         };
@@ -1024,8 +955,6 @@ impl ApplicationState {
         process: Result<super::super::app_server_policy::AppServerPolicy, String>,
     ) {
         let scope = target.application_scope();
-        // A source application scope owns exactly the target it was captured
-        // for. The User source scope has no Workspace owner at all.
         match target {
             super::settings::SourceTarget::User => {
                 self.scope_targets.remove(&scope);
@@ -1060,9 +989,6 @@ impl ApplicationState {
         self.source_inputs.insert(scope, process);
     }
 
-    /// Summarize what was observed through the bound consumers of this
-    /// Workspace. Their individual Sessions retain application diagnostics.
-    /// This does not authorize source writes or seed the creation cache.
     pub(crate) fn record_bound_reconciliation(
         &mut self,
         target: &super::settings::SourceTarget,
@@ -1094,9 +1020,6 @@ impl ApplicationState {
             .clear();
     }
 
-    /// A typed model-catalog edit reaches new Sessions at the source commit,
-    /// even when no Session worker exists. Other units keep their previous
-    /// creation authority. Existing Sessions still apply the ordinary capture.
     pub(crate) fn publish_creation_catalog(
         &mut self,
         workspace: Option<&std::path::Path>,
@@ -1166,7 +1089,6 @@ impl ApplicationState {
             .unwrap_or_else(|| Err("missing captured inputs".into()))
     }
 
-    /// Whether the worker has exited with nothing left to prepare.
     #[cfg(test)]
     pub(crate) fn worker_idle(&self) -> bool {
         !self.worker_running && self.pending.is_empty()
@@ -1198,8 +1120,6 @@ impl ApplicationState {
             .is_some_and(|state| state.desired == *identity)
     }
 
-    /// Record which authored source target owns one application scope. Source
-    /// ownership is registered at capture, never inferred from the scope key.
     fn own_scope(&mut self, scope: &str, directory: &std::path::Path) {
         self.scope_targets.insert(
             scope.to_owned(),
@@ -1209,10 +1129,6 @@ impl ApplicationState {
         );
     }
 
-    /// The authored source owners of one application scope, lowest authority
-    /// first. Every capture composes the User document; a Workspace-rooted
-    /// capture also composes the Workspace document at its exact canonical
-    /// configuration directory. No ownership is parsed out of the scope key.
     fn source_owners(&self, scope: &str) -> Vec<super::settings::SourceTarget> {
         use super::settings::SourceTarget;
         match self.scope_targets.get(scope) {
@@ -1228,8 +1144,6 @@ impl ApplicationState {
 
     fn owned(&self, mut view: ConfigurationApplication) -> ConfigurationApplication {
         view.sources = self.source_owners(&view.scope);
-        // The attached allocation's own failure, not an application's
-        // settlement, decides whether its commits are uncertain.
         if let Some(diagnostic) = self
             .health
             .get(&view.scope)
@@ -1246,11 +1160,6 @@ impl ApplicationState {
         view
     }
 
-    /// Attach the allocation whose authority decides this scope's
-    /// uncertainty. A replacement that recorded nothing uncertain recovers
-    /// the scope: units its predecessor left uncertain are applied there,
-    /// since it runs the generation they published. Returns whether the
-    /// allocation is new, which changes the views.
     pub(crate) fn attach(
         &mut self,
         scope: &str,
@@ -1283,8 +1192,6 @@ impl ApplicationState {
         true
     }
 
-    /// A late settlement reported that this scope's allocation could not
-    /// record a commit: views read that failure now, so they change.
     pub(crate) fn touch(&mut self, scope: &str) {
         self.version = self
             .version
@@ -1310,8 +1217,6 @@ impl ApplicationState {
         self.scopes.get(scope).cloned().map(|view| self.owned(view))
     }
 
-    /// The caller holds this same guard while swapping the complete runtime
-    /// pointer. No source commit can fit between this check and that swap.
     pub(crate) fn publish(
         &mut self,
         scope: &str,
@@ -1341,9 +1246,6 @@ pub(crate) const NO_CONVERSATION_MODEL: &str =
 mod tests {
     use super::*;
 
-    /// Issue #391: an application scope key is not a source owner. A Session
-    /// application is keyed by its Session identity and must still name the
-    /// exact authored documents its capture composed.
     #[test]
     fn s1_application_scope_is_never_the_source_owner() {
         use super::super::settings::SourceTarget;
@@ -1352,8 +1254,6 @@ mod tests {
         };
         let mut state = ApplicationState::default();
 
-        // A Session scope: the key is the Session identity, the owners are the
-        // User document plus the Workspace document at its capture directory.
         let session = "ses_00000000-0000-7000-8000-000000000001";
         state.capture_bound_source(
             session.into(),
@@ -1365,8 +1265,6 @@ mod tests {
         assert!(!view.scope.starts_with("source:"));
         assert_eq!(view.sources, vec![SourceTarget::User, workspace.clone()]);
 
-        // A Workspace source scope owns the same two documents; the User source
-        // scope owns only the User document.
         state.capture_source(&workspace, Some("w".into()), Err("policy".into()));
         assert_eq!(
             state.view(&workspace.application_scope()).unwrap().sources,
@@ -1381,8 +1279,6 @@ mod tests {
             vec![SourceTarget::User]
         );
 
-        // Every projection carries the owners, and retiring a scope forgets them
-        // rather than leaving one Session's directory attached to another key.
         assert!(
             state
                 .scopes

@@ -143,7 +143,6 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
         match option {
             "-r" | "--require" => Some(Operand::CommonJs),
             "--import" | "--loader" | "--experimental-loader" => Some(Operand::Loader),
-            // Node consumes a writable output operand in either argv spelling.
             "--redirect-warnings" => Some(Operand::Value),
             "--env-file" => Some(Operand::Input),
             "--env-file-if-exists" => Some(Operand::OptionalInput),
@@ -154,8 +153,6 @@ fn interpreter_operand(name: &str, option: &str) -> Option<Operand> {
     }
 }
 
-// Recognize only switches whose arity is certain. Unknown switches leave the
-// following operands ambiguous; they must not be guessed to be scripts.
 fn interpreter_switch(name: &str, option: &str) -> bool {
     if matches!(name, "sh" | "bash" | "dash" | "zsh") {
         option
@@ -268,8 +265,6 @@ fn env_paths(args: &[String]) -> (usize, Option<&Path>, Vec<StdioArgumentPath<'_
                 "-C" | "--chdir" => Operand::Directory,
                 "--env0-from" => Operand::Input,
                 "-a" | "-u" | "--argv0" | "--unset" | "--quoting-style" => Operand::Opaque,
-                // Leave env's expansion opaque and classify the remaining
-                // explicit arguments without guessing the interpreter.
                 "-S" | "--split-string" => {
                     if attached.is_none() {
                         args_with_index.next();
@@ -307,7 +302,7 @@ fn env_paths(args: &[String]) -> (usize, Option<&Path>, Vec<StdioArgumentPath<'_
 /// Walk argv using the same path roles before and after Host resolution.
 /// Ambiguous arguments remain opaque. An unambiguous interpreter script must
 /// use an explicit absolute or dot-relative path.
-#[allow(clippy::too_many_lines)] // One shared walk keeps launcher and application path roles consistent.
+#[allow(clippy::too_many_lines)]
 pub fn stdio_argument_paths<'a>(
     program: &'a Path,
     args: &'a [String],
@@ -419,8 +414,6 @@ pub fn stdio_argument_paths<'a>(
                         return Some(Err(UnqualifiedStdioScript));
                     }
                     let role = if before_script && explicit_stdio_path(arg) {
-                        // A bare operand may be an unknown option's value. Require an
-                        // explicit path before treating it as the interpreter script.
                         before_script = false;
                         options = true;
                         Operand::Input

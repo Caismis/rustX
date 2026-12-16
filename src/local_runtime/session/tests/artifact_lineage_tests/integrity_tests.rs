@@ -1,4 +1,3 @@
-//! Actual catalog preparations must preserve the source artifact's frozen bytes.
 use super::super::super::LineageSide;
 use super::*;
 use crate::durable::{CanonicalStore, JournalStore, ObservationStore};

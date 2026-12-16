@@ -284,9 +284,6 @@ mod tests {
         }
     }
 
-    /// One terminal failure event. Its error payload is irrelevant to
-    /// progress classification, so it is built once here rather than spelled
-    /// out inside the matrix below.
     fn failed() -> ModelEvent {
         ModelEvent::Failed {
             error: crate::model::error::ModelError::timeout(ModelTimeoutPhase::StreamIdle),

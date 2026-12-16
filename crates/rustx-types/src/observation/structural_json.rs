@@ -40,9 +40,6 @@ fn resolve<'a>(schema: &'a Value, root: &'a Value) -> &'a Value {
         .as_str()
         .and_then(|reference| reference.strip_prefix('#'))
     {
-        // Generated native schemas predominantly reference one unescaped
-        // definition. Avoid parsing and unescaping that JSON pointer for every
-        // field; nested and escaped pointers retain the general resolver.
         let definition = reference
             .strip_prefix("/$defs/")
             .filter(|key| !key.as_bytes().contains(&b'/') && !key.as_bytes().contains(&b'~'));
@@ -493,8 +490,6 @@ macro_rules! string_key_reject {
         }
     )*};
 }
-// Only built-in strings use this probe; every custom/numeric key retains the
-// original finite serializer, including its callback count and error behavior.
 struct StringKey;
 trait StringProbe {
     type Output;
@@ -748,8 +743,6 @@ macro_rules! mapping {
                 );
                 #[cfg(any(test, feature = "test-fixtures"))]
                 let builtin_tag = builtin_tag && !LEGACY_PLAN.with(std::cell::Cell::get);
-                // Generated enum tags are immutable built-in strings. Custom
-                // callbacks retain their original per-candidate invocation.
                 let mut tag = None;
                 for kind in 0..if self.wire { 0 } else { 2 } {
                     let mut index = 0;
@@ -791,8 +784,6 @@ macro_rules! mapping {
 }
 mapping!(SerializeStruct);
 mapping!(SerializeStructVariant);
-/// Runtime codecs retain only their compact immutable plan. The complete schema
-/// is generated from the same `JsonSchema` implementation on demand and released.
 #[derive(Default)]
 struct SchemaOwner {
     plan: std::sync::OnceLock<std::sync::Arc<plan::Plan>>,
@@ -1215,8 +1206,6 @@ mod tests {
             .unwrap();
             assert_eq!(lookup_work(), (0, 0));
             assert_eq!(actual, expected);
-            // Encoded callbacks intentionally retain the existing structural
-            // preflight behavior, even with opaque values above JS-safe range.
             lookup_work();
             assert_eq!(
                 crate::observation::preflight::bounded_fit(
@@ -1277,8 +1266,6 @@ mod tests {
             wire: false,
         })
         .unwrap();
-        // The plan resolves the reference chain once, independent of both row
-        // count and field count; serializing values performs no JSON lookup.
         assert_eq!(lookup_work(), (0, 0));
         assert_eq!(actual, expected);
     }
@@ -1416,7 +1403,6 @@ mod tests {
             let schema = serde_json::json!({"$ref": reference});
             assert_eq!(resolve(&schema, &root), general(&schema, &root));
         }
-        // Non-object definitions must retain general array-pointer behavior.
         let root = serde_json::json!({"$defs": [{"format": "array"}]});
         let schema = serde_json::json!({"$ref": "#/$defs/0"});
         assert_eq!(resolve(&schema, &root), general(&schema, &root));

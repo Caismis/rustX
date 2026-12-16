@@ -1,15 +1,8 @@
-//! Compact bounded navigation metadata for at most 16 KiB of original JSON.
-//! Original bytes stay in their Source-owned carrier; this is never an authority.
 use super::{MEMORY_INDEX_BYTES, Node, NodeRecord, ObservationReadError};
 
-// A one-byte leaf plus separators is the densest valid JSON tree. A Source
-// with B bytes has at most (B+1)/2 nodes, including the root. This is a bound
-// on the completed exact encoding, not a serializer's size estimate.
 const MAX_NODES: usize = MEMORY_INDEX_BYTES.div_ceil(2);
 const _: () = assert!(MEMORY_INDEX_BYTES <= u16::MAX as usize);
 const _: () = assert!(MAX_NODES.is_power_of_two());
-// Vec capacity tops out at the power-of-two node bound. Include seal-time
-// child counts and decoded key capacities in the existing 1 MiB allowance.
 const _: () = assert!(
     MAX_NODES * (std::mem::size_of::<CompactRecord>() + std::mem::size_of::<u64>())
         + 2 * MEMORY_INDEX_BYTES

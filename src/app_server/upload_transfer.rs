@@ -71,7 +71,6 @@ pub(crate) struct UploadTransfers {
 impl Default for UploadTransfers {
     fn default() -> Self {
         let actors = TaskTracker::new();
-        // Host admission, not this join latch, excludes new work during drain.
         actors.close();
         Self {
             actors,
@@ -127,8 +126,6 @@ impl UploadTransfers {
                 .filter_map(|path| transfers.remove(&path))
                 .collect::<Vec<_>>()
         };
-        // Dropping a route can release host attachment ownership. Never do that
-        // while holding the transfer mutex (admission takes host then transfer).
         for transfer in removed {
             transfer.revoked.cancel();
         }
@@ -163,8 +160,6 @@ pub(crate) async fn status(
     operation: &str,
 ) -> io::Result<UploadOutcome> {
     validate_operation(operation)?;
-    // Inspect transport first: if settlement races this read, unresolved is safe;
-    // absent must never be returned from a catalog snapshot preceding settlement.
     let active = host.uploads().in_progress(session, operation);
     let outcome = host
         .manager()
@@ -179,7 +174,7 @@ pub(crate) async fn status(
     })
 }
 
-#[allow(clippy::too_many_lines)] // One bounded capability admission and lifetime.
+#[allow(clippy::too_many_lines)]
 pub(super) async fn prepare(
     host: &AppServerHost,
     route: Arc<Route>,
@@ -275,8 +270,6 @@ pub(super) async fn prepare(
     })
 }
 
-// One bounded actor owns both preparation expiry and the optional loopback
-// listener. The permit is retained until the complete actor future is destroyed.
 async fn supervise(
     host: AppServerHost,
     path: String,
@@ -341,9 +334,6 @@ impl Drop for Settlement {
         };
         if let Some(transfer) = removed {
             transfer.revoked.cancel();
-            // `settled` must mean fully released: drop the transfer (and its
-            // capacity permit and session access) before waking waiters, or a
-            // racing prepare observes the still-held permit as exhausted.
             drop(transfer);
         }
         #[cfg(test)]
@@ -351,7 +341,7 @@ impl Drop for Settlement {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Handshake, finite framing and native handoff share one settlement guard.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send>(
     socket: S,
     host: AppServerHost,
@@ -420,8 +410,6 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let receive = async {
         let mut files = Vec::with_capacity(transfer.files.len());
         for metadata in &transfer.files {
-            // Anonymous host-owned spool: one chunk in memory, no visible native
-            // allocation until the complete frame has been received and verified.
             let mut spool = tokio::fs::File::from_std(tempfile::tempfile()?);
             let mut received = 0;
             while received < metadata.size {

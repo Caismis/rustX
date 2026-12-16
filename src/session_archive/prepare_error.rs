@@ -1,4 +1,3 @@
-//! Safe semantic preparation failures. Never carry raw OS/provider diagnostics.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -52,7 +52,6 @@ use crate::tools::executor::ToolRegistry;
 #[cfg(unix)]
 use crate::tools::mcp::McpRuntimeLeaseAuthority;
 
-/// An End returning these fields of `node`, each under its own name.
 fn returns(node: &str, fields: &[&str]) -> Value {
     let outputs = fields
         .iter()
@@ -103,7 +102,6 @@ fn code_variables_charge_the_complete_object_independently_of_the_runner() {
     assert!(evaluate(limit + 1).is_err());
 }
 
-/// A Model prompt: one fixed system message, then one user turn.
 fn prompt(system: &str, user: Vec<WorkflowValue>) -> Vec<WorkflowModelMessage> {
     vec![
         WorkflowModelMessage {
@@ -615,13 +613,9 @@ fn return_only_program() -> Arc<WorkflowProgram> {
     )
 }
 
-/// Delegate is the gate: ownership has committed, while the physical
-/// driver cannot settle until this test sends its result. Inject the exact
-/// cleanup or durable-commit failure on that side of the gate, then consume
-/// the real Workflow result and the registry's actual settlement snapshot.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Two real settlement dimensions share the same gated Workflow fixture.
+#[allow(clippy::too_many_lines)]
 async fn workflow_distinguishes_committed_physical_failure_from_abandoned_publication() {
     use crate::runtime::subagent::{SubagentPhysicalSettlement, SubagentPublication};
 
@@ -669,9 +663,6 @@ async fn workflow_distinguishes_committed_physical_failure_from_abandoned_public
             SubagentPhysicalSettlement::Unproven
         );
         if abandon_publication {
-            // This store fault occurs inside the atomic terminal/output
-            // transaction. Cover all bounded retries; observability writes
-            // cannot use up the failure budget before terminal publication.
             plane.store.arm_fail_event_times(100);
         } else {
             // Replace the exact disposable incarnation root with a file.
@@ -780,9 +771,6 @@ async fn parallel_runtime_keys_results_by_definition_when_completion_is_reversed
         result
     });
 
-    // Admission is definition-key ordered, but both children are owned
-    // before settlement begins. The test holds both Delegate frames so
-    // physical result order is controlled independently of that order.
     alpha.expect_delegate().await;
     zulu.expect_delegate().await;
     loop {
@@ -1094,8 +1082,6 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
     future.model_timeout_policy.response_start_timeout_seconds =
         rustx_types::Seconds::from_millis(41_000);
     future.tool_deadline_policy.hard_deadline_seconds = rustx_types::Seconds::from_millis(42_000);
-    // Capture precedes publication; the Workflow's child is not prepared
-    // until after this native registry publication has completed.
     plane.registry.publish_configuration(&future);
     let new_policy = crate::runtime::subagent::InheritedExecutionPolicy {
         model_timeout: future.timeout_policy().unwrap(),
@@ -1123,9 +1109,6 @@ async fn workflow_run_and_future_invocation_keep_separate_program_snapshots() {
         vec![old_policy]
     );
 
-    // Construct the replacement immutable generation while the first run
-    // is still parked at its native child. The run owns the old Arc and
-    // cannot observe this future-invocation program.
     let new_program = snapshot_test_program("new", "new generation");
     let new_catalog = WorkflowCatalog::new([(*new_program).clone()]).expect("new workflow catalog");
     let new_snapshot = Arc::clone(
@@ -1456,8 +1439,6 @@ fn max_length_is_independent_of_serialized_value_bytes() {
             length <= 65_537
         );
     }
-    // Include the two JSON quotes in each byte boundary. The same schema
-    // accepts every string, irrespective of the current inline budget.
     let schema = json!({"type":"string", "maxLength":9_007_199_254_740_991_u64});
     compiler::validate_workflow_schema(&schema, "text").unwrap();
     assert_eq!(MAX_VALUE_BYTES, 1_048_576);
@@ -1917,7 +1898,7 @@ fn rejects_path_dependent_values_and_return_schema_mismatches() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // one nested-schema rejection table
+#[allow(clippy::too_many_lines)]
 fn rejects_nested_schema_mismatches_and_optional_nested_references() {
     let optional_input = WorkflowDefinition {
         description: "Optional nested input".to_owned(),
@@ -2193,7 +2174,6 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
         .expect("compile program"),
     );
 
-    // Inject failure in the atomic start+snapshot transaction.
     plane.store.arm_fail_workflow_snapshot_times(1);
 
     let (_, cancellation) = workflow_cancellation();
@@ -2229,7 +2209,6 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
         json!({"summary": "execution succeeded despite start snapshot error"})
     );
 
-    // Optional start observability failed cleanly without leaving any WorkflowStarted row or snapshot.
     let events = plane.store.read_events(None, 200).expect("read events");
     assert!(
         !events
@@ -2256,7 +2235,7 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Two overlapping runs gated at child delegation to verify revision isolation.
+#[allow(clippy::too_many_lines)]
 async fn workflow_concurrent_admission_layout_race_preserves_each_run_snapshot() {
     use crate::durable::{JournalStore, ObservationStore};
     use crate::runtime::subagent::ipc::ChildResultStatus;
@@ -2341,7 +2320,6 @@ async fn workflow_concurrent_admission_layout_race_preserves_each_run_snapshot()
                 .await
         }
     });
-    // Deterministic gate: wait until run 1 reaches active child delegation before starting run 2.
     child1.expect_delegate().await;
 
     let t2 = tokio::spawn({

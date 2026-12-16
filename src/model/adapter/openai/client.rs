@@ -244,7 +244,6 @@ mod tests {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(stream);
                 let mut requests = Vec::new();
-                // Both bindings must use this one persistent connection.
                 for _ in 0..2 {
                     let mut headers = Vec::new();
                     loop {

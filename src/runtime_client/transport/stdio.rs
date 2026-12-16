@@ -308,24 +308,12 @@ where
     serve(endpoint, reader, writer, STDIO_JSONL_MAX_RECORD_BYTES).await
 }
 
-/// One step the session loop selected.
-// The delivery variant carries the projection's own event enum, which is
-// deliberately unboxed there (one allocation per delivered event would be
-// paid on the hot path to shrink a short-lived stack value). This wrapper
-// exists for exactly one loop iteration and inherits that trade-off.
 #[allow(clippy::large_enum_variant)]
 enum SessionStep {
-    /// A complete input record, or `None` at clean EOF.
     Input(Option<Vec<u8>>),
-    /// One delivery of the active subscription.
     Delivery(EventDelivery),
 }
 
-/// The one stdio JSONL session loop.
-///
-/// The record limit is a parameter so the in-crate framing tests can drive
-/// the exact boundary behavior without allocating multi-megabyte fixtures;
-/// the public API exposes only the frozen record limit.
 async fn serve<R, W>(
     endpoint: RuntimeClientEndpoint,
     reader: R,
@@ -346,17 +334,9 @@ where
         // held while it is polled.
         let subscription = endpoint.subscription();
         let step = match subscription.as_ref() {
-            // Without a subscription there is nothing to forward, so the
-            // session waits only for the next input record.
             None => SessionStep::Input(input.next_record().await?),
             Some(subscription) => {
                 tokio::select! {
-                    // Deterministic mux rule, not scheduler timing: when a
-                    // request and an event are ready at the same poll,
-                    // client input is handled first. This is a local
-                    // transport scheduling rule; it defines no Runtime
-                    // Client ordering contract between a response and an
-                    // unrelated notification.
                     biased;
 
                     record = input.next_record() => SessionStep::Input(record?),
@@ -368,13 +348,8 @@ where
         match step {
             SessionStep::Input(None) => return Ok(StdioSessionEnd::InputEof),
             SessionStep::Input(Some(record)) => {
-                // Framing and exact deserialization both succeeded before
-                // any semantic dispatch happens.
                 let request = decode_request(&record)?;
                 let response = endpoint.handle_request_async(request).await;
-                // A successful `shutdown` means semantic quiescence. The
-                // session still keeps serving read/control requests because
-                // transport attachment lifetime is a separate concern.
                 if let Some(end) = output.write_record(&response).await? {
                     return Ok(end);
                 }
@@ -399,12 +374,6 @@ where
             SessionStep::Delivery(EventDelivery::Exhausted) => {
                 return Err(StdioTransportError::SubscriptionExhausted);
             }
-            // `EventSubscription::next` never yields `Pending`, and a
-            // registration cannot be removed while this session holds a
-            // handle, so neither shape is reachable in practice. Both are
-            // handled by re-evaluating once: if the endpoint no longer has
-            // a subscription the session continues in input-only mode,
-            // otherwise it terminates. Neither path can spin.
             SessionStep::Delivery(EventDelivery::Closed | EventDelivery::Pending) => {
                 drop(subscription);
                 if endpoint.subscription().is_some() {
@@ -415,7 +384,6 @@ where
     }
 }
 
-/// Decodes one complete in-bound-size record to the exact Runtime Client request type.
 fn decode_request(record: &[u8]) -> Result<RuntimeClientRequest, StdioTransportError> {
     serde_json::from_slice(record).map_err(|error| {
         StdioTransportError::Framing(StdioFramingError::MalformedRecord {
@@ -424,24 +392,9 @@ fn decode_request(record: &[u8]) -> Result<RuntimeClientRequest, StdioTransportE
     })
 }
 
-/// The bounded LF-delimited record reader.
-///
-/// The reader owns two buffers and nothing else: a fixed
-/// [`STDIO_JSONL_READ_CHUNK_BYTES`] chunk inside the [`BufReader`], and a
-/// record accumulator whose length is checked against the limit *before*
-/// every append, so it can never exceed the limit. There is no
-/// `read_line`/`read_until`/`read_to_end` anywhere in the transport.
-///
-/// [`RecordReader::next_record`] is cancel-safe: all accumulation state
-/// lives in `self`, and the only await is [`BufReader::fill_buf`], which
-/// reads nothing when it is dropped while pending. Losing the select race
-/// against an event delivery therefore never loses input bytes.
 struct RecordReader<R> {
-    /// The fixed-chunk buffered input.
     reader: BufReader<R>,
-    /// The partially accumulated record, bounded by `limit`.
     pending: Vec<u8>,
-    /// The record limit in bytes.
     limit: usize,
 }
 
@@ -449,7 +402,6 @@ impl<R> RecordReader<R>
 where
     R: AsyncRead + Unpin,
 {
-    /// Creates the reader over one input stream.
     fn new(reader: R, limit: usize) -> Self {
         Self {
             reader: BufReader::with_capacity(STDIO_JSONL_READ_CHUNK_BYTES, reader),
@@ -480,15 +432,10 @@ where
                     },
                 ));
             }
-            // One physical LF terminates one record. An escaped `\\n` inside
-            // a JSON string is two source bytes and never matches here.
             let (take, consume, complete) = match chunk.iter().position(|byte| *byte == b'\n') {
                 Some(index) => (index, index + 1, true),
                 None => (chunk.len(), chunk.len(), false),
             };
-            // The bound is enforced before the append, so an oversized
-            // record is rejected without ever being buffered — and long
-            // before any semantic dispatch could observe it.
             if self.pending.len() + take > self.limit {
                 return Err(StdioTransportError::Framing(
                     StdioFramingError::RecordTooLarge { limit: self.limit },
@@ -510,19 +457,9 @@ where
     }
 }
 
-/// The one outbound record path: serialize, append LF, write, flush.
-///
-/// Exactly one code path owns JSON serialization, the LF, the write, and
-/// the flush, so protocol records can never interleave and the completion
-/// order of this path *is* the serialization point of the output stream.
-/// The writer retains one serialization buffer whose length is bounded by
-/// the record limit; it holds no queue of records.
 struct RecordWriter<W> {
-    /// The output stream.
     writer: W,
-    /// The reused serialization buffer, bounded by `limit`.
     buffer: Vec<u8>,
-    /// The record limit in bytes.
     limit: usize,
 }
 
@@ -530,7 +467,6 @@ impl<W> RecordWriter<W>
 where
     W: AsyncWrite + Unpin,
 {
-    /// Creates the writer over one output stream.
     fn new(writer: W, limit: usize) -> Self {
         Self {
             writer,
@@ -539,11 +475,6 @@ where
         }
     }
 
-    /// Serializes and writes exactly one protocol record.
-    ///
-    /// Returns `Ok(None)` when the record was written and flushed, and
-    /// `Ok(Some(StdioSessionEnd::OutputBrokenPipe))` when the peer closed
-    /// the output stream.
     async fn write_record<T>(
         &mut self,
         message: &T,
@@ -552,9 +483,6 @@ where
         T: Serialize,
     {
         self.buffer.clear();
-        // Serialization is bounded as it happens rather than measured
-        // afterwards: an oversized record is refused mid-way and is never
-        // fully built, truncated, or split across records.
         let mut sink = LimitedBuffer {
             buffer: &mut self.buffer,
             limit: self.limit,
@@ -569,8 +497,6 @@ where
             // represented; the Runtime Client protocol types always can.
             return Err(StdioTransportError::OutputIo(std::io::Error::other(error)));
         }
-        // The LF is the delimiter, not payload: it is not counted against
-        // the record limit.
         match self.writer.write_all(&self.buffer).await {
             Ok(()) => {}
             Err(error) => return Self::classify_output(error),
@@ -606,11 +532,8 @@ where
 /// limit, so the buffer never retains more than one record's bytes and no
 /// reservation larger than one record is ever requested.
 struct LimitedBuffer<'a> {
-    /// The buffer being filled.
     buffer: &'a mut Vec<u8>,
-    /// The maximum buffer length in bytes.
     limit: usize,
-    /// Whether a write was refused for exceeding the limit.
     overflowed: bool,
 }
 
@@ -634,22 +557,6 @@ impl std::io::Write for LimitedBuffer<'_> {
     }
 }
 
-/// Reserves room for `additional` bytes without ever requesting capacity
-/// beyond `limit`.
-///
-/// Growth stays amortized (doubling) but is clamped to the record limit, so
-/// the transport never intentionally asks for more room than one record —
-/// the usual `Vec` growth strategy cannot double the transport's documented
-/// memory bound on its own.
-///
-/// The bound this establishes is on *logical record retention*: the record
-/// accumulator and the serialization buffer each hold at most one record's
-/// bytes, and rustX requests no capacity above the limit. What an allocator
-/// then does with such a request — rounding a reservation up to a size
-/// class or a page — is outside this contract, so `Vec::capacity()` itself
-/// is not claimed to be bounded by the limit.
-///
-/// The caller has already established `buffer.len() + additional <= limit`.
 fn reserve_bounded(buffer: &mut Vec<u8>, additional: usize, limit: usize) {
     let required = buffer.len() + additional;
     if required > buffer.capacity() {
@@ -666,7 +573,6 @@ mod tests {
     };
     use crate::runtime_client::types::{RequestId, RuntimeClientRequest};
 
-    /// Reads every record the input yields, stopping at clean EOF.
     async fn records(input: &[u8], limit: usize) -> Result<Vec<Vec<u8>>, StdioTransportError> {
         let mut reader = RecordReader::new(input, limit);
         let mut out = Vec::new();
@@ -676,8 +582,6 @@ mod tests {
         Ok(out)
     }
 
-    /// LF is the sole delimiter, and several records inside one underlying
-    /// read are separated exactly.
     #[tokio::test]
     async fn lf_delimits_records() {
         let records = records(b"{\"a\":1}\n{\"b\":2}\n", 1024)
@@ -696,8 +600,6 @@ mod tests {
         assert_eq!(records, vec![b" {\"a\":1} ".to_vec(), b"\r".to_vec()]);
     }
 
-    /// A record split across many underlying reads is reassembled, and the
-    /// reader's own chunk never grows while doing it.
     #[tokio::test]
     async fn a_split_record_is_reassembled_within_the_fixed_chunk() {
         let payload = format!("{{\"text\":\"{}\"}}", "x".repeat(64 * 1024));
@@ -736,8 +638,6 @@ mod tests {
         ));
     }
 
-    /// A record exactly at the limit is accepted; one byte more is rejected
-    /// before the record is buffered, and the LF is not counted.
     #[tokio::test]
     async fn the_record_limit_is_exact() {
         let at_limit = vec![b'x'; 16];
@@ -757,9 +657,6 @@ mod tests {
         ));
     }
 
-    /// An oversized record fails on the byte that crosses the bound, so the
-    /// reader never accumulates past the limit even when the LF never
-    /// arrives.
     #[tokio::test]
     async fn an_oversized_record_never_buffers_past_the_limit() {
         let input = vec![b'x'; 4096];
@@ -772,9 +669,6 @@ mod tests {
         assert!(reader.pending.len() <= 64);
     }
 
-    /// A physical LF inside otherwise-valid JSON terminates the record, so
-    /// pretty-printed multiline JSON fails as the first malformed record —
-    /// while an escaped newline stays inside one record.
     #[test]
     fn physical_newlines_terminate_records_and_escaped_ones_do_not() {
         decode_request(
@@ -788,8 +682,6 @@ mod tests {
         ));
     }
 
-    /// Empty, whitespace-only, malformed, unknown-method, and structurally
-    /// invalid records are all framing failures, never semantic requests.
     #[test]
     fn invalid_records_never_decode() {
         for record in [
@@ -821,8 +713,6 @@ mod tests {
         );
     }
 
-    /// Every written record is one JSON payload followed by exactly one LF,
-    /// with no blank lines between records.
     #[tokio::test]
     async fn records_are_written_with_exactly_one_newline() {
         let mut sink = Vec::new();
@@ -845,8 +735,6 @@ mod tests {
         );
     }
 
-    /// An outbound record over the limit terminates the session without
-    /// writing a truncated or split record.
     #[tokio::test]
     async fn an_oversized_outbound_record_is_refused_whole() {
         let mut sink = Vec::new();
@@ -862,12 +750,6 @@ mod tests {
         assert!(sink.is_empty(), "nothing partial reached the output");
     }
 
-    /// The serialization buffer retains at most one record's bytes: writes
-    /// are refused at the bound rather than measured afterwards.
-    ///
-    /// The assertion is on retained bytes, not on `Vec::capacity()`: rustX
-    /// never requests capacity above the limit, but how an allocator rounds
-    /// such a request is outside this contract.
     #[test]
     fn the_serialization_buffer_retention_is_bounded() {
         let mut buffer = Vec::new();
@@ -888,7 +770,6 @@ mod tests {
         );
     }
 
-    /// A broken output pipe is a normal session end, not an error.
     #[tokio::test]
     async fn a_broken_pipe_ends_the_session_normally() {
         struct BrokenPipe;

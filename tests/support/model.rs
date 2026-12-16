@@ -1,20 +1,3 @@
-//! Deterministic model-catalog fixtures.
-//!
-//! This module exists so a suite can build a *real* session model authority —
-//! a validated catalog, resolved credentials, real adapter bindings, and a
-//! resolved [`SessionModelState`] — without a network and without a second
-//! production configuration mode. Everything here goes through the ordinary
-//! public catalog/invocation path; nothing bypasses validation. The single
-//! substitution is the adapter behind an already-validated binding, through
-//! the `cfg(test)`-only
-//! [`ScriptedProviderAdapterFactory`](crate::model::invocation::ScriptedProviderAdapterFactory)
-//! seam.
-//!
-//! It is *fixture construction only*: it introduces no runtime behaviour, no
-//! alternative validation path, and no production configuration mode. It is
-//! compiled only into this crate's test build, so it is not part of the
-//! published API and production composition can never reference it.
-
 use std::sync::Arc;
 
 use crate::model::adapter::ModelAdapter;
@@ -29,19 +12,11 @@ use crate::model::session::{SessionModelConfig, SessionModelState};
 use crate::model::types::ModelProtocol;
 use crate::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
 
-/// An adapter factory that returns one scripted adapter for every provider
-/// and protocol.
-///
-/// Used by tests that drive the agent loop deterministically without a
-/// provider: the *binding* is still resolved through the catalog, so
-/// endpoint and credential validation are exercised exactly as in
-/// production.
 pub struct ScriptedAdapterFactory {
     adapter: Arc<dyn ModelAdapter>,
 }
 
 impl ScriptedAdapterFactory {
-    /// Creates a factory over one scripted adapter.
     #[must_use]
     pub const fn new(adapter: Arc<dyn ModelAdapter>) -> Self {
         Self { adapter }
@@ -58,8 +33,6 @@ impl ScriptedProviderAdapterFactory for ScriptedAdapterFactory {
     }
 }
 
-/// An adapter factory that resolves each provider/protocol pair through an
-/// explicit lookup closure.
 pub struct MappedAdapterFactory<F> {
     lookup: F,
 }
@@ -68,7 +41,6 @@ impl<F> MappedAdapterFactory<F>
 where
     F: Fn(&ProviderId, ModelProtocol) -> Option<Arc<dyn ModelAdapter>> + Send + Sync,
 {
-    /// Creates a factory over an explicit lookup.
     pub const fn new(lookup: F) -> Self {
         Self { lookup }
     }
@@ -90,10 +62,6 @@ where
     }
 }
 
-/// An adapter that is never invoked.
-///
-/// Used by tests that need a *resolved* model binding to exist without ever
-/// performing a model turn (for example projection read-model unit tests).
 #[derive(Debug, Clone, Copy)]
 pub struct NullAdapter;
 
@@ -111,31 +79,19 @@ impl ModelAdapter for NullAdapter {
     }
 }
 
-/// One model entry of a fixture catalog.
 #[derive(Debug, Clone)]
 pub struct FixtureModel {
-    /// The `provider-id/model-id` reference this model is published under.
     pub reference: String,
-    /// The protocol.
     pub protocol: ModelProtocol,
-    /// The context window in tokens.
     pub context_window: u64,
-    /// The configured maximum output tokens.
     pub max_output_tokens: u32,
-    /// The model-level native request parameters, as a JSON object, when the
-    /// model declares them.
     pub request_params: Option<serde_json::Value>,
-    /// The declared default profile and profiles object, when the model
-    /// declares Model Profiles.
     pub profiles: Option<(String, serde_json::Value)>,
-    /// The compat block, as a JSON object.
     pub compat: serde_json::Value,
-    /// Extra claimed input modalities beyond text.
     pub extra_input_modalities: Vec<&'static str>,
 }
 
 impl FixtureModel {
-    /// A plain text-only tool-calling model with a large window.
     #[must_use]
     pub fn text(reference: &str, protocol: ModelProtocol) -> Self {
         let compat = match protocol {
@@ -158,44 +114,36 @@ impl FixtureModel {
         }
     }
 
-    /// Sets the context window.
     #[must_use]
     pub const fn with_context_window(mut self, tokens: u64) -> Self {
         self.context_window = tokens;
         self
     }
 
-    /// Sets the configured maximum output tokens.
     #[must_use]
     pub const fn with_max_output_tokens(mut self, tokens: u32) -> Self {
         self.max_output_tokens = tokens;
         self
     }
 
-    /// Sets the model-level native request parameters.
     #[must_use]
     pub fn with_request_params(mut self, params: serde_json::Value) -> Self {
         self.request_params = Some(params);
         self
     }
 
-    /// Declares Model Profiles (programmatic camelCase profile objects) and
-    /// the default profile.
     #[must_use]
     pub fn with_profiles(mut self, default: &str, profiles: serde_json::Value) -> Self {
         self.profiles = Some((default.to_owned(), profiles));
         self
     }
 
-    /// Sets the compat block.
     #[must_use]
     pub fn with_compat(mut self, compat: serde_json::Value) -> Self {
         self.compat = compat;
         self
     }
 
-    /// Claims an additional input modality (used to prove the effective
-    /// capability intersection actually narrows a raw catalog claim).
     #[must_use]
     pub fn claiming_input(mut self, modality: &'static str) -> Self {
         self.extra_input_modalities.push(modality);
@@ -233,15 +181,6 @@ impl FixtureModel {
     }
 }
 
-/// Builds a validated catalog document from fixture models.
-///
-/// Every provider gets an explicit local base URL and a literal credential:
-/// there is no implicit endpoint anywhere, exactly as in production.
-///
-/// # Panics
-///
-/// Panics when the fixture models do not form a well-formed document, which
-/// always means the fixture itself is wrong.
 #[must_use]
 pub fn fixture_catalog_document(models: &[FixtureModel]) -> ModelCatalogDocument {
     let mut providers = serde_json::Map::new();
@@ -271,23 +210,12 @@ pub fn fixture_catalog_document(models: &[FixtureModel]) -> ModelCatalogDocument
         .expect("the fixture catalog document is well formed")
 }
 
-/// Builds a validated catalog from fixture models.
-///
-/// # Panics
-///
-/// Panics when the fixture models do not form a valid catalog, which always
-/// means the fixture itself is wrong.
 #[must_use]
 pub fn fixture_catalog(models: &[FixtureModel]) -> ModelCatalog {
     ModelCatalog::from_document(fixture_catalog_document(models))
         .expect("the fixture catalog validates")
 }
 
-/// Builds a binding registry over fixture models and one adapter factory.
-///
-/// # Panics
-///
-/// Panics when the fixture catalog or its bindings fail to resolve.
 #[must_use]
 pub fn fixture_registry(
     models: &[FixtureModel],
@@ -300,11 +228,6 @@ pub fn fixture_registry(
         .expect("fixture bindings resolve")
 }
 
-/// Builds a session model state selecting one fixture model.
-///
-/// # Panics
-///
-/// Panics when the selection does not resolve.
 #[must_use]
 pub fn fixture_session_model(
     models: &[FixtureModel],
@@ -319,12 +242,6 @@ pub fn fixture_session_model(
     .expect("the fixture session model resolves")
 }
 
-/// The single scripted-model session state used by most runtime tests: one
-/// Chat Completions model with a very large window and no reasoning block.
-///
-/// # Panics
-///
-/// Panics when the fixture does not resolve.
 #[must_use]
 pub fn scripted_session_model(adapter: Arc<dyn ModelAdapter>) -> SessionModelState {
     fixture_session_model(
@@ -352,11 +269,6 @@ pub fn scripted_continuation(tag: &str) -> ProviderContinuationState {
     })
 }
 
-/// A `requestParams` object literal.
-///
-/// # Panics
-///
-/// Panics when the value is not a JSON object.
 #[must_use]
 pub fn request_params(value: serde_json::Value) -> RequestParams {
     match value {

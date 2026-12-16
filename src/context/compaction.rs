@@ -34,9 +34,8 @@ pub(crate) use install::{
     preview_generated,
 };
 
-/// Optional execution attribution persisted with the compaction completion.
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_field_names)] // These are three independent identity domains.
+#[allow(clippy::struct_field_names)]
 pub(crate) struct CompactionAttribution {
     pub(crate) operation_id: crate::runtime::identity::CompactionOperationId,
     pub(crate) attempt_id: Option<AttemptId>,
@@ -55,7 +54,6 @@ impl Default for CompactionAttribution {
     }
 }
 
-/// The already-committed output of one compaction execution.
 #[derive(Debug)]
 pub(crate) struct ExecutedCompaction {
     pub(crate) newly_committed: bool,
@@ -64,19 +62,11 @@ pub(crate) struct ExecutedCompaction {
     pub(crate) carryover_level: Option<crate::model::CarryoverDetailLevel>,
 }
 
-/// A compaction pipeline failure, split at the durable commit boundary.
 #[derive(Debug)]
 pub(crate) enum CompactionExecutionError {
-    /// No durable transition occurred; the previous conversation remains
-    /// authoritative and may continue normally.
     Context(ContextError),
-    /// The durable authority rejected the atomic compaction transition, or
-    /// returned a result that violated the transition contract.
     Durable(String),
-    /// Another valid activation won the expected-Head compare-and-swap.
-    /// No receipt exists for this candidate; the current owner may revalidate.
     HeadChanged,
-    /// Commit is confirmed; execution must reconcile or stop without a contradictory failure fact.
     Committed {
         completed: Box<ExecutedCompaction>,
         error: String,
@@ -89,8 +79,6 @@ impl From<ContextError> for CompactionExecutionError {
     }
 }
 
-/// Owned copy of request-time constraints. A background Summary must not
-/// borrow a triggering Attempt's staged inputs or carryover.
 struct FrozenConstraints {
     focus: Option<String>,
     must_cover_through: Option<crate::runtime::identity::MessageId>,
@@ -145,7 +133,6 @@ impl FrozenConstraints {
     }
 }
 
-/// The sorted source lists required by the final Summary.
 #[derive(Default)]
 struct SummaryProvenance {
     sources: crate::model::projected::SourceRefs<CanonicalMessageRef>,
@@ -208,7 +195,6 @@ impl SummaryProvenance {
     }
 }
 
-/// Immutable source and invocation inputs shared by generation and its result.
 struct CapturedSource {
     code_mode: Option<rustx_types::context::code_mode::CodeModeDirectory>,
     history: crate::durable::projection::HistoricalModelInput,
@@ -225,7 +211,6 @@ struct CapturedSource {
     maximum_summary_output: u32,
 }
 
-/// Frozen finite capture; it carries no permission to replace the Head.
 pub(crate) struct CapturedCompaction {
     source: CapturedSource,
     budget: super::compaction_budget::CompactionBudget,
@@ -235,7 +220,7 @@ pub(crate) struct CapturedCompaction {
     carryover_level: Option<crate::model::CarryoverDetailLevel>,
 }
 
-#[allow(dead_code)] // The Session owner inspects the frozen prefix before spawning generation.
+#[allow(dead_code)]
 impl CapturedCompaction {
     pub(crate) fn source_history(&self) -> &crate::durable::projection::HistoricalModelInput {
         &self.source.history
@@ -256,8 +241,6 @@ impl CapturedCompaction {
     }
 }
 
-/// A locally validated Summary over one captured source. The candidate is
-/// evidence of the captured fit only: it is not authorized for async install.
 pub(crate) struct GeneratedCompaction {
     source: CapturedSource,
     captured_candidate: CheckpointCandidate,
@@ -268,7 +251,7 @@ pub(crate) struct GeneratedCompaction {
     carryover_level: Option<crate::model::CarryoverDetailLevel>,
 }
 
-#[allow(dead_code)] // The Session-scoped installer consumes these in #529.
+#[allow(dead_code)]
 impl GeneratedCompaction {
     pub(crate) fn source_history(&self) -> &crate::durable::projection::HistoricalModelInput {
         &self.source.history
@@ -292,8 +275,6 @@ impl GeneratedCompaction {
         &self.completed_coverage
     }
 
-    /// The candidate was priced against the capture and must be rebuilt for
-    /// current installation authority before an asynchronous commit.
     pub(crate) fn captured_candidate(&self) -> &CheckpointCandidate {
         &self.captured_candidate
     }
@@ -316,7 +297,6 @@ impl GeneratedCompaction {
     }
 }
 
-/// Standalone Context fixtures own the same operation lifetime explicitly.
 #[cfg(target_os = "linux")]
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -395,12 +375,6 @@ pub(crate) async fn execute_compaction(
     result
 }
 
-/// Plans, summarizes, validates, durably commits, and installs one compaction.
-///
-/// The caller exclusively owns `conversation` for the whole future. A
-/// cancellation or context error installs nothing. Success means the typed
-/// checkpoint, activation/head, operation receipt and actual completion fact
-/// were committed atomically before the current durable head was installed.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) async fn execute_compaction_in_operation(
     conversation: &mut ConversationState,
@@ -416,7 +390,6 @@ pub(crate) async fn execute_compaction_in_operation(
     operation: &dyn super::summarizer::SummaryOperation,
     progress: Option<&(dyn Fn(RuntimeEventEnvelope) + Send + Sync)>,
 ) -> Result<ExecutedCompaction, CompactionExecutionError> {
-    // Blocking and manual work retain the owner and deadline they admitted.
     let budget = operation.budget();
     if budget.operation_id() != &attribution.operation_id {
         return Err(ContextError::new(
@@ -469,7 +442,6 @@ pub(crate) async fn execute_compaction_in_operation(
     )
 }
 
-/// Preserve the admitted #522 owner, deadline and scope at blocking commit.
 pub(crate) fn activate_blocking_generated(
     conversation: &mut ConversationState,
     store: &dyn ConversationStore,
@@ -513,9 +485,6 @@ pub(crate) fn activate_blocking_generated(
     commit_compaction(conversation, store, input, carryover_level)
 }
 
-/// Freeze one historical cut and its Summary plan. The native caller must be
-/// at a structurally complete safe boundary before admitting this capture.
-/// The operation and its first reservation must remain with the native owner.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) async fn capture_compaction(
     context: &ContextRuntime,
@@ -610,9 +579,6 @@ pub(crate) async fn capture_compaction(
             Err(error) => return Err(error.into()),
         }
     };
-    // This is the same already-captured media projection the primary request
-    // sees. It renders upload paths without reading the referenced files and
-    // preserves every projected occurrence's index for coverage evidence.
     let chunks = engine.summary_chunks(
         &history.messages,
         &projection.messages,
@@ -654,8 +620,6 @@ pub(crate) async fn capture_compaction(
     })
 }
 
-/// Run the one ordered Summary generator over a detached capture. No mutable
-/// Conversation or installation authority enters this phase.
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn generate_compaction(
     captured: CapturedCompaction,
@@ -813,9 +777,6 @@ pub(crate) async fn generate_compaction(
         {
             Ok(accepted) if !accepted.text.trim().is_empty() => {
                 chunks.accept(&request)?;
-                // Scripted Context consumers have no native physical Call or
-                // generation authority. Keep their cursor private rather than
-                // publishing a progress fact that cannot be substantiated.
                 if accepted.generation.is_some() {
                     accepted_fragments = next_fragment;
                     progress(crate::events::types::RuntimeEventEnvelope {
@@ -859,8 +820,6 @@ pub(crate) async fn generate_compaction(
             {
                 budget.charge_recovery(cancellation)?;
                 output_budget = output_budget.saturating_mul(2).min(output_ceiling(budgets));
-                // Same unprocessed source, with more total output and a smaller
-                // input fragment. Provider-native reasoning controls are unchanged.
             }
             Err(error)
                 if error.kind == ContextErrorKind::SummaryInputTooLarge
@@ -876,9 +835,6 @@ pub(crate) async fn generate_compaction(
                 }
                 let additional_output =
                     u64::from(output_budget.saturating_sub(budgets.summary_output_budget));
-                // Price the exact failed request and ensure that request no
-                // longer satisfies the next preflight, even when it was much
-                // smaller than the old nominal input limit.
                 budget.charge_recovery(cancellation)?;
                 budgets.summary_input_limit = budget.shrink_summary_input_limit(
                     budgets.summary_input_limit,
@@ -897,8 +853,6 @@ pub(crate) async fn generate_compaction(
             Err(error) => return Err(error.into()),
         }
     }
-    // Only ChunkPlan can mint this witness, after every frozen source range
-    // has actually been accepted. Later reductions retain the same coverage.
     let completed_coverage = chunks.completed_coverage()?;
     if usize::try_from(completed_coverage.source_count()).ok() != Some(retired_count) {
         return Err(ContextError::new(
@@ -1133,9 +1087,6 @@ pub(crate) async fn generate_compaction(
     })
 }
 
-/// Commit a candidate already validated by the current installation owner.
-/// The caller supplies current Head/owner/cancellation authority; generation
-/// evidence by itself is never an installation grant.
 pub(crate) fn commit_compaction(
     conversation: &mut ConversationState,
     store: &dyn ConversationStore,
@@ -1151,8 +1102,6 @@ pub(crate) fn commit_compaction(
         Ok(receipt) => receipt,
         Err(error) => match store.projection_receipt(&operation_id, &fingerprint) {
             Ok(Some(mut receipt)) => {
-                // This is first delivery after an uncertain native commit,
-                // unlike an ordinary duplicate operation receipt lookup.
                 receipt.newly_committed = true;
                 receipt
             }
@@ -1194,8 +1143,6 @@ pub(crate) fn commit_compaction(
             current.cut.activation.0,
         )
     };
-    // A transient hot read/install failure gets one authoritative reconciliation.
-    // Both reads fence ownership and load the current head, never the old receipt.
     let installed = reload_current().or_else(|_| reload_current());
     match installed {
         Ok(current) => {
@@ -1220,10 +1167,7 @@ fn summary_input_limit(budgets: super::CompactionBudgets, output_budget: u32) ->
     ))
 }
 
-/// Shorter visible content must not reduce the unchanged Profile's reasoning
-/// allowance. Every physical retry keeps the original operation lifetime and
-/// reprices the complete request before reserving its next Call.
-#[allow(clippy::too_many_arguments)] // Both stages retain the same frozen request and accounting context.
+#[allow(clippy::too_many_arguments)]
 async fn reduce_summary(
     mut request: super::summarizer::SummaryRequest,
     operation: &dyn super::summarizer::SummaryOperation,

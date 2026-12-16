@@ -1,9 +1,7 @@
-//! Versioned stream projections for native types with mixed historical/private ownership.
 use crate::model::snapshot::RequestSnapshot;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// Explicit schema: new durable fields cannot silently become archive fields.
 #[derive(Serialize)]
 struct ArchiveRequestSnapshotV5<'a> {
     exact_reconstruction: bool,
@@ -94,8 +92,6 @@ pub(super) fn message(message: &crate::message::types::MessageBlock) -> Value {
     }
 }
 
-/// Export inspection bytes and scoped provenance without claiming exact native replay.
-/// No destination execution or canonical identities are invented for Derived messages.
 pub(super) fn checkpoint(
     checkpoint: &crate::durable::projection::ProjectionCheckpoint,
 ) -> std::io::Result<Value> {

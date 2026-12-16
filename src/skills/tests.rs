@@ -1,4 +1,3 @@
-//! Definition semantics and real I/O boundaries, independent of asset size.
 use super::{SkillDiscovery, SkillPackage};
 use crate::runtime::CancellationSignal;
 use std::io::Write;

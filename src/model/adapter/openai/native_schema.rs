@@ -1,4 +1,3 @@
-//! Native Structured Outputs limits at the official `OpenAI` endpoint.
 use serde_json::Value;
 
 use crate::model::structured::PreparedResponseSchema;

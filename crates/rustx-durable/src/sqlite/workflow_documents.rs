@@ -1,5 +1,3 @@
-//! Frozen Workflow definitions and their run bindings in the document store.
-
 use rusqlite::{Connection, Transaction};
 use rustx_types::runtime::identity::ConversationId;
 use rustx_types::runtime::workflow::{WorkflowPolicy, WorkflowRunId};
@@ -17,7 +15,6 @@ use crate::workflow::snapshot::{
 const DEFINITION: &str = "workflow-definition";
 const RUN: &str = "workflow-run";
 
-/// Keep the authority evidence separate from the transferable authored document.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RunBinding {

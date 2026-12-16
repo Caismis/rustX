@@ -1,5 +1,3 @@
-//! Lightweight observations of existing native owners. These observations never
-//! authorize execution, cancellation, settlement or residency.
 use super::{ConversationRuntime, RuntimeInner};
 use tokio::sync::watch;
 
@@ -27,7 +25,7 @@ impl Drop for TaskActivityLease {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // Independent facts from native owners, not a state machine.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct RuntimeActivity {
     pub active: bool,
     pub waiting_on_approval: bool,
@@ -35,8 +33,6 @@ pub(crate) struct RuntimeActivity {
     pub system_error: bool,
 }
 
-/// Receivers retain scalars, not runtimes or history. A manager observer may
-/// hold these across retirement without pinning any native execution owner.
 pub(crate) struct ActivityChanges {
     tasks: watch::Receiver<usize>,
     interactions: watch::Receiver<()>,
@@ -59,7 +55,6 @@ impl ActivityChanges {
 }
 impl RuntimeInner {
     fn try_activity(&self) -> Option<RuntimeActivity> {
-        // Never take the residency registry while holding any native lock.
         let state = self.state.try_lock().ok()?;
         let (foreground, system_error) = {
             (
@@ -71,9 +66,6 @@ impl RuntimeInner {
         #[cfg(test)]
         self.enter_probe_gate(|probe| probe.activity_capture_gate.clone());
         let tasks = *self.activity.0.borrow();
-        // Hold these native leaf owners together, in this one documented
-        // order. Independent BG/Sub/Aux handoffs cannot produce a mixed idle
-        // cut. No callback performs I/O or re-enters another native owner.
         let mut activity = self
             .interaction
             .with_activity_waits(|waits| {
@@ -105,11 +97,6 @@ impl RuntimeInner {
                     .flatten()
             })
             .flatten()?;
-        // Gate failure is absorbing and may be requested by an auxiliary
-        // settlement without taking the coordinator. Read it after releasing
-        // the leaf locks: reserve_class takes Gate -> Aux, so Aux -> Gate
-        // would invert that order. A fault followed by retirement must never
-        // become an idle observation.
         activity.system_error |= self.durability_gate.try_is_failed()?;
         Some(activity)
     }
@@ -124,9 +111,6 @@ impl ConversationRuntime {
     pub(crate) fn activity(&self) -> Option<RuntimeActivity> {
         self.inner.try_activity()
     }
-    /// An observer recovery worker waits outside Coordinator, residency and
-    /// per-Thread capture locks. Even metadata holders that emit no activity
-    /// notification release these native mutexes; no timer or polling needed.
     pub(crate) fn wait_activity_ready(&self) {
         drop(self.inner.lock_state());
         let _ = self.inner.durability_gate.admission_failure();
@@ -197,8 +181,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // Auxiliary retirement can close this absorbing frontier without the
-        // coordinator. The status reader already observed healthy admission.
         runtime.inner.durability_gate.commit_failure(
             DurableOperation::SelectPendingBatch,
             "settlement failed".into(),

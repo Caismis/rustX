@@ -1,5 +1,3 @@
-//! Coherent cold session, history, statistics, trace, archive, and preview reads.
-
 use super::super::session::DisplayPreviewSubject;
 use super::{
     DisplayPreviewRepair, DisplayPreviewRepairReport, SessionController, SessionError, SessionId,
@@ -59,7 +57,6 @@ impl SessionController {
     pub async fn read_session(&self, id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         self.catalog.lock().await.snapshot(id)
     }
-    /// Read a bounded durable window without composing a runtime or resolving tools.
     pub(crate) async fn read_history(
         &self,
         id: &SessionId,
@@ -154,7 +151,6 @@ impl SessionController {
             detail: error.to_string(),
         })?
     }
-    /// Durable inspection uses the same projection as live trace, without runtime startup.
     pub(crate) async fn read_trace<T: Send + 'static>(
         &self,
         id: &SessionId,
@@ -183,7 +179,6 @@ impl SessionController {
             detail: error.to_string(),
         })?
     }
-    /// Execute a bounded native trace read under this exact node's storage access.
     pub(crate) async fn read_trace_observation<T: Send + 'static>(
         &self,
         id: &SessionId,
@@ -302,8 +297,6 @@ impl SessionController {
     ) -> Result<DisplayPreviewRepair, SessionError> {
         Ok(self.repair_display_preview_report(id).await?.repair)
     }
-    /// The repair algorithm plus the subject its read observed; see
-    /// [`SessionController::repair_display_preview`].
     pub(crate) async fn repair_display_preview_report(
         &self,
         id: &SessionId,
@@ -323,7 +316,6 @@ impl SessionController {
             }
             catalog.clone()
         };
-        // Outside the catalog mutex: the only store I/O of the repair.
         let subject = match snapshot.display_preview_subject(id) {
             Ok(subject) => subject,
             Err(SessionError::UnknownSession { .. }) => {
@@ -334,16 +326,10 @@ impl SessionController {
         let DisplayPreviewSubject::Derived(preview) = &subject else {
             return Ok(report(DisplayPreviewRepair::EmptySubject, Some(subject)));
         };
-        // The one test-only interleaving seam, shared with the one-shot
-        // publisher: the subject is derived and the projection is still known
-        // absent, and no catalog mutex is held. See
-        // `session_display_projection::publication_test_support`.
         #[cfg(test)]
         super::super::session_display_projection::publication_test_support::park(id).await;
         match self.publish_display_preview(id, preview).await {
             Ok(true) => Ok(report(DisplayPreviewRepair::Published, Some(subject))),
-            // A racing publisher/repair committed first; the projection is
-            // settled all the same.
             Ok(false) => Ok(report(DisplayPreviewRepair::AlreadyPresent, Some(subject))),
             Err(SessionError::UnknownSession { .. } | SessionError::DeletingSession { .. }) => {
                 Ok(report(DisplayPreviewRepair::SessionGone, Some(subject)))

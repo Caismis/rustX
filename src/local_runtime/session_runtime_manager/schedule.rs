@@ -1,4 +1,3 @@
-//! Finite manager-owned storage flights, separate from runtime residency.
 use super::super::session::{SessionId, SessionNodeId};
 use super::super::session_controller::SessionAccess;
 use super::{
@@ -37,8 +36,6 @@ impl ScanReadWorker {
             .spawn(move || {
                 while let Ok(job) = receiver.recv() {
                     job(Some(&worker_active));
-                    // Do not clear the flag here: publishing a reply can overlap
-                    // with a newer submit that has already claimed this worker.
                 }
             })
             .is_ok();
@@ -95,9 +92,6 @@ impl ScheduleScanReadLane {
             {
                 Ok(()) => return receiver,
                 Err(returned) => {
-                    // The receiver is gone. Keeping the claim set makes this
-                    // dead worker permanently unavailable instead of retrying it
-                    // on every later scan read.
                     overflow = returned.0;
                 }
             }
@@ -215,8 +209,6 @@ impl SessionRuntimeManager {
         }
     }
 
-    /// Keep file I/O and recurrence evaluation off the Session executor. A
-    /// dropped response does not release the manager's physical commit permit.
     pub(super) async fn product_schedule<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&SchedulerStore) -> Result<T, SchedulerStoreError> + Send + 'static,
@@ -435,8 +427,6 @@ impl SessionRuntimeManager {
             #[cfg(test)]
             let runtime_handle = tokio::runtime::Handle::current();
             #[cfg(test)]
-            // Only explicitly registered read hooks belong in this path. Creating
-            // the full per-target fixture here distorts native scale measurements.
             let probe = self
                 .registry
                 .0
@@ -524,7 +514,7 @@ impl SessionRuntimeManager {
         state.schedule_commits.send_modify(|n| *n += 1);
         Ok(CommitPermit(state.schedule_commits.clone()))
     }
-    #[allow(clippy::too_many_lines)] // Selection, registered ownership and owned reply stay in one protocol.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn schedule_operation(
         &self,
         session: &SessionId,
@@ -676,7 +666,7 @@ impl SessionRuntimeManager {
             }
         }
     }
-    #[allow(clippy::too_many_lines)] // Explicit acquire/commit/close/terminal ownership phases.
+    #[allow(clippy::too_many_lines)]
     fn spawn_schedule_storage(
         &self,
         flight: Arc<StorageFlight>,
@@ -846,7 +836,6 @@ impl SessionRuntimeManager {
         });
     }
 }
-/// Drop cannot claim absence while an allocation or connection remains retained.
 struct StorageTerminal {
     recovering: bool,
     owner: SessionRuntimeManager,

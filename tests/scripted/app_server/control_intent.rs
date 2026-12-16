@@ -1,4 +1,3 @@
-//! Reserved control admission commits intent while existing native wait owners remain blocked.
 use super::*;
 use crate::app_server::{connection::Reply, transport::Outbound};
 use crate::tools::executor::ToolExecutor;
@@ -129,8 +128,6 @@ async fn t14_t20_two_execution_intents_bypass_six_waits_and_eight_unpolled_obser
         let agent_reply = agent_cancel.await;
         assert!(matches!(job_reply.produced(), Response::Success(response) if matches!(&response.result, MethodResult::JobCancellationAccepted { job_id: captured } if captured == &job_id)));
         assert!(matches!(agent_reply.produced(), Response::Success(response) if matches!(&response.result, MethodResult::AgentInterruptionAccepted { agent_id, activation_id: Some(captured) } if agent_id == &child.agent && captured == &activation)));
-        // Future completion is not response disposition: both control slots
-        // remain owned while their real outbound records have accepted no bytes.
         refused(&child, 305, Method::TurnCancel { turn_id: crate::runtime::identity::AttemptId::new("obsolete-turn"), target: child.target.clone() }, ErrorData::RequestCapacity).await;
         assert_pending(&mut waits);
         assert!(cancellation.lock().unwrap().as_ref().unwrap().is_cancelled());

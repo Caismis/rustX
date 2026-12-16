@@ -1,5 +1,3 @@
-//! Model waits observe the durable inbox without adopting it or taking the
-//! coordinator's wake permit. A targeted wait owns one activation capture.
 use super::{
     AgentControlError, AgentId, AgentState, CapturedAgentActivation, PoisonError, SubagentId,
     SubagentRegistry, SubagentSnapshot,
@@ -181,8 +179,6 @@ impl SubagentRegistry {
                         .map_or(&agent.latest_activation, |reservation| {
                             &reservation.activation_id
                         });
-                    // A later resume can win between the settlement poll and this
-                    // observation. Its state must not be attributed to the capture.
                     let observed = if current == activation {
                         Self::agent_state_locked(&state, id).ok_or(AgentControlError::Settlement)?
                     } else {
@@ -207,8 +203,6 @@ impl SubagentRegistry {
             let Some((id, capture)) = id.zip(captured) else {
                 return std::future::pending().await;
             };
-            // A pre-crash observer still owns its exact interrupted activation.
-            // Fresh waits after reconciliation capture absence instead.
             if let Some(activation) = capture.id.as_ref()
                 && let Some(snapshot) = self.snapshot(activation)
                 && snapshot.is_settled()
@@ -270,8 +264,6 @@ impl SubagentRegistry {
         else {
             return Ok(None);
         };
-        // Queue promotion changes adoption order. Watermarks advance in
-        // acceptance order, so a newer steer cannot hide an older queued item.
         batch.items.sort_unstable_by_key(|item| item.sequence);
         // Only claiming a wakeup is serialized. The canonical batch stays
         // intact for the Agent Loop, even after the observing script exits.
@@ -308,12 +300,8 @@ impl SubagentRegistry {
             }) {
                 let snapshot = record.snapshot();
                 if !snapshot.state.is_terminal() && !record.publication_abandoned {
-                    // Keep the watermark behind this notice until the terminal
-                    // proof is visible under the same registry lock.
                     return Ok(None);
                 }
-                // Success publishes a runtime notice and its adjacent child
-                // report in one transaction. They are one completion wake.
                 let last = batch
                     .items
                     .get(index + 1)

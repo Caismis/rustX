@@ -1,7 +1,3 @@
-//! Management continuations for complete observations too large for the hot
-//! declaration cache. Only the publication ticket can install a spill. The
-//! unlinked file closes on expiry, replacement or revocation, and readers
-//! never have to decode the entire catalog to serve the next page.
 use super::{BYTE_BUDGET, CAPACITY, CatalogKey, CatalogTicket, McpCatalogSnapshot, TTL, store};
 use crate::tools::mcp::{
     CanonicalMcpTool, McpNegotiatedCapabilities,
@@ -82,7 +78,6 @@ impl ManagementCatalog {
         instructions: Option<Arc<str>>,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<Self> {
-        // Write the offset table and payload through independent file positions.
         let file = tempfile::tempfile()?;
         let mut position = (index.total as u64 + 1) * 8;
         let mut data = BufWriter::new(&file);
@@ -110,8 +105,6 @@ impl ManagementCatalog {
             version: super::NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })))
     }
-    // Only consumers explicitly requesting the complete native declaration set
-    // materialize it. Connection retention and invocation use the indexed view.
     pub(in crate::tools::mcp) fn discovery(&self) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
         match self {
             Self::Hot(snapshot) => Ok(snapshot.discovery.clone()),

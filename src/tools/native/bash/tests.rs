@@ -451,7 +451,7 @@ async fn run_with(
 /// Executes one invocation through the executor with explicit test
 /// control seams and a caller-controlled cancellation signal. Takes
 /// owned values so it can be spawned without borrowing.
-#[allow(clippy::too_many_arguments)] // a bounded test-only fixture surface
+#[allow(clippy::too_many_arguments)]
 async fn run_with_control(
     command: String,
     control: BashTestControl,
@@ -500,7 +500,6 @@ async fn run_with_control(
     tool.start(invocation, context).completion.await
 }
 
-/// Whether a specific process still exists (signal-0 probe).
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
@@ -509,7 +508,6 @@ fn process_alive(pid: i32) -> bool {
     }
 }
 
-/// The fixture owns this child even if a containment assertion panics.
 #[cfg(unix)]
 struct UnrelatedProcess(std::process::Child);
 
@@ -521,9 +519,6 @@ impl Drop for UnrelatedProcess {
     }
 }
 
-/// The process-group id of a fixture process, from `/proc/<pid>/stat`
-/// (test-only fixture-topology inspection; `/proc` is never the
-/// production ownership authority).
 #[cfg(unix)]
 #[cfg(target_os = "linux")]
 fn pgrp_of(pid: i32) -> Option<i32> {
@@ -704,8 +699,6 @@ async fn a_replaced_namespace_rotates_without_losing_foreground_output() {
     );
 }
 
-/// A spill allocation failure (unavailable output directory) is represented
-/// explicitly as well.
 #[tokio::test]
 async fn spill_allocation_failure_fails_the_invocation_explicitly() {
     let (_dir, artifacts, tool_output, workspace) = fixture();
@@ -739,10 +732,6 @@ async fn spill_allocation_failure_fails_the_invocation_explicitly() {
     assert_ne!(diagnostic, "");
 }
 
-/// A spill WRITE failure after the spill was already allocated (the
-/// deterministic `fail_writes_after` seam, not an open failure) is
-/// represented explicitly: a successful process can never become a lossy
-/// success, and no complete-output locator is advertised.
 #[tokio::test]
 async fn spill_write_failure_after_allocation_fails_the_invocation_explicitly() {
     let (_dir, artifacts, tool_output, workspace) = fixture();
@@ -790,16 +779,10 @@ async fn spill_write_failure_after_allocation_fails_the_invocation_explicitly() 
     );
 }
 
-/// Cancellation owns the terminal outcome even when the capture later
-/// fails: the semantic terminal winner stays `Cancelled`, the bounded
-/// diagnostic is retained, and the partial spill is never advertised as
-/// complete — no complete-output locator and no "complete output" claim.
 #[cfg(unix)]
 #[tokio::test]
 async fn cancellation_owns_the_outcome_and_a_failed_spill_is_never_advertised() {
     let (_dir, artifacts, tool_output, workspace) = fixture();
-    // The spill opens at the crossing and its very first (prefix) write
-    // fails: the partial file exists while the process keeps running.
     tool_output.fail_writes_after(0);
     let cancellation = CancellationSignal::new();
     let control = BashTestControl::new();
@@ -845,10 +828,6 @@ async fn cancellation_owns_the_outcome_and_a_failed_spill_is_never_advertised() 
         "cancellation remains the semantic terminal winner, got {:?}",
         result.status
     );
-    // The tool-owned JSON carries no magic output keys; the
-    // complete-vs-partial truth is typed runtime-owned metadata. The
-    // incomplete spill remains available, but it is never advertised as
-    // complete.
     let content = result
         .content
         .iter()
@@ -877,8 +856,6 @@ async fn cancellation_owns_the_outcome_and_a_failed_spill_is_never_advertised() 
             && diagnostic.contains("test-forced output write failure"),
         "the native storage diagnostic is retained: {diagnostic}"
     );
-    // The canonical result projection presents the typed continuation once
-    // so the model learns the truth from the result.
     let note = result.model_facing_projection().as_text();
     assert!(
         note.contains("Partial output only:") && note.contains(diagnostic),
@@ -947,16 +924,11 @@ async fn redirected_descendant_does_not_escape_the_owned_domain() {
         .trim()
         .parse()
         .expect("anchor pid");
-    // The owned process group is quiescent and the descendant is gone.
     wait_for_group_death(anchor_pid).await;
     wait_for_process_death(descendant_pid).await;
     let _ = dir;
 }
 
-/// Issue #202: a confirmed local timeout is `TimedOut` — the deadline
-/// expired AND rustX established terminal settlement of the invocation-owned
-/// process tree — and the model-facing projection is non-empty, bounded, and
-/// states both halves of that contract.
 #[cfg(unix)]
 #[tokio::test]
 async fn confirmed_timeout_is_timed_out_with_bounded_model_facing_feedback() {
@@ -1288,7 +1260,6 @@ async fn natural_success_requires_terminal_child_ownership() {
     )
     .expect("test kills the owned group");
     wait_for_process_death(descendant_pid).await;
-    // 3. The executor resumes and observes the terminal child set.
     hook.release();
     let result = tokio::time::timeout(Duration::from_secs(20), task)
         .await
@@ -1400,8 +1371,6 @@ async fn signal_failure_settles_as_an_explicit_failed_result() {
     let _ = dir;
 }
 
-/// A supervisor setup failure is an explicit failed result: the
-/// invocation never claims a lifecycle it cannot establish.
 #[tokio::test]
 async fn supervisor_setup_failure_settles_as_an_explicit_failed_result() {
     let (_dir, artifacts, tool_output, workspace) = fixture();
@@ -1520,9 +1489,6 @@ async fn wait_failure_settles_as_an_explicit_failed_result() {
         "an injected wait failure must be an explicit failed result, got {:?}",
         result.status
     );
-    // The failure was terminal: the descendant and the whole owned
-    // group are provably gone by the time the result exists, with no
-    // test-side kill.
     let anchor_pid: i32 = std::fs::read_to_string(&anchor_pid_file)
         .expect("anchor pid file")
         .trim()
@@ -1632,8 +1598,6 @@ async fn no_signals_are_issued_after_ownership_loss() {
             .all(|attempt| !attempt.emitted),
         "every inner attempt before the fallback containment was refused"
     );
-    // 5. The owned group was contained and is terminal: the group and
-    //    the descendant are provably gone without any test-side kill.
     wait_for_group_death(anchor_pid).await;
     wait_for_process_death(descendant_pid).await;
     let _ = dir;
@@ -1683,14 +1647,8 @@ async fn control_channel_abandonment_contains_the_owned_tree() {
         process_alive(descendant_pid),
         "the descendant must be alive when the owner disappears"
     );
-    // The execution owner disappears: the future is dropped with no
-    // cancellation request and no result. The test is about ownership
-    // containment, not about a returned ToolExecutionResult.
     task.abort();
     let _ = task.await;
-    // The supervisor fail-safe-contained the invocation: the
-    // descendant and the whole owned group are provably gone without
-    // any test-side kill.
     wait_for_process_death(descendant_pid).await;
     wait_for_group_death(anchor_pid).await;
     let _ = dir;
@@ -1703,7 +1661,7 @@ async fn control_channel_abandonment_contains_the_owned_tree() {
 /// in the test's own process group survives.
 #[cfg(unix)]
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One native failure/containment/output settlement proof.
+#[allow(clippy::too_many_lines)]
 async fn fallback_containment_does_not_kill_unrelated_processes() {
     use futures_util::FutureExt;
     use rustx_process_supervisor::bash_supervisor::diagnostics::{Entry, Event, FixtureControl};
@@ -2023,8 +1981,6 @@ async fn descendant_replacement_keeps_the_invocation_active_until_reaped() {
     tokio::time::timeout(Duration::from_secs(15), hook.await_shell_exit())
         .await
         .expect("the shell-exit boundary is observed");
-    // 2. A is gone and B (A's replacement) is provably still alive and
-    //    owned by the invocation supervisor.
     let a_pid: i32 = std::fs::read_to_string(&a_pid_file)
         .expect("a pid file")
         .trim()
@@ -2043,8 +1999,6 @@ async fn descendant_replacement_keeps_the_invocation_active_until_reaped() {
         process_alive(b_pid),
         "B must still be owned and alive at the shell-exit boundary"
     );
-    // 3. The executor resumes; the invocation must NOT settle while B is
-    //    owned — only the invocation timeout can settle it.
     hook.release();
     let result = tokio::time::timeout(Duration::from_secs(20), task)
         .await
@@ -2055,7 +2009,6 @@ async fn descendant_replacement_keeps_the_invocation_active_until_reaped() {
         ToolExecutionStatus::TimedOut,
         "the invocation must stay active while the supervisor owns B"
     );
-    // 4. After the termination the whole owned domain is terminal.
     let anchor_pid: i32 = std::fs::read_to_string(&anchor_pid_file)
         .expect("anchor pid file")
         .trim()
@@ -2189,10 +2142,6 @@ async fn setsid_escape_attempt_times_out_with_the_owned_group() {
     let _ = dir;
 }
 
-/// The direct `setsid` escape-attempt cancellation regression:
-/// cancellation terminates the owned group — the rejected attempt
-/// cannot survive it — and settles `Cancelled` in bounded time with the
-/// recorded attempt pid provably dead.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn setsid_escape_attempt_cancels_with_the_owned_group() {
@@ -2327,8 +2276,6 @@ async fn hidden_group_descendant_cannot_be_hidden_by_a_setsid_escape_attempt() {
         Err(nix::errno::Errno::ESRCH) => {}
         Err(error) => panic!("cannot observe A's process group: {error}"),
     }
-    // 4. The executor resumes; the invocation must NOT settle while B
-    //    is owned — only the invocation timeout can settle it.
     hook.release();
     let result = tokio::time::timeout(Duration::from_secs(20), task)
         .await
@@ -2340,23 +2287,12 @@ async fn hidden_group_descendant_cannot_be_hidden_by_a_setsid_escape_attempt() {
         "the invocation must stay active while B is owned, got {:?}",
         result.status
     );
-    // 5. After the timeout-driven termination the whole owned domain is
-    //    terminal: B and the group are gone (A either died in the group
-    //    or was terminated with it).
     wait_for_process_death(a_pid).await;
     wait_for_process_death(b_pid).await;
     wait_for_group_death(anchor_pid).await;
     let _ = dir;
 }
 
-/// The bounded-settlement regression: the stdout capture reader is held
-/// open deterministically past the bounded confirmation window (the
-/// test-only seam, never a production configuration). The owned process
-/// tree is already terminal, so only the capture can be wedged; the
-/// state machine must still settle within the strict outer bound — the
-/// capture is force-finalized (the reader task is aborted) and the
-/// invocation settles as an explicit bounded `Failed`. No unbounded
-/// wait remains.
 #[cfg(unix)]
 #[tokio::test]
 async fn stuck_capture_settles_boundedly_as_an_explicit_failure() {
@@ -2377,8 +2313,6 @@ async fn stuck_capture_settles_boundedly_as_an_explicit_failure() {
     tokio::time::timeout(Duration::from_secs(15), hold.await_parked())
         .await
         .expect("the stdout reader parks after EOF");
-    // The bounded confirmation window expires into an explicit bounded
-    // failure within the strict outer bound.
     let result = tokio::time::timeout(Duration::from_secs(25), task)
         .await
         .expect("the invocation settles within the strict outer bound")
@@ -2391,8 +2325,6 @@ async fn stuck_capture_settles_boundedly_as_an_explicit_failure() {
     let _ = dir;
 }
 
-/// The process-confirmation watchdog records failure intent but cannot
-/// commit a result before the authoritative terminal event is admitted.
 #[cfg(unix)]
 #[tokio::test]
 async fn quiescence_watchdog_cannot_bypass_process_terminality() {
@@ -2449,7 +2381,7 @@ async fn quiescence_watchdog_cannot_bypass_process_terminality() {
 /// No shell is orphaned merely to recover a stopped supervisor.
 #[cfg(unix)]
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One exact native stop/containment/reap scenario.
+#[allow(clippy::too_many_lines)]
 async fn stopped_anchor_supervisor_is_contained_by_the_outer() {
     use rustx_process_supervisor::bash_supervisor::diagnostics::{Entry, Event};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2522,8 +2454,6 @@ async fn stopped_anchor_supervisor_is_contained_by_the_outer() {
         .unwrap()
         .unwrap();
     assert_eq!(&label, b"S");
-    // Cancellation follows the exact native stop observation. The outer is
-    // parked only by this private fixture; no scheduler race selects the path.
     assert!(!task.is_finished(), "stop observation is not terminality");
     cancelling.cancel();
     stopped.write_all(&[1]).await.unwrap();
@@ -2632,8 +2562,6 @@ async fn stopped_anchor_supervisor_is_contained_by_the_outer() {
             .any(|entry| matches!(entry.event, Event::Signal { .. })),
         "signal after anchor release: {evidence}"
     );
-    // Publication logging is after the frame write, so receiver logging may
-    // precede it. Assert each owner's causal order, not cross-process file I/O.
     let mut runner_events = events.iter();
     assert!(runner_events.any(|entry| matches!(entry.event, Event::TerminalObserved)));
     assert!(runner_events.any(|entry| matches!(entry.event, Event::DirectChildReaped)));
@@ -2832,11 +2760,7 @@ async fn emergency_anchor_unavailable_never_settles_an_owned_invocation() {
         process_capable_of_executing(shell_pid),
         "the owned group must still be executing when emergency containment runs"
     );
-    // Emergency containment runs with the anchor unavailable; the
-    // seam'd semantic state is the deterministic proof.
     eof.release_emergency_containment();
-    // The invocation must NOT settle: `AnchorUnavailable` is never a
-    // terminal proof and the lifecycle stays non-terminal.
     let still_pending = tokio::time::timeout(Duration::from_secs(2), &mut task)
         .await
         .is_err();
@@ -2890,8 +2814,6 @@ async fn terminal_frame_then_eof_never_overrides_terminality() {
         workspace,
         None,
     ));
-    // 1. The authoritative terminal frame is parsed (its state
-    //    transition is test-held only).
     tokio::time::timeout(Duration::from_secs(15), hold.await_held())
         .await
         .expect("the terminal frame is parsed");
@@ -2958,7 +2880,6 @@ async fn concurrent_supervisor_loss_containment_is_isolated() {
         start_supervisor_loss_fixture(CancellationSignal::new()).await;
     assert!(process_capable_of_executing(shell_a));
     assert!(process_capable_of_executing(shell_b));
-    // Contain A: B must remain completely untouched.
     eof_a.release_emergency_containment();
     let result_a = tokio::time::timeout(Duration::from_secs(8), task_a)
         .await
@@ -2975,7 +2896,6 @@ async fn concurrent_supervisor_loss_containment_is_isolated() {
         process_capable_of_executing(shell_b),
         "containing invocation A must never signal or reap invocation B"
     );
-    // Contain B: only now does B become terminal.
     eof_b.release_emergency_containment();
     let result_b = tokio::time::timeout(Duration::from_secs(8), task_b)
         .await
@@ -3033,8 +2953,6 @@ async fn bash_catastrophic_containment_does_not_touch_foreign_adopted_child() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    // U is adopted by the runtime process (test-only /proc fixture
-    // inspection; /proc is never the production ownership authority).
     let self_pid = i32::try_from(std::process::id()).expect("pid fits i32");
     loop {
         let parent = std::fs::read_to_string(format!("/proc/{u_pid}/stat"))
@@ -3155,8 +3073,6 @@ mod macos_exit_trap_tests {
         panic!("process {pid} is still alive after the deadline");
     }
 
-    /// Runs one trap-replacement fixture and proves the owned background
-    /// descendant was terminated, never falsely reported terminal.
     async fn assert_background_descendant_is_contained(trap_line: &str) {
         let (dir, artifacts, tool_output, workspace) = fixture();
         let root = workspace.root().to_path_buf();
@@ -3297,7 +3213,7 @@ while True:
     /// group, the invocation still reaches its normal owned-PGID settlement,
     /// and that settlement does not imply the escaped descendant is gone.
     #[tokio::test]
-    #[allow(clippy::similar_names)] // pid/pgid/sid are intentionally parallel process identities
+    #[allow(clippy::similar_names)]
     async fn escaped_descendant_is_outside_the_owned_group_and_survives_settlement() {
         let (dir, artifacts, tool_output, workspace) = fixture();
         let root = workspace.root().to_path_buf();
@@ -3357,8 +3273,6 @@ while True:
         let (pre_pid, pre_pgid, _pre_sid) = read_state(&pre_path);
         let (escaped_pid, escaped_pgid, escaped_sid) = read_state(&post_path);
 
-        // Cleanup is armed before any assertion so a failure can never leak
-        // the escaped helper.
         let _cleanup = EscapedProcessCleanup(escaped_pid);
 
         // The helper is the shell's real descendant: the shell-recorded
@@ -3386,15 +3300,11 @@ while True:
             "the helper left the invocation process group"
         );
 
-        // The invocation settled its owned group, but that settlement does
-        // not imply the escaped descendant is gone: it is still alive.
         assert!(
             process_alive(escaped_pid),
             "the escaped descendant is outside the owned group and must still be alive after settlement"
         );
 
-        // The test itself owns the escaped process cleanup: the supervisor
-        // never claimed to contain it.
         kill(Pid::from_raw(escaped_pid), Signal::SIGKILL).expect("kill the escaped descendant");
         wait_for_process_death(escaped_pid).await;
         let _ = dir;

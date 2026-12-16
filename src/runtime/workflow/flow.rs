@@ -1,16 +1,9 @@
-//! Activation proofs for a finite DAG. Joins wait for all incoming paths to
-//! settle; only selected paths run. A producer is in scope exactly when it is
-//! an ancestor and every activation of the consumer also activates it.
 use super::{
     BTreeMap, BTreeSet, SchemaMap, WorkflowBlock, WorkflowCompileError, WorkflowEdgeProgram,
     WorkflowModelErrorStrategy, WorkflowNodeDefinition, WorkflowPort, WorkflowValueErrorStrategy,
 };
 use biodivine_lib_bdd::{Bdd, BddVariableSet, op_function};
 
-// An exclusive choice needs only ceil(log2(exits)) independent decisions.
-// Split each existing outcome at most once per level. This keeps guards
-// disjoint and exhaustive even when the exit count is not a power of two,
-// without retaining a progressively longer prefix for every authored exit.
 fn choice_bits(exits: usize) -> usize {
     exits.saturating_sub(1).bit_width() as usize
 }
@@ -45,11 +38,9 @@ pub(super) struct ActivationScopes {
     empty: Bdd,
     active: BTreeMap<String, Bdd>,
     ancestors: BTreeMap<String, BTreeSet<String>>,
-    /// For a Model, Tool or Agent with a fail branch: true exactly when it succeeded.
     succeeded: BTreeMap<String, Bdd>,
 }
 impl ActivationScopes {
-    /// Two writers need an authored order unless their activations are disjoint.
     pub(super) fn unordered_together(&self, left: &str, right: &str) -> bool {
         !self.ancestors[left].contains(right)
             && !self.ancestors[right].contains(left)
@@ -61,7 +52,7 @@ impl ActivationScopes {
             )
             .is_none_or(|overlap| !overlap.is_false())
     }
-    #[allow(clippy::too_many_lines)] // One ordered pass builds every node's port gates.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn new(
         block: &WorkflowBlock,
         entry: &str,
@@ -74,9 +65,7 @@ impl ActivationScopes {
             .values()
             .map(|node| match node {
                 WorkflowNodeDefinition::Branch { cases } => choice_bits(cases.len() + 1),
-                // Each action, then the timeout that takes what remains.
                 WorkflowNodeDefinition::Review { actions, .. } => actions.len(),
-                // Route guards partition the successful outcome.
                 WorkflowNodeDefinition::Agent {
                     routes, on_error, ..
                 } => {
@@ -99,13 +88,10 @@ impl ActivationScopes {
                 _ => 0,
             })
             .sum::<usize>();
-        // The BDD library reserves its last two variable indices.
         let count = u16::try_from(count)
             .ok()
             .filter(|n| *n < u16::MAX - 1)
             .ok_or_else(too_complex)?;
-        // A variable has two terminals and one decision node. Check before
-        // constructing gates, including the single-variable outcome paths.
         if count > 0 && activation_nodes < 3 {
             return Err(too_complex());
         }
@@ -251,14 +237,11 @@ impl ActivationScopes {
             succeeded,
         })
     }
-    /// A round completes after all selected paths settle, including an
-    /// unconnected branch port. Its exports must exist on every activation.
     fn available_at_completion(&self, producer: &str) -> bool {
         self.active.get(producer).is_some_and(Bdd::is_true)
             && self.succeeded.get(producer).is_none_or(Bdd::is_true)
     }
 
-    /// The virtual completion point is shared by compilation and authoring.
     pub(super) fn completion_scope(&self, declarations: &SchemaMap, base: &SchemaMap) -> SchemaMap {
         let mut scope = base.clone();
         for producer in self.active.keys() {
@@ -292,9 +275,6 @@ impl ActivationScopes {
                     Bdd::binary_op_with_limit(2, &self.active[node], outcome, op_function::imp)
                         .is_some_and(|proof| proof.is_true())
                 };
-                // A fail-branch node's value depends on which port was
-                // taken: success fields only where success is proven, its
-                // error only where failure is.
                 match self.succeeded.get(producer) {
                     None => {
                         scope.0.insert(producer.clone(), schema.clone());
@@ -314,8 +294,6 @@ impl ActivationScopes {
         scope
     }
 
-    /// Aggregator selectors may name ancestors on exclusive paths. Only this
-    /// node receives their possible declarations; ordinary reads remain strict.
     pub(super) fn potential_scope(
         &self,
         node: &str,
@@ -393,8 +371,6 @@ fn wide_choices_partition_success_within_the_activation_budget() {
         let success = bits.next().unwrap();
         choice_guards(exits, success.clone(), &mut bits, limit).map(|guards| (success, guards))
     };
-    // Two terminals, one success decision and five bits suffice for 32
-    // routes. Splitting one route for the 33rd needs one more decision.
     for (exits, limit) in [(1, 3), (32, 8), (33, 9), (64, 9)] {
         let (success, guards) = choices(exits, limit).unwrap();
         assert_eq!(guards.len(), exits);

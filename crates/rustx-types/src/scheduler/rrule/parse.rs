@@ -38,7 +38,6 @@ fn basic_time(text: &str, field: &str) -> Result<NaiveDateTime, String> {
         return Err(invalid());
     }
     let time = NaiveDateTime::parse_from_str(text, "%Y%m%dT%H%M%S").map_err(|_| invalid())?;
-    // Chrono represents a leap second as a fractional second above 999,999,999.
     if time.year() < 100 || time.nanosecond() != 0 {
         return Err(invalid());
     }
@@ -68,7 +67,6 @@ fn start(line: &str) -> Result<(TimeZone, NaiveDateTime, i64), String> {
         .ok_or("TZID must be UTC or a valid IANA Area/Location name")?;
     let wall = basic_time(value, "DTSTART")?;
     let seconds = wall.and_utc().timestamp();
-    // IANA offsets are less than a day. Use the same fold/gap policy as the search.
     let instant = wall_segments(&zone, seconds - 86_400..seconds + 86_400, false)
         .find(|segment| segment.wall.contains(&seconds))
         .ok_or("DTSTART falls in a time zone gap")?;

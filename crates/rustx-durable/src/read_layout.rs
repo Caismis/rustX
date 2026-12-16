@@ -11,7 +11,6 @@ use rusqlite::OptionalExtension as _;
 use serde_json::Value;
 use std::sync::Arc;
 const ITEM_BYTES: usize = 16_384;
-/// At most 16 KiB of original JSON can contribute compact nodes/keys to this index.
 const MEMORY_INDEX_BYTES: usize = 16_384;
 const SAFE: u64 = 9_007_199_254_740_991;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -300,8 +299,6 @@ impl Layout {
     }
     fn initialize_index(&mut self, memory: bool) -> Result<(), &'static str> {
         if memory {
-            // Admission uses the completed original encoding, never an estimate
-            // or a second serialization. JSON size bounds node and key storage.
             if self.written > MEMORY_INDEX_BYTES as u64 {
                 return Err("native memory index exceeds byte bound");
             }
@@ -315,7 +312,6 @@ impl Layout {
             rusqlite::Connection::open(&path).map_err(|_| "pending source index unavailable")?;
         #[cfg(any(test, feature = "test-hooks"))]
         crate::sqlite::commit_counter::install(&connection, &path);
-        // Derived observation only: this is not the durable execution journal.
         connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-1024; CREATE TABLE nodes(id INTEGER PRIMARY KEY,parent INTEGER,ordinal INTEGER NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,children INTEGER NOT NULL,recursive_nodes INTEGER NOT NULL,container INTEGER NOT NULL,object INTEGER NOT NULL,key TEXT,key_start INTEGER,key_end INTEGER,key_complete INTEGER NOT NULL); BEGIN;").map_err(|_|"pending source index unavailable")?;
         *self
             .connection
@@ -1257,7 +1253,6 @@ impl LayoutParser<'_> {
             self.whitespace()?;
         }
         let end = self.position;
-        // IDs remain preorder; completed rows need no placeholder update.
         if let Some(index) = &mut self.layout.small_index {
             index.push(NodeRecord {
                 id,
@@ -1484,7 +1479,7 @@ mod tests {
 
     #[test]
     fn small_index_dense_input_is_bounded_and_pagination_is_exact() {
-        let values = vec![0; 8191]; // 16,383 bytes, 8,192 compact index nodes.
+        let values = vec![0; 8191];
         let source = SeekableObservationSource::new(&values).unwrap();
         assert!(source.layout.small_index.is_some());
         let index = source.layout.small_index.as_ref().unwrap();

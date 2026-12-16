@@ -1,7 +1,3 @@
-//! Subagent child composition: the preparation guard with its parent-liveness
-//! authority, the frozen resource loader that never discovers resources, and
-//! the child path over the shared semantic core.
-
 use super::super::config::CurrentRuntimeConfigError;
 use super::LocalConversationCore;
 use super::LocalRuntimeDependencies;
@@ -31,9 +27,6 @@ use crate::tools::runtime::ConversationToolRuntime;
 use crate::tools::types::ToolDefinition;
 use std::sync::Arc;
 
-/// Rebuilds the parent-frozen native baseline. `PATH`, `HOME`, `LANG`, and
-/// `LC_ALL` are configured overrides here. Excluded executors still install
-/// their own baseline through `child_environment`.
 pub(crate) fn configured_child_environment(
     entries: Vec<(String, String)>,
 ) -> Result<ToolEnvironment, CurrentRuntimeConfigError> {
@@ -64,13 +57,10 @@ pub(crate) struct ChildPreparation {
     pub(crate) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
     pub(crate) job_client: Option<crate::runtime::subagent::ipc::jobs::Client>,
-    // Installed before external preparation can create physical resources.
     capability: std::sync::Mutex<Option<CapabilityCoordinator>>,
 }
 
 impl ChildPreparation {
-    /// The production guard: the child's own preparation cancellation plus
-    /// the control channel that is its parent-liveness authority.
     pub(crate) fn new(
         cancellation: crate::runtime::cancellation::CancellationSignal,
         parent_lost: crate::local_runtime::dispatcher::ChildControlHandle,
@@ -84,8 +74,6 @@ impl ChildPreparation {
         }
     }
 
-    /// A guard with no parent-liveness authority, for compositions that are
-    /// not driven by a control channel (tests and in-process fixtures).
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
         Self {
@@ -109,9 +97,6 @@ impl ChildPreparation {
         *owner = Some(capability);
     }
 
-    /// Called only after composition has returned. Its physical owners have
-    /// completed preparation, but their retirement proof still belongs here
-    /// even when no `ConversationRuntime` could be constructed.
     pub(crate) async fn settle(&self) -> Result<(), Vec<String>> {
         self.cancellation.cancel();
         let capability = self
@@ -124,26 +109,14 @@ impl ChildPreparation {
                 capability.cancel_conversation_preparation();
                 capability.drain_conversation_owned().await
             }
-            // The composition has not crossed the resource-creation boundary.
             None => Ok(()),
         }
     }
 
-    /// The one pre-commit cancellation authority of this preparation.
-    ///
-    /// Every cancellation-aware preparation step is built with it, so a
-    /// settled preparation physically cancels its preparatory supervised
-    /// units rather than merely dropping their waiters.
     pub(crate) fn cancellation(&self) -> crate::runtime::cancellation::CancellationSignal {
         self.cancellation.clone()
     }
 
-    /// Whether a settlement authority has already won.
-    ///
-    /// A guarded step can complete *after* a settlement authority fired
-    /// (the race is inherent), so the caller must check this before
-    /// treating the step's output as publishable: once pre-commit
-    /// cancellation has won, `Ready` must be impossible.
     pub(crate) fn is_settled(&self) -> bool {
         self.cancellation.is_cancelled()
             || self
@@ -243,15 +216,11 @@ pub(crate) struct TestPreparationGate {
     cancellation: std::sync::Mutex<Option<crate::runtime::cancellation::CancellationSignal>>,
 }
 
-/// The in-process gate registrations, keyed by the child runtime root.
 #[cfg(test)]
 static TEST_PREPARATION_GATES: std::sync::Mutex<
     Vec<(std::path::PathBuf, std::sync::Weak<TestPreparationGate>)>,
 > = std::sync::Mutex::new(Vec::new());
 
-/// Arms the test preparation gate for one child runtime root (test
-/// builds only). The returned handle is the test's control and
-/// observation channel; dropping it unregisters the gate.
 #[cfg(test)]
 pub(crate) fn arm_test_preparation_gate(
     runtime_root: &std::path::Path,
@@ -259,8 +228,6 @@ pub(crate) fn arm_test_preparation_gate(
     arm_preparation_gate(runtime_root, false)
 }
 
-/// Models owned preparation whose cancellation has been observed but whose
-/// physical rollback still awaits the test's explicit release.
 #[cfg(test)]
 pub(crate) fn arm_test_preparation_drain_gate(
     runtime_root: &std::path::Path,
@@ -287,7 +254,6 @@ fn arm_preparation_gate(
     gate
 }
 
-/// The gate registered for this child runtime root, if any.
 #[cfg(test)]
 fn registered_preparation_gate(
     runtime_root: &std::path::Path,
@@ -301,8 +267,6 @@ fn registered_preparation_gate(
 
 #[cfg(test)]
 impl TestPreparationGate {
-    /// Parks until the gated step entered: the child is provably inside
-    /// external preparation.
     pub(crate) async fn entered(&self) {
         let mut entered = self.entered.subscribe();
         while !*entered.borrow_and_update() {
@@ -364,21 +328,17 @@ impl TestPreparationGate {
     }
 }
 
-/// Whether the test-only preparation gate is armed for this child.
 #[cfg(test)]
 fn preparation_gate_armed(runtime_root: &std::path::Path) -> bool {
     registered_preparation_gate(runtime_root).is_some()
         || std::env::var_os(TEST_PREPARATION_GATE_ENV).is_some()
 }
 
-/// Whether the test-only preparation gate is armed: never outside test
-/// builds.
 #[cfg(not(test))]
 const fn preparation_gate_armed(_runtime_root: &std::path::Path) -> bool {
     false
 }
 
-/// Parks at the test preparation gate when armed (test builds only).
 #[cfg(test)]
 async fn run_preparation_gate_if_armed(
     runtime_root: &std::path::Path,
@@ -411,9 +371,6 @@ async fn run_preparation_gate_if_armed(
     let mut lines = tokio::io::BufReader::new(read).lines();
     tokio::select! {
         biased;
-        // Biased towards completion: when the test released the gate the
-        // step completes even if the cancellation already fired, modelling
-        // the racy external step the settlement checks exist for.
         line = lines.next_line() => match line {
             Ok(Some(line)) if line == "release" => Ok(()),
             other => Err(
@@ -430,10 +387,8 @@ async fn run_preparation_gate_if_armed(
     }
 }
 
-/// The inert non-test twin of the gate: external preparation runs no
-/// test seam in a shipped build.
 #[cfg(not(test))]
-#[allow(clippy::unused_async)] // async only to match the test seam's shape
+#[allow(clippy::unused_async)]
 async fn run_preparation_gate_if_armed(
     _runtime_root: &std::path::Path,
     _cancellation: &crate::runtime::cancellation::CancellationSignal,
@@ -441,8 +396,6 @@ async fn run_preparation_gate_if_armed(
     Ok(())
 }
 
-/// Install only the parent-authorized definitions and live resource locations.
-/// No discovery, resource reads, package validation or copying occurs here.
 fn frozen_skills(
     spec: &crate::runtime::subagent::ipc::SubagentChildSpec,
 ) -> crate::skills::SkillSnapshot {
@@ -462,8 +415,6 @@ fn frozen_skills(
     )
 }
 
-/// Projects the frozen specification into the child's selected-only
-/// capability materialization plan.
 fn selected_capability_plan(
     spec: &crate::runtime::subagent::ipc::SubagentChildSpec,
 ) -> crate::capabilities::SelectedCapabilityPlan {
@@ -494,16 +445,10 @@ fn selected_capability_plan(
     plan
 }
 
-/// Builds the child's exact base registry from its frozen specification.
 fn subagent_child_registry(
     resolved: &crate::runtime::subagent::ResolvedSubagentSpec,
     runtime: &ConversationToolRuntime,
 ) -> Result<ToolRegistry, LocalRuntimeError> {
-    // The exact parent-frozen definitions — identity, description, input
-    // schema, and all three invocation-policy axes — never just their
-    // names. Rebuilding a definition from a default policy table here would
-    // silently substitute different semantics for the ones the invoking
-    // generation admitted.
     let builtin: Vec<ToolDefinition> = resolved
         .tools
         .iter()
@@ -577,13 +522,12 @@ impl LocalConversationCore {
     ///
     /// Returns the first composition failure, exactly like the ordinary
     /// composition path.
-    #[allow(clippy::too_many_lines)] // one coherent child composition pipeline
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn compose_subagent_child(
         spec: &crate::runtime::subagent::ipc::SubagentChildSpec,
         dependencies: &LocalRuntimeDependencies,
         preparation: &ChildPreparation,
     ) -> Result<Self, LocalRuntimeError> {
-        // Keep the one-shot preparation state off the awaiting caller's stack.
         Box::pin(async move {
             let runtime_root = spec
                 .runtime_root()
@@ -617,17 +561,6 @@ impl LocalConversationCore {
                 .map_err(|e| LocalRuntimeError::ToolRuntime {
                     detail: e.to_string(),
                 })?;
-            // 1-4. The child's model authority, materialized from the
-            // parent-frozen resolved invocation. There is deliberately no model
-            // catalog step here: `rustx.toml` is mutable, and reopening it
-            // would let a catalog edit between the parent's freeze and this
-            // composition silently change the child's provider binding,
-            // protocol, context window, output budget, reasoning semantics,
-            // request parameters, compat metadata, or effective capabilities —
-            // or fail to resolve a model that was valid when the child was
-            // authorized. The only work done here is physical: adapter
-            // construction and credential resolution through this process's own
-            // ordinary credential boundary.
             let captured_credentials = crate::credentials::CredentialSnapshot::capture();
             let credentials = dependencies
                 .credentials
@@ -635,12 +568,6 @@ impl LocalConversationCore {
                 .unwrap_or(&captured_credentials);
             let model = SessionModelState::frozen(&spec.resolved.model, credentials)?;
 
-            // 5-6. The child conversation tool runtime over the authoritative
-            // project workspace selected by the parent and the exact
-            // spawn-incarnation-private runtime root. The frozen entries are
-            // the configured native baseline, including PATH and HOME. The
-            // shared Session store and Conversation artifacts outlive the
-            // physical incarnation.
             let base_environment = configured_child_environment(spec.resolved.environment.clone())
                 .map_err(LocalRuntimeError::RuntimeConfig)?;
             let mut runtime_config = crate::tools::runtime::ConversationRuntimeConfig::new(
@@ -651,12 +578,6 @@ impl LocalConversationCore {
                     &spec.child_conversation_id,
                 ),
             )
-            // The child's frozen composition, handed to its materialization
-            // owner, from exactly the extension set its invoking generation froze
-            // into `ResolvedSubagentSpec` (Issue #259). The Todo list is rebuilt
-            // from this *child conversation's* own canonical history — empty at
-            // birth — which is why a child's list can never alias its parent's,
-            // or a concurrent sibling's, and why no child list merges upward.
             .with_extensions(spec.resolved.extensions.clone());
             let durable_store_path = lifecycle
                 .confined(&session_store_path(lifecycle.root(), &spec.session_id))
@@ -707,9 +628,6 @@ impl LocalConversationCore {
             // ordinary live Tool inputs in the shared host filesystem.
             let skills = frozen_skills(spec);
 
-            // 8. The deny-by-construction base registry: exactly the Builtin
-            // capabilities the parent's resolution authorized, with their exact
-            // admitted definitions.
             let base_registry = subagent_child_registry(&spec.resolved, &tool_runtime)?;
 
             // 9. The capability plane sees exactly the frozen selected MCP
@@ -734,10 +652,6 @@ impl LocalConversationCore {
                 conversation_id: tool_runtime.conversation_id().clone(),
                 workspace: tool_runtime.workspace().clone(),
                 base_tool_registry: Arc::new(base_registry),
-                // The child's extension Tool surfaces, derived from the owners
-                // its own tool runtime materialized above. The child never
-                // rereads a role file or a configuration document to reinterpret
-                // which extensions it owns.
                 extension_tools: tool_runtime.extension_tool_plane_for(&spec.resolved.extensions),
                 agent_activation: AgentActivation {
                     profile: crate::local_runtime::config::AgentProfileDocument {
@@ -758,13 +672,6 @@ impl LocalConversationCore {
                 detail: format!("{error:?}"),
             })?;
             preparation.retain_capability(capability.clone());
-            // 10-11. Materialization. A child with no external requirement takes
-            // the deterministic base-only path it always did; a child with one
-            // takes the selected-only realization path, which is cancellable
-            // owned work: cancellation and parent loss settle it instead of
-            // finishing a long MCP connect or uv build for an owner that is
-            // already gone, and every preparatory supervised unit observes the
-            // one preparation cancellation authority.
             let candidate = if plan.is_empty() && !preparation_gate_armed(&runtime_root) {
                 capability
                     .prepare_selected_candidate(&plan, &preparation.cancellation())
@@ -783,11 +690,6 @@ impl LocalConversationCore {
                 };
                 match preparation.guard(step).await {
                     Ok(candidate) => {
-                        // The step may complete after a settlement authority
-                        // already won (the race is inherent to the final
-                        // unguarded stretch): a settled preparation must never
-                        // publish a startable candidate. Retire its physical
-                        // runtimes to settlement and report the settlement.
                         if preparation.is_settled() {
                             candidate.retire_uncommitted().await;
                             capability.cancel_conversation_preparation();
@@ -823,12 +725,6 @@ impl LocalConversationCore {
                 .map_err(|error| LocalRuntimeError::Capability {
                     detail: format!("{error:?}"),
                 })?;
-            // The child's project instructions and Skill catalog are the
-            // parent-frozen values, by value. `load_project_context_files` is
-            // deliberately never called on this path: the child observes only
-            // what its invoking generation froze. The AgentProfile authority is
-            // the definition's instruction document composed with the
-            // runtime-owned terminal-mode-aware final-report rule (Issue #192).
             let resources = Arc::new(
                 RuntimeResourceSnapshot::new(
                     spec.resolved.generation,
@@ -854,7 +750,6 @@ impl LocalConversationCore {
                         .map_err(|detail| LocalRuntimeError::Capability { detail })?,
                 ))),
             };
-            // Only a declared schema installs the reserved terminal tool.
             let workflow_output = workflow_terminal
                 .as_ref()
                 .and_then(WorkflowChildTerminal::latch)
@@ -862,9 +757,6 @@ impl LocalConversationCore {
                 .map(
                     |latch| -> Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal> { latch },
                 );
-            // 12-13. The one child conversation runtime. The definition's
-            // instructions enter the request-time AgentProfile System section,
-            // never canonical history.
             let runtime = ConversationRuntime::new(RuntimeConversationConfig {
                 explicit_model: true,
                 agent_id: spec.child_agent_id.clone(),
@@ -876,10 +768,6 @@ impl LocalConversationCore {
                     status_clock: Arc::clone(&dependencies.status_clock),
 
                     estimator: Arc::clone(&dependencies.estimator),
-                    // The child materializes exactly the extension composition
-                    // its invoking generation froze into `ResolvedSubagentSpec`
-                    // (Issue #256). No host, project, or role document is read
-                    // on this path, so nothing here can widen or reinterpret it.
                     status_engine: spec
                         .resolved
                         .extensions
@@ -890,13 +778,7 @@ impl LocalConversationCore {
                 resources,
                 clock: None,
                 initial_messages: Vec::new(),
-                // A child runtime has no subagent registry: recursive
-                // delegation is absent by construction.
                 subagents: None,
-                // The role follows the declared terminal mode, not the
-                // optional output latch: a schema-free run
-                // (`WorkflowChildTerminal::Text`) is still a
-                // `WorkflowAgentRun` — never a steerable `SubagentChild`.
                 role: match &workflow_terminal {
                     Some(_) => {
                         crate::runtime::conversation_runtime::ConversationRole::WorkflowAgentRun {
@@ -920,9 +802,6 @@ impl LocalConversationCore {
         .await
     }
 
-    /// Finishes composition for a child with a reliable route to the parent
-    /// registry. The route is installed before activation and carries only
-    /// the child's already-authoritative interaction facts.
     pub(crate) fn into_subagent_child_with_route(
         self,
         activation: crate::runtime::identity::SubagentId,

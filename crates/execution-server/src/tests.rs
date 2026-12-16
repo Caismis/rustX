@@ -227,7 +227,6 @@ fn wrong_hello_fields_never_consume_a_reservation() {
             "{name}"
         );
         assert_eq!(binding.status().phase, BindingPhase::Reserved, "{name}");
-        // The failed Hello consumed nothing: a correct Hello still wins.
         assert!(
             binding
                 .connect(&valid_hello(&credential), ConnectionId::new("conn-1"))
@@ -291,7 +290,6 @@ fn stale_disconnect_is_ignored_and_detach_never_reopens_the_reservation() {
         .connect(&hello, ConnectionId::new("conn-1"))
         .unwrap();
 
-    // A foreign or stale disconnect cannot tear down the live connection.
     binding.disconnect(&ConnectionId::new("stale"));
     assert_eq!(binding.status().connection.unwrap().as_str(), "conn-1");
 
@@ -301,7 +299,6 @@ fn stale_disconnect_is_ignored_and_detach_never_reopens_the_reservation() {
     assert_eq!(status.phase, BindingPhase::Detached);
     assert_eq!(status.connection, None);
 
-    // A different instance cannot take over a detached binding.
     let mut replacement = hello.clone();
     replacement.instance = ClientInstanceId::new("instance-2");
     assert_eq!(
@@ -322,7 +319,6 @@ fn stale_disconnect_is_ignored_and_detach_never_reopens_the_reservation() {
 #[test]
 fn credential_is_verified_before_any_field_probe() {
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
-    // Every field wrong, credential wrong: the verifier runs first.
     let mut probe = valid_hello(&credential);
     probe.credential = BindingCredential::from_bytes([0x00; 32]);
     probe.version = 1;
@@ -330,7 +326,6 @@ fn credential_is_verified_before_any_field_probe() {
         binding.connect(&probe, ConnectionId::new("conn-1")),
         Err(Reject::InvalidCredential)
     );
-    // Every field wrong, credential right: field checks then report.
     let mut probe = valid_hello(&credential);
     probe.environment = EnvironmentId::new("other");
     assert_eq!(
@@ -347,7 +342,6 @@ fn reserve_local_requires_private_parent_and_leaves_no_leftovers() {
     let public = tempfile::tempdir().unwrap();
     std::fs::set_permissions(public.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // A world-readable parent is never trusted, even for a valid child.
     assert!(
         Binding::reserve_local(
             reservation(),
@@ -358,7 +352,6 @@ fn reserve_local_requires_private_parent_and_leaves_no_leftovers() {
     );
     assert!(!public.path().join("client.sock").exists());
 
-    // A preexisting socket path is never silently unlinked.
     let private = tempfile::tempdir().unwrap();
     std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = private.path().join("client.sock");
@@ -367,8 +360,6 @@ fn reserve_local_requires_private_parent_and_leaves_no_leftovers() {
     assert!(Binding::reserve_local(reservation(), &socket, &bundle).is_err());
     assert_eq!(std::fs::read(&socket).unwrap(), b"occupied");
 
-    // A preexisting bootstrap path fails publication and removes the
-    // freshly bound socket: no leftovers.
     std::fs::remove_file(&socket).unwrap();
     std::fs::write(&bundle, b"occupied").unwrap();
     assert!(Binding::reserve_local(reservation(), &socket, &bundle).is_err());
@@ -376,8 +367,6 @@ fn reserve_local_requires_private_parent_and_leaves_no_leftovers() {
     assert_eq!(std::fs::read(&bundle).unwrap(), b"occupied");
 }
 
-/// Reserves a real binding inside a private `0700` directory and
-/// returns its retained published-bundle proof for tamper tests.
 fn reserved_bundle() -> (tempfile::TempDir, std::path::PathBuf, PublishedBundle) {
     use std::os::unix::fs::PermissionsExt;
     let private = tempfile::tempdir().unwrap();
@@ -402,8 +391,6 @@ fn published_bundle_remove_preserves_foreign_replacements() {
             .is_file()
     );
 
-    // Identical bytes on a different inode: the foreign file is
-    // never ours, so it is preserved byte-for-byte.
     std::fs::remove_file(&bundle).unwrap();
     std::fs::write(&bundle, &original).unwrap();
     published.remove();
@@ -425,8 +412,6 @@ fn published_bundle_remove_preserves_foreign_replacements() {
             .is_fifo()
     );
 
-    // A symlink replacement — even one pointing at a real user file
-    // inside the same directory — preserves both link and target.
     std::fs::remove_file(&bundle).unwrap();
     let target = private.path().join("target");
     std::fs::write(&target, b"user data").unwrap();
@@ -442,8 +427,6 @@ fn published_bundle_remove_preserves_foreign_replacements() {
     std::fs::remove_file(&bundle).unwrap();
     std::fs::remove_file(&target).unwrap();
 
-    // And while our own file still occupies the path, removal does
-    // unlink exactly it.
     std::fs::write(&bundle, &original).unwrap();
     let (private2, bundle2, published2) = reserved_bundle();
     let _ = private;
@@ -456,10 +439,6 @@ fn published_bundle_remove_preserves_foreign_replacements() {
 fn published_bundle_remove_survives_ancestor_rename() {
     let (private, bundle, published) = reserved_bundle();
 
-    // Renaming the parent away moves the real directory — and the
-    // retained descriptor still tracks it, so our file inside is
-    // removed while a foreign replacement at the original path is
-    // never even seen.
     let destination = tempfile::tempdir().unwrap();
     let moved = destination.path().join("moved");
     std::fs::rename(private.path(), &moved).unwrap();
@@ -497,8 +476,6 @@ fn reserved(capabilities: BTreeSet<Capability>) -> (Binding, Hello) {
     (binding, hello)
 }
 
-/// The client-side `ControlHello` a paired lane carries — the data
-/// Hello's exact identity plus the challenge the Server issued.
 fn control_hello(hello: &Hello, challenge: PairingNonce) -> PeerHello {
     PeerHello::Control(ControlHello {
         version: hello.version,
@@ -510,11 +487,6 @@ fn control_hello(hello: &Hello, challenge: PairingNonce) -> PeerHello {
     })
 }
 
-/// The minimal client-side control loop the tests' paired lanes run:
-/// every `ControlPoll` carries a fresh deterministic nonce and the
-/// receipt for the previous request; `Health` echoes, `Revoke`
-/// acknowledges — `CancelMutation` answers `Unknown` because these
-/// peers stage no local mutations. The loop ends when the lane does.
 fn control_peer_loop(channel: &mut rustx_execution_transport::RecordChannel) {
     let mut sequence = 1_u64;
     let mut receipt: Option<ControlReply> = None;
@@ -594,8 +566,6 @@ fn ws_connection(
         rustx_execution_transport::ExecutionUrl::validate(&format!("ws://{address}/execution/v11"))
             .unwrap()
     };
-    // The data half: `PeerHello::Data` earns `Pending` and the
-    // pairing challenge.
     let (challenge, client) = thread::scope(|scope| {
         let server = scope.spawn(|| {
             let (stream, _) = listener.accept().unwrap();
@@ -648,9 +618,6 @@ fn ws_connection(
 fn a_failed_local_preencode_never_retires_a_websocket_connection() {
     let (binding, hello) = reserved(required());
     let (mut connection, mut client) = ws_connection(&binding, &hello);
-    // A request that cannot be encoded fails locally before the gate
-    // and before a single byte reaches the wire — the channel is
-    // never retired for it.
     let oversized = ClientRequest::WriteChunk {
         ticket: DecimalU64::new(1),
         offset: DecimalU64::new(0),
@@ -712,8 +679,6 @@ fn a_peer_without_the_range_capability_gets_no_request() {
     let (binding, hello) = reserved(BTreeSet::from([Capability::Connection]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    // No admitted capability: the call fails locally and no request is
-    // ever placed on the wire.
     let error = connection
         .read_range(Path::new("file"), 0, 64, None)
         .unwrap_err();
@@ -723,7 +688,6 @@ fn a_peer_without_the_range_capability_gets_no_request() {
     assert!(read_request(&mut peer).is_err());
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
-    // The connection still serves the typed liveness exchange.
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
@@ -734,10 +698,6 @@ fn a_peer_without_the_range_capability_gets_no_request() {
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
 
-/// One fully admitted live pair over real socket pairs: the data
-/// Hello is written by the peer, its challenge pairs a second lane
-/// whose peer keeps polling on a bounded thread, and the data peer
-/// end comes back for scripted replies.
 fn live(binding: &Binding, hello: &Hello) -> (LocalConnection, UnixStream) {
     let (mut peer, stream) = UnixStream::pair().unwrap();
     write_record(&mut peer, &PeerHello::Data(hello.clone())).unwrap();
@@ -808,7 +768,6 @@ fn previous_wire_revision_cannot_admit_either_lane() {
         Err(Reject::UnsupportedVersion)
     );
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
-    // Only a matched pair on the current revision can admit business work.
     let connection = pair_control_half(&binding, &hello, &challenge);
     assert_eq!(
         connection.machine_admission().unwrap().version,
@@ -817,11 +776,6 @@ fn previous_wire_revision_cannot_admit_either_lane() {
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
 
-/// The paired admission on an already-configured server stream: the
-/// data half must already carry `PeerHello::Data(hello)` — this
-/// admits it `Pending`, pairs the mandatory control lane on a fresh
-/// socket pair, and returns the committed connection. The control
-/// peer polls on its own bounded thread.
 fn live_data_half(
     binding: &Binding,
     hello: &Hello,
@@ -839,10 +793,6 @@ fn live_data_half(
     pair_control_half(binding, hello, &data.challenge)
 }
 
-/// Commits a pending data half: a second socket pair carries the
-/// `ControlHello` challenge, the committed connection comes back,
-/// and the scripted control peer keeps polling so the pair stays
-/// live for the test's lifetime.
 fn pair_control_half(
     binding: &Binding,
     hello: &Hello,
@@ -1019,8 +969,6 @@ fn an_unencodable_request_never_reaches_the_wire() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 
-    // Prove nothing was written: a nonblocking probe reports
-    // WouldBlock, then blocking I/O resumes.
     peer.set_nonblocking(true).unwrap();
     let mut probe = [0u8; 1];
     assert_eq!(
@@ -1030,8 +978,6 @@ fn an_unencodable_request_never_reaches_the_wire() {
     peer.set_nonblocking(false).unwrap();
     assert_eq!(binding.status().phase, BindingPhase::Live);
 
-    // The still-live connection answers an exact Ping and then a
-    // valid read.
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
@@ -1072,8 +1018,6 @@ fn a_peer_closing_mid_request_detaches_the_binding() {
     ]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    // The peer reads the request's prefix and then shuts down: the
-    // reply accounting can never be trusted again.
     let closer = thread::spawn(move || {
         let mut prefix = [0u8; 4];
         peer.read_exact(&mut prefix).unwrap();
@@ -1095,7 +1039,6 @@ fn a_peer_closing_mid_request_detaches_the_binding() {
 fn an_expired_deadline_before_commit_keeps_the_reservation() {
     let (binding, hello) = reserved(BTreeSet::from([Capability::Connection]));
 
-    // A deadline already expired at accept: no Hello is ever read.
     let (_peer, stream) = UnixStream::pair().unwrap();
     let Err(error) = binding.accept_local_deadline(stream, Instant::now()) else {
         panic!("an expired deadline must fail before the Hello");
@@ -1103,7 +1046,6 @@ fn an_expired_deadline_before_commit_keeps_the_reservation() {
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
 
-    // The honest Hello still wins the live connection afterwards.
     assert!(binding.connect(&hello, ConnectionId::new("conn-2")).is_ok());
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
@@ -1181,9 +1123,6 @@ fn a_closed_data_half_before_pairing_discards_the_attempt() {
     };
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
 
-    // The data half dies before the control lane pairs: the watchdog
-    // sees the lane's end and discards the attempt — the reservation
-    // stays Reserved and the now-stale nonce pairs nothing.
     drop(peer);
     let deadline = Instant::now() + Duration::from_secs(10);
     while binding.status().pending {
@@ -1243,8 +1182,6 @@ fn an_invalid_revision_retires_the_stream_and_detaches_the_binding() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     answer.join().unwrap();
 
-    // The violation detached the binding and retired the stream:
-    // nothing further is ever requested on it.
     assert_eq!(binding.status().phase, BindingPhase::Detached);
     assert!(connection.ping().is_err());
 }
@@ -1448,8 +1385,6 @@ fn a_missing_directory_capability_denies_before_the_wire() {
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     }
 
-    // Nothing was written; the connection stays live and still
-    // answers an exact Ping.
     peer.set_nonblocking(true).unwrap();
     let mut byte = [0u8; 1];
     assert_eq!(
@@ -1514,8 +1449,6 @@ fn an_out_of_order_directory_reply_retires_the_stream() {
     ]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    // Names that are not strictly increasing are untrusted wire
-    // data: the stream retires and the binding detaches.
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { .. } = request else {
@@ -1550,8 +1483,6 @@ fn a_directory_reply_with_a_wrong_cursor_retires_the_stream() {
     ]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    // A full page whose continuation cursor does not equal
-    // offset + entries.len() violates the paging contract.
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
@@ -1586,8 +1517,6 @@ fn a_nul_directory_name_retires_the_stream() {
     ]));
     let (mut connection, mut peer) = live(&binding, &hello);
 
-    // Every other control byte is literal name data; NUL is the one
-    // byte no path API could ever carry.
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { .. } = request else {
@@ -1616,7 +1545,6 @@ fn a_nul_directory_name_retires_the_stream() {
 
 #[test]
 fn a_directory_reply_exhausting_the_wire_cursor_retires_the_stream() {
-    // A continuation must leave room for another entry.
     let (binding, hello) = reserved(BTreeSet::from([
         Capability::Connection,
         Capability::DirectoryMetadata,
@@ -1649,7 +1577,6 @@ fn a_directory_reply_exhausting_the_wire_cursor_retires_the_stream() {
     assert_eq!(binding.status().phase, BindingPhase::Detached);
     assert!(connection.ping().is_err());
 
-    // Even without a continuation the delivered range cannot overflow.
     let (binding, hello) = reserved(BTreeSet::from([
         Capability::Connection,
         Capability::DirectoryMetadata,
@@ -1957,7 +1884,6 @@ fn lost_skill_publish_reply_is_unknown_and_not_replayed() {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::UserSkills(Request::Publish));
         observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        // The peer could have published, but the reply is lost.
         drop(peer);
     });
     let error = connection
@@ -2204,8 +2130,6 @@ fn a_conditional_write_prepares_authorizes_and_commits_on_one_connection() {
             b"data",
             Some(&"a".repeat(64)),
             |original| {
-                // The gate sees the verified prepared original, not a
-                // re-stat: the exact revision that was requested.
                 assert_eq!(original.unwrap().revision, "a".repeat(64).as_str());
                 observed.store(true, std::sync::atomic::Ordering::Release);
                 Ok(())
@@ -2226,8 +2150,6 @@ fn a_prepared_reply_that_ignores_the_expectation_retires_the_stream() {
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
-        // The peer reports an original that does not satisfy the
-        // expected revision it was sent.
         write_record(
             &mut peer,
             &ClientReply::WritePrepared {
@@ -2264,8 +2186,6 @@ fn a_denied_commit_gate_aborts_the_stage_and_never_commits() {
             },
         )
         .unwrap();
-        // The only frame after a gate denial is the abort — never a
-        // commit.
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::AbortWrite { ticket } = request else {
             panic!("expected an abort request, never a commit");
@@ -2300,9 +2220,6 @@ fn a_lost_commit_acknowledgement_reports_an_unknown_outcome() {
             },
         )
         .unwrap();
-        // The commit request is consumed and the peer vanishes before
-        // its reply: exactly one commit frame, then silence — the
-        // publish may or may not have happened and no retry can tell.
         let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::CommitWrite { ticket } = request else {
             panic!("expected a commit request");
@@ -2354,10 +2271,6 @@ fn an_explicit_commit_unknown_reports_an_unknown_outcome() {
         .write_file(Path::new("file"), b"data", None, |_| Ok(()))
         .unwrap_err();
     assert_outcome_unknown(&error);
-    // A correctly-ticketed `CommitUnknown` is valid syntax but never
-    // a safe ordinary outcome — the publish may have crossed and the
-    // ticket is consumed, so the connection retires like every other
-    // post-commit failure.
     answer.join().unwrap();
     assert_eq!(binding.status().phase, BindingPhase::Detached);
     assert!(connection.ping().is_err());
@@ -2381,9 +2294,6 @@ fn a_written_receipt_with_the_wrong_size_reports_an_unknown_outcome() {
         .unwrap();
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::CommitWrite { .. }));
-        // The ticket is right and the stamp is well-formed, but the
-        // size describes different bytes than were submitted: the
-        // publish cannot be proven, so the outcome is unknown.
         write_record(
             &mut peer,
             &ClientReply::Written {
@@ -2425,8 +2335,6 @@ fn a_mismatched_commit_ticket_reports_an_unknown_outcome() {
         .unwrap();
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::CommitWrite { .. }));
-        // A `Written` under a foreign ticket after the commit byte is
-        // unknowable — the reply accounting can never be trusted.
         write_record(
             &mut peer,
             &ClientReply::Written {
@@ -2464,11 +2372,6 @@ fn a_prepared_mutation_never_crosses_to_another_connection() {
                 },
             )
             .unwrap();
-            // The foreign-ticket refusals place no frame at all: the
-            // one and only request after the prepare is the
-            // connection's own commit — a refused call that still
-            // touched the wire would arrive here first and fail the
-            // shape check, or arrive later and fail the tail check.
             let request: ClientRequest = read_request(&mut peer).unwrap();
             let ClientRequest::CommitWrite { ticket } = request else {
                 panic!("expected a commit request");
@@ -2512,7 +2415,6 @@ fn a_prepared_mutation_never_crosses_to_another_connection() {
             &sent,
         )
         .unwrap();
-    // Both peers issued ticket 1 — on different connections.
     assert_eq!(prepared_a.ticket, prepared_b.ticket);
 
     let error = connection_a
@@ -2524,8 +2426,6 @@ fn a_prepared_mutation_never_crosses_to_another_connection() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
-    // Neither preparation was spent by the refused cross-connection
-    // calls: each connection still commits its own ticket.
     connection_a
         .commit_prepared(&prepared_a, None, &admit, &sent)
         .unwrap();
@@ -2558,9 +2458,6 @@ fn a_revoked_binding_after_prepare_sends_no_commit_frame() {
     });
     let error = connection
         .write_file(Path::new("file"), b"data", None, |_| {
-            // The caller's last gate revokes the binding between the
-            // prepared reply and the commit dispatch: the commit
-            // frame is gated out before its first byte.
             binding.revoke();
             Ok(())
         })
@@ -2590,8 +2487,6 @@ fn lines_stamp(size: u64, revision: &str) -> FileStamp {
     }
 }
 
-/// A `Lines` reply shape the validator must accept: six source bytes
-/// as `"a\nb\nc"`, three addressable lines, one shown element.
 fn lines_reply(shown: &str, shown_lines: u32, total: u64, end: LineEnd) -> ClientReply {
     ClientReply::Lines {
         metadata: lines_stamp(6, &"a".repeat(64)),
@@ -2687,8 +2582,6 @@ fn a_complete_lines_page_may_show_the_trailing_empty_line() {
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
         let _: ClientRequest = read_request(&mut peer).unwrap();
-        // A source ending in a newline keeps its trailing empty
-        // element on a complete page: `"a\n"` shows 2 elements.
         write_record(
             &mut peer,
             &ClientReply::Lines {
@@ -2773,9 +2666,6 @@ fn a_lines_reply_at_the_offset_space_edge_does_not_panic() {
             panic!("expected a lines request");
         };
         assert_eq!(offset.get(), u64::MAX);
-        // `u64::MAX` is a legitimate out-of-range offset: the honest
-        // `OffsetPastEnd` reply must survive validation — arithmetic
-        // that overflowed here would panic, not retire.
         write_record(&mut peer, &lines_reply("", 0, 2, LineEnd::OffsetPastEnd)).unwrap();
     });
     let page = connection
@@ -2829,11 +2719,6 @@ fn a_requested_limit_may_keep_the_trailing_empty_element() {
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
         let _: ClientRequest = read_request(&mut peer).unwrap();
-        // The file `("x\n" * 2000) + "\nrest"`: the caller's limit
-        // selects the empty element after the 2000th line — exempt
-        // from the budgets exactly like the source's own trailing
-        // empty, so 2001 shown elements ending in a newline is a
-        // legitimate `RequestedLimit` page.
         write_record(
             &mut peer,
             &ClientReply::Lines {
@@ -2878,8 +2763,6 @@ fn an_invalid_utf8_error_keeps_the_connection_live() {
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
-    // The semantic refusal maps to InvalidData but never retires:
-    // the same connection still answers Ping afterward.
     let error = connection
         .read_lines(Path::new("file"), 1, None, None)
         .unwrap_err();
@@ -2896,10 +2779,6 @@ fn document_rig() -> (Binding, Hello) {
     ]))
 }
 
-/// A `DocumentPage` reply shape the validator must accept: a 512-byte
-/// compressed source decoding to a six-byte `"a\nb\nc"` Markdown
-/// whose logical length — not the source size — carries the page
-/// accounting.
 fn document_reply(
     logical_bytes: u64,
     text: &str,
@@ -2959,8 +2838,6 @@ fn a_document_page_is_verified_against_the_request() {
         assert_eq!(offset.get(), 2);
         assert_eq!(limit, Some(DecimalU64::new(1)));
         assert_eq!(expected_revision.as_deref(), Some(expected.as_str()));
-        // The decoded text is longer than the page and independent
-        // of the compressed source's stamped size.
         write_record(
             &mut peer,
             &document_reply(900, "b", 1, 3, LineEnd::RequestedLimit),
@@ -2986,8 +2863,6 @@ fn a_wrong_document_reply_kind_retires_the_stream() {
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
         let _: ClientRequest = read_request(&mut peer).unwrap();
-        // A `Lines` reply to a `ReadDocument` request is a protocol
-        // violation: the reply accounting cannot be trusted.
         write_record(&mut peer, &lines_reply("a", 1, 1, LineEnd::Complete)).unwrap();
     });
     let error = connection
@@ -3032,9 +2907,6 @@ fn a_document_reply_past_the_bounds_retires_the_stream() {
     let (binding, hello) = document_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        // A source the Client could never have decoded and a
-        // projection beyond the decoder's own cap are both
-        // untruthful — one exchange each, then the peer drains.
         let _: ClientRequest = read_request(&mut peer).unwrap();
         write_record(
             &mut peer,
@@ -3088,9 +2960,6 @@ fn a_document_reply_shares_the_lines_accounting() {
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
         let _: ClientRequest = read_request(&mut peer).unwrap();
-        // `Complete` claims the window reached the end of the
-        // decoded text, but the request asked for one line and two
-        // arrived — the shared accounting catches it.
         write_record(
             &mut peer,
             &document_reply(900, "a\nb", 2, 3, LineEnd::Complete),
@@ -3124,8 +2993,6 @@ fn a_document_semantic_error_keeps_the_connection_live() {
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
-    // Every document refusal is a distinct stable kind — never
-    // conflated — and none retires a healthy connection.
     assert_eq!(
         connection
             .read_document(Path::new("scanned.pdf"), 1, None, None)
@@ -3338,7 +3205,6 @@ fn a_contradicting_edit_refusal_retires_the_connection() {
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
-        // Index 4 names a replacement the request never carried.
         write_record(
             &mut peer,
             &ClientReply::EditRefused {
@@ -3478,7 +3344,6 @@ fn an_empty_edit_original_retires_before_the_gate() {
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
-        // No nonempty exact or fuzzy anchor can match an empty source.
         write_record(
             &mut peer,
             &ClientReply::EditPrepared {
@@ -3520,8 +3385,6 @@ fn an_empty_anchor_refusal_on_a_nonempty_anchor_retires() {
     let answer = thread::spawn(move || {
         let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
-        // The request's anchor is nonempty — the refusal contradicts
-        // the request it claims to answer.
         write_record(
             &mut peer,
             &ClientReply::EditRefused {
@@ -3567,7 +3430,6 @@ fn an_empty_anchor_in_the_request_never_reaches_the_wire() {
         )
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    // Quiet wire: the peer sees nothing.
     peer.set_nonblocking(true).unwrap();
     let mut buffer = [0u8; 16];
     assert_eq!(
@@ -3576,10 +3438,6 @@ fn an_empty_anchor_in_the_request_never_reaches_the_wire() {
     );
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
-/// A control peer whose receipts the test gates by hand: each
-/// delivered request parks on `gate` before its correct receipt
-/// rides the next poll — the deterministic way to hold commands
-/// in-flight and queued.
 fn control_peer_loop_gated(
     channel: &mut rustx_execution_transport::RecordChannel,
     gate: &mpsc::Receiver<()>,
@@ -3611,8 +3469,6 @@ fn control_peer_loop_gated(
             continue;
         };
         let done = matches!(request, ControlRequest::Revoke);
-        // The receipt waits for the test's explicit release — the
-        // command stays genuinely in-flight until then.
         if gate.recv_timeout(Duration::from_secs(30)).is_err() {
             return;
         }
@@ -3650,8 +3506,6 @@ fn control_peer_loop_gated(
     }
 }
 
-/// Pairs a control lane whose peer runs the gated loop — the test
-/// releases each receipt through the returned sender.
 fn pair_control_half_gated(
     binding: &Binding,
     hello: &Hello,
@@ -3727,8 +3581,6 @@ fn control_lane_progresses_while_a_data_write_is_physically_blocked() {
     );
     assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
 
-    // The independent lane advances anyway: fresh health proofs and
-    // a real cancel receipt — while the data write is still stuck.
     let control = binding
         .control()
         .expect("a live pair has a control handle")
@@ -3740,9 +3592,6 @@ fn control_lane_progresses_while_a_data_write_is_physically_blocked() {
     );
     assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
 
-    // The fence still interrupts the blocked writer without ever
-    // waiting on the data lock — the exchange resolves with an
-    // error, never a completed write.
     binding.fence().shutdown();
     let outcome = exchange.join().unwrap();
     assert!(
@@ -3913,11 +3762,6 @@ fn the_control_command_budget_refuses_the_fifth_command_promptly() {
         .control()
         .expect("a live pair has a control handle");
 
-    // Five concurrent health commands over a lane whose peer holds
-    // every receipt behind the test's gate: the lane admits at most
-    // MAX_CONTROL_COMMANDS queued plus in-flight — exactly one of
-    // the five resolves WouldBlock promptly while the four admitted
-    // commands stay genuinely pending for their gated receipts.
     let (done_tx, done_rx) = mpsc::channel();
     let mut threads = Vec::new();
     for _ in 0..5 {
@@ -3941,9 +3785,6 @@ fn the_control_command_budget_refuses_the_fifth_command_promptly() {
     );
     drop(done_rx);
     drop(done_tx);
-    // Revocation drains the admitted waiters with the lane's
-    // terminal error — every one resolves, never a false success —
-    // and the gated peer exits when the lane ends.
     binding.revoke();
     drop(gate);
     for thread in threads {
@@ -4020,8 +3861,6 @@ fn a_saturated_control_lane_refuses_a_cancel_explicitly_and_delivers_it_once_a_s
         .control()
         .expect("a live pair has a control handle");
 
-    // Fill the whole budget synchronously: four admissions are queued
-    // before the test continues, so no timing decides the outcome.
     let mut admitted = Vec::new();
     for nonce in 1..=4_u64 {
         admitted.push(
@@ -4034,14 +3873,10 @@ fn a_saturated_control_lane_refuses_a_cancel_explicitly_and_delivers_it_once_a_s
         );
     }
 
-    // A full budget is an explicit refusal at the deadline — the cancel
-    // was never queued, so it cannot be silently lost.
     let key = process_key();
     let refused = control.cancel_process_by(&key, Instant::now()).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
 
-    // Once the admitted commands resolve, the same cancel is queued,
-    // delivered on the lane, and acknowledged.
     for _ in 0..4 {
         gate.send(()).unwrap();
     }
@@ -4084,10 +3919,6 @@ fn a_replayed_or_crossed_pairing_nonce_never_pairs() {
     let connection = pair_control_half(&binding, &hello, &data.challenge);
     assert_eq!(binding.status().phase, BindingPhase::Live);
 
-    // A second control lane replaying the consumed nonce: the
-    // attempt is spent at commit and the binding is already Live —
-    // the replay meets the typed already-connected reject, never a
-    // second pair.
     let (mut replayed_peer, replayed_stream) = UnixStream::pair().unwrap();
     write_record(
         &mut replayed_peer,
@@ -4102,8 +3933,6 @@ fn a_replayed_or_crossed_pairing_nonce_never_pairs() {
     assert!(matches!(reply, Err(Reject::AlreadyConnected)));
     drop(connection);
 
-    // A foreign binding's challenge can never cross-wire: Session B's
-    // nonce is meaningless under Session A's attempt.
     let (binding_a, hello_a) = reserved(required());
     let mut reservation_b = reservation();
     reservation_b.instance = ClientInstanceId::new("instance-2");
@@ -4133,8 +3962,6 @@ fn a_replayed_or_crossed_pairing_nonce_never_pairs() {
         panic!("session B's data half is admitted");
     };
 
-    // B's nonce against A's attempt and A's nonce against B's: both
-    // are typed pairing rejects — the reservations stay Reserved.
     let (mut cross_peer, cross_stream) = UnixStream::pair().unwrap();
     write_record(
         &mut cross_peer,
@@ -4156,20 +3983,12 @@ fn a_replayed_or_crossed_pairing_nonce_never_pairs() {
         ChannelAccept::Rejected(Reject::InvalidPairing)
     ));
 
-    // Each honest pair still commits — a failed cross-wire consumed
-    // nothing.
     let _connection_a = pair_control_half(&binding_a, &hello_a, &data_a.challenge);
     let _connection_b = pair_control_half(&binding_b, &hello_b, &data_b.challenge);
     assert_eq!(binding_a.status().phase, BindingPhase::Live);
     assert_eq!(binding_b.status().phase, BindingPhase::Live);
 }
 
-/// The delivery-window race: a correct-nonce `ControlHello` can only
-/// have learned the challenge from the wire reply, yet thread
-/// scheduling lets it arrive before `store_pending_channel` runs.
-/// The verifier must wait — bounded by the pairing budget, the state
-/// lock released — and commit once the store lands, never refuse an
-/// honest pair for winning its own race.
 #[test]
 fn a_verified_control_hello_waits_for_the_in_flight_channel_store() {
     let (binding, hello) = reserved(required());
@@ -4180,9 +3999,6 @@ fn a_verified_control_hello_waits_for_the_in_flight_channel_store() {
         .expect("the honest data Hello opens an attempt");
     assert!(binding.status().pending);
 
-    // The data channel is deliberately unstored — the exact window
-    // between the challenge reply hitting the wire and the accept
-    // storing the stream.
     let (data_peer, data_stream) = UnixStream::pair().unwrap();
     let data_channel = RecordChannel::unix(data_stream);
     let data_shutdown = data_channel.shutdown_handle().unwrap();
@@ -4210,18 +4026,13 @@ fn a_verified_control_hello_waits_for_the_in_flight_channel_store() {
             committed_tx.send(()).unwrap();
             commit
         });
-        // The verified lane is parked waiting for the store — a
-        // prompt refusal would have resolved already.
         assert_eq!(
             committed_rx.recv_timeout(Duration::from_millis(200)),
             Err(mpsc::RecvTimeoutError::Timeout),
             "a verified nonce waits for the channel store"
         );
-        // The store lands: the parked verifier wakes and commits.
         assert!(binding.store_pending_channel(attempt, data_channel, data_shutdown));
         let commit = committer.join().unwrap().expect("the honest pair commits");
-        // The attempt's own deadline carries through — the control
-        // lane's longer armed deadline cannot stretch it.
         assert_eq!(commit.deadline, deadline);
     });
     drop(data_peer);
@@ -4230,10 +4041,6 @@ fn a_verified_control_hello_waits_for_the_in_flight_channel_store() {
     binding.fence().shutdown();
 }
 
-/// A second authenticated data Hello while a pairing attempt is
-/// alive is refused — never a supersession — so the honest pair's
-/// pending half cannot be evicted by a parallel claim, and at most
-/// one attempt (and one watchdog) exists per Session.
 #[test]
 fn a_second_data_hello_cannot_evict_a_live_pending_attempt() {
     let (binding, hello) = reserved(required());
@@ -4248,8 +4055,6 @@ fn a_second_data_hello_cannot_evict_a_live_pending_attempt() {
         panic!("the first data Hello is admitted");
     };
 
-    // A second well-formed data claim: typed refusal on the wire,
-    // the live attempt untouched.
     let (mut second, second_stream) = UnixStream::pair().unwrap();
     write_record(&mut second, &PeerHello::Data(hello.clone())).unwrap();
     assert!(matches!(
@@ -4260,23 +4065,16 @@ fn a_second_data_hello_cannot_evict_a_live_pending_attempt() {
     assert!(matches!(reply, Err(Reject::AlreadyConnected)));
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
 
-    // The original attempt still pairs — the failed claim consumed
-    // nothing.
     let _connection = pair_control_half(&binding, &hello, &data.challenge);
     assert_eq!(binding.status().phase, BindingPhase::Live);
     binding.fence().shutdown();
 }
 
-/// One absolute budget spans both lanes: a control half that arrives
-/// after the data lane's armed deadline is rejected as `InvalidPairing`
-/// — its own freshly armed accept deadline can never extend the
-/// pairing window.
 #[test]
 fn a_delayed_control_lane_cannot_extend_the_pairing_budget() {
     let (binding, hello) = reserved(required());
     let (mut peer, stream) = UnixStream::pair().unwrap();
     write_record(&mut peer, &PeerHello::Data(hello.clone())).unwrap();
-    // A deliberately short armed budget on the data accept.
     assert!(matches!(
         binding
             .accept_local_deadline(stream, Instant::now() + Duration::from_millis(150))
@@ -4288,8 +4086,6 @@ fn a_delayed_control_lane_cannot_extend_the_pairing_budget() {
         panic!("the honest data Hello is admitted");
     };
 
-    // The control half arrives armed with a generous deadline of
-    // its own — but the pairing budget already expired.
     std::thread::sleep(Duration::from_millis(250));
     let (mut control_peer, control_stream) = UnixStream::pair().unwrap();
     write_record(
@@ -4323,8 +4119,6 @@ fn a_lost_control_lane_detaches_the_pair_and_blocks_new_dispatch() {
         panic!("the honest data Hello is admitted");
     };
 
-    // Pair the control lane and keep the peer end — no poll loop,
-    // so dropping it is a genuine mid-life lane loss.
     let (mut control_peer, control_stream) = UnixStream::pair().unwrap();
     write_record(
         &mut control_peer,
@@ -4339,9 +4133,6 @@ fn a_lost_control_lane_detaches_the_pair_and_blocks_new_dispatch() {
     assert!(reply.is_ok());
     assert_eq!(binding.status().phase, BindingPhase::Live);
 
-    // The control peer vanishes: the worker's lane ends, the pair
-    // detaches, and no dispatch may start — the data socket is
-    // interrupted, never silently retained.
     drop(control_peer);
     let deadline = Instant::now() + Duration::from_secs(10);
     while binding.status().phase == BindingPhase::Live {
@@ -4357,7 +4148,7 @@ fn a_lost_control_lane_detaches_the_pair_and_blocks_new_dispatch() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep all three cuts on the same authenticated recovery path.
+#[allow(clippy::too_many_lines)]
 fn revoke_lane_cuts_keep_only_the_original_cleanup_authority() {
     enum Cut {
         Queued,
@@ -4708,7 +4499,6 @@ fn host_cutoff_bounds_pairing_and_stops_post_cutoff_revoke() {
         panic!("expected control admission");
     };
 
-    // Lose the pair cleanly; the instance recovery window is still open.
     drop((data_1, ctrl_1));
     let wait_detach = Instant::now() + Duration::from_secs(5);
     while binding.status().phase == BindingPhase::Live {
@@ -4719,7 +4509,6 @@ fn host_cutoff_bounds_pairing_and_stops_post_cutoff_revoke() {
     assert!(binding.may_recover());
     assert!(binding.awaiting_revocation_recovery());
 
-    // First half of recovery pairing arrives BEFORE the cutoff.
     let (mut data_2, data_server_2) = UnixStream::pair().unwrap();
     write_record(&mut data_2, &PeerHello::Data(recovery.clone())).unwrap();
     assert!(matches!(
@@ -4730,7 +4519,6 @@ fn host_cutoff_bounds_pairing_and_stops_post_cutoff_revoke() {
         panic!("expected recovery data admission before cutoff");
     };
 
-    // Tighten the Host cutoff only after the data half is admitted.
     binding.begin_revocation_by(Instant::now());
     let (mut ctrl_2, ctrl_server_2) = UnixStream::pair().unwrap();
     write_record(

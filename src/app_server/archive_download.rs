@@ -106,7 +106,6 @@ pub(crate) async fn prepare_artifact(
         .clone()
         .try_acquire_owned()
         .map_err(|_| SessionArchivePrepareError::Busy)?;
-    // A display label never supplies an HTTP header or a filesystem path.
     let filename: String = name
         .chars()
         .take(180)
@@ -265,7 +264,6 @@ pub(crate) async fn dispatch(
         // RPC acknowledgements and terminal notifications must not wait for a
         // previous small frame's TCP acknowledgement before leaving the socket.
         socket.set_nodelay(true)?;
-        // Preserve the established WebSocket endpoint's cooperative shutdown.
         super::transport::websocket::connection(
             Replay(std::io::Cursor::new(line).chain(socket)),
             host,

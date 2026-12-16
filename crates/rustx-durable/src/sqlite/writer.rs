@@ -178,8 +178,6 @@ fn run(queue: &mpsc::Receiver<Batch>) {
     while let Some(first) = deferred.take().or_else(|| queue.recv().ok()) {
         let cancellable = first.store.write_cancel.is_some();
         batches.push(first);
-        // The interrupt handle belongs to one auxiliary operation. Isolate
-        // its transaction so cancellation cannot interrupt another batch.
         if !cancellable {
             for batch in queue.try_iter().take(MAX_BATCHES - 1) {
                 if batch.store.write_cancel.is_some() {
@@ -189,16 +187,12 @@ fn run(queue: &mpsc::Receiver<Batch>) {
                 batches.push(batch);
             }
         }
-        // transact reports a rollback to every caller in the group. The
-        // queue remains available for subsequent groups on the Session file.
         let _ = transact(&mut batches);
     }
 }
 
-#[allow(clippy::too_many_lines)] // One transaction owns scope changes, savepoints and batch replies.
+#[allow(clippy::too_many_lines)]
 fn transact(batches: &mut Vec<Batch>) -> Result<(), ConversationStoreError> {
-    // Reuse the first batch's connection so ordinary turns retain prepared
-    // plans and native validation evidence across writes and request reads.
     let primary = batches[0].store.clone();
     #[cfg(any(test, feature = "test-hooks"))]
     let group_trace = batches.iter().find_map(|batch| batch.trace.clone());
@@ -288,8 +282,6 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), ConversationStoreError> {
         }
         result
     })();
-    // A caller may retire its connection as soon as it receives a reply.
-    // Drain skipped batches and release the primary owner before waking anyone.
     replies.extend(pending.map(|batch| (batch.abandoned, false)));
     drop(primary);
     for (reply, primary) in replies {

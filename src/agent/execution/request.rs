@@ -29,44 +29,17 @@ use crate::runtime::types::RuntimeError;
 use crate::tools::types::ModelToolDefinition;
 use std::sync::Arc;
 
-/// The fully prepared, not-yet-started model turn (Issue #12, M9b).
-///
-/// Every fallible input of one actual model request is resolved: the
-/// request-scoped context is validated against the conversation state, the
-/// Effective System Prompt, the projection, the frozen Request Snapshot,
-/// and the exact provider-neutral request are computed from the staged
-/// view, and any compaction the request requires already committed as its
-/// own independent canonical transition. Nothing in this value is durable
-/// or provider-visible yet: it becomes observable only through the one
-/// cancellation-vs-start arbitration in [`AgentExecution::start_model_turn`],
-/// and is discarded without a trace when cancellation wins there.
 pub(super) struct PreparedModelTurn {
     #[cfg(feature = "issue-387-profile")]
     pub(super) adapter_input_profile: crate::model::adapter::profile::InputLayout,
-    /// The validated, not-yet-committed request-scoped context commits, in
-    /// canonical append order.
     pub(super) context: Vec<PreparedCanonicalCommit>,
-    /// The frozen snapshot of this actual request.
     pub(super) snapshot: RequestSnapshot,
-    /// The exact provider-neutral request of the staged projection.
     pub(super) request: crate::model::adapter::validation::PreparedModelRequest,
-    /// The staged projection's structural anchor, used to reuse a later
-    /// provider-observed measurement for every request context this one is a
-    /// prefix of.
     pub(super) anchor: ObservedAnchor,
-    /// The identity of the non-conversation request state this request
-    /// carries: its resolved invocation configuration and its provider
-    /// continuation. A measurement is only reusable while this is unchanged.
     pub(super) request_identity: Arc<RequestObservationIdentity>,
-    /// The runtime's deterministic input estimate for exactly this request.
-    ///
-    /// When the provider rejects the request as oversized, this is the
-    /// estimate that was proven wrong, and the pair (estimate, provider
-    /// count) is the correction the recovery compaction plans with.
     pub(super) estimated_input: u64,
 }
 
-/// Working set of the existing execution owner; never an execution state machine.
 #[derive(Clone)]
 pub(super) struct FrozenLogicalInput {
     #[cfg(feature = "issue-387-profile")]
@@ -78,26 +51,17 @@ pub(super) struct FrozenLogicalInput {
     pub(super) estimated_input: u64,
 }
 
-/// The intermediate staged view of one model turn: scratch conversation,
-/// Effective System Prompt, projection, snapshot metadata, and request — all
-/// transient, nothing committed.
 pub(super) struct StagedModelTurn {
     #[cfg(feature = "issue-387-profile")]
     adapter_input_profile: crate::model::adapter::profile::InputLayout,
-    /// The staged projection (over the scratch conversation that includes
-    /// the not-yet-committed request-scoped context).
     projection: ContextProjection,
     identity: RequestIdentity,
     request_id: crate::runtime::identity::RequestId,
     history_cut: crate::durable::projection::RequestHistoryCut,
     tool_associations: crate::model::occurrence::FrozenToolAssociations,
-    /// The exact provider-neutral request of the staged projection.
     request: ModelRequest,
-    /// Native selection root carried through the actual request mutations.
     input_manifest: crate::model::SelectedInputManifest,
-    /// Coverage reconciliation is committed to hot state only after preflight.
     retire_continuation: bool,
-    /// The deterministic estimate of the exact mixed request input.
     estimated_input: u64,
 }
 
@@ -177,16 +141,9 @@ impl AgentExecution<'_> {
             )));
         }
         self.logical_step.deferred_compaction = None;
-        // The pending fresh inbound turn's canonical consistency is an
-        // Agent Loop contract, checked before and independently of the
-        // launch's native Agent Extension composition (Issue #256): an
-        // inconsistent execution state must fail the same way whether or
-        // not this runtime composes Agent Status.
         if let Err(error) = self.validate_pending_fresh_inbound() {
             return Err(Self::context_failure_terminal(&error));
         }
-        // Initial delegated input retains its canonical source. Only a new
-        // Human Message may replace an already-established task thereafter.
         if self.permission_task.is_none() {
             self.permission_task = self
                 .pending_fresh_inbound
@@ -200,10 +157,6 @@ impl AgentExecution<'_> {
                 })
                 .map(Arc::new);
         }
-        // Native inbound sequence order is retained by FreshInboundTurn.
-        // The most recent Human Message replaces the current request's
-        // Goal grant. No Human in this batch leaves it intact:
-        // ordinary steps and Runtime input do not end the Human request.
         if let Some(message_id) = self.pending_fresh_inbound.as_ref().and_then(|fresh| {
             fresh.message_ids().iter().rev().find(|id| {
                 matches!(self.preparation_message(id).as_deref(), Some(MessageBlock::User(user))
@@ -238,12 +191,6 @@ impl AgentExecution<'_> {
             Ok(input) => input,
             Err(terminal) => return Err(terminal),
         };
-        // The deferred proposals of the previous structurally settled tool
-        // batch enter the *same* final transient batch as every other
-        // proposal, and are laned and given provenance by their producer
-        // identity, not by their timing. There is exactly one
-        // model-visible dynamic-context admission path: an observer has no
-        // privileged committer role and cannot bypass the policy below.
         let deferred = core::mem::take(&mut self.deferred_context);
         let mut native = self.context_runtime.native_system.clone();
         let previous = self.store.direct_declarations().map_err(|error| {
@@ -254,8 +201,6 @@ impl AgentExecution<'_> {
         })?;
         let mut tools = self.admitted_tools();
         if let Some(previous) = previous.filter(|previous| previous.mode == native.tool_mode) {
-            // Retain committed order. Only current bindings can supply a definition,
-            // including the updated schema for a replacement at an existing slot.
             let mut admitted: std::collections::HashMap<_, _> = tools
                 .into_iter()
                 .map(|tool| (tool.name.clone(), tool))
@@ -319,11 +264,6 @@ impl AgentExecution<'_> {
             })?;
         accepted.tools = tools;
         accepted.code_mode = code_mode;
-        // The typed pre-step policy boundary (Issue #56). It observes the
-        // complete final proposal batch and returns Enter/Reject only. It
-        // owns no cancellation, allocates no identity, and commits nothing;
-        // a rejection settles the attempt strictly before the start
-        // arbitration in `start_model_turn`.
         let policy = self.lifecycle.pre_step_policy();
         let decision = {
             let batch = PreStepBatch {
@@ -354,14 +294,9 @@ impl AgentExecution<'_> {
                 });
             }
         }
-        // Stage the request-scoped context: generation, canonical
-        // identities, and in-memory validation only. Nothing commits until
-        // the start arbitration wins.
         let mut staged_context = self.stage_context(accepted)?;
         self.logical_step.context_ids = staged_context.iter().map(|m| m.id().clone()).collect();
         if let Some(request) = self.freeze_model_media(&staged_context).await? {
-            // An oversized upload projection cannot be staged even for pricing.
-            // Only the request settings are needed to plan the retirement.
             let must_cover = self.continuation_owner.clone();
             let fresh = self.pending_fresh_inbound.clone();
             self.perform_bounded_compaction(
@@ -384,8 +319,6 @@ impl AgentExecution<'_> {
             .engine
             .admissible_input_limit(budgets.primary_output_budget)
             .map_err(|error| Self::context_failure_terminal(&error))?;
-        // Select once before staging; a later completion waits for the next
-        // safe boundary and cannot rewrite this primary request.
         let coordinator = self.asynchronous.clone();
         let ready = coordinator.as_ref().and_then(|owner| owner.take_ready());
         let mut staged = self
@@ -447,9 +380,6 @@ impl AgentExecution<'_> {
             Ok(value) => value,
             Err(error) => return Err(Self::context_failure_terminal(&error)),
         };
-        // Price the complete frozen request as well as the projection's
-        // potentially provider-anchored measurement. Protocol feedback is
-        // part of this actual input.
         let proactive_limit = self
             .context_runtime
             .engine
@@ -457,28 +387,13 @@ impl AgentExecution<'_> {
             .map_err(|error| Self::context_failure_terminal(&error))?;
         let should_compact = projection_pressure || staged.estimated_input >= proactive_limit;
         if mandatory || (should_compact && self.compaction_control.optional_allowed()) {
-            // The staged context is not yet canonical, so this compaction
-            // plans over the committed Surface and evaluates every candidate
-            // against the exact hypothetical post-compaction request: the
-            // rewritten Surface plus the staged request-scoped context plus
-            // the Effective System Prompt plus tools. The rewrite must leave
-            // room for the context that the start transaction will append on
-            // top of it. The compaction itself is an independent canonical
-            // commit of conversation-history maintenance; if cancellation
-            // wins the start arbitration afterwards, the compaction remains
-            // valid and the staged context is discarded without a trace.
             let must_cover = self.continuation_owner.clone();
             let fresh = self.pending_fresh_inbound.clone();
-            // `perform_compaction` owns the post-surface-rewrite
-            // invalidation of the opaque provider continuation; no caller
-            // clears it a second time.
             let compaction_input = CompactionInput {
                 request: &staged.request,
                 estimated_input: staged.estimated_input,
             };
             if !mandatory && self.start_background_compaction().await? {
-                // Generation is owned by the Session; the admissible request
-                // proceeds with its unchanged staged projection.
             } else {
                 self.perform_bounded_compaction(
                     must_cover.as_ref(),
@@ -493,8 +408,6 @@ impl AgentExecution<'_> {
                     },
                 )
                 .await?;
-                // Restage over the activated checkpoint, including its newly
-                // eligible reminder and the unchanged ordinary context records.
                 staged_context = self.pending_context()?;
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
@@ -519,19 +432,6 @@ impl AgentExecution<'_> {
         self.finalize_model_turn(&staged_context, staged)
     }
 
-    /// Validates the pending fresh inbound turn against canonical history.
-    ///
-    /// This is an ordinary Agent Loop contract, not an extension concern:
-    /// the referenced messages must exist in the active Surface, be inbound
-    /// User messages, carry persisted timestamps, and appear in canonical
-    /// order. It is deliberately checked outside
-    /// contribution preparation so an inconsistent execution state fails
-    /// identically whether or not this launch composed the Agent Status
-    /// extension (Issue #256).
-    ///
-    /// # Errors
-    ///
-    /// Returns a `MalformedHistory` context error naming the violation.
     fn validate_pending_fresh_inbound(&self) -> Result<(), ContextError> {
         let Some(fresh) = self.pending_fresh_inbound.as_ref() else {
             return Ok(());
@@ -596,16 +496,7 @@ impl AgentExecution<'_> {
         Ok(Some(self.model_request(prompt, complete)))
     }
 
-    /// Builds the staged view of one actual model request: a scratch
-    /// conversation (the current durable head plus the not-yet-committed
-    /// request-scoped context), its Effective System Prompt, the staged
-    /// projection, the frozen Request Snapshot, and the exact
-    /// provider-neutral request.
-    ///
-    /// Everything produced here is transient preparation: the scratch
-    /// conversation shares no state with the canonical conversation, and
-    /// nothing commits until the start arbitration wins.
-    #[allow(clippy::too_many_lines)] // keeps the request assembly boundary explicit
+    #[allow(clippy::too_many_lines)]
     pub(super) fn stage_model_turn(
         &mut self,
         retry_number: u32,
@@ -749,11 +640,7 @@ impl AgentExecution<'_> {
         })
     }
 
-    /// Freezes one staged model turn into its final prepared value: every
-    /// staged context block is validated against the canonical conversation
-    /// state, so the post-commit installation is infallible (Issue #63,
-    /// Finding 2). Nothing commits here.
-    #[allow(clippy::too_many_lines)] // Keep admission, snapshot freeze and handoff in one boundary.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn finalize_model_turn(
         &mut self,
         staged_context: &[MessageBlock],
@@ -778,9 +665,6 @@ impl AgentExecution<'_> {
                 "model request built before context staging",
             ))
         })?;
-        // The single mandatory adapter-owned semantic admission boundary follows
-        // all compaction and media transformations, before freeze and start.
-        // Ordinary retries bypass finalization and reuse this validated input.
         #[cfg(feature = "issue-387-profile")]
         let adapter_preflight_profile = crate::model::adapter::profile::NativeScope::new(
             staged.request_id.as_str(),
@@ -831,7 +715,6 @@ impl AgentExecution<'_> {
             .cloned();
         snapshot.history_cut = staged.history_cut;
         snapshot.tool_associations = staged.tool_associations;
-        // Recovery retains the first start's accepted Context receipts.
         snapshot.contributions = self
             .logical_step
             .current_input
@@ -1020,17 +903,6 @@ impl AgentExecution<'_> {
         })
     }
 
-    /// The only dynamic-context staging path (Issue #12, M9b). Core assigns
-    /// the generation, provenance, semantic kind, and canonical `MessageId`;
-    /// contributors have no access to any of those authorities.
-    ///
-    /// Staging validates the new messages against the canonical owner and
-    /// the already-staged identities, then records the accepted generation.
-    /// It commits nothing and does not rebuild historical canonical bodies. The staged blocks become canonical
-    /// exactly when the model-turn start arbitration commits them inside
-    /// the durable start transaction; if cancellation wins there, they are
-    /// discarded without a trace and history never claims the model
-    /// observed them.
     fn stage_context(
         &mut self,
         mut accepted: AcceptedContext,
@@ -1059,8 +931,6 @@ impl AgentExecution<'_> {
         Ok(staged)
     }
 
-    /// Materialize only this frozen batch's uncommitted records. Ledger identity
-    /// lookup keeps retries independent of projected-history size.
     pub(super) fn pending_context(&self) -> Result<Vec<MessageBlock>, Terminal> {
         let mut accepted = self.logical_step.accepted_context.clone().ok_or_else(|| {
             Self::context_failure_terminal(&ContextError::new(
@@ -1072,8 +942,6 @@ impl AgentExecution<'_> {
             .map_err(|error| staged_context_failure(&error))
     }
 
-    /// Allocate only newly eligible native records; ordinary contributor IDs and
-    /// the frozen generation survive every compaction and recovery request.
     pub(super) fn stage_accepted_context(
         &self,
         accepted: &mut AcceptedContext,
@@ -1165,19 +1033,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// This logical step's frozen runtime feedback, rendered as one
-    /// request-only tail message.
-    ///
-    /// The Workflow output correction and the corrective hint of a pending
-    /// corrective generation both go here, never into the Effective System
-    /// Prompt: the tools, system prompt, and canonical history stay a
-    /// byte-identical prefix of the previous request, so the provider prompt
-    /// cache survives. The hint is *borrowed*, never taken: every actual
-    /// request realizing the corrective generation (the first one, a
-    /// transient retry, a post-compaction retry) carries the same hint, and
-    /// the state is cleared only when that generation resolves or the logical
-    /// step ends. The hint is bounded and provider-independent; it never
-    /// contains the discarded generation.
     pub(super) fn runtime_feedback(&self) -> Option<crate::model::RequestOnlyModelContext> {
         let mut sections = Vec::new();
         if let Some(feedback) = &self.logical_step.frozen_workflow_feedback {

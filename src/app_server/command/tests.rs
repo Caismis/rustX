@@ -192,7 +192,6 @@ fn validate_rejects_malformed_parameters() {
     let mut params = parameters();
     params.size = Some(TerminalSize { rows: 24, cols: 80 });
     assert!(validate(&params).is_err());
-    // Streaming or tty requires an explicit process identity.
     let mut params = parameters();
     params.tty = true;
     params.process_id = None;

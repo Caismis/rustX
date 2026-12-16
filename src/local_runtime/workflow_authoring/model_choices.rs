@@ -1,13 +1,9 @@
-//! Finite registered Model/Profile discovery over the existing source catalog.
-//! No credentials, bindings or provider availability are resolved here.
 use super::UserConfigManager;
 use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
 use crate::model::catalog::{ModelProfileId, ModelRef};
 use serde::{Deserialize, Serialize};
 
 const PAGE_SIZE: usize = 32;
-// The compiler rejects longer selector identities, so they are not Workflow
-// choices even when the general Model Catalog permits their spelling.
 const SELECTOR_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

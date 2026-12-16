@@ -85,7 +85,6 @@ impl<'js> Bridge<'js> {
     }
 
     pub(crate) fn close(&self, result: Result<(), Diagnostic>) -> WorkerMessage {
-        // Release all JS handles, including discarded promises, before VM teardown.
         let state = self.0.borrow_mut().take().expect("installed bridge");
         let result = match state.stop_reason() {
             Some(reason) => Err(reason),
@@ -160,8 +159,6 @@ impl<'js> Bridge<'js> {
                 state.emit(Output::Console { line })
             })
         })?;
-        // Keep the native entry points in a closure. No catalogue is built or
-        // connected on an ordinary property read. Only an actual call crosses IPC.
         let install: Function = ctx.eval(
             r"(call, all, log) => {
             const ProxyCtor = Proxy;
@@ -291,7 +288,6 @@ impl<'js> Bridge<'js> {
         Ok(promise)
     }
 
-    // A synchronous observation is the only delivery allowed outside idle.
     fn all_tools(&self, ctx: &Ctx<'js>) -> rquickjs::Result<JsValue<'js>> {
         let (call, _) = self.synchronous(ctx, |state| {
             state.issue(Request::Discover {
@@ -335,7 +331,6 @@ impl<'js> Bridge<'js> {
                     "reply ID does not match a pending request",
                 )
             })?;
-        // Calling resolve can enter JS. Never hold the state borrow across it.
         let result = match reply {
             Reply::Fulfilled { value } => {
                 let path = value
@@ -350,8 +345,6 @@ impl<'js> Bridge<'js> {
                     match to_js(ctx, value, 0) {
                         Ok(value) => pending.resolve.call::<_, ()>((value,)),
                         Err(error) => {
-                            // Conversion errors belong to this call, just like a
-                            // host-side rejection. Do not lose sibling replies.
                             let (code, message) = self.with(|state| {
                                 let reason =
                                     state.codec.diagnose(ctx, FailureKind::InvalidValue, &error);
@@ -544,8 +537,6 @@ impl<'js> State<'js> {
         let frame = encode_worker(message)
             .map_err(|_| ApiError::Invalid("message exceeds worker memory budget"))?;
         let bytes = frame.byte_len();
-        // The host queues snapshots until idle. Charge their encoded size here
-        // so repeated calls sharing a JS object cannot expand without bound.
         if matches!(message, WorkerMessage::Request {request, ..} if !request.synchronous())
             && self.pending_bytes + bytes > VM_HEAP_BYTES + MAX_BRIDGE_BYTES
         {

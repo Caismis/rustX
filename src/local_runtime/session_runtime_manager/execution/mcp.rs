@@ -1,5 +1,3 @@
-//! One stdio MCP session on its original admitted execution binding.
-
 use rustx_execution_protocol::{
     mcp::{Reply, Request},
     process::{OperationId, ProcessOperationKey},
@@ -242,8 +240,6 @@ impl StdioMcpBinding {
                         }
                         let request = request.take().expect("dispatch once on the current pair");
                         let guard = OpenAttemptGuard::new(&dispatch);
-                        // The outer result belongs to obtaining the connection.
-                        // Treat the exchange result independently of contention.
                         let result = connection.mcp_by(request, deadline, || {
                             if Instant::now() >= deadline {
                                 return Err(io::ErrorKind::TimedOut.into());
@@ -275,7 +271,6 @@ impl StdioMcpBinding {
         .await
     }
 
-    /// Close may claim an unused identity before an Open reaches the wire.
     pub(crate) fn seal_unused(&self) -> bool {
         self.dispatch.seal_unused()
     }

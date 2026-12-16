@@ -1,5 +1,3 @@
-//! Native runtime catalog publication is isolated from pending authored configuration.
-//! Live schema validation and provider gates determine every ordering.
 use super::*;
 use crate::runtime::identity::McpServerId;
 use rmcp::RoleServer;
@@ -447,8 +445,6 @@ fn require_source_in_workflow_only(fixture: &Fixture, source: &str, tool: &str) 
 
 fn replace_late_catalog(fixture: &Fixture, mcp: &McpFixture, name: &'static str) {
     *mcp.control.name.lock().unwrap() = name;
-    // These cold peers have no live connection to report a catalog change.
-    // Use the same invalidation boundary as an authored MCP definition edit.
     fixture.manager.configuration.invalidate_mcp_catalog(
         &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
             directory: fixture.workspaces[0].clone(),
@@ -472,7 +468,6 @@ async fn wait_runtime_catalog(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_after_last_lease() {
     bounded(async {
-        // Use the stateful lifecycle so the fixture can prove the two physical closes.
         let mcp = McpFixture::with_lifecycle(TOOL, true).await;
         let mut fixture = Fixture::with_session_count(Some(TOOL), 0).await;
         configure(&fixture, &[("late", &mcp)]);
@@ -570,8 +565,6 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
             Some("string")
         );
 
-        // A real invalidation and first-use live check learns schema B. The
-        // old frozen A call fails before the peer receives an effect.
         *mcp.control.schema_kind.lock().unwrap() = "integer";
         runtime
             .capability()
@@ -592,8 +585,6 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
             admitted
         );
 
-        // Capturing a different source and instructions stages an authored
-        // candidate; neither it nor live recovery reaches the admitted Attempt.
         std::fs::write(
             fixture.workspaces[0].join(".agents/mcp.toml"),
             format!("[mcp_servers.late]\nurl = {:?}\n", replacement.endpoint),
@@ -631,8 +622,6 @@ async fn live_schema_recovery_preserves_whole_attempt_and_commits_authored_inten
         fixture.gates[0].release();
         settlement.wait().await;
         wait_runtime_catalog(&runtime, &mut publications, before).await;
-        // After the frozen Attempt settles, the runtime publishes the live
-        // catalog and commits the authored candidate prepared over it.
         applied(&fixture, 0).await;
         let requests = fixture.provider.request_bodies();
         assert_eq!(
@@ -1007,7 +996,6 @@ async fn submission_clock_survives_unload_handoff_and_competing_attach_claims() 
     let session = create(&fixture).await;
     fixture.sessions.push(session.clone());
     fixture.manager.load(&session.id, None).await.unwrap();
-    // This fixture exercises a cold discovery clock after unload.
     fixture
         .manager
         .configuration_runtime(&session.id)
@@ -1175,8 +1163,6 @@ async fn unload_and_drain_cancel_unarmed_loading_and_retire_bound_receipts() {
     .await;
 }
 
-/// Accepted native receipts are registered even while their protocol futures
-/// remain unpolled. A second receipt cannot replace the first absolute budget.
 #[tokio::test]
 async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
     use crate::app_server::connection::AppServerConnection;
@@ -1213,7 +1199,6 @@ async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
             node_id: session.active_node.clone(),
         },
     });
-    // Consume the later protocol waiter first, leaving the original unpolled.
     let later = second.await;
     assert!(matches!(later.produced(), Response::Success(success)
         if matches!(success.result, MethodResult::SubmissionIntentAccepted {})));
@@ -1272,8 +1257,6 @@ async fn first_unpolled_submission_receipt_keeps_its_absolute_deadline() {
     mcp.close().await;
 }
 
-/// Exact-node receipts reach the live loading clock before a blocked catalog
-/// lookup. An unrelated node cannot consume that preparation's budget.
 #[tokio::test]
 async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     use crate::app_server::connection::AppServerConnection;
@@ -1354,8 +1337,6 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     bounded(completed.wait_for(|completed| *completed == 1))
         .await
         .unwrap();
-    // Initialization must settle while the receipt's metadata lookup is
-    // still blocked. Its already-accepted receipt acknowledges that flight.
     let refusal = bounded(flight.wait()).await.operation_result().unwrap_err();
     drop(catalog);
     assert!(
@@ -1388,8 +1369,6 @@ async fn accepted_exact_node_clock_precedes_blocked_catalog_lookup() {
     mcp.close().await;
 }
 
-/// A cold attach can overtake the asynchronous receipt lookup, but consumes
-/// the accepted exact-node clock before it starts any source preparation.
 #[tokio::test]
 async fn cold_attach_consumes_an_accepted_receipt_before_starting_mcp() {
     use crate::app_server::connection::AppServerConnection;
@@ -1461,8 +1440,6 @@ async fn cold_attach_consumes_an_accepted_receipt_before_starting_mcp() {
     mcp.close().await;
 }
 
-/// Host drain closes native initialization before the first inventory. Accepted
-/// metadata jobs cannot create a cold load or resurrect a cancelled loading owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn host_drain_fences_accepted_cold_and_loading_submission_receipts() {
     bounded(async {
@@ -1525,8 +1502,6 @@ async fn host_drain_fences_accepted_cold_and_loading_submission_receipts() {
     }).await;
 }
 
-/// A receipt belongs to the initialization it first joined. Failing that owner
-/// cannot let the receipt follow a retry, outlive its unload, and create a third.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_unload() {
     bounded(async {
@@ -1540,8 +1515,6 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
             .unwrap();
         config["agent"]["tools"]["sources"]["late"]["selection"] =
             toml::Value::Array(vec![TOOL.into()]);
-        // The test's outer liveness bound, rather than elapsed startup policy,
-        // determines whether this controlled wrong-name result completes.
         config.as_table_mut().unwrap().insert(
             "mcp_startup_policy".into(),
             toml::toml! { wait_timeout_seconds = 60 }.into(),
@@ -1619,10 +1592,8 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
     .await;
 }
 
-/// Recovery recognizes accepted work before MCP preparation, including an
-/// adopted answer obligation whose Pending Inbox is already empty.
 #[test]
-#[allow(clippy::too_many_lines)] // both durable forms share the real clock/admission path
+#[allow(clippy::too_many_lines)]
 fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
     use crate::app_server::connection::AppServerConnection;
     use crate::app_server::protocol::{Method, MethodResult};
@@ -1699,8 +1670,6 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
             startup.deadline().deadline(),
             received.checked_add(std::time::Duration::from_secs(25))
         );
-        // Keep simulated time frozen while loopback I/O progresses. The real
-        // time bound checks transport liveness without consuming the MCP budget.
         probe.before_recovery_inspection.release();
         let transport_started = std::time::Instant::now();
         while !*late.control.gate.entered.borrow() {
@@ -1755,7 +1724,6 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
         late.close().await;
     };
     for adopted in [false, true] {
-        // Each real Client handshakes before its test runtime advances time.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1764,10 +1732,8 @@ fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
     }
 }
 
-/// A runtime fact does not wait for an independent background ownership
-/// commit: that execution retains its frozen executor and physical leases.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Real ownership, live discovery and publication share one ordering proof.
+#[allow(clippy::too_many_lines)]
 async fn live_catalog_publication_never_parks_on_background_ownership() {
     bounded(async {
         struct ReleaseCommit(Arc<crate::tools::background::test_sync::CommitBoundaryHook>);
@@ -1781,8 +1747,6 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
         configure(&fixture, &[("late", &mcp)]);
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
-        // Finish the initial capture before subscribing so it cannot race the
-        // resync triggered under the background ownership lock.
         let probe = fixture.manager.probe(&session.active_conversation_id);
         probe.status_before_wait.arm();
         fixture.manager.load(&session.id, None).await.unwrap();
@@ -1862,10 +1826,8 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
     .await;
 }
 
-/// The catalog wins the admission cut even when its native lifecycle grant is
-/// temporarily owned by another commit. Busy preserves the existing input kick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Both native commit and admission owners are explicitly gated.
+#[allow(clippy::too_many_lines)]
 async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_controls() {
     bounded(async {
         use crate::runtime::conversation_runtime::Gate;
@@ -1911,8 +1873,6 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
         runtime.runtime_catalog_blocked().await;
         assert_eq!(*publications.borrow(), before);
         assert!(runtime.has_pending_runtime_catalog());
-        // A second distinct successful live catalog supersedes the retained
-        // candidate while its lifecycle grant is still unavailable.
         *mcp.control.schema_kind.lock().unwrap() = "number";
         runtime
             .capability()
@@ -1926,7 +1886,6 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
             crate::tools::types::ToolExecutionStatus::Failed { .. }
         ));
         submit.await.unwrap().unwrap();
-        // This native control read completes while the frontier is still held.
         assert!(runtime.configuration_cut().admitted_attempt.is_none());
         assert_eq!(
             fixture.provider.request_bodies(),
@@ -1954,8 +1913,6 @@ async fn live_catalog_busy_frontier_defers_existing_admission_without_parking_co
     .await;
 }
 
-/// A successful explicit refresh held behind a whole Attempt is still owned
-/// by native drain, which settles both current and unpublished generations.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_retires_successful_refresh_queued_behind_an_active_attempt() {
     bounded(async {
@@ -2002,8 +1959,6 @@ async fn shutdown_retires_successful_refresh_queued_behind_an_active_attempt() {
     .await;
 }
 
-/// A completed refresh belongs to the source authority it captured, even when
-/// its native completion is delayed until after an authored source adoption.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn superseded_refresh_completion_cannot_publish_into_authored_source_binding() {
     bounded(async {
@@ -2072,8 +2027,6 @@ async fn superseded_refresh_completion_cannot_publish_into_authored_source_bindi
     .await;
 }
 
-/// An already eligible success may still publish after a later explicit
-/// refresh fails. Publishing it cannot erase that newer truthful failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pending_success_publishes_without_erasing_newer_explicit_refresh_failure() {
     bounded(async {
@@ -2141,9 +2094,6 @@ async fn reconcile_mcp_catalog(
     ));
 }
 
-/// All three refreshes enter through the public App Server reconcile route.
-/// A newer explicit failure remains retryable after an older pending success
-/// has installed a Ready/current-epoch catalog.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_reconcile_retries_retained_failure_after_older_success_publication() {
     bounded(async {
@@ -2173,8 +2123,6 @@ async fn public_reconcile_retries_retained_failure_after_older_success_publicati
         let mut publications = runtime.runtime_catalog_publications();
         let before = *publications.borrow();
 
-        // The selected source's ordinary invalidation makes public R1 and R2
-        // eligible while the old adopted epoch remains frozen by the Attempt.
         runtime
             .capability()
             .mcp_invalidation()
@@ -2314,8 +2262,6 @@ async fn sibling_live_catalog_success_preserves_failed_source_refresh_diagnostic
     .await;
 }
 
-/// Recovery of unchanged unavailable R survives an unrelated Todo adoption
-/// which replaces healthy S, and publication retains the new native tools.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement() {
     bounded(async {
@@ -2349,8 +2295,6 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
         let refreshing = runtime.clone();
         let refresh = tokio::spawn(async move { refreshing.refresh_runtime_catalogs().await });
         super::super::gate_entered(&completed).await;
-        // The completed recovery owns a valid R. The unrelated authored
-        // candidate still sees its original unavailable R authority.
         recovering.control.fail.store(true, Ordering::SeqCst);
         *sibling.control.schema_kind.lock().unwrap() = "integer";
         write(
@@ -2419,7 +2363,7 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines, clippy::large_futures)] // Real pagination, cold admission and native settlement share one fixture.
+#[allow(clippy::too_many_lines, clippy::large_futures)]
 async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
     use crate::runtime::workflow::scheduled::lifecycle::{
         ScheduledWorkflowOutcome, ScheduledWorkflowState,
@@ -2462,7 +2406,6 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
         std::fs::write(config, document).unwrap();
         let session = f.sessions[0].clone();
         f.load(0).await.unwrap().unwrap();
-        // This fixture exercises a cold discovery clock after unload.
         f.manager
             .configuration_runtime(&session.id)
             .unwrap()
@@ -2609,7 +2552,6 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
             };
             flight.startup.deadline().deadline()
         };
-        // Cleanup the old unarmed implementation before asserting the failure.
         if claimed {
             assert_eq!(deadline, None, "a recovered Claim cannot execute again");
             mcp.control.gate.release();
@@ -2718,9 +2660,6 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
     }
 }
 
-/// Moving a source to another server that offers byte-identical Tool
-/// declarations replaces the Tool implementation: the commit records those
-/// Tools as `changed`, never as no change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn implementation_only_tool_change_records_one_changed_fact() {
     bounded(async {
@@ -2765,8 +2704,6 @@ async fn implementation_only_tool_change_records_one_changed_fact() {
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert!(changes[0].tools.added.is_empty() && changes[0].tools.removed.is_empty());
         assert_eq!(changes[0].tools.changed.total, 1, "{changes:?}");
-        // The fact retains the successor's definition and a digest of what
-        // its server executes, never the binding or its credentials.
         let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store())
             .pop()
             .unwrap();
@@ -2832,9 +2769,6 @@ fn reviewer(fixture: &Fixture, skills: &str) {
     .unwrap();
 }
 
-/// Readiness is not identity: a Named Agent whose MCP source Root never
-/// prepares still records the Skill versions and the source binding it runs,
-/// so editing its Skill or moving its source changes `subagent`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
     bounded(async {
@@ -2941,10 +2875,6 @@ async fn a_lazy_child_source_hides_neither_its_skills_nor_its_binding() {
     .await;
 }
 
-/// The implementation of a Workflow Tool includes every source beneath it:
-/// moving the MCP source its node runs on, Root selecting none of it,
-/// changes that Workflow Tool once, while moving a source nothing runs
-/// changes nothing.
 async fn a_moved_source_beneath_a_workflow_changes_it(node: serde_json::Value, agent: bool) {
     bounded(async {
         let first = McpFixture::start().await;
@@ -3039,10 +2969,6 @@ async fn a_moved_source_beneath_a_workflow_tool_node_changes_the_workflow() {
     .await;
 }
 
-/// A hidden source compares its whole binding, credentials included, as a
-/// Root Tool's binding does: switching only the credential reference of the
-/// source a lazy child runs on changes `subagent`, and the catalog carries no
-/// credential.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hidden_source_credential_switch_changes_the_tool_that_runs_it() {
     bounded(async {

@@ -1,16 +1,3 @@
-//! Issue #256: the closed launch-scoped Native Agent Extension composition.
-//!
-//! This domain owns the *composition* contracts of optional Agent
-//! augmentation: what an empty extension set does to an ordinary runtime,
-//! and that a composed extension still reaches the model through its real
-//! native owner. It deliberately does not re-prove the Agent Status module
-//! semantics owned by [`super::agent::status`] and
-//! [`super::background`]; it proves that migrating Agent Status under
-//! `extensions` changed neither.
-//!
-//! Every interleaving here is decided by explicit gates — watches, channels,
-//! and the registry's own authoritative state — never by a sleep.
-
 use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ObservationStore};
 mod contribution;
 mod schedule;
@@ -105,14 +92,6 @@ async fn goal84_natural_intent_creates_from_human_with_stable_tools_and_current_
     );
 }
 
-/// Issue #351 requirements 1, 15, 16 and 17.
-///
-/// An explicit typed Create while the runtime is safely idle makes ordinary
-/// admission eligible with no second operation: exactly one Goal continuation
-/// crosses the durable frontier and reaches the Agent Loop through ordinary
-/// inbound. Runtime shutdown then closes admission without touching the
-/// durable phase — `Active` survives drain, no post-drain round is admitted,
-/// and the preserved Goal is what a later reopen would resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active() {
     let extensions = direct_goal();
@@ -158,8 +137,6 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     assert_eq!(created.autonomous_round_budget, 200);
     assert_eq!(created.phase, rustx::goal::GoalPhase::Active);
     assert_eq!(created.autonomous_rounds_consumed, 0);
-    // No play, arm or start operation follows the Create: the ordinary
-    // admission owner was woken and admitted the continuation itself.
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|parked| *parked))
         .await
         .unwrap()
@@ -180,7 +157,6 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
             .goal,
         Some(goal_display(&view))
     );
-    // Ordinary durable inbound carried it; there is no Goal -> model path.
     assert!(model.requests()[0].messages.iter().any(|message| matches!(message.as_canonical(), Some(MessageBlock::User(user)) if matches!(user.kind, InboundKind::GoalContinuation(_)))));
 
     composed.runtime.shutdown().await.unwrap();
@@ -193,8 +169,6 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
         after.current.as_ref().unwrap().phase,
         rustx::goal::GoalPhase::Active
     );
-    // Drain published no Goal observation of its own, because no durable Goal
-    // transition happened.
     assert!(
         tokio::time::timeout(Duration::from_millis(50), goal_event(&subscription))
             .await
@@ -215,15 +189,6 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
 
 use super::{common, support};
 
-/// Issue #351 requirements 12 and 14: both stoppers that can win *before* the
-/// Goal-round durable frontier.
-///
-/// The admission gate parks the coordinator before it takes the lock, so the
-/// contending commit provably linearizes first. An explicit Pause commits
-/// `Active -> Paused`, and a runtime drain closes admission without touching
-/// the phase. In both orders the frontier is never crossed: no round is
-/// consumed, nothing is durably pending, no model request exists, and no
-/// later Goal round is admitted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
     for pausing in [true, false] {
@@ -253,8 +218,6 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
         let activation = std::thread::spawn(move || runtime.activate());
         gate.wait_entered();
         if pausing {
-            // The interrupt half a user's explicit `/goal pause` commits. It
-            // wins the coordinator boundary while admission is parked.
             let paused = composed
                 .runtime
                 .control_goal(rustx::goal::GoalControl::Mutate {
@@ -271,9 +234,6 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
             composed.runtime.shutdown().await.unwrap();
         } else {
             let mut shutdown = Box::pin(composed.runtime.shutdown());
-            // Poll once to linearize drain before releasing admission. The
-            // parked caller may be activation itself rather than the owned
-            // worker, so drain can already be complete without owning it.
             let drained = futures_util::poll!(&mut shutdown);
             drop(release);
             activation.join().unwrap();
@@ -289,7 +249,6 @@ async fn goal351_pause_or_drain_before_the_round_frontier_consumes_no_round() {
             if pausing {
                 rustx::goal::GoalPhase::Paused
             } else {
-                // Drain closed admission; it did not rewrite user intent.
                 rustx::goal::GoalPhase::Active
             }
         );
@@ -359,8 +318,6 @@ async fn goal351_owned_background_is_awaited_without_polling_or_blocking_goal() 
     );
 }
 
-/// Issue #351 requirement 6: a Paused Goal admits zero autonomous rounds,
-/// and the ordinary Human turn that runs beside it charges no Goal budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budget() {
     let extensions = direct_goal();
@@ -375,7 +332,6 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
         })
         .unwrap()
         .unwrap();
-    // Pause disarms future automatic rounds while preserving the objective.
     tools
         .goal()
         .unwrap()
@@ -433,18 +389,6 @@ async fn goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budg
     assert_eq!(model.requests().len(), 1);
 }
 
-/// Issue #351 requirements 4, 5, 29 and 30 — the complete recovery contract.
-///
-/// - durable Active + a storage read alone starts nothing;
-/// - durable Active + Runtime Client attach/reconnect alone is not an
-///   independent start authority;
-/// - a Goal-disabled composition never executes stored Goal state, even
-///   when its runtime is explicitly opened;
-/// - opening while disabled disarms pursuit durably. Re-enabling still
-///   requires explicit resume before ordinary admission can run.
-///
-/// Opening/activating the runtime is the product act that makes the
-/// conversation live again. Nothing here scans, schedules or polls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
     let enabled = direct_goal();
@@ -468,7 +412,6 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
             "conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831",
             &extensions,
         );
-        // Reading durable state is not a start authority.
         assert_eq!(
             tools.durable_store().load_goal().unwrap(),
             Some(stored.clone())
@@ -488,9 +431,6 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
         )
         .unwrap();
 
-        // Attach, read a coherent snapshot, detach and reattach — all before
-        // the runtime is opened. A client is an observer, never a start
-        // authority, so none of this may admit a round.
         let (attachment, initialized) = host
             .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
@@ -582,13 +522,9 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
             composed_goal
         );
         composed.runtime.shutdown().await.unwrap();
-        // Whatever ran, the durable objective and phase survive the runtime.
         let after = tools.durable_store().load_goal().unwrap().unwrap();
         assert_eq!(after.objective, stored.objective);
         assert_eq!(after.phase, rustx::goal::GoalPhase::Active);
-        // A Goal-disabled runtime consumed nothing; the composed one consumed
-        // exactly its single budgeted round and, being exhausted, admits no
-        // more — an Active Goal never busy-loops.
         assert_eq!(after.autonomous_rounds_consumed, u32::from(composed_goal));
         composed.runtime.admit_now_for_test();
         assert_eq!(model.requests().len(), usize::from(composed_goal));
@@ -717,9 +653,6 @@ fn inbound(id: &str, text: &str) -> UserMessageBlock {
         })],
         source: UserSource::Human,
         kind: InboundKind::Message,
-        // A fresh inbound turn's referenced messages must carry persisted
-        // timestamps; the Agent Loop validates that independently of any
-        // extension.
         timestamp: Some(
             chrono::Utc
                 .with_ymd_and_hms(2026, 9, 10, 9, 0, 0)
@@ -772,8 +705,6 @@ fn context_runtime(model: &Arc<FakeModel>, extensions: &NativeAgentExtensions) -
     let snapshot = support::attempt_model(model.clone(), "ext256-model");
     ContextRuntime::for_attempt(
         Arc::new(DefaultTokenEstimator),
-        // The one materialization seam under test: the frozen composition
-        // decides whether this attempt owns a status engine at all.
         extensions.agent_status_engine(Arc::new(FixedStatusClock)),
         &snapshot,
         rustx::model::ModelTimeoutPolicy::default(),
@@ -782,9 +713,6 @@ fn context_runtime(model: &Arc<FakeModel>, extensions: &NativeAgentExtensions) -
     .expect("valid context runtime")
 }
 
-/// One complete scripted attempt: a fresh inbound turn (the `FreshInbound`
-/// opportunity) followed by a settled foreground tool batch (the
-/// `PostToolBatch` opportunity) and a stop.
 async fn run(
     extensions: &NativeAgentExtensions,
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
@@ -831,8 +759,6 @@ async fn run_with_text(
     (execution.run().await, recorder)
 }
 
-/// The ordinary, extension-independent shape of one attempt: every fact the
-/// Agent Loop owns, with Agent Status deliberately projected out.
 #[derive(Debug, PartialEq, Eq)]
 struct OrdinarySemantics {
     outcome: String,
@@ -884,10 +810,6 @@ fn ordinary_semantics(
                 _ => None,
             })
             .collect(),
-        // The durable Event Journal, with the two Agent-Status-owned fact
-        // kinds removed. Everything else — admission, request lifecycle,
-        // tool lifecycle, settlement, terminal ordering — must match
-        // exactly, in order.
         events: store
             .read_events(None, 256)
             .expect("event history")
@@ -931,13 +853,6 @@ fn status_texts(result: &AgentExecutionResult) -> Vec<String> {
         .collect()
 }
 
-/// Issue #256 regressions 1 and 10.
-///
-/// The same scripted attempt runs twice against two frozen compositions:
-/// one containing the Agent Status extension, one containing nothing at all.
-/// The empty composition must produce a completely ordinary, fully
-/// functioning runtime — the *only* observable difference being the absence
-/// of Agent Status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext256_an_empty_extension_composition_changes_nothing_but_agent_status() {
     let call = scripted("ext256-call", "ext256-tool", "worker");
@@ -999,10 +914,6 @@ async fn ext256_an_empty_extension_composition_changes_nothing_but_agent_status(
     );
 }
 
-/// Issue #256 regression 1, at the canonical-history level: with no Agent
-/// Status extension composed there is no Agent Status message anywhere —
-/// not in the attempt result, not in the durable Ledger, and not in any
-/// model request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext256_a_disabled_agent_status_extension_emits_nothing_anywhere() {
     let extensions = NativeAgentExtensions::none();
@@ -1043,16 +954,6 @@ async fn ext256_a_disabled_agent_status_extension_emits_nothing_anywhere() {
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
 }
 
-/// Issue #256 regression 2: a composed Agent Status extension preserves the
-/// existing Time and Background request/context semantics exactly — both
-/// contributors, their authored configuration, their semantic order, and the
-/// Context-Assembly-admitted Runtime context fact that carries them.
-///
-/// One detached background execution is committed on the conversation's own
-/// authoritative registry *before* the attempt starts, and the test waits on
-/// that registry's own Running state, so the Background contributor
-/// provably has active state to report at the attempt's first fresh primary
-/// step. Nothing here waits on a clock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ext256_a_composed_agent_status_extension_preserves_time_and_background_semantics() {
     for (expect_time, expect_background) in [(true, true), (false, true), (true, false)] {
@@ -1113,9 +1014,6 @@ async fn ext256_a_composed_agent_status_extension_preserves_time_and_background_
             observation.opportunities.post_tool_batch.is_none(),
             "no tool batch settled before this primary step"
         );
-        // Whatever the contributors decided, Context Assembly remains the one
-        // request-time admission owner: every emitted status is a canonical
-        // Runtime context User fact, never a second message authority.
         for message in result.messages().iter().filter(|m| is_agent_status(m)) {
             let MessageBlock::User(user) = message else {
                 unreachable!("an Agent Status message is a canonical User fact")
@@ -1129,9 +1027,6 @@ async fn ext256_a_composed_agent_status_extension_preserves_time_and_background_
     }
 }
 
-/// Commits one never-settling detached execution on the conversation's own
-/// background registry and returns once that registry authoritatively
-/// reports it Running.
 async fn seed_detached_execution(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
 ) -> ToolExecutionId {
@@ -1189,21 +1084,6 @@ async fn wait_for_running(registry: &ConversationBackgroundRegistry, id: &ToolEx
     panic!("the detached execution never reached the authoritative Running state");
 }
 
-// ===========================================================================
-// Issue #259 — Todo as a stateful, Tool-providing Native Agent Extension.
-//
-// These regressions own the *composition* contracts the migration
-// introduced: that composing Todo composes one coherent capability, that
-// ordinary Tool selection is a separate authority plane which can neither
-// add nor remove the extension's Tool, that Agent Status consumes Todo
-// without owning it, and that neither extension changes anything the Agent
-// Loop owns.
-//
-// The Todo state machine, its batch transaction semantics, and its recovery
-// from canonical evidence are owned by `super::tools::todo_plane` and
-// `super::tools::todo_transaction` and are deliberately not re-proven here.
-// ===========================================================================
-
 fn todo_and_status(todo: bool, agent_status: bool) -> NativeAgentExtensions {
     let extensions = if todo {
         NativeAgentExtensions::with_todo()
@@ -1217,8 +1097,6 @@ fn todo_and_status(todo: bool, agent_status: bool) -> NativeAgentExtensions {
     }
 }
 
-/// The model-facing Tool names one composition publishes under one ordinary
-/// activation policy, and the ordinary *available* catalog beside them.
 async fn published_tools(
     extensions: &NativeAgentExtensions,
     mut policy: rustx::capabilities::AgentActivation,
@@ -1228,8 +1106,6 @@ async fn published_tools(
         rustx::tools::native::NativeToolPolicies::default(),
         extensions,
     );
-    // The base registry is the *ordinary* native plane only; the extension
-    // plane is composed by the coordinator from the frozen composition.
     let mut ordinary = rustx::tools::executor::ToolRegistry::new();
     rustx::tools::native::register_native_tools(
         &mut ordinary,
@@ -1306,8 +1182,6 @@ async fn extension_exposure_and_code_mode_control_both_routes() {
     assert_eq!(callable, ["get_goal", "create_goal", "update_goal"]);
 }
 
-/// Todo's direct route is independent of the ordinary builtin selection.
-/// A tool-free request also requires disabling Code Mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_tool() {
     use rustx::capabilities::AgentActivation as Selection;
@@ -1346,7 +1220,6 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
         );
     }
 
-    // The exact shape of the two ends of the range.
     let mut empty = Selection::default();
     empty.profile.tools.mode = CodeMode::Direct;
     let (empty_selection_with_todo, _, _) = published_tools(&enabled, empty.clone()).await;
@@ -1362,20 +1235,11 @@ async fn ext259_ordinary_tool_selection_neither_adds_nor_removes_the_extension_t
     );
 }
 
-/// Issue #259 regression 3: `todo` is refused on every ordinary Tool
-/// selection surface, with a diagnostic that names the plane it belongs to.
-///
-/// The surfaces are enumerated from the authoring side, because that is where
-/// an author actually meets them: root configuration, the CLI-facing
-/// activation policy, and the shared source-qualified selection vocabulary
-/// that named-role frontmatter, a Workflow Agent node's override, and the
-/// model-facing `subagent` Tool's override all use.
 #[test]
 fn ext259_todo_is_rejected_on_every_ordinary_selection_surface() {
     use rustx::capabilities::AgentActivation as Selection;
     use rustx::capabilities::selection::SourceExposure;
 
-    // Root configuration.
     let config = r#"agent_id = "agent-ext259"
 
 
@@ -1397,7 +1261,6 @@ native = {read = 'direct', todo_write = 'direct'}
         "the refusal identifies the extension tool and the invalid selection surface: {rendered}"
     );
 
-    // Extension names are invalid even when their requested exposure is disabled.
     for exposure in [
         SourceExposure::Direct,
         SourceExposure::CodeMode,
@@ -1418,7 +1281,6 @@ native = {read = 'direct', todo_write = 'direct'}
         );
     }
 
-    // The one shared trusted selection vocabulary.
     let document: rustx::capabilities::selection::ToolSelectionDocument = serde_json::from_value(
         serde_json::json!({"native": {"read": "direct", "todo_write": "direct"}}),
     )
@@ -1433,7 +1295,6 @@ native = {read = 'direct', todo_write = 'direct'}
         "the shared vocabulary refuses it too: {rendered}"
     );
 
-    // And an ordinary Builtin name remains perfectly ordinary.
     let ordinary: rustx::capabilities::selection::ToolSelectionDocument =
         serde_json::from_value(serde_json::json!({"native": {"read": "direct"}})).expect("parses");
     assert!(ordinary.validate_spelling().is_ok());
@@ -1455,14 +1316,6 @@ native = {read = 'direct', todo_write = 'direct'}
     );
 }
 
-/// Issue #259 regression 16: the `todo` Tool definition is stable for the
-/// lifetime of a composition.
-///
-/// Todo list contents are conversation state, not capability state, so
-/// creating, completing, and clearing tasks must leave the published Tool
-/// definition and the capability revision exactly where they were. A schema
-/// that appeared only once the list was non-empty would make the model's
-/// capability set a function of its own working state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
     use rustx::tools::todo::{TodoStatus, TodoTask};
@@ -1508,7 +1361,6 @@ async fn ext259_the_todo_tool_schema_is_stable_across_list_mutations() {
         "the Tool exists over an empty list, which is the whole point"
     );
 
-    // Drive the list through its real authority: create, complete, clear.
     let todos = fixture.runtime.todos().expect("Todo is composed");
     for step in 0..3u8 {
         let batch = todos.open_batch().expect("one batch at a time");
@@ -1585,8 +1437,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
             &extensions,
         );
 
-        // Seed actionable committed work wherever a list exists, through the
-        // list's real batch authority and its real canonical evidence.
         if let Some(todos) = fixture.runtime.todos() {
             let batch = todos.open_batch().expect("a fresh list opens one batch");
             let snapshot = batch.test_writer().replace_direct(vec![TodoTask {
@@ -1620,14 +1470,11 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
             result.outcome
         );
 
-        // The Tool half of the composition, read off the registry the attempt
-        // actually ran against.
         let todo_tool_published = fixture
             .registry
             .definitions()
             .iter()
             .any(|definition| definition.name == "todo_write");
-        // The status half: the sections Agent Status actually admitted.
         let sections: Vec<String> = recorder
             .observations()
             .iter()
@@ -1640,8 +1487,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
         ordinary.push(semantics);
         observed.push((todo_tool_published, sections));
 
-        // The list survives the attempt untouched in every composition: this
-        // attempt calls `worker`, not `todo`.
         assert_eq!(
             fixture.runtime.todo_snapshot().map(|list| list.todos.len()),
             Some(1),
@@ -1651,7 +1496,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
 
     let [both, todo_only, status_only, neither] = <[_; 4]>::try_from(observed).expect("four runs");
 
-    // Todo on, Agent Status on: both halves present.
     assert!(both.0, "an enabled Todo extension publishes its Tool");
     assert!(
         both.1.iter().any(|id| id == "todo"),
@@ -1659,8 +1503,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
         both.1
     );
 
-    // Todo on, Agent Status off: the Tool and the list are fully composed,
-    // and there is simply no reminder.
     assert!(
         todo_only.0,
         "Todo does not need Agent Status to publish its Tool"
@@ -1671,8 +1513,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
         todo_only.1
     );
 
-    // Todo off, Agent Status on: Time and Background continue, and no Todo
-    // section is fabricated from anywhere.
     assert!(!status_only.0, "a disabled Todo publishes no Tool");
     assert!(
         !status_only.1.iter().any(|id| id == "todo"),
@@ -1687,7 +1527,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
 
     assert!(!neither.0 && neither.1.is_empty());
 
-    // And the Agent Loop's own semantics are identical across all four.
     for (index, semantics) in ordinary.iter().enumerate().skip(1) {
         assert_eq!(
             *semantics, ordinary[0],
@@ -1750,7 +1589,6 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
         .expect("tool runtime")
     };
 
-    // ---- Launch 1: Todo composed, one accepted mutation ----
     let first = launch(true);
     let todos = first.todos().expect("launch 1 composes Todo");
     let batch = todos.open_batch().expect("one batch");
@@ -1759,8 +1597,6 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
         status: TodoStatus::Pending,
     }]);
     let evidence = common::todo_result_message("accepted", &accepted);
-    // The canonical evidence is what makes the settlement truthful, so it is
-    // committed to the Ledger, not merely handed to the batch.
     store
         .initialize(&[
             rustx::message::types::MessageBlock::Assistant(
@@ -1789,7 +1625,6 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     let events_before = store.read_events(None, 256).expect("events").events.len();
     drop(first);
 
-    // ---- Launch 2: Todo absent ----
     let second = launch(false);
     assert!(
         second.todos().is_some() && second.todo_snapshot().as_ref() == Some(&accepted),
@@ -1811,7 +1646,6 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     );
     drop(second);
 
-    // ---- Launch 3: Todo composed again ----
     let third = launch(true);
     assert_eq!(
         third.todo_snapshot().expect("launch 3 composes Todo"),
@@ -1829,8 +1663,6 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
         events_before,
         "and generates no duplicate events"
     );
-    // The reconstructed list is a live authority, not a frozen copy: it opens
-    // batches and accepts a new whole-list replacement.
     let batch = third
         .todos()
         .expect("composed")
@@ -1845,7 +1677,6 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     assert_eq!(third.todo_snapshot().expect("composed"), accepted);
 }
 
-/// CFG3 changes Plugin capability selection at publication while retaining state.
 #[tokio::test]
 async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() {
     let extensions = NativeAgentExtensions::with_todo();
@@ -1922,27 +1753,6 @@ async fn cfg3_plugin_publication_changes_tools_without_replacing_domain_state() 
 // for two different compositions.
 // ---------------------------------------------------------------------------
 
-/// Composes one `ConversationRuntime` over an explicit conversation tool
-/// runtime and an explicit extension Tool plane (Issue #259).
-///
-/// This is the **real** ownership-transfer boundary — the place a
-/// conversation's Todo state owner, its extension Tool plane, and its Agent
-/// Status engine become one runtime — so it is where the single-composition
-/// invariant is proved, rather than at `LocalConversationCore`. Passing the
-/// plane separately is what lets a test hand this boundary two facets
-/// materialized for two different compositions; production never can, because
-/// both real composition sites derive the plane from the tool runtime they
-/// just built.
-///
-/// The Agent Status engine is derived from the tool runtime's own frozen
-/// composition, for the same reason: it is a facet of one decision, not a
-/// second input.
-///
-/// # Errors
-///
-/// Returns the construction failure, including
-/// `ConversationRuntimeError::ExtensionCompositionMismatch` when the facets
-/// do not follow from one frozen composition.
 async fn conversation_runtime_with_extension_plane(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     extension_tools: rustx::extensions::ExtensionToolPlane,
@@ -1953,26 +1763,12 @@ async fn conversation_runtime_with_extension_plane(
     conversation_runtime_over(tool_runtime, capability)
 }
 
-/// Whether a fixture publishes an executable capability generation before the
-/// runtime is constructed (Issue #259).
-///
-/// This is a caller decision precisely because the two are different facts.
-/// A `CapabilityCoordinator` holds its configured extension Tool plane from
-/// construction, but opens at revision zero with an **empty** executable
-/// registry and publishes nothing until a prepared candidate is committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Publication {
-    /// `prepare_candidate()` then `commit()`: the active generation really
-    /// carries the configured extension Tools.
     Published,
-    /// Neither prepared nor committed. The configured plane still names the
-    /// extension Tool; nothing executable carries it.
     Unpublished,
 }
 
-/// One capability coordinator over `tool_runtime`'s conversation, configured
-/// with `extension_tools` and published — or deliberately not — per
-/// `publication`.
 fn extension_capability(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     extension_tools: rustx::extensions::ExtensionToolPlane,
@@ -2002,10 +1798,6 @@ fn extension_capability(
     )
     .expect("capability coordinator");
     match publication {
-        // `prepare_candidate` is async, so publication is driven by the
-        // caller's runtime through `publish()`; keeping it out of this
-        // constructor is what lets the unpublished case contain literally no
-        // preparation call.
         Publication::Published => ExtensionCapability {
             coordinator,
             publish: true,
@@ -2019,7 +1811,6 @@ fn extension_capability(
     }
 }
 
-/// A coordinator and the environment-store root it outlives.
 struct ExtensionCapability {
     coordinator: rustx::capabilities::CapabilityCoordinator,
     publish: bool,
@@ -2027,7 +1818,6 @@ struct ExtensionCapability {
 }
 
 impl ExtensionCapability {
-    /// Publishes the configured generation, when this fixture asked for one.
     async fn published(self) -> Self {
         if self.publish {
             let candidate = self
@@ -2042,8 +1832,6 @@ impl ExtensionCapability {
         self
     }
 
-    /// The extension Tool authority the **currently active** generation
-    /// carries, by exact canonical `ToolDefinition` rather than by name.
     fn active_carries_todo(&self) -> bool {
         let canonical = rustx::tools::native::todo_tool_definition();
         self.coordinator
@@ -2054,7 +1842,6 @@ impl ExtensionCapability {
     }
 }
 
-/// Composes one `ConversationRuntime` over an already-built capability.
 fn conversation_runtime_over(
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
     capability: ExtensionCapability,
@@ -2083,15 +1870,12 @@ fn conversation_runtime_over_model(
             explicit_model: true,
             agent_id: rustx::runtime::identity::AgentId::new("agent-extension-composition"),
             model: support::model::scripted_session_model(model),
-            // Extension composition suites drive FakeTool execution; Plan
-            // would deny starts without elevation and hang liveness waits.
             approval_mode: rustx::runtime::ApprovalMode::FullAccess,
             model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
             tool_deadline_policy: rustx::tools::deadline::ToolExecutionDeadlinePolicy::default(),
             context: rustx::runtime::ConversationContextConfig {
                 status_clock: std::sync::Arc::new(rustx::context::SystemClock),
                 estimator,
-                // The status facet of the same frozen decision.
                 status_engine: tool_runtime
                     .extensions()
                     .agent_status_engine(std::sync::Arc::new(rustx::context::SystemClock)),
@@ -2113,17 +1897,11 @@ fn conversation_runtime_over_model(
     Ok(ComposedRuntime { runtime, _dir: dir })
 }
 
-/// One composed runtime and the environment-store root it outlives.
-///
-/// The directory is declared **last**: struct fields drop in declaration
-/// order, so the runtime and every handle taken from it are released before
-/// the directory is removed.
 struct ComposedRuntime {
     runtime: rustx::runtime::ConversationRuntime,
     _dir: tempfile::TempDir,
 }
 
-/// One conversation tool runtime frozen on an explicit composition.
 fn todo_tool_runtime(
     label: &str,
     extensions: &NativeAgentExtensions,
@@ -2165,13 +1943,6 @@ fn extension_tool_runtime_at(
     .expect("tool runtime")
 }
 
-/// Issue #259 regressions 1 and 4: one frozen composition decides Todo
-/// state, the Todo Tool, and the effective projection together.
-///
-/// The three facets are read back from one materialization, across both
-/// authored spellings of the public document. Nothing here configures the
-/// Tool surface: it is derived from the state owner, which is why the two
-/// columns cannot come apart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() {
     for composed in [true, false] {
@@ -2182,11 +1953,9 @@ async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() 
         let (_dir, runtime) =
             todo_tool_runtime("conv_cb8257ee-cdd7-7aed-b02b-c582225ce1b4", &extensions);
 
-        // Facet 1: the conversation-owned Todo state authority.
         assert!(runtime.todos().is_some());
         assert!(runtime.todo_snapshot().is_some());
 
-        // Facet 2: the extension Tool plane, derived from facet 1.
         let plane = runtime.extension_tool_plane_for(&extensions);
         assert_eq!(
             plane.tool_names(),
@@ -2198,13 +1967,9 @@ async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() 
             "the published extension Tool set follows the materialized owner"
         );
 
-        // Facet 3: the stored composition the effective projection reads.
         assert_eq!(runtime.extensions(), &extensions);
         assert_eq!(runtime.extensions().todo().is_some(), composed);
 
-        // And the capability plane a coordinator composes from that plane
-        // agrees with both, under an ordinary activation policy that selects
-        // every ordinary capability.
         let capability =
             common::capability_lease(rustx::tools::executor::ToolRegistry::new(), &runtime).await;
         assert_eq!(
@@ -2219,29 +1984,10 @@ async fn ext259_one_frozen_composition_decides_todo_state_tool_and_projection() 
     }
 }
 
-/// Issue #259 regressions 2 and 3: neither mismatched runtime is
-/// constructible.
-///
-/// "Todo Tool on / Todo state off" is proved *unrepresentable* rather than
-/// rejected: [`ExtensionToolPlane`] has exactly two constructors, and the one
-/// that can publish `todo` takes the materialized `ConversationTodoList`. The
-/// public one produces the empty plane and nothing else, so there is no value
-/// in the process that offers `todo` without a list behind it.
-///
-/// "Todo state on / Todo Tool off" is what remains representable — a
-/// coordinator composed from *another* conversation's materialization — and
-/// it is refused at the `ConversationRuntime` ownership-transfer boundary,
-/// which is the real construction seam rather than `LocalConversationCore`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
     use rustx::extensions::ExtensionToolPlane;
 
-    // ---- Todo Tool without Todo state: unrepresentable ----
-    //
-    // The only publicly constructible plane is the empty one. A plane that
-    // publishes `todo` can be obtained from nowhere but a tool runtime that
-    // materialized the list, so the deterministic `tool_runtime.todos()`
-    // failure this blocker is about has no reachable precondition.
     assert!(
         ExtensionToolPlane::none().tool_names().is_empty(),
         "the one public plane constructor cannot publish an extension Tool"
@@ -2258,11 +2004,6 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
                 .is_empty()
     );
 
-    // ---- Todo state without the Todo Tool: refused at construction ----
-    //
-    // Both runtimes are real and individually coherent; the coordinator is
-    // composed from the *wrong* one's materialization. That is the only way
-    // left to spell the mismatch, and it fails closed.
     let (_owning_dir, owning) = todo_tool_runtime(
         "conv_10377eee-6780-75cf-9386-446246bbd01c",
         &NativeAgentExtensions::with_todo(),
@@ -2290,9 +2031,6 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
         mismatched.err()
     );
 
-    // The symmetric pairing is refused for the symmetric reason: a
-    // conversation that owns no list may not be served a plane that offers
-    // the Tool.
     let (_second_owner_dir, second_owner) = todo_tool_runtime(
         "conv_753fa01e-54ae-75d1-b538-4de65bb9b298",
         &NativeAgentExtensions::with_todo(),
@@ -2311,9 +2049,6 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
             .contains(&"todo_write")
     );
 
-    // And the coherent pairing of the same two facets constructs normally,
-    // so the two refusals above are about the mismatch and not about the
-    // fixture.
     let coherent =
         conversation_runtime_with_extension_plane(&owning, owning.extension_tool_plane()).await;
     assert!(
@@ -2351,24 +2086,17 @@ async fn ext259_neither_mismatched_todo_runtime_can_be_constructed() {
 /// published, and not because the fixture is malformed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_a_configured_but_unpublished_todo_tool_cannot_become_a_runtime() {
-    // ---- Case A: configured, never published ----
     let (_dir, tool_runtime) = todo_tool_runtime(
         "conv_9af20b57-8bf5-7fd2-a506-180663ec20b7",
         &NativeAgentExtensions::with_todo(),
     );
 
-    // The coordinator is built from this conversation's own materialization,
-    // so every *configured* facet agrees. It is then deliberately left
-    // unprepared and uncommitted: there is no `prepare_candidate`,
-    // no `prepare_candidate_with_inputs`, and no `commit` anywhere below.
     let capability = extension_capability(
         &tool_runtime,
         tool_runtime.extension_tool_plane(),
         Publication::Unpublished,
     );
 
-    // The precondition, stated explicitly: state present, configured plane
-    // present, active executable authority absent.
     assert!(
         tool_runtime.todos().is_some(),
         "the conversation materialized its Todo state owner"
@@ -2406,12 +2134,6 @@ async fn ext259_a_configured_but_unpublished_todo_tool_cannot_become_a_runtime()
         unpublished.err()
     );
 
-    // ---- Case B: the same composition, actually published ----
-    //
-    // A fresh conversation, because the refused construction above must not
-    // have consumed one-shot ownership — proved separately by
-    // `ext259_a_refused_active_capability_check_consumes_no_ownership` — and
-    // because one coordinator identity binds at most one runtime.
     let (_published_dir, published_runtime) = todo_tool_runtime(
         "conv_cdbd1235-337b-7c0e-8612-1d7a9c9574b3",
         &NativeAgentExtensions::with_todo(),
@@ -2435,15 +2157,6 @@ async fn ext259_a_configured_but_unpublished_todo_tool_cannot_become_a_runtime()
     );
 }
 
-/// Issue #259: the refused active-capability check consumes no one-shot
-/// ownership.
-///
-/// The coherence validation runs in the pure-validation half of
-/// `ConversationRuntime::new`, before the conversation tool runtime's
-/// inactive claim, before the coordinator's runtime claim, and before mailbox,
-/// lifecycle and subagent ownership transfer. A construction it refuses must
-/// therefore leave every plane reusable — otherwise one unpublished attempt
-/// would permanently poison a conversation that is about to become valid.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
     let (_dir, tool_runtime) = todo_tool_runtime(
@@ -2451,7 +2164,6 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
         &NativeAgentExtensions::with_todo(),
     );
 
-    // One refused construction over an unpublished coordinator.
     let refused = conversation_runtime_over(
         &tool_runtime,
         extension_capability(
@@ -2469,10 +2181,6 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
         refused.err()
     );
 
-    // The *same* tool runtime — not a fresh one — now composes successfully
-    // against a coordinator that really published. That is only possible if
-    // the refusal claimed neither its inactive runtime identity nor its
-    // mailbox, background or lifecycle ownership.
     let capability = extension_capability(
         &tool_runtime,
         tool_runtime.extension_tool_plane(),
@@ -2488,14 +2196,6 @@ async fn ext259_a_refused_active_capability_check_consumes_no_ownership() {
     );
 }
 
-/// Issue #259 regression 4: the Runtime Client effective Todo projection is
-/// the same stored decision the Tool Plane was proved against.
-///
-/// `native_extensions()` no longer reconstructs the composition from
-/// materialized parts — it returns the one value the conversation tool
-/// runtime stored — and construction already proved every facet followed from
-/// it. So "projection says Todo composed, Tool Plane says otherwise" is not a
-/// disagreement the runtime can reach.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_the_effective_projection_cannot_disagree_with_the_tool_plane() {
     for composed in [true, false] {
@@ -2599,8 +2299,6 @@ fn assert_goal_tool_result(result: &AgentExecutionResult, id: &str, error: Optio
     }
 }
 
-/// Exercise the same foreground invocation boundary used by Code Mode. The
-/// outer executor has no grant of its own and can only borrow this Attempt's.
 #[tokio::test]
 async fn goal_programmatic_create_spends_the_same_human_grant_as_direct_calls() {
     use crate::tools::deadline::{ForegroundPolicy, ToolProgressCapability};
@@ -2813,8 +2511,6 @@ async fn goal84_human_authorization_survives_read_and_test_steps_before_create()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal84_successful_create_consumes_authorization_even_within_one_tool_batch() {
-    // Prove consumption at the create commit, both across logical steps and
-    // before the enclosing ToolResult batch has settled.
     for same_batch in [false, true] {
         let extensions = direct_goal();
         let (_dir, tools) =
@@ -2951,8 +2647,6 @@ async fn goal84_recovery_authorizes_pending_human_but_does_not_infer_continuatio
         if already_adopted {
             store.adopt_pending_batch(accepted.sequence, None).unwrap();
         }
-        // Crash prefix: either Pending Inbound, or adopted before model start.
-        // The latter restores an answer obligation, not a fresh Human identity.
         let mut script = vec![
             tool_turn(&[scripted("inspect", "native.get_goal", "get_goal")]),
             tool_turn(&[goal_create_call()]),
@@ -2975,9 +2669,6 @@ async fn goal84_recovery_authorizes_pending_human_but_does_not_infer_continuatio
                 rustx::runtime::recovery::ResumeDisposition::PendingInboundOnly
             },
         );
-        // Subscribe before activation: a fast recovered attempt can settle on
-        // another worker before activate() returns. notify_waiters does not
-        // retain that notification for futures created after settlement.
         let settled = composed.runtime.settlement_signal().notified();
         composed.runtime.activate();
         tokio::time::timeout(Duration::from_secs(10), settled)
@@ -3110,7 +2801,6 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
             .await
             .unwrap()
             .unwrap();
-        // Explicit native sequence: optionally two Humans, then Runtime input.
         if newer_human {
             mailbox
                 .enqueue(inbound("human-b1", "Keep working until tests pass"))
@@ -3213,8 +2903,6 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         .await
         .unwrap()
         .unwrap();
-    // Join publication of the admitted native request before freezing the
-    // asynchronous source reader. The provider gate alone precedes that handoff.
     let checkpoint_owner = host.clone();
     let joined = tokio::task::spawn_blocking(move || checkpoint_owner.checkpoint())
         .await
@@ -3229,8 +2917,6 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         );
     }
     let inner = host.weak_inner().upgrade().unwrap();
-    // Native execution is parked. Parking the asynchronous reader joins its
-    // preparation boundary; successful controls still publish synchronously.
     inner.park_projection_worker();
     let initial = host.checkpoint().unwrap();
     assert_eq!(
@@ -3412,8 +3098,6 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
     }
 }
 
-/// The conversation identity every Goal interrupt test below uses, so the
-/// deterministic attempt ordinals can be named without an observation bridge.
 fn goal_runtime(
     label: &'static str,
     budget: u32,
@@ -3513,18 +3197,6 @@ async fn goal_round_can_only_report_status_for_its_exact_admission() {
     }
 }
 
-/// Issue #351 requirements 10, 13 and 14: explicit interruption of an
-/// autonomous Goal attempt.
-///
-/// The interrupt has one ordering. Under the coordinator lock the runtime
-/// proves — from its own admission provenance — that the current attempt is a
-/// Goal continuation, durably commits `Active -> Paused`, and only then
-/// requests cancellation of that exact attempt. Acceptance is reported after
-/// both boundaries are won, so the Goal is never "Active but inert".
-///
-/// The round that already crossed the durable frontier stays consumed: a
-/// later interrupt refunds nothing. While Paused, no further Goal round is
-/// admitted even though budget remains.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt() {
     let label = "conv_1d2b0fca-0a63-7bd4-9c3f-4d9a6b7c1e20";
@@ -3542,8 +3214,6 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
         .await
         .unwrap()
         .unwrap();
-    // The Goal round crossed the durable frontier before this attempt was
-    // published, so the round is already consumed.
     let running = composed
         .runtime
         .goal_view()
@@ -3555,9 +3225,6 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
     assert_eq!(running.autonomous_rounds_consumed, 1);
     assert_eq!(running.reference.revision, seeded.reference.revision + 1);
 
-    // Park the settlement-driven admission before interrupting, so the test
-    // can prove the runtime actually *reached* its next eligible idle
-    // boundary with the Goal paused, rather than inferring it from timing.
     let boundary = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
     let release = boundary.arm_scoped();
     composed.runtime.install_admission_gate(boundary.clone());
@@ -3567,8 +3234,6 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
     );
     let cancelled = composed.runtime.cancel_current_attempt(&attempt).unwrap();
     assert_eq!(cancelled, attempt, "exactly the attempt that was running");
-    // Acceptance means both halves committed: the durable pause is already
-    // visible on this thread, with no settlement await.
     let paused = composed
         .runtime
         .goal_view()
@@ -3584,8 +3249,6 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
     assert_eq!(paused.reference.revision, running.reference.revision + 1);
     assert_eq!(paused.autonomous_round_budget, 3, "budget is untouched");
 
-    // The cancelled attempt settles and the runtime reaches its next
-    // eligible idle boundary. The Paused Goal admits nothing there.
     let entered = boundary.clone();
     tokio::time::timeout(
         Duration::from_secs(10),
@@ -3615,13 +3278,6 @@ async fn goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_att
     composed.runtime.shutdown().await.unwrap();
 }
 
-/// Issue #351 requirement 11: cancelling an ordinary Human attempt never
-/// pauses an Active Goal merely because one exists.
-///
-/// The runtime decides from its own admission provenance, not from "some Goal
-/// is Active". The Human attempt is admitted while the Goal-round frontier is
-/// unreachable (pending inbound wins), so the current attempt is provably not
-/// a Goal continuation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_goal() {
     let label = "conv_2f7c1a55-5f80-7ad1-b0c2-8a1d3e5f9b41";
@@ -3634,9 +3290,6 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let mut parked = model.parked();
     let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-    // Park admission before its lock, accept the Human message while parked,
-    // then release: the released cycle finds pending inbound and never
-    // reaches the Goal-round frontier.
     let gate = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
     let release = gate.arm_scoped();
     composed.runtime.install_admission_gate(gate.clone());
@@ -3666,8 +3319,6 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
         "the Human turn consumed no Goal round"
     );
 
-    // Park the settlement-driven admission so the assertions below observe a
-    // stable cut instead of racing the next eligible idle boundary.
     let after = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
     let release = after.arm_scoped();
     composed.runtime.install_admission_gate(after.clone());
@@ -3699,13 +3350,6 @@ async fn goal351_cancelling_an_unrelated_human_attempt_never_pauses_an_active_go
     composed.runtime.shutdown().await.unwrap();
 }
 
-/// Issue #351 requirement 2: a model `create_goal` inside a Human attempt
-/// starts no nested execution.
-///
-/// The tool-commit gate parks inside the durable Goal write, proving that the
-/// Human attempt is still the only attempt and that it consumed zero
-/// autonomous rounds. Continuation is admitted only after that attempt
-/// reaches the ordinary settlement/admission handoff.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_settlement() {
     let label = "conv_3a5e7d91-6b24-70ce-9d13-5c2f8b4a1e73";
@@ -3750,8 +3394,6 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     assert_eq!(domain.view().unwrap().current, None);
     domain.tool_commit_gate(false).release();
 
-    // The Human attempt settles; the ordinary handoff then admits the first
-    // Goal continuation through durable inbound.
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
         .await
         .unwrap()
@@ -3769,8 +3411,6 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
         goal.origin,
         rustx::goal::GoalOrigin::HumanAttempt { .. }
     ));
-    // #430: three model requests above belong to two native Attempts. The
-    // automatic continuation is an ordered turn even before it publishes.
     let store = tools.durable_store();
     let cut = store.conversation_read_cut().unwrap();
     let outline = store.conversation_turns(0, 64).unwrap();
@@ -3895,12 +3535,6 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
     }
 }
 
-/// Issue #351 requirements 6, 7, 8 and 9.
-///
-/// Paused, Blocked and Complete each admit zero autonomous rounds at an
-/// eligible idle boundary. A single explicit Resume then restores
-/// continuation eligibility with no second operation — no arm, play or start
-/// — while Complete stays terminal and refuses Resume outright.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibility() {
     for (label, mutation) in [
@@ -3964,8 +3598,6 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
                 .unwrap();
             assert_eq!(resumed.phase, rustx::goal::GoalPhase::Active);
             assert_eq!(resumed.blocked_reason, None, "resume clears the blocker");
-            // One operation. Nothing else is called before the continuation
-            // reaches the model through ordinary admission.
             tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|value| *value))
                 .await
                 .unwrap()
@@ -3977,13 +3609,6 @@ async fn goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibil
     }
 }
 
-/// Issue #351 requirements 21, 24 and 28.
-///
-/// A Goal-round durability failure is a runtime-health fact, not a Goal
-/// intent change: the runtime's existing absorbing durability authority
-/// fences all further admission while the durable phase stays truthfully
-/// `Active`. Because the fence is absorbing, the failure cannot become a hot
-/// retry loop — repeated idle boundaries admit nothing and write nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_a_round_durability_failure_fences_admission_without_changing_active() {
     let label = "conv_7fbe1140-a264-7cd5-b178-9a3d2f6e5c4b";
@@ -4024,8 +3649,6 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
             .await;
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
     let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
-    // Exactly one atomic Goal-round acceptance fails. Nothing else is armed,
-    // so a retry would succeed — proving the runtime does not retry.
     store.arm_fail_accept_times(1);
     composed.runtime.activate();
     composed.runtime.admit_now_for_test();
@@ -4047,8 +3670,6 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
         Err(rustx::runtime::conversation_runtime::IdleBusyReason::Durability),
         "the absorbing durability fence closed admission"
     );
-    // Repeated eligible boundaries change nothing: no round, no durable
-    // write, no hot loop.
     for _ in 0..8 {
         composed.runtime.admit_now_for_test();
     }
@@ -4060,10 +3681,6 @@ async fn goal351_a_round_durability_failure_fences_admission_without_changing_ac
     composed.runtime.shutdown().await.ok();
 }
 
-/// Issue #351 requirement 28: hiding internal Goal command tools from the
-/// primary product surface never erases their diagnostic provenance. The
-/// runtime's own Trace/debug projection still names the exact native Tool
-/// identity behind a semantic Goal transition.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
     let extensions = direct_goal();
@@ -4128,8 +3745,6 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
             "Trace must still identify {tool_id}: {traced:?}"
         );
     }
-    // The product-facing Goal surface, meanwhile, carries the semantic
-    // transition those tools produced — not the tool names.
     assert_eq!(
         snapshot.goal.unwrap().current.unwrap().phase,
         rustx::goal::GoalPhase::Complete
@@ -4174,13 +3789,6 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
                 .install_drain_signals(arrival.clone(), linearized.clone());
             let domain = tools.goal().unwrap().clone();
             domain.tool_commit_gate(inside).arm();
-            // Issue #351 requirement 18: accepted Human inbound wins over
-            // automatic Goal continuation. The admission gate parks the
-            // coordinator before it takes its lock, the Human message is
-            // durably accepted while it is parked, and the released
-            // admission therefore finds a non-empty pending batch — the Goal
-            // round frontier is never even reached, so this Human attempt is
-            // the only attempt that runs.
             let gate = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
             let release = gate.arm_scoped();
             composed.runtime.install_admission_gate(gate.clone());
@@ -4237,9 +3845,6 @@ async fn goal351_model_mutation_and_drain_have_one_owned_commit_order() {
     }
 }
 
-/// The current attempt remains parked while a newer durable authority wins.
-/// Interrupt cancels that attempt, but cannot undo edits, explicit resume, or
-/// replacement. The next frontier is gated so assertions cannot race a new round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal350_old_attempt_cannot_pause_newer_goal_authority() {
     use rustx::goal::{GoalControl, GoalMutation};
@@ -4328,9 +3933,6 @@ async fn goal350_old_attempt_cannot_pause_newer_goal_authority() {
     }
 }
 
-/// Settlement releases the named attempt under the same coordinator lock
-/// cancellation takes. Once that boundary wins, a stale interrupt is refused
-/// without pausing the Goal. The provider watch and admission gate fix the order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn goal350_settlement_before_interrupt_leaves_active_unchanged() {
     let label = "conv_45000000-0000-7000-8000-000000000002";
@@ -4411,8 +4013,6 @@ async fn goal350_background_terminal_publication_wakes_next_continuation() {
             .autonomous_rounds_consumed,
         0
     );
-    // Native terminal publication is the only new wake source. No Human input
-    // or manual admission call follows it.
     tools.background().cancel(&execution).unwrap();
     tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
         .await
@@ -4490,7 +4090,6 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
         })
         .collect();
     assert_eq!(messages, vec![accepted.message_id]);
-    // Recovered Pending Inbound also retains exact interrupt provenance.
     let attempt =
         AttemptId::for_conversation(&rustx::runtime::identity::ConversationId::new(label), 0);
     composed.runtime.cancel_current_attempt(&attempt).unwrap();

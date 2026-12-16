@@ -31,30 +31,15 @@ use rustx::tools::types::{
 };
 use tokio::sync::watch;
 
-/// One scripted step of a fake model invocation.
 #[derive(Debug, Clone)]
 pub enum FakeStep {
-    /// Yield one canonical model event.
     Emit(ModelEvent),
-    /// Yield one ephemeral provider-derived progress item.
     Progress(ModelStreamProgress),
-    /// Wait until the invocation's cancellation signal fires, then fail
-    /// with a cancelled model error, exactly like a real adapter.
     ParkUntilCancelled,
-    /// Wait until the test releases the invocation through the shared watch
-    /// channel, then continue the script without yielding an item. The
-    /// watch retains its value, so a release signalled before the park is
-    /// observed is never lost.
     ParkUntilReleased(tokio::sync::watch::Receiver<bool>),
-    /// Panic the invocation's own task on reach: a real unwind through the
-    /// agent loop that the owning task's poison guard must settle, unlike a
-    /// scripted `Failed` event which returns through the error path.
     Panic,
 }
 
-/// Creates a release channel for [`FakeStep::ParkUntilReleased`]: the test
-/// keeps the sender to release the model, and the receiver (cloned into the
-/// step and into controller tasks) observes whether the model parked.
 #[must_use]
 pub fn model_release() -> (
     tokio::sync::watch::Sender<bool>,
@@ -63,17 +48,6 @@ pub fn model_release() -> (
     tokio::sync::watch::channel(false)
 }
 
-/// A scripted deterministic model adapter.
-///
-/// The script is a queue of invocation scripts: `stream` pops the next
-/// script per invocation, so multi-turn tests script one sub-script per
-/// model request. An exhausted script fails explicitly instead of hanging.
-/// A scripted model shared as an `Arc`, ready to bind into an attempt model
-/// snapshot.
-///
-/// The Agent Loop receives its provider binding through the attempt's
-/// immutable model snapshot, which owns an `Arc<dyn ModelAdapter>`; tests
-/// therefore hold the scripted model behind the same handle.
 #[must_use]
 pub fn fake_model(scripts: Vec<Vec<FakeStep>>) -> std::sync::Arc<FakeModel> {
     std::sync::Arc::new(FakeModel::new(scripts))
@@ -87,16 +61,9 @@ pub struct FakeModel {
     parked: watch::Sender<bool>,
     parks: watch::Sender<u64>,
     streams_started: watch::Sender<u64>,
-    /// The number of invocation streams whose owner has left: the stream ran
-    /// to completion or the loop dropped it. Once this reaches the number of
-    /// invocations, no stream owner exists that could still observe a stale
-    /// release/callback, which is what a post-quiescence regression needs to
-    /// assert instead of merely poking a channel and looking immediately.
     streams_exited: watch::Sender<u64>,
 }
 
-/// Increments the exited-stream counter when one invocation stream's owner
-/// leaves, whether it completed or was dropped mid-park.
 struct StreamExitGuard {
     exited: watch::Sender<u64>,
 }
@@ -108,7 +75,6 @@ impl Drop for StreamExitGuard {
 }
 
 impl FakeModel {
-    /// Creates a fake model from one script per expected invocation.
     #[must_use]
     pub fn new(scripts: Vec<Vec<FakeStep>>) -> Self {
         Self {
@@ -123,26 +89,22 @@ impl FakeModel {
         }
     }
 
-    /// Binds the scripted adapter to the same protocol as its fixture model.
     #[must_use]
     pub const fn with_protocol(mut self, protocol: ModelProtocol) -> Self {
         self.protocol = protocol;
         self
     }
 
-    /// A receiver observing how many invocation stream owners have left.
     #[must_use]
     pub fn streams_exited(&self) -> watch::Receiver<u64> {
         self.streams_exited.subscribe()
     }
 
-    /// How many invocation stream owners have left.
     #[must_use]
     pub fn streams_exited_count(&self) -> u64 {
         *self.streams_exited.borrow()
     }
 
-    /// The canonical requests the loop has sent so far, in order.
     #[must_use]
     pub fn requests(&self) -> Vec<ModelRequest> {
         self.requests
@@ -151,34 +113,26 @@ impl FakeModel {
             .clone()
     }
 
-    /// A receiver observing the number of stream items yielded so far.
     #[must_use]
     pub fn emitted(&self) -> watch::Receiver<u64> {
         self.emitted.subscribe()
     }
 
-    /// A receiver observing whether the current invocation is parked
-    /// awaiting cancellation.
     #[must_use]
     pub fn parked(&self) -> watch::Receiver<bool> {
         self.parked.subscribe()
     }
 
-    /// A receiver observing the ordinal of each deterministic park in the
-    /// current invocation. This is useful when a script has several release
-    /// frontiers and a boolean parked state would lose an edge.
     #[must_use]
     pub fn parks(&self) -> watch::Receiver<u64> {
         self.parks.subscribe()
     }
 
-    /// A receiver observing how many invocation streams have opened.
     #[must_use]
     pub fn streams_started(&self) -> watch::Receiver<u64> {
         self.streams_started.subscribe()
     }
 
-    /// The number of stream items yielded so far.
     #[must_use]
     pub fn emitted_count(&self) -> u64 {
         *self.emitted.borrow()
@@ -217,9 +171,6 @@ impl ModelAdapter for FakeModel {
         request: ModelRequest,
         cancellation: CancellationSignal,
     ) -> rustx::model::ModelStream {
-        // The watch describes the current invocation. Reset it before the
-        // next stream so sequential tests can use the parked frontier for
-        // each request rather than inheriting a previous invocation's state.
         self.parked.send_replace(false);
         self.parks.send_replace(0);
         self.streams_started.send_modify(|count| *count += 1);
@@ -234,9 +185,6 @@ impl ModelAdapter for FakeModel {
         let exit_guard = Arc::new(StreamExitGuard {
             exited: self.streams_exited.clone(),
         });
-        // The guard lives in the stream's own closure state: it fires when the
-        // stream owner leaves, whether the script completed or the loop
-        // dropped the stream mid-park.
         Box::pin(unfold(script, move |mut script| {
             let _keep_owner_alive = &exit_guard;
             let emitted = emitted.clone();
@@ -298,23 +246,11 @@ impl ModelAdapter for FakeModel {
     }
 }
 
-/// A scripted deterministic tool executor.
-///
-/// Every call receives the same fixed result (recorded verbatim by the
-/// loop). When constructed as a parking tool, the started execution waits
-/// until the test releases it or until the invocation's cancellation signal
-/// fires —
-/// a parking tool always settles: on cancellation it returns a normalized
-/// cancelled result (the loop normalizes the reason to the attempt's), so
-/// the committed tool-result batch stays structurally complete.
 pub struct FakeTool {
     definition: ToolDefinition,
     result: ToolExecutionResult,
     release: Option<watch::Sender<bool>>,
     progress_reports: usize,
-    /// Phased mode: one park gate per entry; after gate `i` releases, the
-    /// tool reports `phase_reports[i]` (when `i < phase_reports.len()`) and
-    /// parks on gate `i + 1`. The final gate release settles the call.
     phase_gates: Vec<watch::Sender<bool>>,
     phase_reports: Vec<String>,
     calls: watch::Sender<Vec<ToolInvocation>>,
@@ -322,12 +258,7 @@ pub struct FakeTool {
     completed: watch::Sender<Vec<String>>,
 }
 
-/// Waits for a parking [`FakeTool`] to enter its returned execution future.
-/// The watch state is the ordering proof; this bound only contains a broken
-/// fixture so a test binary cannot wait forever.
 pub async fn await_started(started: &mut watch::Receiver<bool>, description: &'static str) {
-    // Keep this short: Plan/Automatic Ask hangs must fail the test quickly
-    // instead of burning a Deterministic-contracts job minute budget.
     tokio::time::timeout(
         Duration::from_secs(15),
         started.wait_for(|is_started| *is_started),
@@ -338,7 +269,6 @@ pub async fn await_started(started: &mut watch::Receiver<bool>, description: &'s
 }
 
 impl FakeTool {
-    /// Creates a fake tool returning `result` for every call.
     #[must_use]
     pub fn new(definition: ToolDefinition, result: ToolExecutionResult) -> Self {
         Self {
@@ -354,9 +284,6 @@ impl FakeTool {
         }
     }
 
-    /// Creates a parking fake tool; the returned watch sender releases the
-    /// tool durably, even when the signal precedes the execution future's
-    /// first poll.
     #[must_use]
     pub fn parking(
         definition: ToolDefinition,
@@ -379,13 +306,6 @@ impl FakeTool {
         )
     }
 
-    /// Creates a phased parking fake tool and its `reports.len() + 1`
-    /// release gates, in order. Execution parks on the first gate without
-    /// having reported anything (a deterministic no-progress cut); each gate
-    /// release reports the next `reports` message as progress and parks on
-    /// the next gate, and releasing the final gate settles the call with
-    /// `result`. Like [`FakeTool::parking`], every park races the
-    /// invocation's cancellation signal, so a phased tool always settles.
     #[must_use]
     pub fn parking_phases(
         definition: ToolDefinition,
@@ -411,43 +331,32 @@ impl FakeTool {
         )
     }
 
-    /// The tool reports `count` numbered progress observations per call
-    /// before settling, exactly like a chatty real executor.
     #[must_use]
     pub fn emitting_progress(mut self, count: usize) -> Self {
         self.progress_reports = count;
         self
     }
 
-    /// The canonical definition of this tool, registered together with the
-    /// executor.
     #[must_use]
     pub fn definition(&self) -> &ToolDefinition {
         &self.definition
     }
 
-    /// The stripped invocations this tool received, in order. Subscribe
-    /// before inserting the tool into a registry to observe calls
-    /// deterministically.
     #[must_use]
     pub fn calls(&self) -> watch::Receiver<Vec<ToolInvocation>> {
         self.calls.subscribe()
     }
 
-    /// A receiver observing whether execution started.
     #[must_use]
     pub fn started(&self) -> watch::Receiver<bool> {
         self.started.subscribe()
     }
 
-    /// A receiver observing the physical completion order of this tool's
-    /// executions, recorded when each execution future resolves.
     #[must_use]
     pub fn completed(&self) -> watch::Receiver<Vec<String>> {
         self.completed.subscribe()
     }
 
-    /// Registers the fake tool (definition + executor) with a registry.
     pub fn register(self, registry: &mut ToolRegistry) {
         registry
             .register(self.definition.clone(), Arc::new(self))
@@ -482,8 +391,6 @@ impl ToolExecutor for FakeTool {
                     });
                 }
                 let outcome = 'outcome: {
-                    // Phased mode: park on each gate; a release reports the
-                    // phase's progress and the loop parks on the next gate.
                     for (index, gate) in phase_gates.iter().enumerate() {
                         let mut gate_receiver = gate.subscribe();
                         tokio::select! {
@@ -530,9 +437,6 @@ impl ToolExecutor for FakeTool {
     }
 }
 
-/// The normalized cancelled outcome a parking or phased fake tool settles
-/// with when the invocation's cancellation signal fires mid-park (the loop
-/// normalizes the reason to the attempt's).
 fn cancelled_execution_result() -> ToolExecutionResult {
     ToolExecutionResult {
         todo_effects: Vec::new(),
@@ -551,7 +455,6 @@ fn cancelled_execution_result() -> ToolExecutionResult {
     }
 }
 
-/// A canonical inbound user message fixture.
 #[must_use]
 pub fn inbound_message(
     id: &str,
@@ -575,20 +478,14 @@ pub fn inbound_message(
     }
 }
 
-/// A tool call scripted by a fake model.
 #[derive(Debug, Clone)]
 pub struct ScriptedCall {
-    /// The canonical call id.
     pub id: &'static str,
-    /// The tool identity the call references.
     pub tool_id: &'static str,
-    /// The model-facing tool name.
     pub name: &'static str,
-    /// The completed arguments.
     pub arguments: serde_json::Value,
 }
 
-/// Builds the canonical events of one scripted tool call at `block_index`.
 #[must_use]
 pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
     let arguments = call.arguments.clone();
@@ -619,13 +516,11 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
     ]
 }
 
-/// A normalized successful tool result with fixed deterministic fields.
 #[must_use]
 pub fn success_result(text: &str) -> ToolExecutionResult {
     rustx::durable::sqlite::test_support::success_result(text)
 }
 
-/// A normalized failed tool result.
 #[must_use]
 pub fn failed_result(error: &str) -> ToolExecutionResult {
     ToolExecutionResult {
@@ -644,7 +539,6 @@ pub fn failed_result(error: &str) -> ToolExecutionResult {
     }
 }
 
-/// Complete canonical history covering the four Classification source kinds.
 pub fn classification_history_messages() -> Vec<rustx::message::types::MessageBlock> {
     use rustx::message::TextBlock;
     use rustx::message::types::{

@@ -117,8 +117,6 @@ pub fn assistant_owner(
     Ok(None)
 }
 
-// The branch Ledger includes its immutable ancestor prefix, even when the
-// active model projection has since retired the corresponding Tool results.
 const CODE_MODE_STORE_HEAD: &str = "SELECT id, record->'$.code_mode_store' FROM ledger_entries
     WHERE message_ordinal IS NOT NULL AND json_type(record,'$.code_mode_store') IS NOT NULL
     ORDER BY message_ordinal DESC LIMIT 1";
@@ -318,8 +316,6 @@ impl CanonicalStore for SqliteConversationStore {
             {
                 return Err(ConversationStoreError::InitialHistoryMismatch);
             }
-            // Runtime reopening supplies canonical bootstrap bodies, not a new
-            // Surface. Reconstruct the original immutable seed, never flatten it.
             let history = self.load_surface_history(SurfaceRevision::new(count))?;
             let connection = self.lock()?;
             let batches = super::lineage::inherited_adopted_batches(&connection)?;
@@ -356,7 +352,7 @@ impl CanonicalStore for SqliteConversationStore {
                 .with_turns(self.load_inherited_turns()?)?,
         )
     }
-    #[allow(clippy::too_many_lines)] // One atomic bootstrap owns Ledger, Surface and inherited facts.
+    #[allow(clippy::too_many_lines)]
     fn initialize_lineage(&self, seed: &LineageSeed) -> Result<(), ConversationStoreError> {
         let validated =
             LineageSeed::replayed(seed.canonical().to_vec(), seed.surface_history().to_vec())?
@@ -370,7 +366,6 @@ impl CanonicalStore for SqliteConversationStore {
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
         let seed = &validated;
         let messages = seed.canonical();
-        // Semantics belong to the Context Engine; persistence has no alternate selection rule.
         let occupancy =
             crate::context_resources::inherit(seed.turns(), seed.canonical(), seed.projections());
         let occupancy_json = encode(&occupancy, "bootstrap occupancy")?;
@@ -381,8 +376,6 @@ impl CanonicalStore for SqliteConversationStore {
         self.write_batch(move |transaction| {
             let seed = &validated;
             let messages = seed.canonical();
-            // Fail closed if initialized metadata is missing or damaged. The marker
-            // and identity are written in this same transaction, never independently.
             read_inherited_occupancy(transaction)?;
             if let Some(bootstrap) = read_seed(transaction)? {
                 let count = bootstrap.messages;
@@ -489,9 +482,6 @@ impl CanonicalStore for SqliteConversationStore {
                     })?;
                 provenance::persist(transaction, seed)?;
 
-                // The original identity and provenance now exist together. Derived
-                // readers validate this same transaction's complete bootstrap shape;
-                // no external reader sees the marker before COMMIT.
                 projection::install_lineage(transaction, &store.conversation_id, seed.projections())?;
                 let empty_seed = messages.is_empty()
                     && seed.turns().is_empty()
@@ -565,9 +555,6 @@ impl CanonicalStore for SqliteConversationStore {
                 crate::sqlite::sqlite_error(&error, format!("bootstrap history count: {error}"))
             })?;
         let Some(count) = count else {
-            // A low-level non-session composition may be opening a fresh
-            // store. ConversationRuntime::initialize will establish the
-            // empty bootstrap identity; no historical seed exists yet.
             return Ok(Vec::new());
         };
         let mut statement = connection
@@ -912,7 +899,7 @@ impl CanonicalStore for SqliteConversationStore {
         Ok(persisted)
     }
 
-    #[allow(clippy::too_many_lines)] // One atomic tool round, including its observation receipts.
+    #[allow(clippy::too_many_lines)]
     fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
@@ -1133,9 +1120,6 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<TranscriptPage, ConversationStoreError> {
         let connection = self.lock()?;
         let messages = serde_json::to_string(&cut.messages).map_err(|e| storage(e.to_string()))?;
-        // The bootstrap prefix is immutable canonical history. Subsequent
-        // canonical membership comes from captured semantic receipts, never
-        // the current ledger head. Pending rows are supplied below from C.
         let mut statement = connection
             .prepare(
                 "SELECT t.position,t.native_reference_kind,t.native_reference_id FROM visible_transcript t
@@ -1175,8 +1159,6 @@ impl CanonicalStore for SqliteConversationStore {
                 } => load_transcript_tools(&connection, assistant)?,
                 _ => Vec::new(),
             };
-            // Associations are mutable as later Tool results commit. Keep only
-            // results whose canonical message belonged to this captured cut.
             for tool in &mut tool_calls {
                 let result =
                     tools::result_transcript(&connection, &tool.message_id, tool.block_index)?;
@@ -1192,7 +1174,6 @@ impl CanonicalStore for SqliteConversationStore {
                 tool_calls,
             });
         }
-        // A later adoption/edit/removal cannot replace the pending body at C.
         for (cursor, message) in &cut.pending {
             entries.retain(|entry| entry.cursor != *cursor);
             entries.push(TranscriptEntry {
@@ -1342,9 +1323,6 @@ pub struct CanonicalSourceScalars {
     pub todos: Option<crate::NativeTodoObservation>,
 }
 
-// Each timed human row carries the greatest timestamp through its position.
-// Seeking the last such row preserves max-time semantics at any historical cut,
-// including out-of-order timestamps, without scanning later history by time.
 pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE conversation_id=rustx_conversation_row() AND human_activity_at IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
 
 pub fn complete_canonical_scalars(
@@ -1443,9 +1421,6 @@ pub fn ordinary_user_by_id(
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
 }
 
-/// Seed irrelevant text-Assistant history for read-cost regressions without
-/// reconstructing and validating the whole growing Surface on every append.
-/// Native Ledger, Surface and Journal writers still own every persisted fact.
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::ConversationStore;
 
@@ -1504,15 +1479,12 @@ pub fn append_assistant_history_fixture(
         head.compaction_generation,
         None,
     )?;
-    // Verify the same final durable invariants as ordinary appends, once.
     load_head(&transaction)?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("Assistant history fixture commit: {error}"))
     })
 }
 
-// A local conversation has an empty seed. Its fixed hashes can be derived
-// without putting them in the conversation row that is rewritten every turn.
 pub(super) const EMPTY_SEED: &str = r#"{"messages":0,"turns":0,"transcript":0}"#;
 pub const INHERITED_OCCUPANCY_SQL: &str = "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=rustx_conversation_row()";
 
@@ -1821,27 +1793,17 @@ pub(super) fn historical_prefix_journal(
                 super::sqlite_error(&error, format!("lineage prefix provenance: {error}"))
             })
     };
-    // A canonical entry can exist without a Journal event. Its recorded
-    // frontier is zero, which is distinct from a missing transcript row.
     let retained = if ledger_through == 0 {
         0
     } else {
         journal_at(ledger_through)?
             .ok_or_else(|| storage("lineage prefix journal provenance unavailable"))?
     };
-    // The owning turn's settlement follows its last Ledger message, so the
-    // bound comes from that turn's own facts and never from the native head.
-    // A later turn then cannot move a cut a client already holds.
     let settled = if ledger_through == 0 {
         None
     } else {
         message_turn_end(connection, conversation_id, ledger_through)?
     };
-    // A message adopted into an Attempt that already started contributes
-    // the facts recorded before its adoption to the omitted entry, not to
-    // this prefix. Every other entry is excluded at its own recorded
-    // frontier, so an entry inside the retained turn keeps the retained
-    // turn's facts.
     let next = match message_turn_lead(connection, ledger_through + 1)? {
         Some(start) if start > retained => Some(start),
         _ => journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained),
@@ -1861,8 +1823,6 @@ pub(super) fn whole_ledger_prefix(
     connection: &Connection,
     through: u64,
 ) -> Result<u64, ConversationStoreError> {
-    // A split is possible only if the adjacent messages share an adoption.
-    // The adoption fact lists the entire placement, including context input.
     let first: Option<u64> = connection
         .query_row_cached(
             "SELECT coalesce(
@@ -1887,10 +1847,6 @@ fn prefix_cut(
     ledger_through: u64,
     journal: u64,
 ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
-    // The transcript frontier is the last retained entry at or below the
-    // Ledger bound, and the retained count is that entry's prefix count.
-    // A committed prefix owns no Pending input, so it carries the empty
-    // Pending frontier; presentation pins the mutable-body epoch.
     let transcript: Option<i64> = connection
         .query_row_cached(
             "SELECT position FROM ledger_entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
@@ -1945,12 +1901,8 @@ fn prefix_cut(
     })
 }
 
-/// The canonical message identity and recorded Journal frontier of one Ledger
-/// position. Both lookups are primary/unique index seeks.
 const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM ledger_entries WHERE message_ordinal=?1";
 
-/// Direct message facts carry the exact Attempt identity in an indexed
-/// generated column.
 const MESSAGE_ATTEMPT_SQL: &str = "SELECT wire_sequence,attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND wire_conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY wire_sequence ASC LIMIT 1";
 
 const ATTEMPT_FIRST_SQL: &str = concat!(
@@ -1966,8 +1918,6 @@ const ATTEMPT_END_SQL: &str = concat!(
     "'attempt_limit_exceeded','attempt_failed')"
 );
 
-/// One Ledger entry's canonical identity, recorded Journal frontier, and the
-/// Attempt of its adoption when that frontier event adopted it.
 struct MessageLineage {
     message: String,
     frontier: u64,
@@ -2021,11 +1971,6 @@ fn message_lineage(
     }))
 }
 
-/// The Attempt that owns `ledger_position`, resolved without scanning the
-/// Journal. A transcript frontier whose event is an adoption names the Attempt
-/// of the whole adopted batch (present for steering, absent for the initial
-/// admission whose Attempt starts afterwards); otherwise the direct
-/// `event_message_id` index identifies the committing message fact.
 fn message_attempt(
     connection: &Connection,
     conversation: &ConversationId,
@@ -2050,10 +1995,6 @@ fn message_attempt(
     Ok(direct.map(|(_, attempt)| attempt))
 }
 
-/// The first Journal fact of the turn that adopted `ledger_position`, when the
-/// entry was adopted into an Attempt that had already started. A steering
-/// message keeps its batch's Attempt, so facts recorded before its adoption
-/// belong to the omitted entry rather than to the prefix that ends before it.
 fn message_turn_lead(
     connection: &Connection,
     ledger_position: u64,
@@ -2072,9 +2013,6 @@ fn message_turn_lead(
     Ok(start.filter(|start| *start < lineage.frontier))
 }
 
-/// The terminal Journal fact of the turn that owns `ledger_position`, when this
-/// store recorded one. A turn still running has no settleable end, so the
-/// caller keeps the message's own frontier and the cut stays fixed.
 fn message_turn_end(
     connection: &Connection,
     conversation: &ConversationId,

@@ -1,5 +1,3 @@
-//! Bounded observation regressions: member.
-
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::durable::sqlite::test_support::statistics_inherited_seed;
 use crate::durable::sqlite::test_support::*;
@@ -711,8 +709,6 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
                 },
             ))
             .unwrap();
-        // The first derived witness write succeeds. Only the later T
-        // enrichment faults, exercising the exact post-allocation seam.
         store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON entries WHEN OLD.observation_witness IS NOT NULL AND NEW.transcript_kind='attempt_terminal' BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
         let outcome = if failed {
             RuntimeEvent::AttemptFailed {

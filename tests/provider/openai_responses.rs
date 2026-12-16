@@ -45,11 +45,6 @@ fn adapter(server: &crate::common::FixtureServer) -> OpenAiResponsesAdapter {
     OpenAiResponsesAdapter::new(OpenAiAdapterConfig::new("test-key", server.url("/v1")))
 }
 
-/// Selects the provider storage/continuation mode of one request.
-///
-/// Storage mode is per-model structural compat metadata carried by the
-/// request's invocation configuration, not adapter configuration: one
-/// adapter serves every Responses model of its provider.
 fn with_storage(mut request: ModelRequest, storage: ResponsesStorageMode) -> ModelRequest {
     request.invocation.compat.responses_storage = storage;
     request
@@ -74,8 +69,6 @@ fn assert_terminal_failed(events: &[ModelEvent], kind: &ModelErrorKind) {
     assert_eq!(&error.kind, kind, "unexpected error: {}", error.message);
 }
 
-/// Plain output text normalizes with a state-only continuation reasoning
-/// block placed after provider output, before Completed.
 #[tokio::test]
 async fn plain_text_normalizes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -135,9 +128,6 @@ async fn plain_text_normalizes() {
     assert_eq!(events.len(), 5, "{}", describe_events(&events));
 }
 
-/// Fresh requests replay canonical history after a turn or model switch.
-/// Assistant text is `output_text` even though it is part of the next input;
-/// only the new user prompt is `input_text`. Stored pointers are not replayed.
 #[tokio::test]
 async fn canonical_assistant_history_uses_output_text() {
     use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
@@ -272,8 +262,6 @@ async fn synthesized_assistant_messages_follow_the_schema_and_do_not_relabel_nat
     }
 }
 
-/// Reasoning summary and reasoning text merge into one canonical reasoning
-/// block per provider reasoning item.
 #[tokio::test]
 async fn reasoning_merges_into_one_block() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -311,7 +299,6 @@ async fn reasoning_merges_into_one_block() {
     assert_eq!(blocks.len(), 1, "one canonical reasoning block per item");
 }
 
-/// Reasoning followed by text keeps separate canonical blocks.
 #[tokio::test]
 async fn reasoning_then_text_stays_separate() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -337,8 +324,6 @@ async fn reasoning_then_text_stays_separate() {
     ));
 }
 
-/// Reasoning plus a function call: tool call identity from the provider
-/// `call_id`, arguments parsed once at completion.
 #[tokio::test]
 async fn reasoning_then_function_call_normalizes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -382,7 +367,6 @@ async fn reasoning_then_function_call_normalizes() {
     ));
 }
 
-/// Truncated arguments retain the call identity and record the received text.
 #[tokio::test]
 async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
     let server = crate::common::FixtureServer::start(|_, _| {
@@ -444,7 +428,6 @@ data: [DONE]
     ));
 }
 
-/// Unknown names retain the model's name under the reserved tool identity.
 #[tokio::test]
 async fn unknown_tool_name_becomes_an_undeclared_call() {
     let server = crate::common::FixtureServer::start(|_, _| {
@@ -496,7 +479,6 @@ data: [DONE]
     ));
 }
 
-/// Argument diagnostics stay local while the failed result remains in history.
 #[tokio::test]
 async fn failed_argument_call_replays_only_the_placeholder() {
     use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
@@ -572,8 +554,6 @@ async fn failed_argument_call_replays_only_the_placeholder() {
     assert!(!wire.contains("Received arguments"));
 }
 
-/// Multiple output blocks (text, refusal, function call) allocate stable
-/// independent canonical indexes.
 #[tokio::test]
 async fn multiple_output_blocks_keep_stable_indexes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -598,7 +578,6 @@ async fn multiple_output_blocks_keep_stable_indexes() {
     ));
 }
 
-/// A refusal-only response derives Refusal from the completed response.
 #[tokio::test]
 async fn refusal_derives_refusal_finish() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -623,8 +602,6 @@ async fn refusal_derives_refusal_finish() {
     ));
 }
 
-/// Output-text done values must equal the accumulated deltas; a longer
-/// prefix is still a contradiction rather than an opportunity for repair.
 #[tokio::test]
 async fn responses_conflicting_text_done_values_fail() {
     for fixture in [
@@ -729,8 +706,6 @@ async fn responses_conflicting_reasoning_done_fails_explicitly() {
     ));
 }
 
-/// A terminal response snapshot is checked even after its output item was
-/// already completed, so a contradiction cannot settle as Completed.
 #[tokio::test]
 async fn responses_terminal_cumulative_conflict_prevents_completion() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -758,8 +733,6 @@ async fn responses_terminal_cumulative_conflict_prevents_completion() {
     );
 }
 
-/// Incomplete responses map their incomplete reason to Length or
-/// `ContentFilter` and still emit continuation state before `Completed`.
 #[tokio::test]
 async fn incomplete_responses_map_reasons() {
     for (fixture, expected) in [
@@ -800,7 +773,6 @@ async fn incomplete_responses_map_reasons() {
     }
 }
 
-/// A failed response is a normalized Failed, never a fake finish reason.
 #[tokio::test]
 async fn failed_response_is_a_failure() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -818,7 +790,6 @@ async fn failed_response_is_a_failure() {
     assert_terminal_failed(&events, &ModelErrorKind::ProviderError);
 }
 
-/// A mid-stream error event fails the invocation.
 #[tokio::test]
 async fn stream_error_event_fails() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -840,8 +811,6 @@ async fn stream_error_event_fails() {
     ));
 }
 
-/// `OpenRouter`'s Responses dialect exposes compact reasoning events and a
-/// nested `response.error` event; both are normalized without silent loss.
 #[tokio::test]
 async fn openrouter_responses_dialect_is_normalized() {
     let reasoning_server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -880,7 +849,6 @@ async fn openrouter_responses_dialect_is_normalized() {
     assert_terminal_failed(&error_events, &ModelErrorKind::RateLimit);
 }
 
-/// A stream ending without a terminal response event is a normalized failure.
 #[tokio::test]
 async fn interrupted_stream_fails() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -898,7 +866,6 @@ async fn interrupted_stream_fails() {
     assert_terminal_failed(&events, &ModelErrorKind::ProviderError);
 }
 
-/// Provider-hosted output items are never reinterpreted as rustX tools.
 #[tokio::test]
 async fn provider_hosted_output_item_is_unsupported() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -921,8 +888,6 @@ async fn provider_hosted_output_item_is_unsupported() {
     );
 }
 
-/// A reasoning item whose text appears only in the done event is emitted once
-/// (finalize without replay).
 #[tokio::test]
 async fn reasoning_done_only_is_emitted_once() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -947,8 +912,6 @@ async fn reasoning_done_only_is_emitted_once() {
     assert_eq!(reasoning, vec!["Only in done."]);
 }
 
-/// Done events are authoritative fallbacks when a provider emits no deltas;
-/// output-item and terminal snapshots do not duplicate the recovered text.
 #[tokio::test]
 async fn done_only_parts_are_recovered_once() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -981,8 +944,6 @@ async fn done_only_parts_are_recovered_once() {
     );
 }
 
-/// The terminal response object recovers output when intermediate item/done
-/// events were omitted, preserving provider output order.
 #[tokio::test]
 async fn terminal_response_recovers_missing_output_events() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1009,8 +970,6 @@ async fn terminal_response_recovers_missing_output_events() {
     ));
 }
 
-/// Known stream families whose semantics do not fit the canonical model fail
-/// explicitly; they are not treated as harmless future metadata.
 #[tokio::test]
 async fn known_unsupported_response_events_fail_explicitly() {
     for fixture in ["audio_delta.sse", "annotation_added.sse"] {
@@ -1033,9 +992,6 @@ async fn known_unsupported_response_events_fail_explicitly() {
     }
 }
 
-/// Stateless mode: the fresh request sets store=false, requests encrypted
-/// reasoning, and the completed response preserves the exact provider output
-/// items, including opaque encrypted reasoning content and unknown fields.
 #[tokio::test]
 async fn stateless_fresh_request_preserves_opaque_items() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1066,10 +1022,8 @@ async fn stateless_fresh_request_preserves_opaque_items() {
         reasoning["encrypted_content"],
         "opaque-encrypted-reasoning-blob"
     );
-    // Unknown provider fields survive losslessly.
     assert_eq!(reasoning["extra_future_field"]["nested"][0], 1);
     assert_eq!(items[1]["type"], "message");
-    // Semantic JSON round-trip of the canonical state loses nothing.
     let json = serde_json::to_string(state).expect("serialize state");
     let decoded: ProviderContinuationState =
         serde_json::from_str(&json).expect("deserialize state");
@@ -1077,7 +1031,6 @@ async fn stateless_fresh_request_preserves_opaque_items() {
         decoded, *state,
         "stateless opaque JSON round-trips losslessly"
     );
-    // The request itself used store=false and requested encrypted reasoning.
     let body: serde_json::Value =
         serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
     assert_eq!(body["store"], false);
@@ -1087,8 +1040,6 @@ async fn stateless_fresh_request_preserves_opaque_items() {
     );
 }
 
-/// A stateless service's plaintext output is complete replay state, even when
-/// the caller requested server retention. No stored-response id is invented.
 #[tokio::test]
 async fn stateless_plaintext_reasoning_is_preserved() {
     let server = crate::common::FixtureServer::start(|_, _| {
@@ -1159,8 +1110,6 @@ async fn stateless_plaintext_reasoning_is_preserved() {
     assert_eq!(&input[1..], items.as_ref());
 }
 
-/// Stateless continuation preserves earlier inputs and tool results, substituting
-/// the exact native output once at its original chronological position.
 #[tokio::test]
 async fn stateless_continuation_replays_items_without_duplication() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1168,8 +1117,6 @@ async fn stateless_continuation_replays_items_without_duplication() {
     })
     .await;
     let mut request = simple_request(ModelProtocol::OpenAiResponses, "gpt-test", "Continue");
-    // The canonical history ends with the previous Assistant generation followed
-    // by the new user prompt.
     request.messages.insert(
         0,
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
@@ -1249,7 +1196,6 @@ async fn stateless_continuation_replays_items_without_duplication() {
     assert!(body.get("previous_response_id").is_none());
 }
 
-/// Truncated stateless arguments are replaced by `{}` in the continuation.
 #[tokio::test]
 async fn stateless_truncated_arguments_use_replay_placeholder() {
     let server = crate::common::FixtureServer::start(|_, _| {
@@ -1309,7 +1255,6 @@ async fn stateless_truncated_arguments_use_replay_placeholder() {
     ));
 }
 
-/// Valid argument text is replayed byte-for-byte, not canonicalized.
 #[tokio::test]
 async fn stateless_valid_arguments_keep_original_text() {
     let server = crate::common::FixtureServer::start(|_, _| {
@@ -1375,8 +1320,6 @@ data: [DONE]
     ));
 }
 
-/// A stateless malformed call replays with the placeholder after its failed
-/// tool result instead of failing the preserved-bundle check.
 #[tokio::test]
 async fn stateless_malformed_call_replays_after_failed_result() {
     use rustx::message::types::{
@@ -1498,8 +1441,6 @@ async fn stateless_malformed_call_replays_after_failed_result() {
     assert!(body.get("previous_response_id").is_none());
 }
 
-/// Stored mode: a fresh request enables provider storage and preserves the
-/// response id for later continuation.
 #[tokio::test]
 async fn stored_mode_preserves_response_id() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1528,8 +1469,6 @@ async fn stored_mode_preserves_response_id() {
     ));
 }
 
-/// Stored continuation sets `previous_response_id` and sends only the canonical
-/// context after the continued response boundary.
 #[tokio::test]
 async fn stored_continuation_sends_only_tail_context() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1684,7 +1623,6 @@ async fn stored_continuation_rejects_omitted_remote_coverage_and_changed_output(
     assert_eq!(server.attempt_count(), 0);
 }
 
-/// Native continuation without accepted coverage is rejected before dispatch.
 #[tokio::test]
 async fn continuation_without_accepted_native_coverage_is_rejected() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1726,8 +1664,6 @@ async fn continuation_without_accepted_native_coverage_is_rejected() {
     }
 }
 
-/// A continuation request without a preceding Assistant boundary fails
-/// explicitly instead of guessing.
 #[tokio::test]
 async fn continuation_without_boundary_fails() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1814,9 +1750,6 @@ async fn http_errors_normalize() {
     }
 }
 
-/// Readable history without a native Responses replay unit is assistant text,
-/// as in pi's cross-model conversion. Opaque foreign state and stored response
-/// pointers are not input items, and no reasoning item is fabricated.
 #[tokio::test]
 async fn reasoning_without_responses_replay_state_is_readable_history() {
     use rustx::message::types::{AssistantMessageBlock, ReasoningBlock};
@@ -1890,8 +1823,6 @@ async fn reasoning_without_responses_replay_state_is_readable_history() {
     assert_eq!(server.attempt_count(), 6);
 }
 
-/// Reasoning with preserved provider-native stateless items replays those
-/// items verbatim instead of fabricating a summary item.
 #[tokio::test]
 async fn reasoning_with_provider_state_replays_items_verbatim() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -2075,8 +2006,6 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
     }
 }
 
-/// The serialized fresh request carries only model-facing tool fields, and no
-/// reasoning field is synthesized when none is configured.
 #[tokio::test]
 async fn request_serialization_is_model_facing_only() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -2108,10 +2037,6 @@ async fn request_serialization_is_model_facing_only() {
     }
 }
 
-/// The canonical tail with continuation preserves the provider-tail ordering
-/// `Tool result → User A → User B`: the continuation is retained, the tool
-/// result translates to `function_call_output`, and the two inbound
-/// messages stay separate ordered `message` items.
 #[tokio::test]
 async fn continuation_tail_preserves_tool_then_users_order() {
     use rustx::message::types::{
@@ -2215,8 +2140,6 @@ async fn continuation_tail_preserves_tool_then_users_order() {
         "B translated at index 2"
     );
 }
-/// The no-tool tail form `Assistant boundary → User A → User B` with a
-/// continuation keeps both inbound messages as distinct ordered items.
 #[tokio::test]
 async fn continuation_no_tool_tail_preserves_both_users() {
     use rustx::message::types::{AssistantMessageBlock, UserContentBlock, UserMessageBlock};
@@ -2273,7 +2196,6 @@ async fn continuation_no_tool_tail_preserves_both_users() {
     assert_eq!(input[1]["content"][0]["text"], "B");
 }
 
-/// Provider adapters preserve the compiled Bash parameter schema.
 #[tokio::test]
 async fn bash_background_flag_schema_reaches_the_provider_verbatim() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {

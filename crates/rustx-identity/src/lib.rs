@@ -8,9 +8,6 @@
 //! non-reused attempt domain in `InteractionId::for_attempt`.
 
 #![allow(rustdoc::broken_intra_doc_links)]
-// Workspace-internal crates: error and panic conditions are documented in
-// prose rather than `# Errors`/`# Panics` sections, and blanket must_use on
-// internal APIs adds noise without callers.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -277,7 +274,6 @@ id_type! {
 }
 
 impl SubagentId {
-    /// The separator between the conversation identity and the ordinal.
     const SUBAGENT_INFIX: &'static str = "-subagent-";
 
     /// Allocates the subagent identity of `ordinal` within `conversation`.
@@ -463,7 +459,6 @@ id_type! {
 /// that already entered durable authority before a crash is never reused as a
 /// different logical attempt after restart.
 impl AttemptId {
-    /// The separator between the conversation identity and the ordinal.
     const ATTEMPT_INFIX: &'static str = "-attempt-";
 
     /// Allocates the attempt identity of `ordinal` within `conversation`.
@@ -486,7 +481,6 @@ impl AttemptId {
 }
 
 impl InteractionId {
-    /// The separator between an attempt identity and its interaction ordinal.
     const INTERACTION_INFIX: &'static str = "-interaction-";
 
     /// Allocates an interaction identity within one attempt.
@@ -511,7 +505,6 @@ id_type! {
 }
 
 impl PublicationStreamId {
-    /// The separator between the attempt identity and the request ordinal.
     const PUBLICATION_INFIX: &'static str = "-publication-";
 
     /// Allocates the publication identity of one model request of `attempt`.
@@ -621,8 +614,6 @@ impl schemars::JsonSchema for NativeContextContributor {
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        // The production identity inventory is also the schema inventory.
-        // Test-only composed domains never alter the published wire contract.
         schemars::json_schema!({
             "type": "string",
             "enum": Self::ALL,
@@ -777,7 +768,6 @@ impl CapabilityRevision {
 }
 
 impl Default for CapabilityRevision {
-    /// The zero revision, meaning "no capabilities have been established".
     fn default() -> Self {
         Self(0)
     }
@@ -898,7 +888,6 @@ mod tests {
         }
     }
 
-    /// Strong identifiers serialize as plain strings, not as structs.
     #[test]
     fn strong_ids_serialize_as_plain_strings() {
         let id = ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -906,8 +895,6 @@ mod tests {
         assert_eq!(json, "\"conv_36524fd8-f674-7fc2-8125-06d01fee0e18\"");
     }
 
-    /// Every strong identifier type round-trips against its own type; IDs
-    /// from different domains must never deserialize interchangeably.
     #[test]
     fn strong_ids_round_trip_against_their_own_type() {
         fn round_trip<T>(value: &T) -> T
@@ -949,7 +936,6 @@ mod tests {
         let _ = round_trip(&CapabilityRevision::new(42));
     }
 
-    /// A typed id remains distinct from a raw string representation.
     #[test]
     fn id_accessors_expose_the_string_value() {
         let id = ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -961,7 +947,6 @@ mod tests {
         );
     }
 
-    /// Capability revisions round-trip as plain JSON numbers, not strings.
     #[test]
     fn capability_revision_round_trips_as_number() {
         let revision = CapabilityRevision::new(42);
@@ -973,7 +958,6 @@ mod tests {
         assert_eq!(decoded.get(), 42);
     }
 
-    /// The default revision is zero, meaning no capability set is established.
     #[test]
     fn capability_revision_default_is_zero() {
         assert_eq!(CapabilityRevision::default().get(), 0);

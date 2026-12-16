@@ -1,4 +1,3 @@
-// Real canonical delivery selection does not hydrate surrounding Tool bodies.
 use super::*;
 use crate::durable::{CanonicalStore, JournalStore, ObservationStore};
 use crate::message::types::ToolCallOccurrenceRef;
@@ -205,8 +204,6 @@ fn create_escaped_delivery_file(root: &std::path::Path) -> String {
     use nix::sys::stat::{Mode, mkdirat};
     use std::io::Write as _;
 
-    // Each syscall names one native component, preserving the long original
-    // path without depending on the platform's full-path syscall limit.
     let component = "\u{1}".repeat(96);
     let mut directory = std::fs::File::open(root).unwrap();
     let mut relative = std::path::PathBuf::new();

@@ -1,7 +1,3 @@
-//! Only schemas evaluated against the call itself need to admit metadata.
-//! A definition reached through a property or array item still describes the
-//! original business value, even if another reference uses it at the root.
-
 use std::collections::HashSet;
 
 use referencing::Draft;
@@ -9,8 +5,6 @@ use serde_json::{Map, Value, json};
 
 use super::{ELEVATION_REASON_FIELD as REASON, SchemaError, build_validator};
 
-/// The registry resolves references during compilation. Catalog inspection
-/// must also catch local collisions without retrieving any resources.
 pub(super) fn check_declaration(schema: &Value) -> Result<(), SchemaError> {
     let mut pending = vec![(schema, schema, Draft::default())];
     let mut seen = HashSet::new();
@@ -80,8 +74,6 @@ pub(super) fn check_reserved(schema: &Value) -> Result<(), SchemaError> {
                 .into(),
         )
     };
-    // A reference can point into an annotation, outside the positions
-    // checked by the document metaschema. Never index malformed properties.
     if schema
         .get("properties")
         .is_some_and(|properties| !properties.is_object())
@@ -131,8 +123,6 @@ pub(super) fn check_reserved(schema: &Value) -> Result<(), SchemaError> {
     Ok(())
 }
 
-/// Lift object constraints over one optional field. Apply this after resolving
-/// schema children, so generated constraints never become business references.
 pub(super) fn admit_metadata(schema: &mut Value, draft: Draft) {
     if schema.get("additionalProperties").is_some() || schema.get("unevaluatedProperties").is_some()
     {
@@ -151,7 +141,6 @@ pub(super) fn admit_metadata(schema: &mut Value, draft: Draft) {
             if let Some(count) = object.get(key)
                 && let Some(number) = count.as_f64()
             {
-                // Modern drafts also allow integer-valued JSON floats.
                 present[key] = match count.as_u64() {
                     Some(n) => json!(n.saturating_add(1)),
                     None => json!(number + 1.0),
@@ -198,7 +187,5 @@ fn exact_objects(values: impl IntoIterator<Item = Value>) -> Value {
     if choices.is_empty() {
         return json!({"not":{}});
     }
-    // A literal equality check must not mark fields as evaluated for a
-    // surrounding unevaluatedProperties constraint.
     json!({"not":{"not":{"anyOf":choices}}})
 }

@@ -51,8 +51,6 @@ use crate::tools::types::{ToolExecutionResult, ToolProgress};
 ///
 /// The stable `type` discriminator is the protocol contract; unknown
 /// fields are rejected.
-// Large infrequent payloads are boxed so every scalar replay fact does not
-// reserve their inline storage. Ownership and the serialized fields stay exact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]

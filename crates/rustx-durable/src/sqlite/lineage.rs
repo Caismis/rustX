@@ -51,7 +51,7 @@ pub(super) fn read_frozen(
     )
 }
 
-#[allow(clippy::too_many_lines)] // Ledger and provenance are selected under the same immutable cut.
+#[allow(clippy::too_many_lines)]
 fn read_at_cut(
     connection: &Connection,
     conversation: &ConversationId,
@@ -60,9 +60,6 @@ fn read_at_cut(
     boundary: Option<(&MessageId, bool)>,
     frozen: Option<(u64, u64)>,
 ) -> Result<LineageReadCut, ConversationStoreError> {
-    // This first SELECT linearizes temporal cut C. Selected revision R below
-    // owns structure, not execution time; the same R at a newer C may observe
-    // newer outcomes. Later commits cannot alter this captured (R, C).
     let mut read_cut = super::reading::cut(connection, conversation)?;
     if let Some((through, journal)) = frozen {
         read_cut.through = through;
@@ -95,8 +92,6 @@ fn read_at_cut(
         connection,
         seq_to_i64(revision.get())?,
     )?;
-    // Surface history is a contiguous append sequence over the Ledger. Read
-    // and resolve each canonical body once instead of seeking it twice.
     if !canonical.iter().map(MessageBlock::id).eq(&ids) {
         return Err(storage("Surface and canonical lineage disagree"));
     }
@@ -212,8 +207,6 @@ pub(super) fn inherited_addresses(
     .map(Option::unwrap_or_default)
 }
 
-// Native publications own a Journal fact. Independent forks carry just the
-// typed report on the copied Ledger entry, never a replayed child lifecycle.
 pub(super) fn child_reports(
     connection: &Connection,
     through: u64,
@@ -266,8 +259,6 @@ pub(super) fn retain_turns(
     turns: &mut Vec<crate::reading::TurnReadingProvenance>,
     retained: impl Fn(&MessageId) -> bool,
 ) {
-    // Member presence selects message-backed history. A terminal-only
-    // predecessor controls prefix membership after the Journal cut filters time.
     turns.retain_mut(|turn| {
         if turn
             .prompt_message_id

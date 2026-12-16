@@ -137,8 +137,6 @@ pub struct CatalogPage {
     pub next: Option<ToolCatalogCursor>,
 }
 
-/// Project only the requested range. Reserve the exact encoded envelope,
-/// including the largest possible continuation, before cloning any tools.
 pub(crate) fn tools_inventory(
     window: ToolWindow,
     domain: Option<[u8; 32]>,
@@ -164,8 +162,6 @@ pub(crate) fn tools_inventory(
     let mut bytes = serde_json::to_vec(&page)
         .expect("catalog envelope encodes")
         .len();
-    // An individual declaration is indivisible. It may occupy a frame on
-    // its own, just as on tools/catalog, but must never be truncated.
     let frame = crate::app_server::transport::MAX_MESSAGE_BYTES - 1024;
     let limit = if domain.is_some() {
         TOOL_PAGE_BYTES

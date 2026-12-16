@@ -48,10 +48,6 @@ fn workflow_output_schema() -> serde_json::Value {
     })
 }
 
-/// Runs an in-process child Agent Loop with the reserved Workflow
-/// terminal authority. The model adapter and durable store are returned so
-/// protocol feedback, canonical-history isolation, and request counts can
-/// be inspected without timing-based synchronization.
 async fn run_workflow_output_script(
     scripts: Vec<Vec<ModelEvent>>,
     tools: ToolRegistry,
@@ -96,9 +92,6 @@ async fn run_workflow_output_script(
     (result, latch, store, adapter)
 }
 
-/// A completed canonical stream whose finish reason says `ToolCalls` but
-/// contains no complete call fails the attempt before provider completion,
-/// publication settlement, canonical history commit, or tool dispatch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![
@@ -203,10 +196,6 @@ async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
     ));
 }
 
-/// A Workflow Agent cannot settle from ordinary Assistant text. The
-/// rejected turn stays out of canonical history, receives bounded
-/// request-only feedback, and the later valid protocol turn settles the
-/// child exactly once.
 #[tokio::test]
 async fn workflow_output_requires_the_reserved_terminal_protocol() {
     let valid = workflow_call(
@@ -284,10 +273,6 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
     );
 }
 
-/// Invalid, mixed, and duplicate terminal-protocol turns are rejected as
-/// whole structural units. In particular, an ordinary call in a mixed
-/// turn never reaches preflight or an executor; a later valid turn can
-/// still correct the child within the normal Agent Loop budget.
 #[tokio::test]
 async fn workflow_output_rejections_are_atomic_and_correctable() {
     let invalid = workflow_call(
@@ -363,9 +348,6 @@ async fn workflow_output_rejections_are_atomic_and_correctable() {
     );
 }
 
-/// Malformed `workflow_output` turns share the ordinary consecutive
-/// malformed-batch bound. Three in a row terminate the child Agent instead of
-/// feeding corrections forever, and each correction rides the request tail.
 #[tokio::test]
 async fn length_truncated_mixed_workflow_turns_count_toward_the_limit() {
     let mixed = |index: usize| {
@@ -642,16 +624,6 @@ async fn malformed_workflow_output_turns_are_bounded() {
     )));
 }
 
-/// The exact expected trace: one completed tool turn, then the generic
-/// pre-next-turn cancellation checkpoint settles the attempt cancelled
-/// before any second model turn.
-/// The exact durable trace of the boundary-cancellation attempts.
-///
-/// `adopted` names the inbound message a safe-boundary drain adopted, when
-/// the scenario has one: canonical adoption commits its durable answer
-/// obligation in the same transaction, so the fact belongs in the exact
-/// trace between the completed turn and the attempt terminal that consumes
-/// it.
 fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEvent> {
     use crate::events::types::RuntimeEvent;
     let mut events = vec![
@@ -670,8 +642,6 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             model: "scripted".to_owned(),
         },
-        // Assistant streaming assembly is no longer an Event Journal
-        // fact (Issue #108): it lives in the durable publication plane.
         RuntimeEvent::ModelRequestCompleted {
             owner: crate::model::ModelRequestOwner::Agent {
                 identity: crate::model::RequestIdentity {
@@ -715,8 +685,6 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             .into(),
         },
         RuntimeEvent::ToolMessageCommitted {
-            // The existing tool owner derives new message identity from the
-            // canonical occurrence, independent of opaque provider call ID.
             message_id: MessageId::new("attempt-1-tool-1-0"),
             tool_call_id: ToolCallId::new("call-1"),
         },
@@ -735,8 +703,6 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
     events
 }
 
-/// Spawns the controller that parks until the continuation boundary,
-/// makes cancellation observable there, and releases the execution.
 fn boundary_controller(
     mut reached_rx: tokio::sync::watch::Receiver<bool>,
     release_tx: std::sync::mpsc::Sender<()>,
@@ -752,12 +718,6 @@ fn boundary_controller(
     })
 }
 
-/// Issue #12 (M9b): tool continuation reaches the same gate. The first
-/// request starts and completes a tool call; the second request is
-/// parked immediately before its start arbitration, and cancelling
-/// there is again cancellation-before-start: no second provider request,
-/// no second `ModelRequestStarted`, while the first request's durable
-/// facts (including the Tool message) remain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_before_continuation_start_stops_the_tool_turn() {
     let call = ToolCall {
@@ -799,12 +759,8 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
     execution.install_start_boundary_pause(pause);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // Request #1 reaches its start arbitration: let it start and
-        // complete (including the tool execution).
         pre_start.await_park(1).await;
         pre_start.release();
-        // The tool continuation reaches the same gate for request #2:
-        // cancel before that start.
         pre_start.await_park(2).await;
         controller_cancellation.cancel();
         pre_start.release();
@@ -853,9 +809,6 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
     );
 }
 
-/// Once the model-turn start has committed, a provider failure does not
-/// roll back the canonical context fact, its Surface revision, or the
-/// frozen provider-neutral request boundary.
 #[tokio::test]
 async fn post_start_provider_failure_preserves_historical_facts() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Failed {
@@ -921,12 +874,6 @@ async fn post_start_provider_failure_preserves_historical_facts() {
     assert_eq!(reconstructed, adapter.requests()[0]);
 }
 
-/// The generic turn-boundary invariant with no mailbox attached: turn 1
-/// completes with a tool call and its result, the test control point
-/// makes cancellation observable after the turn (and all of its work)
-/// completed but before the next turn begins, and the generic
-/// pre-next-turn checkpoint settles the attempt cancelled — the second
-/// model turn never starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox() {
     let call = ToolCall {
@@ -1022,13 +969,6 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
     );
 }
 
-/// The drain+append commit-point interleaving on the generic boundary
-/// hook: a tool turn completes, the safe boundary atomically drains
-/// batch A and appends it to canonical history, the continuation
-/// boundary control point makes cancellation observable there, and
-/// after the release the generic pre-next-turn checkpoint prevents any
-/// second model turn — mailbox commit semantics and generic Agent Loop
-/// cancellation compose.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_after_drain_append_stops_before_the_next_turn() {
     let call = ToolCall {
@@ -1119,8 +1059,6 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
     );
 }
 
-/// A parking background executor: its returned future reports entry,
-/// waits for durable release state, and then settles with a fixed result.
 struct ParkingBackgroundTool {
     definition: ToolDefinition,
     started: tokio::sync::watch::Sender<bool>,
@@ -1193,13 +1131,6 @@ impl ToolExecutor for ParkingBackgroundTool {
     }
 }
 
-/// The outer liveness guard of the deterministic mailbox-boundary test.
-///
-/// Nothing in that test's ordering proof depends on this value: every
-/// semantic step is an exact handshake. It bounds only total wall time
-/// so a genuine regression fails with a message instead of hanging a
-/// CI job, and it is deliberately far larger than any scheduling delay
-/// a loaded runner can produce.
 const LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
 
 /// Exact deterministic proof for the background terminal inbound.
@@ -1288,14 +1219,10 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
     let background = tool_runtime.background().clone();
     let (pause, mut pause_reached, pause_release) = ContinuationBoundaryPause::install();
     let controller = tokio::spawn(async move {
-        // 1. The detached background runner is provably started.
         tokio::time::timeout(LIVENESS_GUARD, started.wait_for(|started| *started))
             .await
             .expect("bg runner start wait exceeded liveness guard")
             .expect("bg runner started");
-        // 2. Turn 1 completed and adoption #1 committed [human]; the
-        //    loop is parked before turn 2, so no later selection can
-        //    run until it is released.
         tokio::time::timeout(LIVENESS_GUARD, pause_reached.wait_for(|reached| *reached))
             .await
             .expect("continuation wait exceeded liveness guard")
@@ -1315,9 +1242,6 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
             .wait_until_terminal(&execution_id)
             .await
             .expect("the terminal state is durably published");
-        // 4. Release the boundary twice: turn 2 runs and adopts
-        //    [terminal] at its own safe boundary; turn 3 then observes
-        //    the terminal as its fresh inbound.
         pause_release
             .send(())
             .expect("release the first continuation boundary");
@@ -1343,9 +1267,6 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         .lock()
         .expect("continuation pause lock")
         .replace(pause);
-    // Outer liveness guards only: every step above is an exact
-    // handshake, so these bounds never participate in the proof — they
-    // exist so a regression fails loudly instead of hanging.
     let _result = tokio::time::timeout(LIVENESS_GUARD, execution.run())
         .await
         .expect("the attempt terminates");

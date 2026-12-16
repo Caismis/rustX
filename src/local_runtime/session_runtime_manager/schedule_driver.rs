@@ -1,5 +1,3 @@
-//! One `ProductRoot` driver. Native target receipts, never tool results or
-//! execution outcomes, are the reconciliation boundary after a process loss.
 use super::{RuntimeManagerError, SessionRuntimeManager, error};
 use crate::runtime::identity::SessionId;
 use crate::scheduler::{
@@ -53,7 +51,6 @@ impl SessionRuntimeManager {
             }
             Ok(false) => {}
             Err(failure) => {
-                // Catalog retirement remains authoritative across this commit gap.
                 tracing::warn!(%session, %failure, "Scheduler will reconcile target retirement");
                 self.schedule_changed.notify_one();
             }
@@ -226,8 +223,6 @@ impl SessionRuntimeManager {
         if let Some((last, _)) = rows.last() {
             *cursor = last.trigger.correlation();
         }
-        // Keep one admission lane per Session. An unrelated stalled activation
-        // must not delay another target, even when the first waiter times out.
         let mut targets = std::collections::BTreeMap::new();
         for (claim, receipt) in rows {
             targets

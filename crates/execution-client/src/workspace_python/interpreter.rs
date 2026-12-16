@@ -42,9 +42,6 @@ impl Owner {
             .ok_or_else(|| "uv --version could not be parsed".to_owned())
     }
 
-    /// Resolve file/launcher and installation-directory requests identically
-    /// for creation and adoption, without requiring uv. Validate the selected
-    /// entry before target writes and retain its identity across capacity waits.
     pub(super) async fn check_fixed_interpreter(
         &self,
         root: &Path,
@@ -64,9 +61,6 @@ impl Owner {
         let path_stamp = stamp(&path).ok_or("the Python interpreter cannot be inspected")?;
         let entry = fixed_interpreter_entry(&path)?;
         let entry_stamp = stamp(&entry).ok_or("the Python interpreter cannot be inspected")?;
-        // File requests can name invocation-sensitive tool shims. Resolve the
-        // launch path while retaining the authored entry's witness. Directory
-        // entries keep their invocation path and virtual-environment context.
         let invocation = if entry == path {
             std::fs::canonicalize(&entry)
                 .map_err(|_| "the Python interpreter cannot be inspected")?
@@ -82,9 +76,6 @@ impl Owner {
         let executable_stamp =
             stamp(&executable).ok_or("the Python interpreter cannot be inspected")?;
         if std::fs::canonicalize(&entry).ok().as_ref() != Some(&executable) {
-            // The launcher probe authorized metadata, not the later contents
-            // of its reported executable path. Validate that actual file
-            // within its own before/after stamp witness.
             let actual = self
                 .probe_interpreter(root, &executable, host, expected)
                 .await?;
@@ -301,10 +292,7 @@ pub(super) fn read_pin(root: &Path) -> Result<Option<String>, &'static str> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // uv can write a bare relative directory name (without ./). Versions
-        // keep their meaning even when a same-named directory exists.
         if !path_request(line) && parse_request(line).is_err() && root.join(line).is_dir() {
-            // Preserve authored directory links for the fixed witness.
             return Ok(Some(root.join(line).display().to_string()));
         }
         return Ok(Some(line.to_owned()));
@@ -320,7 +308,6 @@ pub(super) fn read_optional_file(path: &Path) -> Result<Option<String>, ()> {
     if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(None);
     }
-    // Shared bounded reads open with O_NONBLOCK and validate the opened FD.
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -426,8 +413,6 @@ fn discovery_parents() -> Vec<PathBuf> {
     parents
 }
 
-/// Keeps a discovery directory only after it exists. A failed create is not
-/// remembered, and a deleted directory is replaced on the next use.
 pub(super) fn fresh_discovery(
     cached: &mut Option<tempfile::TempDir>,
     parents: &[PathBuf],

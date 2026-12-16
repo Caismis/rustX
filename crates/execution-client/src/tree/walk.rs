@@ -1,5 +1,3 @@
-//! Depth-first traversal. Only the active directory chain and bounded batches
-//! are retained. No queued subtree, file contents or complete directory list.
 use super::{
     Authority, checked_atomic_write, conflict, invalid, open, parent, sync_cleanup_parent,
 };
@@ -62,8 +60,6 @@ impl Frame {
     }
 
     fn refresh_revision(&mut self) -> io::Result<()> {
-        // Our mutation changed this directory's own revision. Its retained
-        // descriptor chain still has to prove the original path identity.
         self.revision = stamp(&self.source, OsStr::new("."))?;
         Ok(())
     }

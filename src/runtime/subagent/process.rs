@@ -55,15 +55,6 @@ use super::ipc::{
 use super::registry::{SubagentInteractionSink, SubagentTerminalMode};
 use super::resolver::ResolvedSubagentSpec;
 
-/// The liveness guard while the parent awaits the startup handshake. Before
-/// `Ready`, the child composes its local state and realizes its frozen selected
-/// MCP contracts, including negotiation and complete discovery. A handshake
-/// that outlasts this bound retires the staged launch. This is a separate
-/// supervision policy from Root submission readiness, never a
-/// test synchronization mechanism, and tests run under the same bound: a
-/// real child's startup time depends on the host, so a shortened test bound
-/// would turn a slow real startup into a spurious handshake failure. Its
-/// expiry is proven on controlled time.
 const STARTUP_LIVENESS: Duration = Duration::from_mins(1);
 
 /// The grace a child gets to drain after a `Cancel` frame before the
@@ -79,15 +70,8 @@ const TERM_GRACE: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const TERM_GRACE: Duration = Duration::from_millis(200);
 
-/// The number of OS-random bytes in one physical spawn-incarnation token.
-/// The token is never semantic state; it only prevents a later process
-/// generation from receiving an earlier child's mutable pathname.
 const INCARNATION_TOKEN_BYTES: usize = 16;
 
-/// A bounded retry budget for the exclusive incarnation-directory create.
-/// A collision is harmless — the existing directory is never opened or
-/// removed — but a broken entropy source must not turn staging into an
-/// unbounded loop.
 const INCARNATION_ALLOCATION_ATTEMPTS: usize = 8;
 
 /// The composition inputs one child process is spawned with.
@@ -110,13 +94,6 @@ pub struct SubagentSpawnPlan {
 }
 
 impl SubagentSpawnPlan {
-    /// Reserves one fresh physical runtime namespace for a spawn
-    /// incarnation.
-    ///
-    /// The semantic `SubagentId` is only a grouping component. The mutable
-    /// authority is the exclusively-created `incarnation-...` child below
-    /// that grouping directory, so a stale child can keep writing in its own
-    /// old directory without ever naming a later child's directory.
     pub(crate) async fn allocate_child_runtime_root(
         &self,
         conversation_id: &ConversationId,
@@ -164,21 +141,8 @@ impl SubagentSpawnPlan {
         )
     }
 
-    /// The one typed startup specification of a child.
-    ///
-    /// The spawn plan contributes only launch-scoped physical locations and
-    /// process launch options. Every semantic decision — agent identity,
-    /// instructions, the resolved model invocation, capabilities, Skills,
-    /// project instructions, native Agent Extension composition — comes from
-    /// the already-frozen [`ResolvedSubagentSpec`] the invoking attempt's
-    /// generation produced. The plan carries no extension configuration of
-    /// its own: root and child extension sets are independently authored, so
-    /// there is no inheritance channel for one to travel through.
-    /// The plan deliberately carries no model catalog path: a child that
-    /// could open one could observe a catalog edit the parent never
-    /// authorized.
     #[must_use]
-    #[allow(clippy::too_many_arguments)] // mirrors the typed child identity/resource boundary
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn child_spec(
         &self,
         subagent_id: &SubagentId,
@@ -225,17 +189,9 @@ impl SubagentSpawnPlan {
     }
 }
 
-/// The unique physical mutable namespace of one staged spawn incarnation.
-///
-/// This value is deliberately not `Clone`: the path is one lifecycle-owned
-/// capability. Its pathname contains an OS-random token and was created with
-/// an exclusive directory operation, so it cannot alias a still-existing
-/// namespace from an earlier rustX process generation.
 #[derive(Debug)]
 pub(crate) struct PhysicalChildRuntimeRoot {
     path: PathBuf,
-    /// The stable child Message Ledger/Event Journal database, when this is a
-    /// production-allocated root. Test-only roots do not own a durable store.
     durable_store: Option<(ConversationId, PathBuf, PathBuf, PathBuf)>,
     physical_owner: Option<std::sync::Arc<super::physical_recovery::ParentPhysicalLease>>,
     execution_relay: Option<ChildExecutionSettlement>,
@@ -243,8 +199,6 @@ pub(crate) struct PhysicalChildRuntimeRoot {
 }
 
 impl PhysicalChildRuntimeRoot {
-    /// Creates the semantic grouping directory and exclusively creates one
-    /// fresh incarnation directory beneath it.
     fn allocate(
         product: &crate::runtime::local_storage::ProductRoot,
         ownership: &crate::runtime::local_storage::OwnershipMutation,
@@ -254,7 +208,7 @@ impl PhysicalChildRuntimeRoot {
         Self::allocate_inner(product, ownership, session_id, conversation_id, false)
     }
 
-    #[allow(clippy::too_many_lines)] // Keep allocation and rollback ownership in one transaction.
+    #[allow(clippy::too_many_lines)]
     fn allocate_inner(
         product: &crate::runtime::local_storage::ProductRoot,
         _ownership: &crate::runtime::local_storage::OwnershipMutation,
@@ -304,10 +258,6 @@ impl PhysicalChildRuntimeRoot {
                 }
             }
         } else {
-            // Identity consumption is the storage owner's exclusive reservation and
-            // precedes any child directory creation. A consumed child identity is
-            // reported as in-use so the caller retries with a fresh identity; the
-            // prior reservation is never overwritten.
             product
                 .reserve_conversation(conversation_id)
                 .map_err(|error| {
@@ -410,15 +360,12 @@ impl PhysicalChildRuntimeRoot {
             .map_or(Ok(()), |owner| owner.publish_quiescent())
     }
 
-    /// The exact path handed to the child and used by its private stores.
     #[must_use]
     fn path(&self) -> &Path {
         &self.path
     }
 
     async fn settle_execution_relay(&mut self) -> Result<(), String> {
-        // A transferred Job is no longer part of this Activation's proof.
-        // Foreground calls must finish even if the child was killed mid-call.
         let jobs = match self.job_relay.take() {
             Some(relay) => relay.settle().await.map_err(|error| error.to_string()),
             None => Ok(()),
@@ -433,13 +380,10 @@ impl PhysicalChildRuntimeRoot {
         jobs.and(execution)
     }
 
-    /// Removes the disposable root of this physical incarnation.
     fn remove(self) -> std::io::Result<()> {
         std::fs::remove_dir_all(self.path)
     }
 
-    /// Retires the durable Conversation reserved for a rolled-back spawn.
-    /// Successful handoff retains the Conversation for the Session.
     fn remove_durable_store(&self) -> std::io::Result<()> {
         let Some((conversation_id, database, allocation, product)) = &self.durable_store else {
             return Ok(());
@@ -452,8 +396,6 @@ impl PhysicalChildRuntimeRoot {
         crate::tools::managed_output::storage::rollback(product, allocation, conversation_id)
     }
 
-    /// Wraps a test-created directory in the same lifecycle owner used by a
-    /// production staged child.
     #[cfg(test)]
     fn from_existing(path: PathBuf) -> Self {
         Self {
@@ -466,8 +408,6 @@ impl PhysicalChildRuntimeRoot {
     }
 }
 
-/// Encodes a physical token without introducing another identifier type or
-/// dependency. The result is safe as one directory component.
 fn hex_token(token: &[u8; INCARNATION_TOKEN_BYTES]) -> String {
     let mut encoded = String::with_capacity(INCARNATION_TOKEN_BYTES * 2);
     for byte in token {
@@ -580,24 +520,9 @@ impl std::error::Error for SpawnError {}
 /// unreaped, nor remove a private runtime root before that reap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RollbackError {
-    /// The direct child could not be waited/reaped conclusively.
-    Reap {
-        /// The failure detail.
-        detail: String,
-    },
-    /// The child was reaped but its private runtime root could not be
-    /// removed.
-    Cleanup {
-        /// The failure detail.
-        detail: String,
-    },
-    /// The child was reaped but one or more of its retained nested
-    /// supervised process units could not be proven physically terminal
-    /// (Issue #145). Rollback is not complete while owned work may survive.
-    NestedContainment {
-        /// The bounded per-unit detail.
-        detail: String,
-    },
+    Reap { detail: String },
+    Cleanup { detail: String },
+    NestedContainment { detail: String },
 }
 
 impl core::fmt::Display for RollbackError {
@@ -640,7 +565,7 @@ impl std::error::Error for RollbackError {}
 ///
 /// Returns the typed [`SpawnError`] of the first failing stage, or
 /// [`SpawnError::Cancelled`] when the preparation cancellation won.
-#[allow(clippy::too_many_lines)] // staging and rollback stay together under one process owner
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn spawn_staged(
     plan: &SubagentSpawnPlan,
     spec: &SubagentChildSpec,
@@ -786,8 +711,6 @@ pub(crate) async fn spawn_staged(
         runtime_root,
         retained: RetainedProcessUnits::default(),
     };
-    // The typed startup specification travels over the control channel; no
-    // temporary configuration file is ever written.
     if let Err(error) = write_parent_frame(
         &mut staged.control,
         &ParentFrame::Hello(Box::new(wire_spec)),
@@ -844,9 +767,6 @@ pub(crate) async fn spawn_staged(
     Ok(staged)
 }
 
-/// Settles a pre-spawn failure after removing only the physical child root
-/// reserved for that failed spawn. The semantic grouping directory is never
-/// removed.
 fn discard_unstaged_resources(
     runtime_root: PhysicalChildRuntimeRoot,
     error: SpawnError,
@@ -873,16 +793,11 @@ fn discard_unstaged_resources(
     }
 }
 
-/// Spawns the child process with the control channel inherited as fd 0 and
-/// the disposable observation channel inherited as fd 1 (Issue #178).
 fn spawn_process(
     plan: &SubagentSpawnPlan,
     runtime_root: &PhysicalChildRuntimeRoot,
     credentials: &[(String, String)],
 ) -> Result<SpawnedProcess, SpawnError> {
-    // The control channel: one UnixStream pair. The child end becomes the
-    // child's fd 0; both ends are CLOEXEC, so no other descendant of either
-    // process can hold the liveness endpoint open.
     let (parent_end, child_end) =
         tokio::net::UnixStream::pair().map_err(|error| SpawnError::Spawn {
             detail: format!("control channel: {error}"),
@@ -907,9 +822,6 @@ fn spawn_process(
                 detail: format!("observation channel: {error}"),
             })?;
     let observation_stdio: Stdio = std::os::fd::OwnedFd::from(observation_child_std).into();
-    // fd 2 carries the same locked open-file description into the child.
-    // The child duplicates it CLOEXEC before composition, then restores its
-    // diagnostic sink. There is no spawn-to-lease ownership gap.
     let inherited_owner = runtime_root
         .physical_owner
         .as_ref()
@@ -940,8 +852,6 @@ fn spawn_process(
     })
 }
 
-/// The process and channel endpoints that become one `StagedChild` only
-/// after the physical-root token is moved into that owner.
 #[derive(Debug)]
 struct SpawnedProcess {
     child: tokio::process::Child,
@@ -949,32 +859,12 @@ struct SpawnedProcess {
     observation: tokio::net::UnixStream,
 }
 
-/// A spawned child parked behind the start gate, not yet owned by the
-/// conversation.
-///
-/// The child has composed and activated its runtime (it answered `Ready`)
-/// but has received no delegation and therefore performs no semantic work.
-/// The handle is consumed by exactly one of [`StagedChild::into_driver`]
-/// (ownership commit) or [`StagedChild::rollback`] (teardown).
 #[derive(Debug)]
 pub(crate) struct StagedChild {
     child: tokio::process::Child,
     control: tokio::net::UnixStream,
-    /// The parent end of the disposable observation channel (Issue #178).
-    /// Held unread while staged — the child never publishes activity before
-    /// its delegation — and moved into the driver at the ownership commit,
-    /// where exactly one observation receiver task drains it into the
-    /// registry read model.
     observation: tokio::net::UnixStream,
     runtime_root: PhysicalChildRuntimeRoot,
-    /// The nested supervised process units this child has anchored in this
-    /// process (Issue #145).
-    ///
-    /// External capability preparation — MCP stdio startup and a uv
-    /// environment build — happens while
-    /// the child is still *staged*, so anchors can exist long before any
-    /// durable ownership commit. The staged owner therefore owns them, and
-    /// the one ownership commit moves the whole set into the driver task.
     retained: RetainedProcessUnits,
 }
 
@@ -1003,7 +893,6 @@ pub(crate) struct PhysicalSettlement {
 }
 
 impl PhysicalSettlement {
-    /// A settlement with no nested units, for the paths that never had any.
     pub(crate) fn of(outcome: PhysicalOutcome) -> Self {
         Self {
             outcome,
@@ -1016,28 +905,14 @@ impl PhysicalSettlement {
     }
 }
 
-/// The physical terminal outcome the driver observed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PhysicalOutcome {
-    /// The child emitted its terminal result candidate and then exited;
-    /// the process is reaped.
     Completed(ResultFrame),
-    /// The child exited (reaped) without a valid terminal result envelope.
-    /// Its semantic outcome is unknown, but the direct process and control
-    /// settlement were proven. `cancellation_delivered` says that the
-    /// registry's already-committed cancellation was successfully written to
-    /// the child; it is physical evidence, not a cancellation reason.
     Lost {
-        /// The bounded diagnostic.
         diagnostic: String,
-        /// Whether the typed cancellation frame was successfully delivered.
         cancellation_delivered: bool,
     },
-    /// The low-level driver could not prove a required process/control
-    /// operation. This is an explicit infrastructure/containment failure,
-    /// never an `Interrupted` semantic outcome.
     ControlFailure {
-        /// The bounded diagnostic.
         diagnostic: String,
     },
 }
@@ -1047,13 +922,6 @@ impl StagedChild {
         self.runtime_root.path()
     }
 
-    /// Moves the staged child into the driver task at the ownership commit.
-    ///
-    /// This is the **exactly-once** ownership transfer of both physical
-    /// resources: the OS child handle and the retained nested process-unit
-    /// anchors move together into the driver task. They are moved, never
-    /// copied, so there is one owner at every instant and no second
-    /// containment authority can exist.
     pub(crate) fn into_driver(
         self,
         delegate: super::ipc::DelegationFrame,
@@ -1068,21 +936,12 @@ impl StagedChild {
             runtime_root,
             retained,
         } = self;
-        // The registry admits bounded messages under its lifecycle mutex.
-        // Enqueue must be synchronous and reliable while the driver lives:
-        // queue pressure cannot revoke an Active admission or drop Cancel.
         let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-        // The driver owns the OS handle immediately after this call, but it
-        // cannot send Delegate until the registry has installed its command
-        // handle and resolved any cancellation intent that committed during
-        // the ownership-to-driver handoff.
         let (start_tx, start_rx) = tokio::sync::oneshot::channel();
         let execution = ExecutionObservation::default();
         let lease = ExecutionLease(execution.clone());
         let task = tokio::spawn(async move {
             let Ok(cancelled_before_start) = start_rx.await else {
-                // The observation channel is disposable: dropping the
-                // endpoint is its whole teardown here.
                 drop(observation);
                 return settle_after_driver_loss(
                     child,
@@ -1149,8 +1008,6 @@ impl StagedChild {
     /// before signal escalation.
     async fn settle(mut self, cancellation_grace: bool) -> Result<(), RollbackError> {
         if cancellation_grace {
-            // The Cancel frame is already on the wire; the child settles
-            // its preparation and exits on its own within the grace.
             let _ = tokio::time::timeout(CANCEL_GRACE, self.child.wait()).await;
         }
         kill_group(&self.child, Signal::Term);
@@ -1178,9 +1035,6 @@ impl StagedChild {
         // settled: a staged child that created supervised work must not
         // leave that work running behind a "rolled back" ownership answer.
         let settlement = contain_retained(self.retained.take()).await;
-        // Once the direct child and every nested anchor are settled, remove
-        // the disposable child-private runtime root. The Session workspace is
-        // not a runtime resource and is never touched here.
         let mut runtime_root = self.runtime_root;
         let relay = runtime_root.settle_execution_relay().await;
         remove_inspection_liveness_marker(&runtime_root);
@@ -1240,7 +1094,6 @@ impl StagedChild {
         }
     }
 
-    /// Uses a production-reserved allocation with a controlled process peer.
     #[cfg(test)]
     pub(crate) fn for_allocated_test(
         child: tokio::process::Child,
@@ -1259,15 +1112,11 @@ impl StagedChild {
         }
     }
 
-    /// The number of nested process-unit anchors this staged child
-    /// currently has retained (tests only).
     #[cfg(test)]
     pub(crate) fn retained_anchor_count(&self) -> usize {
         self.retained.len()
     }
 
-    /// Retains one anchor directly (tests only), standing in for an offer
-    /// that arrived over the control channel.
     #[cfg(test)]
     pub(crate) fn retain_for_test(
         &mut self,
@@ -1277,9 +1126,6 @@ impl StagedChild {
         self.retained.retain(unit_id, pgid).expect("test retention");
     }
 
-    /// Runs the startup handshake against a bare subagent identity (tests
-    /// only), so the anchor-offer arm can be exercised without composing a
-    /// whole child specification.
     #[cfg(test)]
     pub(crate) async fn handshake_for_test(
         &mut self,
@@ -1290,8 +1136,6 @@ impl StagedChild {
         self.bounded_handshake(&expected, cancellation).await
     }
 
-    /// Completes the startup handshake: awaits `Ready` (or an honest
-    /// `StartupError`), bounded by the startup liveness guard.
     async fn handshake(
         &mut self,
         spec: &SubagentChildSpec,
@@ -1323,16 +1167,6 @@ impl StagedChild {
     }
 }
 
-/// The one startup-handshake loop: consumes child frames until `Ready`
-/// while the invoking attempt's preparation cancellation participates from
-/// the start (Issue #145).
-///
-/// The cancellation arm is **biased** ahead of the frame arm: once the
-/// attempt cancellation is observable, a `Ready` that is already queued
-/// can never turn the child into a startable staged child. The child is
-/// told via the `Cancel` frame — its own preparation cancellation
-/// authority is driven by it — and the staged teardown then settles every
-/// physical resource before the caller's start decision returns.
 async fn handshake_core(
     control: &mut tokio::net::UnixStream,
     child: &mut tokio::process::Child,
@@ -1370,17 +1204,11 @@ async fn handshake_core(
                     });
                 }
                 Ok(Some(ChildFrame::Diagnostic(_))) => {}
-                // Guidance is only ever routed to a committed, delegated
-                // child, so an acceptance answer cannot precede `Ready`.
                 Ok(Some(ChildFrame::SealRequested | ChildFrame::SealOpen | ChildFrame::DelegateAccepted(_) | ChildFrame::GuidanceResult(_))) => {
                     return Err(SpawnError::Handshake {
                         detail: "the child answered guidance before Ready".to_owned(),
                     });
                 }
-                // External capability preparation runs before `Ready`,
-                // so a nested supervised unit can legitimately offer its
-                // anchor here. The staged owner retains it; the child's
-                // local `START` gate opens only after the ACK below.
                 Ok(Some(ChildFrame::AnchorOffered(offer))) => {
                     if let Err(error) = answer_anchor_offer(control, retained, &offer).await {
                         return Err(SpawnError::Handshake {
@@ -1423,12 +1251,6 @@ async fn handshake_core(
     }
 }
 
-/// Retains one offered nested anchor and answers the child.
-///
-/// The retention happens **strictly before** the acknowledgement is written,
-/// so an acknowledged unit is always already retained: a child that dies
-/// immediately after receiving the ACK is contained, and a child that dies
-/// before it never started the unit's semantic command.
 async fn answer_anchor_offer(
     control: &mut tokio::net::UnixStream,
     retained: &mut RetainedProcessUnits,
@@ -1459,9 +1281,6 @@ pub(crate) struct ChildDriver {
     task: tokio::task::JoinHandle<PhysicalSettlement>,
 }
 
-/// Read-only evidence from the sole child driver, not a lifecycle label. A
-/// dropped driver or an unconfirmed control outcome revokes interpolation even
-/// while native containment/terminal publication are still settling.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ExecutionObservation(std::sync::Arc<std::sync::atomic::AtomicBool>);
 impl ExecutionObservation {
@@ -1498,54 +1317,22 @@ impl Drop for ExecutionLease {
 /// payload, and it owns no conversation state of either side.
 #[derive(Debug)]
 pub(crate) enum DriverCommand {
-    /// Cancel the child with the reason committed by the registry: send the
-    /// typed `Cancel` frame, then escalate. The driver never chooses the
-    /// semantic reason.
-    Cancel {
-        /// The registry's first-winner cancellation cause.
-        reason: CancellationReason,
-    },
-    /// Transport one already-authored child-bound frame and correlate its
-    /// answer. Semantics belong entirely to the authority that produced it.
+    Cancel { reason: CancellationReason },
     Route(ChildBoundRoute),
 }
 
-/// One child-bound frame the driver transports on behalf of a semantic
-/// authority.
-///
-/// Every variant is transport plus exact-identity correlation. The
-/// `response_id`/`guidance_id` fields are transport correlation only: they
-/// name which answer belongs to which request and are never a conversation
-/// identity, an inbound sequence, or a lifecycle fact.
 #[derive(Debug)]
 pub(crate) enum ChildBoundRoute {
-    /// Forward one root response to the child coordinator and resolve the
-    /// sender when the child has applied the originating transition.
     InteractionRespond {
-        /// Transport-only response correlation identity.
         response_id: u64,
-        /// The full routed interaction identity.
         interaction: InteractionRef,
-        /// The typed response; the child coordinator validates it.
         response: crate::runtime::interaction::InteractionControl,
-        /// The child coordinator's accepted or fail-closed result.
         result: tokio::sync::oneshot::Sender<Result<(), RoutedInteractionError>>,
     },
-    /// Forward one parent-authored guidance envelope (Issue #193) into the
-    /// running child and resolve the sender with the **child conversation's**
-    /// authoritative acceptance decision.
-    ///
-    /// The driver neither decides nor observes that decision: acceptance is
-    /// the child coordinator's durable inbound commit, and the registry —
-    /// not this task — owns whether the guidance could be admitted at all.
     Guidance {
-        /// Transport-only acceptance correlation identity.
         guidance_id: u64,
-        /// The bounded parent-authored guidance text.
         message: String,
         attachments: Vec<crate::message::content::UploadedFileRef>,
-        /// The child's explicit decision. Loss of this sender is classified
-        /// using `write_started`, never inferred from terminal settlement.
         outcome: tokio::sync::oneshot::Sender<ChildGuidanceOutcome>,
         write_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
@@ -1555,9 +1342,6 @@ impl ChildDriver {
     pub(crate) fn execution(&self) -> ExecutionObservation {
         self.execution.clone()
     }
-    /// Splits the handle into the narrow command channel and the driver
-    /// task: the registry keeps the former, the settlement task awaits the
-    /// latter.
     pub(crate) fn split(
         self,
     ) -> (
@@ -1603,7 +1387,7 @@ async fn settle_after_driver_loss(
 /// model. It holds no lifecycle authority — its stall, EOF, or error never
 /// delays, cancels, settles, or evidences anything — and it is torn down
 /// with the drive.
-#[allow(clippy::too_many_arguments)] // one driver owns every physical child resource
+#[allow(clippy::too_many_arguments)]
 async fn drive_child(
     child: tokio::process::Child,
     control: tokio::net::UnixStream,
@@ -1623,9 +1407,6 @@ async fn drive_child(
     let observation_task = if let Some(sink) = activity {
         Some(tokio::spawn(run_observation_receiver(observation, sink)))
     } else {
-        // No read model to feed: release the endpoint. The child's
-        // observation writer ends itself on the first failed write —
-        // observation is disposable.
         drop(observation);
         None
     };
@@ -1676,8 +1457,8 @@ async fn run_observation_receiver(
 /// authority only from the returned [`PhysicalOutcome`]. A `Cancel` frame
 /// alone is never treated as proof of shutdown; the proof is always the
 /// reaped process.
-#[allow(clippy::too_many_lines)] // one coherent delegate/observe/settle pipeline
-#[allow(clippy::too_many_arguments)] // one driver owns every physical child resource
+#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 async fn drive_child_control(
     mut child: tokio::process::Child,
     mut control: tokio::net::UnixStream,
@@ -1699,9 +1480,6 @@ async fn drive_child_control(
             tokio::sync::oneshot::Sender<Result<(), RoutedInteractionError>>,
         ),
     > = HashMap::new();
-    // Parent-authored guidance waiters (Issue #193), keyed by the exact
-    // transport correlation identity. Dropping the map at settlement resolves
-    // every unanswered waiter with unknown delivery after a write attempt.
     let mut guidance_waiters: HashMap<u64, tokio::sync::oneshot::Sender<ChildGuidanceOutcome>> =
         HashMap::new();
     let mut commands_open = true;
@@ -1760,8 +1538,6 @@ async fn drive_child_control(
     let mut eof = false;
     loop {
         if seal_pending && commands.is_empty() && result.is_none() {
-            // Cancel already closes admission and permits the child to report
-            // its result. Do not race that normal completion with a stale grant.
             if !cancellation_delivered
                 && let Err(error) =
                     write_parent_frame(control.get_mut(), &ParentFrame::SealGranted).await
@@ -1781,9 +1557,6 @@ async fn drive_child_control(
                         if let Some(jobs) = &runtime_root.job_relay {
                             jobs.interrupt();
                         }
-                        // The Cancel frame is a request, not evidence. The
-                        // driver keeps observing; the escalation deadline
-                        // below is the bounded fallback.
                         match write_parent_frame(
                             control.get_mut(),
                             &ParentFrame::Cancel {
@@ -1848,12 +1621,6 @@ async fn drive_child_control(
                         outcome,
                         write_started,
                     })) => {
-                        // Transport only: the registry already linearized
-                        // admission against cancellation and terminal
-                        // authority, and the child conversation alone
-                        // decides durable acceptance. The driver writes the
-                        // frame and parks the waiter under the exact
-                        // correlation identity.
                         let frame = ParentFrame::Guidance(GuidanceFrame {
                             attachments,
                             guidance_id,
@@ -1873,9 +1640,6 @@ async fn drive_child_control(
                                 }
                             }
                             Err(error) => {
-                                // The waiter is dropped, which the registry
-                                // classifies using the write boundary: partial
-                                // delivery or durable acceptance is possible.
                                 drop(outcome);
                                 violation = Some(format!(
                                     "control channel lost while delivering parent guidance: {error}"
@@ -1894,15 +1658,8 @@ async fn drive_child_control(
                     super::ipc::decode_child_frame(*kind, payload)
                 }).transpose();
                 match frame {
-                    // Only physical release evidence and diagnostics remain
-                    // admissible after semantic settlement. No new semantic
-                    // work or anchor acquisition can reopen this activation.
                     Ok(Some(frame)) if result.is_some()
                         && !matches!(frame, ChildFrame::AnchorReleased(_) | ChildFrame::Diagnostic(_)) => {
-                        // An offered unit already exists physically, even
-                        // though no ACK may admit it after Result. Retain its
-                        // valid anchor before refusing the protocol transition
-                        // so teardown also contains this unacknowledged unit.
                         if let ChildFrame::AnchorOffered(offer) = &frame
                             && let Err(refusal) = retained.retain(offer.unit_id.clone(), offer.pgid) {
                             unproven_offer = true;
@@ -1924,8 +1681,6 @@ async fn drive_child_control(
                             && let Err(error) = write_parent_frame(control.get_mut(), &ParentFrame::AdmissionReopened).await {
                             violation = Some(error.to_string());
                         }
-                        // Cancellation won: its already-owned FIFO command answers
-                        // the child instead; never grant a new semantic turn.
                     }
                     Ok(Some(ChildFrame::SealRequested)) => {
                         if let Some(owner) = &interactions { owner.begin_seal(); }
@@ -1942,9 +1697,6 @@ async fn drive_child_control(
                         cancel_deadline.get_or_insert(tokio::time::Instant::now() + CANCEL_GRACE);
                     }
                     Ok(Some(ChildFrame::Diagnostic(_))) => {}
-                    // The nested anchor protocol stays live for the whole
-                    // committed lifetime: a unit may be created at any point
-                    // during the child's semantic work.
                     Ok(Some(ChildFrame::AnchorOffered(offer))) => {
                         if let Err(error) =
                             answer_anchor_offer(control.get_mut(), &mut retained, &offer).await
@@ -2001,10 +1753,6 @@ async fn drive_child_control(
                         }
                     }
                     Ok(Some(ChildFrame::GuidanceResult(frame))) => {
-                        // The child conversation is the acceptance authority;
-                        // the driver only correlates its answer back. An
-                        // unknown correlation id is a protocol violation, not
-                        // a silently ignored answer.
                         match guidance_waiters.remove(&frame.guidance_id) {
                             Some(waiter) => {
                                 let _ = waiter.send(frame.outcome);
@@ -2020,9 +1768,6 @@ async fn drive_child_control(
                         ChildFrame::InteractionPublicationAdmissionRequested(request),
                     )) => {
                         let admitted=if let Some(sink)=&interactions {sink.admit_publication(&request.interaction).await}else{false};
-                        // The request frame uses `admitted = false` as its
-                        // wire shape; the root authority's answer must echo
-                        // the exact identity and set the decision explicitly.
                         let mut result = request;
                         result.admitted = admitted;
                         if let Err(error) = write_parent_frame(
@@ -2085,7 +1830,6 @@ async fn drive_child_control(
                 }
             }, if kill_deadline.is_some() => {
                 kill_group(&child, Signal::Kill);
-                // The kill is the final escalation; reap below.
                 eof = true;
             }
         }
@@ -2116,7 +1860,6 @@ async fn drive_child_control(
         sink.retire_pending_routes().await;
     }
     let outcome = match (result, violation, unproven_offer) {
-        // Refused physical evidence cannot produce a quiescent receipt.
         (_, Some(diagnostic), true) => PhysicalOutcome::ControlFailure { diagnostic },
         // A semantic candidate cannot erase a later control protocol failure.
         // Physical reaping and nested containment still precede publication.
@@ -2163,10 +1906,6 @@ async fn settle_nested(
             .map(|error| format!("remove child runtime root {path}: {error}"));
         proof_error.or(cleanup_error)
     } else {
-        // An unproven nested unit may still be alive, so keep its mutable
-        // namespace rather than deleting it before physical settlement is
-        // established. The old incarnation remains isolated from all later
-        // incarnation roots.
         None
     };
     PhysicalSettlement {
@@ -2197,7 +1936,6 @@ pub(crate) async fn assert_unproven_relay_retains_child_root(relay: ChildExecuti
     let mut root = PhysicalChildRuntimeRoot::from_existing(path.clone());
     root.install_physical_owner(std::sync::Arc::new(owner));
     root.execution_relay = Some(relay);
-    // The Server child has been reaped. Its delegated work can still be live.
     drop(child);
     let settlement = settle_nested(
         PhysicalOutcome::Lost {
@@ -2224,10 +1962,6 @@ pub(crate) async fn assert_unproven_relay_retains_child_root(relay: ChildExecuti
     );
 }
 
-/// Removes the exact disposable live-inspection lease belonging to one
-/// physical child incarnation. The driver calls this only after the direct
-/// child has been reaped; the child itself removes the lease on its normal
-/// path, and this owner closes the abnormal-death gap.
 fn remove_inspection_liveness_marker(runtime_root: &PhysicalChildRuntimeRoot) {
     let Some(semantic_root) = runtime_root.path().parent() else {
         return;
@@ -2317,13 +2051,9 @@ mod tests {
 
     const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
-    /// A staged child plus the socket the test plays the child role over.
     struct StagedHarness {
         staged: StagedChild,
         child: tokio::net::UnixStream,
-        /// The child end of the observation channel: the test decides
-        /// whether the staged driver's observation receiver sees a live,
-        /// a stalled, or a dead transport.
         observation_child: tokio::net::UnixStream,
         runtime_root: PathBuf,
         _dir: tempfile::TempDir,
@@ -2355,14 +2085,6 @@ mod tests {
         }
     }
 
-    /// The startup liveness bound is the one-minute supervision policy in
-    /// every build, tests included: a silent child is still awaited just
-    /// before that bound and is refused exactly when it elapses.
-    ///
-    /// The clock is paused and the stand-in child never writes, so the only
-    /// synchronization point is the handshake parked on its control-channel
-    /// read while controlled time reaches the bound; no wall-clock duration
-    /// decides the outcome.
     #[tokio::test(start_paused = true)]
     async fn startup_liveness_refuses_a_silent_child_only_at_its_policy_bound() {
         let policy = std::time::Duration::from_mins(1);
@@ -2393,16 +2115,12 @@ mod tests {
         );
         assert_eq!(started.elapsed(), policy);
 
-        // Physical teardown observes a real process exit on real time.
         tokio::time::resume();
         silent.staged.rollback().await.expect("rollback");
     }
 
-    /// The start gate makes saturation deterministic: no driver command can
-    /// be consumed until all 32 messages and cancellation have been admitted.
-    /// Reliable admission and FIFO order must not depend on the old capacity 16.
     #[tokio::test]
-    #[allow(clippy::too_many_lines)] // One gated admission-to-physical-settlement regression.
+    #[allow(clippy::too_many_lines)]
     async fn queued_guidance_and_cancellation_survive_more_than_sixteen_admissions() {
         use super::{ChildBoundRoute, DriverCommand};
         use crate::runtime::subagent::ipc::{
@@ -2562,12 +2280,8 @@ mod tests {
         }
     }
 
-    /// The parent retains an offered anchor **before** it acknowledges it,
-    /// so an acknowledged unit is always already retained. The child's local
-    /// `START` gate can therefore never open against an anchor the parent is
-    /// not holding.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // one coherent offer/ack/refuse/release sequence
+    #[allow(clippy::too_many_lines)]
     async fn an_offered_anchor_is_retained_before_it_is_acknowledged() {
         let mut harness = stage();
         let unit = ProcessUnitId::new("unit-a");
@@ -2591,8 +2305,6 @@ mod tests {
         .await
         .expect("ready");
 
-        // The handshake loop answers the offer and then consumes the Ready
-        // frame the child already queued.
         tokio::time::timeout(
             DEADLINE,
             harness.staged.handshake_for_test(
@@ -2622,8 +2334,6 @@ mod tests {
             "the parent acknowledges exactly the offered unit"
         );
 
-        // A duplicate identity is refused, never silently replacing a
-        // retained anchor.
         write_child_frame(
             &mut harness.child,
             &ChildFrame::AnchorOffered(ProcessUnitAnchorFrame {
@@ -2663,7 +2373,6 @@ mod tests {
         );
         assert_eq!(harness.staged.retained_anchor_count(), 1);
 
-        // Releasing that exact unit removes exactly that anchor.
         write_child_frame(
             &mut harness.child,
             &ChildFrame::AnchorReleased(ProcessUnitAnchorFrame {
@@ -2701,9 +2410,6 @@ mod tests {
         harness.staged.rollback().await.expect("rollback");
     }
 
-    /// Rollback is not physically complete until every retained nested
-    /// anchor is settled: a staged child that created supervised work must
-    /// not leave that work running behind a rolled-back ownership answer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn staged_rollback_contains_every_retained_nested_anchor() {
         let harness = stage();
@@ -2733,10 +2439,6 @@ mod tests {
         drop(nested);
     }
 
-    /// A staged child may already have produced project work before the
-    /// durable ownership commit. Rollback preserves that shared workspace, but its
-    /// independent child-private runtime root is still disposable once the
-    /// direct child and nested anchors have settled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn staged_shared_workspace_survives_private_runtime_rollback() {
         let project = tempfile::tempdir().expect("shared Session workspace");
@@ -2854,8 +2556,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // A transport cancellation admitted after Result cannot rewrite the
-        // already received semantic candidate or prevent anchor release.
         write_child_frame(
             &mut harness.child,
             &ChildFrame::AnchorReleased(ProcessUnitAnchorFrame {
@@ -3204,8 +2904,6 @@ mod tests {
         let unit = ProcessUnitId::new("unit-a");
         staged.retain_for_test(unit.clone(), pgid);
 
-        // The ownership commit: the direct child handle AND the retained
-        // anchor set move into the driver task, exactly once.
         let driver = staged.into_driver(
             crate::runtime::subagent::ipc::DelegationFrame {
                 attachments: Vec::new(),
@@ -3284,7 +2982,7 @@ mod tests {
         start.send(None).unwrap();
         assert!(futures_util::poll!(&mut task).is_pending());
         assert!(path.exists());
-        drop(harness.child); // reliable control EOF releases the physical settlement frontier
+        drop(harness.child);
         let settlement = tokio::time::timeout(DEADLINE, task).await.unwrap().unwrap();
         assert_eq!(
             settlement.nested.unproven,
@@ -3303,10 +3001,6 @@ mod tests {
         );
     }
 
-    /// Control-channel loss remains the sole liveness authority (Issue
-    /// #178): with the observation channel still open and healthy, closing
-    /// the control channel settles the drive as a loss — a live observation
-    /// transport can never substitute for the reliable control channel.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn control_loss_settles_even_with_a_live_observation_channel() {
         let harness = stage();
@@ -3324,9 +3018,7 @@ mod tests {
         let (_commands, start_gate, task) = driver.split();
         let _ = start_gate.send(None);
 
-        // The observation channel stays open and healthy...
         let observation_child = harness.observation_child;
-        // ...while the control channel closes: the drive settles as a loss.
         drop(harness.child);
         let settlement = tokio::time::timeout(DEADLINE, task)
             .await
@@ -3340,14 +3032,9 @@ mod tests {
         drop(observation_child);
     }
 
-    /// An unresolved nested anchor is a hard barrier for physical proof and
-    /// runtime-root cleanup. The shared Session workspace is never inspected
-    /// or disposed as part of child settlement.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unresolved_nested_anchor_preserves_the_runtime_root() {
         let dir = tempfile::tempdir().expect("lab");
-        // The Session workspace is not a runtime resource: settlement neither
-        // inspects nor disposes it, whatever its nested containment state.
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
         std::fs::write(workspace.join("user-work.txt"), "kept").expect("user work");
@@ -3392,16 +3079,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::too_many_lines)]
     async fn the_containment_prerequisite_precedes_child_staging() {
-        // The prerequisite is one-time and sticky per process; consulting it
-        // here is exactly what `spawn_staged` does before it launches the
-        // child whose root was already reserved by the caller.
         assert_eq!(
             rustx_process_supervisor::process_supervision::ensure_child_subreaper(),
             Ok(()),
             "the supported platforms must be able to establish the prerequisite"
         );
-        // A spawn whose program does not exist still fails *after* the
-        // prerequisite, never before it.
         let dir = tempfile::tempdir().expect("lab");
         let plan = super::SubagentSpawnPlan {
             session_id: crate::runtime::identity::SessionId::new(
@@ -3490,9 +3172,6 @@ mod tests {
         );
     }
 
-    /// A stale physical incarnation is retained as its own namespace; a
-    /// later spawn of the same semantic child receives a fresh sibling
-    /// namespace rather than deleting and recreating the stale pathname.
     #[tokio::test]
     async fn a_stale_child_incarnation_never_becomes_the_next_childs_authority() {
         let dir = tempfile::tempdir().expect("lab");
@@ -3546,10 +3225,6 @@ mod tests {
             .expect("remove only the fresh incarnation");
     }
 
-    /// A durable store reserves its semantic conversation identity even when
-    /// the physical incarnation is gone. Reissuing that identity would make
-    /// a later child append to an earlier child's transcript, so allocation
-    /// reports a typed collision for the registry to skip.
     #[tokio::test]
     async fn an_existing_durable_store_blocks_semantic_identity_reuse() {
         let dir = tempfile::tempdir().expect("lab");
@@ -3582,12 +3257,6 @@ mod tests {
         first_root.remove().expect("remove the first physical root");
     }
 
-    /// R08: the real child/subagent allocation path
-    /// (`allocate_child_runtime_root` -> `PhysicalChildRuntimeRoot::allocate`)
-    /// uses the same local-storage-owned exclusive Conversation reservation
-    /// as root Session allocation. The identity is consumed before the
-    /// allocation directory exists, the marker is the consumption proof, and
-    /// no secondary Session-directory uniqueness scan runs in this path.
     #[tokio::test]
     async fn r08_child_allocation_uses_the_shared_reservation_contract() {
         let dir = tempfile::tempdir().expect("lab");
@@ -3600,7 +3269,6 @@ mod tests {
             )
             .await
             .expect("physical child incarnation");
-        // The storage owner's marker records the consumed identity.
         let marker = plan
             .product_root
             .root()
@@ -3628,10 +3296,6 @@ mod tests {
         runtime_root.remove().expect("remove the fresh incarnation");
     }
 
-    /// A committed child keeps its stable conversation database when the
-    /// physical execution incarnation is settled and removed. A later
-    /// inspector can therefore reopen the child's durable authorities after
-    /// the child process and its runtime-private execution tree are gone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_settled_child_keeps_durable_store_after_physical_cleanup() {
         let dir = tempfile::tempdir().expect("lab");
@@ -3726,8 +3390,6 @@ mod tests {
             "the old writer is alive and blocked before its filesystem write"
         );
 
-        // A separate plan value models a later rustX process generation using
-        // the same stable runtime root and the same semantic child identity.
         let restarted_plan = plan.clone();
         let new_root = restarted_plan
             .allocate_child_runtime_root(
@@ -3740,9 +3402,6 @@ mod tests {
         assert_ne!(old_path, new_path);
         std::fs::write(new_path.join("new-marker"), "new").expect("new child mutable state");
 
-        // Opening and writing the release FIFO is the exact synchronization
-        // point. No sleep is involved: the old process cannot reach its
-        // marker create until this write completes.
         let mut release = std::fs::OpenOptions::new()
             .write(true)
             .open(&release_fifo)

@@ -6,8 +6,6 @@ use std::sync::{Arc, Mutex, Weak};
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::input::ModelInputMessage;
 
-/// A recovered head shares the selected input's immutable backing storage.
-/// Only an explicit borrowed lookup pins a spilled value for that head.
 #[derive(Clone)]
 pub(crate) enum CanonicalRecord {
     Live(Arc<ModelInputMessage>),

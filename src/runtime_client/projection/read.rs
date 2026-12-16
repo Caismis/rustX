@@ -1,5 +1,3 @@
-//! The read interface over source-owned cuts: checkpoint seeds and cuts, native
-//! transcript/journal source prefixes, domain sources and checkpoint pages.
 #[cfg(test)]
 use super::AttemptId;
 #[cfg(test)]
@@ -158,8 +156,6 @@ impl RuntimeClientProjection {
                 self.content_metadata.insert(key, reference);
             }
         }
-        // This cache contains finite read evidence only. The immutable Store is
-        // the authority, and omitted indexes are materialized outside this lock.
         while self.content_metadata.len() > 4096 {
             let unneeded = self
                 .content_metadata
@@ -182,8 +178,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Installs a finite native descriptor head at the frozen bootstrap cut.
-    /// Called during construction, before the Projection synchronization boundary exists.
     pub(crate) fn initialize_descriptor_heads(
         &mut self,
         store: &dyn crate::durable::ObservationStore,
@@ -270,8 +264,6 @@ impl RuntimeClientProjection {
         if let Some(cut) = &mut self.source_cut
             && position > cut.read.transcript
         {
-            // Each observation supplies one visible row. Entry positions can
-            // skip facts and context messages outside the transcript.
             cut.transcript_total = cut.transcript_total.saturating_add(1);
             cut.read.transcript = position;
         }
@@ -396,7 +388,6 @@ impl RuntimeClientProjection {
     }
 
     pub(crate) fn publication_commit_scope(&mut self, active: bool, _complete: bool) {
-        // Queue occupancy cannot establish or invalidate a native source cut.
         self.publication_state.publication_commit = active;
     }
 
@@ -460,7 +451,6 @@ impl RuntimeClientProjection {
         self.validate_source_prefix()
     }
 
-    /// Completion of this finite CPU receipt.
     pub(crate) fn native_receipt_installation(
         &self,
     ) -> crate::runtime::observation::NativeReceiptInstallation {
@@ -474,7 +464,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// A delayed owner fact cannot roll back a newer native transaction cut.
     pub(super) fn record_native_cut(
         &mut self,
         cut: crate::durable::observation::ObservationReadCut,
@@ -682,8 +671,6 @@ impl RuntimeClientProjection {
         if self.checkpoint_read_cut() == *cut {
             return Ok(());
         }
-        // The current bounded Trace cache owns its issued cut independently
-        // of replay eviction. Retiring that cache also retires this evidence.
         if self
             .published_seed
             .as_ref()

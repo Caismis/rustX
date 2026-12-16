@@ -1,5 +1,3 @@
-//! A private, file-backed index for one export. Never hold the directory,
-//! reference set, or a collection of open artifact handles in memory.
 use super::{
     ArtifactId, ArtifactManifest, ArtifactStore, ConversationId, SessionArchivePrepareError,
     check_cancel, error,
@@ -15,7 +13,6 @@ pub(super) struct ArtifactIndex {
 }
 impl ArtifactIndex {
     pub fn capture(root: PathBuf, cancel: &CancellationToken) -> io::Result<Self> {
-        // SQLite's empty filename gives this connection a private temporary file.
         let db = Connection::open("").map_err(error)?;
         db.execute_batch("CREATE TABLE sealed (id TEXT PRIMARY KEY, bytes TEXT NOT NULL, digest BLOB NOT NULL) WITHOUT ROWID;
             CREATE TABLE refs (conversation TEXT, id TEXT, metadata TEXT NOT NULL, PRIMARY KEY(conversation, id)) WITHOUT ROWID;
@@ -75,8 +72,6 @@ impl ArtifactIndex {
         cancel: &CancellationToken,
         mut visit: impl FnMut(ArtifactManifest, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        // LEFT JOIN is essential. A missing or unsettled required ID is an
-        // export failure, while unrelated active writers may be ignored.
         let mut query = self
             .db
             .prepare(

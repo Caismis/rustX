@@ -1,4 +1,3 @@
-//! Typed, bounded presentation data. No renderer or runtime state is persisted.
 use crate::compile_error::WorkflowCompileError;
 use crate::definition::{WorkflowDefinition, WorkflowNodeDefinition};
 use crate::nav::{WorkflowBlockStep, WorkflowNodeAddress, block_at};
@@ -166,7 +165,6 @@ fn key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 fn block_valid(block: &[WorkflowBlockStep]) -> bool {
-    // Presentation bytes bound addresses. Executable depth belongs to compilation.
     block.iter().all(|step| key(&step.node))
 }
 fn address_valid(address: &WorkflowNodeAddress) -> bool {

@@ -1,4 +1,3 @@
-//! Admission belongs to one installed finite Trace record head, not its cut.
 use crate::observation::bounded::{CHECKPOINT_PAGE_ITEMS, prepare_capture_item};
 use crate::observation::capture::Capture;
 use crate::observation::trace::TraceRecord;
@@ -28,9 +27,6 @@ impl PreparedTraceRecords {
     }
 }
 
-/// The Projection replaces this owner only when installed, live-repaired rows
-/// change. First capture prepares off-lock from the frozen seed; stamping the
-/// page's read cut cannot alter these record admission certificates.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PreparedTraceHead(Arc<OnceLock<PreparedTraceRecords>>);
 impl PreparedTraceHead {

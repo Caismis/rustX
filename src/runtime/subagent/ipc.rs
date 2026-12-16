@@ -73,7 +73,6 @@ pub(crate) const SUBAGENT_IPC_VERSION: u16 = 47;
 /// protocol failure.
 pub(crate) const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
-// Parent -> child frame kinds.
 const KIND_HELLO: u8 = 1;
 const KIND_DELEGATE: u8 = 2;
 const KIND_CANCEL: u8 = 3;
@@ -86,7 +85,6 @@ const KIND_GUIDANCE: u8 = 9;
 const KIND_SEAL_GRANTED: u8 = 10;
 const KIND_ADMISSION_REOPENED: u8 = 11;
 
-// Child -> parent frame kinds (reliable control channel, fd 0).
 const KIND_READY: u8 = 101;
 const KIND_STARTUP_ERROR: u8 = 102;
 const KIND_RESULT: u8 = 103;
@@ -114,31 +112,8 @@ fn frame_limit(kind: u8) -> usize {
     }
 }
 
-// Observation channel frame kind (disposable, fd 1, child -> parent only).
 const KIND_ACTIVITY: u8 = 107;
 
-/// The typed startup specification of one subagent child, carried by the
-/// `Hello` frame.
-///
-/// This is the one typed composition boundary between the parent and the
-/// child runtime: the child composes its headless `ConversationRuntime`
-/// from exactly this typed input and nothing else. No configuration file of
-/// any kind is opened by the child, and no temporary runtime configuration
-/// file is ever written.
-///
-/// # The parent resolves; the child consumes
-///
-/// [`SubagentChildSpec::resolved`] is the complete frozen result of
-/// parent-side resolution against the invoking attempt's runtime resource
-/// generation: the named-agent identity and its definition digest, the
-/// optional whole-lifecycle execution deadline, the child instruction
-/// document, the completely resolved model invocation, the exact
-/// source-qualified capability identities with their exact admitted
-/// `ToolDefinition`s, the exact Skill version identities with their
-/// model-visible metadata, and the exact project instruction chain. The
-/// child therefore never reads `rustx.toml` to look up the agent, never
-/// reopens `rustx.toml` to re-resolve a model, never rediscovers project
-/// instructions or Skills, and never widens or substitutes Tool identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SubagentChildSpec {
@@ -199,8 +174,6 @@ impl SubagentChildSpec {
             .is_some_and(|route| route.reachable())
     }
 
-    /// Resolve the identity-derived, already allocated child incarnation.
-    /// The wire never grants an independently authored absolute private path.
     pub(crate) fn runtime_root(&self) -> std::io::Result<PathBuf> {
         let root = crate::runtime::local_storage::ProductRoot::existing(&self.product_root)?;
         if !super::is_safe_child_conversation_component(&self.child_conversation_id)
@@ -230,21 +203,15 @@ impl SubagentChildSpec {
     }
 }
 
-/// The child-side terminal protocol selected by the parent registry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum ChildTerminalMode {
-    /// Publish an ordinary named-subagent answer candidate.
     Normal,
-    /// A Workflow-owned `AgentRun`: its final reply, or, with a schema, the
-    /// reserved Workflow Agent output protocol.
     WorkflowOutput {
-        /// The frozen JSON Schema shown to the child model, when declared.
         output_schema: Option<serde_json::Value>,
     },
 }
 
-/// The delegated task envelope (`Delegate` frame payload).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DelegationFrame {
@@ -259,10 +226,6 @@ pub(crate) struct DelegationFrame {
     pub interaction_provider_available: bool,
 }
 
-/// The result of one parent-routed interaction response.
-///
-/// `response_id` is transport correlation only; the semantic target remains
-/// the full `InteractionRef` and is validated by the originating coordinator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InteractionResponseResultFrame {
@@ -274,7 +237,6 @@ pub(crate) struct InteractionResponseResultFrame {
     pub result: Result<(), crate::runtime::interaction::RoutedInteractionError>,
 }
 
-/// The child's `Ready` frame: composition and activation completed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReadyFrame {
@@ -283,7 +245,6 @@ pub(crate) struct ReadyFrame {
     pub subagent_id: SubagentId,
 }
 
-/// A bounded diagnostic note from the child; never semantic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DiagnosticFrame {
@@ -291,17 +252,13 @@ pub(crate) struct DiagnosticFrame {
     pub message: String,
 }
 
-/// The terminal semantic status the child reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChildResultStatus {
-    /// The child attempt completed with inline content or a canonical report.
     Succeeded,
-    /// The child attempt failed; `diagnostic` carries the bounded failure.
     Failed,
     TimedOut,
     LimitExceeded,
-    /// The child observed cancellation and drained.
     Cancelled,
 }
 
@@ -338,7 +295,6 @@ pub(crate) struct ProcessUnitAnchorFrame {
     pub pgid: i32,
 }
 
-/// The parent's acknowledgement of one retained anchor (Issue #145).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ProcessUnitAckFrame {
@@ -346,7 +302,6 @@ pub(crate) struct ProcessUnitAckFrame {
     pub unit_id: ProcessUnitId,
 }
 
-/// The parent's refusal to retain one offered anchor (Issue #145).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ProcessUnitRefusalFrame {
@@ -373,18 +328,6 @@ pub(crate) struct ActivityFrame {
     pub observation: super::activity::SubagentObservation,
 }
 
-/// One parent-authored in-flight guidance envelope (Issue #193).
-///
-/// A steer is **semantic conversation input for the already-running child**,
-/// not process control: the frame transports one bounded parent-authored
-/// message, and the child enters it through its own ordinary durable inbound
-/// path exactly like the delegation itself. It never carries model, tool,
-/// skill, instruction, workspace, or definition authority, so it can never
-/// re-author the child's frozen launch authority.
-///
-/// `guidance_id` is transport correlation only: it names which acceptance
-/// answer belongs to which request and is never a conversation identity, an
-/// inbound sequence, or a lifecycle fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct GuidanceFrame {
@@ -395,18 +338,6 @@ pub(crate) struct GuidanceFrame {
     pub message: String,
 }
 
-/// The child's authoritative answer to one guidance envelope (Issue #193).
-///
-/// The child conversation is the durable acceptance authority: `Accepted`
-/// means the guidance committed into the child's own Pending Inbound Inbox
-/// under the one coordinator lock, ahead of that conversation's terminal
-/// seal. It never means the child model has already observed the guidance,
-/// that any provider request or tool call was interrupted, or that the
-/// requested behavioral change happened.
-///
-/// The parent registry already arbitrated admission against stopping and
-/// cancellation. This reply proves durable delivery of that admitted message;
-/// later cancellation cannot rewrite its acceptance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct GuidanceResultFrame {
@@ -416,38 +347,19 @@ pub(crate) struct GuidanceResultFrame {
     pub outcome: ChildGuidanceOutcome,
 }
 
-/// The child conversation's authoritative acceptance decision (Issue #193).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChildGuidanceOutcome {
-    /// The guidance is durably accepted into the child conversation's
-    /// Pending Inbound Inbox, ahead of that conversation's terminal seal.
-    ///
-    /// A **naturally completing** child therefore cannot publish a terminal
-    /// that predates it. Failure, cancellation, or physical loss may end the
-    /// finite activation with guidance unobserved. Already accepted input
-    /// remains in the durable Agent conversation for its next legal activation.
     Accepted(crate::runtime::identity::MessageId),
-    /// The child conversation refused the guidance, with the bounded
-    /// deterministic reason.
     Refused(ChildGuidanceRefusal),
 }
 
-/// Why one child conversation refused parent-authored guidance (Issue #193).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChildGuidanceRefusal {
-    /// The child had not been delegated yet, so no conversation work exists
-    /// to steer.
     NotDelegated,
-    /// The child conversation's terminal seal already committed: no further
-    /// semantic input can reach an Agent Loop boundary.
     Settled,
-    /// The child conversation could not durably accept the guidance.
-    Refused {
-        /// The bounded refusal diagnostic.
-        detail: String,
-    },
+    Refused { detail: String },
 }
 
 impl core::fmt::Display for ChildGuidanceRefusal {
@@ -462,9 +374,6 @@ impl core::fmt::Display for ChildGuidanceRefusal {
     }
 }
 
-/// One child publication-admission request/result. `request_id` is
-/// transport correlation only; the exact `InteractionRef` is echoed so a
-/// stale or mismatched result can never authorize another interaction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InteractionPublicationAdmissionFrame {
@@ -476,126 +385,59 @@ pub(crate) struct InteractionPublicationAdmissionFrame {
     pub admitted: bool,
 }
 
-/// One decoded parent-bound frame of the reliable control channel.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ChildFrame {
-    /// Canonical input committed; correlated by the unique activation control channel.
     DelegateAccepted(crate::runtime::identity::MessageId),
-    /// Child inbox remains open and another semantic turn is owed.
     SealOpen,
-    /// Request the owner to close message admission before the local seal.
     SealRequested,
-    /// Composition and activation completed.
     Ready(ReadyFrame),
-    /// Composition failed before any semantic work began.
     StartupError(DiagnosticFrame),
-    /// The terminal semantic result candidate.
     Result(ResultFrame),
-    /// A bounded diagnostic note.
     Diagnostic(DiagnosticFrame),
-    /// A nested supervised unit offers its containment anchor and blocks on
-    /// the acknowledgement.
     AnchorOffered(ProcessUnitAnchorFrame),
-    /// A nested supervised unit is proven physically terminal, so the
-    /// parent may drop exactly that retained anchor.
     AnchorReleased(ProcessUnitAnchorFrame),
-    /// A child-owned interaction request committed by its coordinator.
     InteractionRequested(Box<crate::observation::interaction::RuntimeClientInteractionHeader>),
-    /// Originating physical source loss retires this exact read/action locator.
-    /// It is observation only and carries no fabricated execution outcome.
     InteractionRemoved {
         interaction: crate::runtime::interaction::InteractionRef,
     },
-    /// A child-owned interaction terminal transition.
     InteractionSettled {
-        /// The originating routed identity.
         interaction: crate::runtime::interaction::InteractionRef,
-        /// The originating coordinator's terminal outcome.
         outcome: crate::runtime::interaction::InteractionOutcome,
     },
-    /// The result of one parent-routed response.
     InteractionResponseResult(InteractionResponseResultFrame),
-    /// A child asks the root provider authority to admit one exact
-    /// interaction publication before the child commits `InteractionRequested`.
     InteractionPublicationAdmissionRequested(InteractionPublicationAdmissionFrame),
-    /// The child conversation's authoritative answer to one guidance
-    /// envelope (Issue #193).
     GuidanceResult(GuidanceResultFrame),
 }
 
-/// One decoded child-bound frame.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ParentFrame {
-    /// The owner restored Active after the child proved an open inbox.
     AdmissionReopened,
-    /// Admission is closed; every previously admitted message precedes this frame.
     SealGranted,
-    /// The startup specification (exactly once, first).
     Hello(Box<SubagentChildSpec>),
-    /// The delegated task (exactly once, after `Ready`).
     Delegate(DelegationFrame),
-    /// Cancellation/shutdown request. A `Some` cause is the semantic reason
-    /// already committed by the parent registry; the process driver
-    /// transports it but never chooses it. `None` is used only by the
-    /// pre-ownership preparation-cancellation path, where no child attempt
-    /// exists and therefore no attempt-scoped semantic reason is available.
     Cancel {
-        /// The parent registry's first-winner cancellation cause, when this
-        /// is a committed child cancellation.
         reason: Option<CancellationReason>,
     },
-    /// The parent retains the named unit's anchor; its local `START` gate
-    /// may now open.
     AnchorAccepted(ProcessUnitAckFrame),
-    /// The parent will not retain the named unit's anchor; it must never
-    /// start.
     AnchorRefused(ProcessUnitRefusalFrame),
-    /// A root Runtime Client response addressed to an originating child.
     InteractionRespond {
-        /// Transport-only response correlation identity.
         response_id: u64,
-        /// The full semantic route target.
         interaction: crate::runtime::interaction::InteractionRef,
-        /// The typed response; the child coordinator validates it.
         response: crate::runtime::interaction::InteractionControl,
     },
-    /// Early root Runtime Client human-provider availability hint for future
-    /// child publications. The admission result is authoritative, and
-    /// existing pending interactions are unaffected.
     InteractionProviderAvailable {
-        /// Whether a capable root runtime projection is bound.
         available: bool,
     },
-    /// The root provider authority's answer to one child publication request.
     InteractionPublicationAdmissionResult(InteractionPublicationAdmissionFrame),
-    /// One parent-authored in-flight guidance envelope (Issue #193). The
-    /// child answers with exactly one `GuidanceResult`.
     Guidance(GuidanceFrame),
 }
 
-/// A control-protocol violation of the peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProtocolError {
-    /// A frame exceeded the bound for its kind.
-    OversizedFrame {
-        /// The advertised frame length.
-        length: usize,
-    },
-    /// An unknown frame kind.
-    UnknownKind {
-        /// The offending kind byte.
-        kind: u8,
-    },
-    /// A frame payload did not decode as its typed envelope.
-    Malformed {
-        /// The decode failure detail.
-        detail: String,
-    },
-    /// The transport closed or failed mid-protocol.
-    Transport {
-        /// The I/O failure detail.
-        detail: String,
-    },
+    OversizedFrame { length: usize },
+    UnknownKind { kind: u8 },
+    Malformed { detail: String },
+    Transport { detail: String },
 }
 
 impl core::fmt::Display for ProtocolError {
@@ -651,7 +493,6 @@ pub(crate) async fn write_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
     Ok(())
 }
 
-/// Reads one bounded frame; `Ok(None)` is a clean EOF at a frame boundary.
 pub(crate) async fn read_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
 ) -> Result<Option<(u8, Vec<u8>)>, ProtocolError> {
@@ -700,7 +541,6 @@ fn decode<'a, T: Deserialize<'a>>(payload: &'a [u8]) -> Result<T, ProtocolError>
     })
 }
 
-/// Writes one typed parent-bound frame of the reliable control channel.
 pub(crate) async fn write_child_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
     stream: &mut W,
     frame: &ChildFrame,
@@ -765,9 +605,6 @@ pub(crate) async fn write_child_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>
     }
 }
 
-/// Reads and decodes one typed parent-bound frame of the reliable control
-/// channel. An observation-channel kind arriving here is an unknown-kind
-/// protocol failure: the two channels never mix traffic.
 pub(crate) async fn read_child_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
 ) -> Result<Option<ChildFrame>, ProtocolError> {
@@ -835,7 +672,6 @@ pub(crate) fn decode_child_frame(kind: u8, payload: &[u8]) -> Result<ChildFrame,
     Ok(frame)
 }
 
-/// Writes one disposable activity frame to the observation channel.
 pub(crate) async fn write_activity_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
     stream: &mut W,
     frame: &ActivityFrame,
@@ -858,7 +694,6 @@ pub(crate) async fn read_activity_frame<R: tokio::io::AsyncRead + Unpin + ?Sized
     Ok(Some(decode(&payload)?))
 }
 
-/// Writes one typed child-bound frame.
 pub(crate) async fn write_parent_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized>(
     stream: &mut W,
     frame: &ParentFrame,
@@ -901,7 +736,6 @@ pub(crate) async fn write_parent_frame<W: tokio::io::AsyncWrite + Unpin + ?Sized
     }
 }
 
-/// Reads and decodes one typed child-bound frame.
 pub(crate) async fn read_parent_frame<R: tokio::io::AsyncRead + Unpin + ?Sized>(
     stream: &mut R,
 ) -> Result<Option<ParentFrame>, ProtocolError> {
@@ -1105,9 +939,6 @@ mod tests {
         ));
     }
 
-    /// IPC v11 carries the child→parent live activity projection on the
-    /// dedicated observation channel: the frame round-trips exactly and its
-    /// payload is the typed `SubagentObservation`.
     #[tokio::test]
     async fn the_activity_frame_round_trips() {
         let (mut parent, mut child) = pair();
@@ -1159,9 +990,6 @@ mod tests {
         ));
     }
 
-    /// The two channels never mix traffic: the observation kind on the
-    /// reliable control channel is a protocol failure, and a control kind
-    /// on the observation channel is one too.
     #[tokio::test]
     async fn the_two_channels_reject_each_others_kinds() {
         let (mut parent, mut child) = pair();
@@ -1217,10 +1045,6 @@ mod tests {
         }
     }
 
-    /// Issue #462 (D07): a version-30 parent spoke a workspace snapshot
-    /// object. That Hello cannot decode under the current version, and a current-shape
-    /// Hello naming any other version is not this build's protocol, so the
-    /// child refuses both before composing anything.
     #[test]
     fn a_version_30_hello_is_refused_before_composition() {
         let current = serde_json::to_value(allocation_spec()).unwrap();
@@ -1297,7 +1121,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)] // one complete typed protocol round-trip
+    #[allow(clippy::too_many_lines)]
     async fn typed_frames_round_trip() {
         let (mut parent, mut child) = pair();
         let spec = allocation_spec();
@@ -1343,12 +1167,6 @@ mod tests {
             })
         );
 
-        // Parent-authored guidance and the child conversation's
-        // authoritative acceptance answer (Issue #193). The guidance frame
-        // carries the message and its transport correlation identity and
-        // nothing else: no model, tool, skill, instruction, workspace, or
-        // definition field exists on the wire at all, so a steer structurally
-        // cannot re-author the child's frozen launch authority.
         let guidance = GuidanceFrame {
             attachments: Vec::new(),
             guidance_id: 7,
@@ -1591,9 +1409,6 @@ mod tests {
         ));
     }
 
-    /// Current IPC does not decode obsolete pre-v7 Cancel payloads. A stale
-    /// peer is rejected as malformed rather than silently losing cancellation
-    /// provenance through a compatibility path.
     #[tokio::test]
     async fn the_v4_empty_cancel_payload_is_not_compatibility_decoded() {
         let (mut parent, mut child) = pair();

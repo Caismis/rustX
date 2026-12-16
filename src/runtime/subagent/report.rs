@@ -1,7 +1,3 @@
-//! A child hands off the exact final assistant of its concluding attempt. Only
-//! the bounded inline form crosses IPC. The parent resolves larger answers from
-//! that child's committed history before freezing its own immutable delivery.
-
 use std::io::Write as _;
 
 use rustx_types::runtime::subagent::ChildReportSource;
@@ -69,8 +65,6 @@ fn answer_frame(attempt_id: AttemptId, message_id: MessageId, answer: String) ->
     }
 }
 
-/// The driver is already reaped and this Agent cannot resume until publication.
-/// Reject a reference to a prior attempt even if the same Agent authored it.
 pub(super) fn resolve(
     store: &dyn ConversationStore,
     source: &ChildReportSource,
@@ -109,8 +103,6 @@ pub(crate) fn fixture_source(answer: &str) -> ChildReportSource {
     )
 }
 
-/// Use the streaming writer, since a canonical report can exceed both the
-/// one-shot Artifact transfer budget and the control channel frame budget.
 pub(super) fn seal(
     store: &ArtifactStore,
     answer: &str,

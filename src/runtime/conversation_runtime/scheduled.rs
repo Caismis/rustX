@@ -1,30 +1,16 @@
-//! Conversation-owned scheduled execution: no synthetic `Attempt` or `ToolCall`.
-//!
-//! The narrow coordinator interfaces the extracted Scheduled Workflow
-//! Executor consumes (Issue #606). The executor owns preparation,
-//! execution, panic containment, physical settlement confirmation and
-//! retry backoff; the coordinator owns foreground arbitration, the frozen
-//! configuration snapshot, the atomic reservation/Claim, lifecycle
-//! ordering, and the exact-owner slot release.
 use super::{Arc, ConversationRuntime, RuntimeInner};
 use crate::runtime::workflow::scheduled::lifecycle::{
     ClaimedScheduledWorkflow, ScheduledWorkflowStartId,
 };
 
 impl ConversationRuntime {
-    /// A wake handle carries no runtime ownership or execution authority.
     pub(crate) fn scheduled_wake(&self) -> Arc<tokio::sync::Notify> {
         self.inner.mailbox.wake()
     }
 }
 
-/// The atomic output of a scheduled foreground reservation: the durable
-/// start to run, the frozen configuration generation, the exact owner
-/// installed in the foreground slot, and the business admission guarding
-/// lifecycle ordering until the slot is released.
 pub(crate) struct ScheduledReservation {
     pub(crate) start: crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStart,
-    /// A recovered Claim owns the retirement obligation; the graph is not replayed.
     pub(crate) recovered_writer: bool,
     pub(crate) resources: Arc<crate::runtime::RuntimeResourceSnapshot>,
     pub(crate) model: crate::model::session::SessionModelConfig,
@@ -34,34 +20,24 @@ pub(crate) struct ScheduledReservation {
     pub(crate) admission: crate::runtime::types::LifecycleAdmission,
 }
 
-/// The frozen configuration inputs a scheduled command preparation or a
-/// scheduled start executes against. The Claim critical section
-/// re-validates the same generation before the durable Claim commits.
 pub(crate) struct ScheduledSnapshot {
     pub(crate) resources: Arc<crate::runtime::RuntimeResourceSnapshot>,
     pub(crate) model: crate::model::session::SessionModelConfig,
     pub(crate) approval: crate::runtime::ApprovalMode,
 }
 
-/// The outcome of the one scheduled Claim critical section.
 pub(crate) enum ScheduledClaim {
-    /// The durable Claim committed: run the claimed start against the
-    /// capability lease and the frozen permission-reviewer invocation.
     Claimed {
         claim: Box<ClaimedScheduledWorkflow>,
         lease: crate::capabilities::AttemptCapabilityLease,
         auxiliary_invocation: Box<crate::model::ResolvedModelInvocation>,
     },
-    /// The configuration generation moved between reservation and Claim:
-    /// the caller records a retry backoff and defers the start.
     Stale,
     /// The runtime stopped running or the cancellation signal fired before
     /// the Claim committed; the caller just retires its owner.
     Refused,
 }
 
-/// The read-only facts the reconciliation path needs about an exact
-/// scheduled foreground owner, cloned out under the coordinator lock.
 pub(crate) struct ScheduledOwnerProbe {
     pub(crate) graph_finished: bool,
     pub(crate) recovered_writer: bool,
@@ -69,13 +45,6 @@ pub(crate) struct ScheduledOwnerProbe {
 }
 
 impl RuntimeInner {
-    /// `admit_next` critical section (Issue #606): while the coordinator
-    /// lock is held, prove lifecycle/slot/maintenance/commit/durability
-    /// gates, select the next due durable start (recovered `Claimed`
-    /// before any `Accepted`; `retry_ready` carries the executor's
-    /// per-start backoff), freeze the configuration generation, install
-    /// the exact-owner `Scheduled` slot, and hold the business admission
-    /// until the executor releases the slot.
     pub(crate) fn reserve_scheduled_start(
         &self,
         retry_ready: impl Fn(&ScheduledWorkflowStartId) -> bool,
@@ -96,8 +65,6 @@ impl RuntimeInner {
             .sqlite_store()
             .scheduled_workflow_pending(256)
             .ok()?;
-        // A recovered Claim owns the foreground retirement obligation before
-        // any fresh Human or Accepted graph can acquire this conversation.
         let recovered = pending
             .iter()
             .find(|head| matches!(head.state, ScheduledWorkflowState::Claimed { .. }))
@@ -160,12 +127,6 @@ impl RuntimeInner {
         })
     }
 
-    /// `claim_scheduled_start` (Issue #606): the one critical section that
-    /// re-checks lifecycle and cancellation, re-validates the frozen
-    /// resources/model/approval snapshot, freezes the Auxiliary Reviewer
-    /// Invocation, acquires the `AttemptCapabilityLease`, and durably claims
-    /// the exact start via a Lifecycle Running Commit. A stale claim is
-    /// reported to the executor for retry backoff, never replayed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn claim_scheduled_start(
         &self,
@@ -186,9 +147,6 @@ impl RuntimeInner {
         {
             return Ok(ScheduledClaim::Stale);
         }
-        // Freeze the permission-reviewer invocation in the same critical
-        // section as Claim so a concurrent model-selection commit cannot
-        // swap M1→M2 between durable Claim and reviewer construction.
         let auxiliary_invocation = state
             .config
             .model
@@ -226,7 +184,6 @@ impl RuntimeInner {
         self.mailbox.wake().notify_one();
     }
 
-    /// The read-only facts about an exact scheduled foreground owner.
     pub(crate) fn probe_scheduled_owner(
         &self,
         id: &ScheduledWorkflowStartId,
@@ -235,14 +192,6 @@ impl RuntimeInner {
         Self::probe_scheduled_owner_locked(&state, id)
     }
 
-    /// The reconcile decision and the ownerless durable submission under
-    /// ONE coordinator critical section. A scheduled reservation can only
-    /// appear through this same lock, so the probe and the ownerless
-    /// `WorkflowReconcileOwned` write serialize against it: a live owner
-    /// that claimed its start between a check and the durable write can
-    /// never be retired to `OutcomeUnknown` behind its own result
-    /// (Issue #606). `ownerless` runs only when no owner exists and is
-    /// still covered by the lock while its synchronous store op commits.
     pub(crate) fn reconcile_scheduled<R>(
         &self,
         id: &ScheduledWorkflowStartId,
@@ -252,10 +201,6 @@ impl RuntimeInner {
         if let Some(probe) = Self::probe_scheduled_owner_locked(&state, id) {
             return (Some(probe), None);
         }
-        // The ownerless submission runs while the same guard is still
-        // held: `reserve_scheduled_start`/`claim_scheduled_start` cannot
-        // land a live `Claimed` owner between the probe and the reconcile
-        // write.
         let result = ownerless();
         drop(state);
         (None, Some(result))
@@ -277,8 +222,6 @@ impl RuntimeInner {
             })
     }
 
-    /// The executor marks its graph physically closed while it keeps the
-    /// exact native owner for settlement reconciliation.
     pub(crate) fn mark_scheduled_graph_finished(&self, owner: &str) {
         if let Some(current) = self
             .lock_state()
@@ -291,7 +234,6 @@ impl RuntimeInner {
         }
     }
 
-    /// Cancel the running scheduled owner, if `id` still owns the slot.
     pub(crate) fn cancel_scheduled_owner(&self, id: &ScheduledWorkflowStartId) {
         if let Some(current) = self
             .lock_state()
@@ -306,8 +248,6 @@ impl RuntimeInner {
         }
     }
 
-    /// The frozen configuration generation scheduled command preparation
-    /// runs against, cloned out under the coordinator lock.
     pub(crate) fn scheduled_snapshot(&self) -> ScheduledSnapshot {
         let state = self.lock_state();
         ScheduledSnapshot {

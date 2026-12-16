@@ -33,8 +33,6 @@ impl<'a> CompactionResources<'a> {
         Self::at_cut(store, store.compaction_resource_cut()?, limits)
     }
 
-    /// Reattach bounded reads to an already captured immutable source cut.
-    /// This does not advance any source coordinate or acquire a transaction.
     pub(crate) fn at_cut(
         store: &'a dyn ConversationStore,
         cut: ResourceReadCut,
@@ -94,11 +92,6 @@ impl<'a> CompactionResources<'a> {
         self.charge(page)
     }
 
-    /// Resolve a single compiler dependency at the frozen cut. The compiler
-    /// consumes it immediately or moves the body into its bounded selection.
-    /// Detached page exports still share the cumulative materialization budget.
-    /// # Errors
-    /// Missing, corrupt or foreign dependencies fail explicitly.
     pub(crate) fn dependency(
         &self,
         source: &crate::model::projected::CanonicalMessageRef,

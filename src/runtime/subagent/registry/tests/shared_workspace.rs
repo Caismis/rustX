@@ -1,6 +1,3 @@
-//! Issue #462 shared-workspace regressions over the real registry and the
-//! staged-child driver. Ordering is established by IPC frames and registry
-//! snapshots, never by elapsed time.
 use super::*;
 use crate::durable::InboxStore;
 use crate::events::types::{AgentActivationAdmissionPhase, RuntimeEvent};
@@ -75,9 +72,6 @@ async fn an_ordinary_child_shares_a_dirty_git_workspace_without_worktrees() {
     );
 }
 
-/// B11: sibling Agents are not serialized by any workspace lease. Both
-/// children are delegated and running in the same workspace before either
-/// settles.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sibling_agents_run_concurrently_in_one_workspace() {
     let plane = plane(4);
@@ -106,9 +100,6 @@ async fn sibling_agents_run_concurrently_in_one_workspace() {
     }
 }
 
-/// C19: a finite Workflow child is never a durable Agent. Ordinary Agent
-/// controls cannot resume it after settlement; its result belongs only to
-/// the Workflow node that started it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workflow_child_cannot_be_resumed_through_agent_controls() {
     let plane = plane(4);
@@ -158,9 +149,6 @@ async fn a_workflow_child_cannot_be_resumed_through_agent_controls() {
     );
 }
 
-/// B21: a missing Session binding fails admission before any allocation,
-/// without falling back to another working directory or creating a
-/// replacement directory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_missing_workspace_binding_fails_without_fallback_or_creation() {
     let plane = plane(4);
@@ -195,8 +183,6 @@ fn allocations(plane: &TestPlane) -> Vec<(SubagentId, ConversationId)> {
     allocations
 }
 
-/// A1/A2/A3: a bad binding never consumes a physical activation or changes
-/// committed history. Restoring the same directory permits the same Agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resume_workspace_preflight_rejects_missing_and_file_bindings_without_allocation() {
     for regular_file in [false, true] {
@@ -212,7 +198,7 @@ async fn resume_workspace_preflight_rejects_missing_and_file_bindings_without_al
     }
 }
 
-#[allow(clippy::too_many_lines)] // One preflight path covering both resume shapes.
+#[allow(clippy::too_many_lines)]
 async fn assert_resume_workspace_preflight(
     regular_file: bool,
     attachments: Vec<crate::message::content::UploadedFileRef>,
@@ -342,8 +328,6 @@ async fn complete_first_activation(plane: &TestPlane) -> SubagentAccepted {
     first
 }
 
-/// A4: the parked off-lock preflight has the sole reservation. Interrupt
-/// captures it, cancels before allocation, and cannot affect a later winner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_interrupt() {
     let plane = plane(4);
@@ -365,7 +349,6 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
     ));
     assert!(futures_util::poll!(&mut sending).is_pending());
     gate.wait_until_entered();
-    // This lookup also proves preflight does not retain the registry mutex.
     assert_eq!(
         plane
             .registry
@@ -407,7 +390,6 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
         plane.registry.unproven_settlements(),
         [] as [crate::runtime::identity::SubagentId; 0]
     );
-    // Hold the first interruption response until a later activation is live.
     let mut child = stage_exit0(&plane);
     let (resumed, _) = tokio::join!(
         plane.registry.send_message(
@@ -444,8 +426,6 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
         .unwrap();
 }
 
-/// The second check is still authoritative if the directory disappears after
-/// preflight and physical allocation. Only the proven rollback releases it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resume_workspace_preflight_does_not_replace_execution_time_validation() {
     let plane = plane(4);

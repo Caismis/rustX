@@ -1,4 +1,3 @@
-// Current-attempt controls select native execution authority, never a display alias.
 use super::*;
 use crate::durable::JournalStore;
 use crate::runtime::conversation_runtime::{
@@ -179,8 +178,6 @@ async fn cancellation_selects_native_successor_while_real_source_fault_retains_s
         RuntimeClientAttemptPhase::Settled { .. }
     ));
 
-    // Only the optional derived witness fails. B's accepted input, request,
-    // execution and eventual terminal still use their original native owners.
     let fault = EventWitnessFault::new(&fixture);
     attachment
         .submit_inbound(submit_content("run B"))
@@ -200,11 +197,8 @@ async fn cancellation_selects_native_successor_while_real_source_fault_retains_s
             published.projection.snapshot_ref().attempt.clone(),
         )
     };
-    // An accepted-input transition may advance the cursor independently of
-    // Attempt publication. The deciding evidence is the original settled A.
     assert!(retained_cursor >= published_a.cursor);
     assert_eq!(retained_attempt, published_a.snapshot.attempt);
-    // A control must not drain the observation queue to discover B either.
     let preparation = HeldPreparation::new(inner.clone());
     assert_eq!(accepted(cancel(attachment.clone(), 41).await, 41), b);
     drop(preparation);
@@ -253,7 +247,7 @@ async fn held_cancellation_receipt_keeps_selected_identity_after_native_successo
             id: RequestId::new(51),
         })
     });
-    entered_rx.await.unwrap(); // Native selection, Goal pause and signal already won.
+    entered_rx.await.unwrap();
     let terminal_a = settle(&fixture.runtime, 0).await;
     assert_eq!(terminal_a.attempt_id, a);
     assert!(matches!(
@@ -273,7 +267,6 @@ async fn held_cancellation_receipt_keeps_selected_identity_after_native_successo
     assert!(!pending.is_finished(), "receipt remains physically held");
     drop(release_on_drop);
     assert_eq!(accepted(pending.await.unwrap(), 51), a);
-    // Reusing the old exact native target is refused, never transferred to B.
     assert_eq!(
         fixture.runtime.cancel_current_attempt(&a),
         Err(CancelAttemptError::NoCurrentAttempt)
@@ -325,8 +318,6 @@ async fn native_cancellation_remains_available_during_real_observation_source_fa
     fixture.host.projection_settled().await;
     let before_started = fixture.host.checkpoint().unwrap();
 
-    // Request arrival precedes stream consumption. Force Started to arrive
-    // after that settled cut, then fence it before choosing the fault baseline.
     start.send(true).unwrap();
     tokio::time::timeout(BACKGROUND_LIVENESS_GUARD, parked_rx)
         .await
@@ -405,7 +396,7 @@ async fn native_cancellation_does_not_join_or_cancel_the_blocked_physical_observ
     fixture
         .host
         .gate_projection_read_for_test(entered, cancelled, release_rx);
-    entered_rx.await.unwrap(); // The original physical read is actually blocked.
+    entered_rx.await.unwrap();
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     let preparation = HeldPreparation::new(inner.clone());
     assert_eq!(accepted(cancel(attachment, 71).await, 71), expected);
@@ -429,8 +420,6 @@ async fn native_cancellation_does_not_join_or_cancel_the_blocked_physical_observ
     inner.drain_projection().await.unwrap();
 }
 
-// Wait for the original Source worker to install a completed failed read.
-// projection_settled requires a ready Source, so it cannot fence this fault.
 async fn await_failed_occupancy_read(
     inner: &super::super::ClientInner,
     turns: &mut watch::Receiver<u64>,
@@ -466,7 +455,7 @@ async fn await_failed_occupancy_read(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One native control contract across failed and blocked Source reads.
+#[allow(clippy::too_many_lines)]
 async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_reads() {
     use crate::runtime::auxiliary::submission::{BtwSubmission, CorrelationId};
     for unavailable in [true, false] {
@@ -489,7 +478,6 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
             .submit_inbound(submit_content("Primary remains active"))
             .await
             .unwrap();
-        // Exact model-arrival ordering keeps the second script auxiliary-owned.
         await_adapter_request_count(&model, 1).await;
         let receipt = attachment
             .btw(BtwSubmission {
@@ -498,9 +486,6 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
             })
             .await
             .unwrap();
-        // A BTW receipt confirms CallStarted, before its owner can publish
-        // RequestStarted. Fence actual dispatch and both consumed Started
-        // events before choosing a projection cursor or introducing a fault.
         await_adapter_request_count(&model, 2).await;
         tokio::time::timeout(BACKGROUND_LIVENESS_GUARD, async {
             primary_parked_rx.await.unwrap();

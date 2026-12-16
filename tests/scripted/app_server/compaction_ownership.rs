@@ -1,8 +1,5 @@
-//! Manager lease transfer is independent of the native compaction reply.
 use super::*;
 
-/// The real terminal transaction commits before its acknowledgement is lost;
-/// exact confirmation then fails. The executor must join both native threads.
 async fn fail_summary_confirmation(
     f: &Fixture,
     live: &ConversationRuntime,
@@ -273,8 +270,6 @@ async fn native_compaction_transfer_releases_its_lease_before_reply_or_waiter_lo
             let mut reply = Some(
                 client
                     .start_native_tail_operation(move |_| async move {
-                        // Real native admission owns the business task before the
-                        // manager releases its lease. Only reply consumption is gated.
                         let native = authority.admit_compaction_transfer(None, None)?;
                         let tail: NativeOperationTail = Box::pin(async move {
                             let _ = entered_tx.send(());
@@ -309,8 +304,6 @@ async fn native_compaction_transfer_releases_its_lease_before_reply_or_waiter_lo
                 drop(reply.take());
             }
 
-            // An explicit unload must reach native shutdown and release the
-            // actual writer allocation while the response is still parked.
             f.manager.unload(&id).await.unwrap();
             assert_eq!(f.manager.residency(&id), ResidencyState::Unloaded);
             let successor = f.load(0).await.unwrap().unwrap();
@@ -330,8 +323,6 @@ async fn native_compaction_transfer_releases_its_lease_before_reply_or_waiter_lo
     .await;
 }
 
-// Header gates are asynchronous, but still release them on an assertion failure
-// so a failed scenario cannot leave a provider handler parked at teardown.
 struct ReleaseHeaders([Arc<HeaderGate>; 2]);
 impl Drop for ReleaseHeaders {
     fn drop(&mut self) {
@@ -363,8 +354,6 @@ fn park_transferred_reply(
                 let _ = admitted_tx.send(());
                 let result = native.await;
                 let _ = completed_tx.send(result.clone());
-                // Only delivery is parked. Dropping this sender also releases
-                // the gate, including when the enclosing scenario fails.
                 let _ = released.await;
                 result
             });
@@ -384,9 +373,6 @@ async fn complete_history_turn(runtime: &ConversationRuntime) {
     let notification = settled.notified();
     tokio::pin!(notification);
     notification.as_mut().enable();
-    // Exceed the default recent-history budget. A successor turn can then
-    // retire the previous retained tail instead of replacing only the same
-    // tiny summary with the fixture's identical response and making no progress.
     runtime
         .submit_inbound(input(&"important history for a real Summary ".repeat(1024)))
         .await
@@ -435,8 +421,6 @@ fn assert_compaction_snapshot(
     assert!(!context.compaction_in_progress);
 }
 
-/// Assert the composed ownership chain, not just counts: one operation owns one
-/// Call, which owns ordinal-zero Request, then exactly one terminal for each.
 fn assert_one_summary_chain(
     journal: &[crate::events::types::RuntimeEventEnvelope],
     completed: bool,
@@ -631,8 +615,6 @@ async fn committed_summary_reply_loss_and_cold_successor_preserve_exact_receipt_
             if lose_reply {
                 drop(reply.take());
             }
-            // Disconnect while inference is physically in flight. Only an
-            // explicit unload, not a lost observer or reply, owns cancellation.
             drop(attachment);
             drop(pin);
             assert!(live.has_manual_compaction());
@@ -675,8 +657,6 @@ async fn committed_summary_reply_loss_and_cold_successor_preserve_exact_receipt_
             drop(store);
             drop(live);
 
-            // The old RPC still cannot deliver, yet the real allocation must
-            // retire and a new writer must recover exactly the original facts.
             f.manager.unload(&id).await.unwrap();
             assert!(
                 weak.upgrade().is_none(),
@@ -708,8 +688,6 @@ async fn committed_summary_reply_loss_and_cold_successor_preserve_exact_receipt_
             assert_compaction_snapshot(&successor.client(), Some(&a), 1);
             assert_eq!(f.provider.request_bodies().len(), 2);
 
-            // B is a real new compaction after cold load, not a synthetic
-            // projection edit. Releasing A must still return A, never latest B.
             complete_history_turn(&current).await;
             let next_client = successor.client();
             let (next_attachment, _next_pin) = next_client.attach().unwrap();
@@ -740,8 +718,6 @@ async fn committed_summary_reply_loss_and_cold_successor_preserve_exact_receipt_
                 after_b,
                 "delivery/drain append no replay facts"
             );
-            // A second cold load keeps B's identity. The client statistic
-            // counts its one seeded completion, not the durable generation.
             let reloaded = f.load(0).await.unwrap().unwrap();
             assert_compaction_snapshot(&reloaded.client(), Some(&b), 1);
             assert_eq!(journal(&reloaded.inspect_runtime().unwrap()), after_b);
@@ -800,8 +776,6 @@ async fn lost_summary_reply_does_not_block_unload_cancellation_or_replay_after_c
         drop(pin);
         drop(live);
 
-        // Do not release the provider. Native unload must cancel the actual
-        // in-flight Summary and join its required settlement without its caller.
         f.manager.unload(&id).await.unwrap();
         assert!(completed.await.unwrap().is_err());
         assert!(weak.upgrade().is_none());
@@ -830,7 +804,6 @@ async fn lost_summary_reply_does_not_block_unload_cancellation_or_replay_after_c
         );
         assert_compaction_snapshot(&successor.client(), None, 0);
         release.send(()).unwrap();
-        // Draining the reactivated owner proves there is no hidden resumed Call.
         f.manager.unload(&id).await.unwrap();
         assert_eq!(journal(&current), settled);
         assert_eq!(

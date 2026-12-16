@@ -266,8 +266,6 @@ impl DecimalU64 {
     }
 }
 
-/// The shared canonical-decimal wire rule: digits only, no leading zero
-/// except the single digit `0`, no overflow.
 fn parse_canonical_decimal(text: &str) -> Option<u64> {
     if text.is_empty()
         || (text.len() > 1 && text.starts_with('0'))
@@ -2019,8 +2017,6 @@ pub fn is_normalized_absolute_path(path: &Path) -> bool {
         }
         normalized.push(component.as_os_str());
     }
-    // `Path` equality is component-wise, so the comparison must be on the
-    // exact lexical form to reject redundant separators and trailing `/`.
     normalized.as_os_str() == path.as_os_str()
 }
 
@@ -2154,8 +2150,8 @@ mod tests {
         assert_eq!(decoded.as_bytes(), credential.as_bytes());
 
         let mut bad = Vec::new();
-        bad.push("A".repeat(64)); // uppercase
-        bad.push("g".repeat(64)); // not hex
+        bad.push("A".repeat(64));
+        bad.push("g".repeat(64));
         bad.push("a".repeat(63));
         bad.push("a".repeat(65));
         bad.push(String::new());

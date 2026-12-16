@@ -10,7 +10,7 @@
 //! Bash is Unix-first: those tests are `#[cfg(unix)]` and use controlled
 //! temporary workspaces with deterministic subprocess fixtures.
 
-#![allow(clippy::too_many_lines)] // deterministic scenario bodies stay linear
+#![allow(clippy::too_many_lines)]
 
 #[path = "../common/mod.rs"]
 mod common;

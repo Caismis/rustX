@@ -1,18 +1,10 @@
-//! Whole-child execution deadline regressions: timer start after ownership,
-//! deterministic terminal winners, and frozen prepared deadlines.
-
 use super::*;
 use crate::durable::ConversationInboundCapability;
 
-/// Issue #191/#192 — ordinary explicit cancellation and deadline
-/// cancellation are the same `Running -> Cancelling -> Cancelled`
-/// lifecycle, but the committed reason keeps them distinguishable in
-/// the authoritative snapshot and in the runtime-authored notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reasons() {
     let plane = plane(4);
 
-    // Ordinary explicit cancellation.
     let explicit_child = stage_stubborn(&plane);
     let explicit = start(&plane, &start_spec("explicit cancel")).await;
     plane
@@ -33,10 +25,6 @@ async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reason
         Some(CancellationReason::UserRequested)
     );
 
-    // Deadline expiry: the same ordinary cancellation model, driven by
-    // the manual clock, with the deadline reason. The completion latch
-    // is registered before the start commits, against the
-    // deterministic second-child identity.
     let deadline_child = stage_stubborn(&plane);
     let deadline_id = SubagentId::for_conversation(&plane.conversation_id, 2);
     let deadline_done = plane.registry.watch_deadline_completion(&deadline_id);
@@ -58,7 +46,6 @@ async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reason
         Some(CancellationReason::SubagentExecutionDeadlineExceeded)
     );
 
-    // The parent-facing notices keep the same distinction.
     let pending = plane
         .store
         .select_pending_batch()
@@ -91,10 +78,6 @@ async fn ordinary_and_deadline_cancellation_keep_their_distinct_committed_reason
     );
 }
 
-/// The deadline has no authority during prepare or the durable ownership
-/// critical section. Once ownership commits, advancing the manual clock
-/// drives the ordinary cancellation path and the child still settles
-/// through its driver and one terminal publication.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
@@ -113,9 +96,6 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
     });
 
     hook.wait_until_entered();
-    // The ownership mutex is parked before the durable ownership event.
-    // No deadline task exists, so elapsed manual time cannot create a
-    // record or a cancellation fact here.
     plane.monotonic_clock.advance(1_000);
     assert_eq!(
         events(&plane),
@@ -154,9 +134,6 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
         "the deadline begins only after one durable ownership fact"
     );
 
-    // The deadline was sampled at manual time 1_000 during ownership.
-    // Reaching 1_100 now fires it, deterministically and without a wall
-    // clock wait.
     plane.monotonic_clock.advance(100);
     let cancelling = wait_for_cancelling(&plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.detail, None);
@@ -167,8 +144,6 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
             reason: Some(CancellationReason::SubagentExecutionDeadlineExceeded)
         }
     ));
-    // The staged test child has already exited; closing the controlled
-    // protocol endpoint lets the ordinary driver prove settlement.
     drop(child.peer);
 
     let settled = plane
@@ -228,9 +203,6 @@ async fn deadline_starts_only_after_ownership_commit_and_settles_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn deadline_and_success_have_one_deterministic_terminal_winner() {
-    // Ordering 1: the fired deadline wins the registry linearization
-    // over a terminal-success contender parked immediately before its
-    // terminal-authority commit.
     let deadline_wins_plane = plane(4);
     let terminal_authority = Arc::new(TerminalAuthorityHook::default());
     deadline_wins_plane
@@ -249,10 +221,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
     );
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
 
-    // The child's success result is consumed and every physical
-    // boundary is settled; terminal authority is now a real contender
-    // parked immediately before its `... -> PublishingTerminal` commit.
-    // Terminal state is provably NOT committed yet.
     child
         .send_result(ChildResultStatus::Succeeded, Some("success contender"))
         .await;
@@ -271,9 +239,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         vec![SubagentState::Stopping, SubagentState::Running]
     );
 
-    // Fire the manual deadline while terminal authority is parked: the
-    // deadline contender acquires the registry mutex first and commits
-    // `Running -> Cancelling` with its typed reason.
     deadline_wins_plane.monotonic_clock.advance(100);
     let cancelling = wait_for_cancelling(&deadline_wins_plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.state, SubagentState::Cancelling);
@@ -287,9 +252,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         "exactly one observable Running -> Cancelling transition"
     );
 
-    // Release the paused terminal contender: it now observes the
-    // committed cancellation authority under the same registry mutex
-    // and cannot publish success.
     terminal_authority.release();
     let settled = deadline_wins_plane
         .registry
@@ -317,8 +279,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         ],
         "one cancellation transition and one final terminal state"
     );
-    // No timer survives terminal authority: further elapsed time is
-    // inert and produces no extra publication.
     deadline_wins_plane.monotonic_clock.advance(100_000);
     assert_eq!(
         deadline_wins_plane
@@ -337,13 +297,9 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
             SubagentState::Cancelled
         ]
     );
-    // The physical child was already settled when the deadline fired,
-    // so the driver wire carries no cancellation frame at all.
     drain_control_frames(&mut child).await;
     drop(child.peer);
 
-    // Ordering 2: terminal authority wins while the fired deadline is
-    // parked immediately before its cancellation commit.
     let plane = plane(4);
     let cancellation_boundary = Arc::new(CancellationBoundaryHook::default());
     plane
@@ -351,9 +307,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         .install_cancellation_boundary_hook(cancellation_boundary.clone());
     let recorded = recording_observer(&plane);
     let mut child = stage_exit0(&plane);
-    // Register the fired-deadline completion latch before the child
-    // starts: the owning commit claims it when it creates the deadline
-    // task (the first child of a fresh plane is ordinal 1).
     let deadline_done = plane
         .registry
         .watch_deadline_completion(&SubagentId::for_conversation(&plane.conversation_id, 1));
@@ -364,9 +317,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
     );
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
 
-    // Fire the manual deadline: the fired deadline task is now a live
-    // cancellation contender parked immediately before its
-    // `Running -> Cancelling` commit. The mutation has NOT occurred.
     plane.monotonic_clock.advance(100);
     cancellation_boundary.wait_until_parked();
     assert_eq!(
@@ -383,9 +333,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         vec![SubagentState::Stopping, SubagentState::Running]
     );
 
-    // While the deadline contender is parked, terminal settlement
-    // acquires the registry critical section and commits one
-    // `PublishingTerminal`/`Succeeded`.
     child
         .send_result(ChildResultStatus::Succeeded, Some("terminal wins"))
         .await;
@@ -413,8 +360,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         "terminal authority won; no Cancelling was ever observable"
     );
 
-    // Release the parked deadline contender: its cancellation call
-    // returns as a no-op over a terminal record.
     cancellation_boundary.release();
     tokio::time::timeout(std::time::Duration::from_secs(10), deadline_done)
         .await
@@ -442,8 +387,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
         vec![SubagentTerminalState::Succeeded],
         "no extra terminal publication"
     );
-    // No timer effect after terminal authority, and no driver
-    // cancellation ever reached the wire.
     plane.monotonic_clock.advance(100_000);
     assert_eq!(
         plane
@@ -480,8 +423,6 @@ async fn deadline_and_success_have_one_deterministic_terminal_winner() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
-    // Ordering 1: the fired deadline wins; explicit cancellation is the
-    // parked loser.
     let deadline_wins_plane = plane(4);
     let cancellation_boundary = Arc::new(CancellationBoundaryHook::default());
     deadline_wins_plane
@@ -500,8 +441,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
     );
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
 
-    // Explicit cancellation is a live contender first: spawned and
-    // parked immediately before the `Running -> Cancelling` commit.
     let explicit_registry = deadline_wins_plane.registry.clone();
     let explicit_id = accepted.subagent_id.clone();
     let explicit_cancel = tokio::spawn(async move {
@@ -522,8 +461,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         vec![SubagentState::Stopping, SubagentState::Running]
     );
 
-    // Fire the manual deadline: it reaches the same cancellation
-    // authority and is allowed to acquire/commit first.
     deadline_wins_plane.monotonic_clock.advance(100);
     let cancelling = wait_for_cancelling(&deadline_wins_plane, &accepted.subagent_id).await;
     assert_eq!(cancelling.state, SubagentState::Cancelling);
@@ -546,9 +483,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         "exactly one effective Cancel frame, with the deadline reason"
     );
 
-    // Release the parked explicit loser: it observes the committed
-    // Cancelling and cannot replace the reason or send a second driver
-    // command.
     cancellation_boundary.release();
     let losing_explicit = tokio::time::timeout(std::time::Duration::from_secs(10), explicit_cancel)
         .await
@@ -566,8 +500,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         "the losing explicit caller produced no transition"
     );
 
-    // The late child result settles one canonical Cancelled preserving
-    // the winning deadline reason.
     child
         .send_result(ChildResultStatus::Succeeded, Some("late success"))
         .await;
@@ -596,13 +528,9 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
             SubagentState::Cancelled
         ]
     );
-    // One driver cancellation only: no second Cancel frame ever reached
-    // the wire.
     drain_control_frames(&mut child).await;
     drop(child.peer);
 
-    // Ordering 2: explicit cancellation wins; the fired deadline is the
-    // parked loser.
     let plane = plane(4);
     let cancellation_boundary = Arc::new(CancellationBoundaryHook::default());
     plane
@@ -620,8 +548,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
     );
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
 
-    // Fire the manual deadline: the fired deadline task is a live
-    // cancellation contender parked immediately before the commit.
     plane.monotonic_clock.advance(100);
     cancellation_boundary.wait_until_parked();
     assert_eq!(
@@ -638,8 +564,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         vec![SubagentState::Stopping, SubagentState::Running]
     );
 
-    // Explicit cancellation is allowed to commit first (it passes the
-    // parked deadline contender).
     let cancelling = plane
         .registry
         .cancel(&accepted.subagent_id, CancellationReason::UserRequested)
@@ -664,8 +588,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         "exactly one effective Cancel frame, with the explicit reason"
     );
 
-    // Release the parked deadline loser: it cannot overwrite the
-    // committed UserRequested reason.
     cancellation_boundary.release();
     tokio::time::timeout(std::time::Duration::from_secs(10), deadline_done)
         .await
@@ -681,8 +603,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
         "the released deadline produced no second transition"
     );
 
-    // The late child result settles one canonical Cancelled preserving
-    // the winning UserRequested reason.
     child
         .send_result(ChildResultStatus::Succeeded, Some("late success"))
         .await;
@@ -711,8 +631,6 @@ async fn deadline_and_explicit_cancellation_preserve_the_first_reason() {
             SubagentState::Cancelled
         ]
     );
-    // Advancing far past the deadline after the winner committed proves
-    // the timer cannot fire again; one driver cancellation only.
     plane.monotonic_clock.advance(100_000);
     assert_eq!(
         plane
@@ -766,10 +684,6 @@ async fn deadline_during_delegated_activity_uses_driver_settlement() {
     drop(child.peer);
 }
 
-/// Terminal candidate creation and deadline invalidation are committed
-/// under the registry mutex. The durable terminal event is therefore the
-/// final lifecycle event, and advancing the clock after settlement cannot
-/// resurrect the deadline task.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
     let plane = plane(4);
@@ -829,9 +743,6 @@ async fn deadline_terminal_publication_is_final_and_timer_is_cleaned_up() {
     drop(child.peer);
 }
 
-/// `prepare` owns a copy of the resolved deadline. Mutating the caller's
-/// source specification after preparation cannot change the admitted
-/// launch's firing point.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prepared_deadline_remains_frozen_after_source_spec_changes() {
     let plane = plane(4);

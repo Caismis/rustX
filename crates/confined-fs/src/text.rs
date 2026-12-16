@@ -10,8 +10,6 @@
 
 use std::io::{self, Read};
 
-/// The fixed read block the streaming scan consumes: bounded independent
-/// of source size.
 const READ_BLOCK_BYTES: usize = 32 * 1024;
 
 /// Why one page ended.
@@ -96,10 +94,6 @@ impl PageLimits {
     }
 }
 
-/// The accumulating state of one scan. `output` is bounded by
-/// `max_bytes`; `line_buf` is bounded by `max_bytes` and stops growing the
-/// moment a line can no longer be returned, while `line_len` still counts
-/// it to the full `u64` — a giant line never forces a giant buffer.
 struct Scan<'a> {
     bounds: &'a PageLimits,
     offset: u64,
@@ -117,26 +111,20 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-    /// The 1-based index of the element currently being accumulated.
     fn index(&self) -> u64 {
         self.total_newlines + 1
     }
 
-    /// Whether the element at `index` falls inside the requested window.
     fn in_selection(&self, index: u64) -> bool {
         index >= self.offset && self.selected < self.limit
     }
 
-    /// Whether bytes of the current line still need staging: a line is
-    /// staged only while it can still be returned — inside the selection,
-    /// before any stop, and while it still fits the byte budget.
     fn buffering(&self) -> bool {
         self.stop.is_none()
             && self.in_selection(self.index())
             && self.line_buf.len() < self.bounds.max_bytes
     }
 
-    /// Feeds validated bytes of the source into the line accounting.
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             if byte == b'\n' {
@@ -153,12 +141,6 @@ impl Scan<'_> {
         }
     }
 
-    /// Closes the current element: `final_element` marks the implicit
-    /// last `split('\n')` element. An empty *last selected* element —
-    /// the source's own trailing empty, or the element a `limit` ends
-    /// the selection on — is exempt from the truncation budgets exactly
-    /// alike: it is retained only when the whole selection, its
-    /// separator included, fits.
     fn finish_element(&mut self, final_element: bool) {
         let index = self.index();
         if !self.in_selection(index) {
@@ -195,8 +177,6 @@ impl Scan<'_> {
         self.shown += 1;
     }
 
-    /// Resolves the retained state into the page once the source is
-    /// exhausted and fully validated.
     fn finish(mut self) -> TextPage {
         let total_lines = self.total_newlines + 1;
         if self.offset > total_lines {
@@ -205,10 +185,6 @@ impl Scan<'_> {
             self.stop = None;
             self.first_too_large = None;
         } else if self.stop.is_none() && self.trailing_empty {
-            // The selected trailing empty stays whenever the whole
-            // selection — its separator included — fits both budgets;
-            // otherwise it is dropped and the byte budget reports the
-            // stop, matching the complete-page rule exactly.
             let separator = usize::from(self.shown > 0);
             if self.output.len() + separator > self.bounds.max_bytes {
                 self.stop = Some(PageEnd::ByteLimit);
@@ -226,8 +202,6 @@ impl Scan<'_> {
         } else if let Some(stop) = self.stop {
             stop
         } else if self.limit < total_lines - (self.offset - 1) {
-            // The requested window ended on the caller's `limit`, not on
-            // the source: lines remain unshown by request.
             PageEnd::RequestedLimit
         } else {
             PageEnd::Complete
@@ -287,8 +261,6 @@ fn scan_utf8_blocks(mut reader: impl Read, mut feed: impl FnMut(&[u8])) -> io::R
     let mut carry = Vec::new();
     let mut block = vec![0u8; READ_BLOCK_BYTES];
     loop {
-        // A reader may report an interrupted call: nothing was consumed,
-        // so the scan simply retries the same block.
         let read = match reader.read(&mut block) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
@@ -342,8 +314,6 @@ mod tests {
     use super::*;
     use rustx_execution_protocol::{MAX_TEXT_BYTES, MAX_TEXT_LINES};
 
-    /// The test policy is the wire policy — the same constants the Client
-    /// hands the scanner.
     fn limits() -> PageLimits {
         PageLimits {
             max_bytes: MAX_TEXT_BYTES,
@@ -355,8 +325,6 @@ mod tests {
         limits().scan_text(source, offset, limit)
     }
 
-    /// Feeds the source one byte at a time, forcing every multi-byte
-    /// boundary through the carry path.
     fn scan_byte_at_a_time(source: &[u8], offset: u64, limit: Option<u64>) -> io::Result<TextPage> {
         struct OneByte<'a>(&'a [u8]);
         impl Read for OneByte<'_> {
@@ -395,7 +363,6 @@ mod tests {
         assert_eq!(page.total_lines, 2);
         assert_eq!(page.shown_lines, 2);
         assert_eq!(page.end, PageEnd::Complete);
-        // The trailing empty line is addressable too.
         let tail = scan_bytes(b"a\n", 2, None).unwrap();
         assert_eq!(tail.text, "");
         assert_eq!(tail.shown_lines, 1);
@@ -419,8 +386,6 @@ mod tests {
         assert_eq!(page.shown_lines, 2);
         assert_eq!(page.total_lines, 3);
         assert_eq!(page.end, PageEnd::RequestedLimit);
-        // A limit covering the remainder is a complete page, not a
-        // requested-limit one.
         let full = scan_bytes(source, 1, Some(5)).unwrap();
         assert_eq!(full.end, PageEnd::Complete);
         assert_eq!(full.shown_lines, 3);
@@ -444,8 +409,6 @@ mod tests {
             scan_bytes(&source, 1, Some(1)).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
-        // A multi-byte character split across every boundary is still
-        // text — byte-at-a-time feeding cannot break the carry.
         let mut unicode = "héllo\n".as_bytes().to_vec();
         unicode.extend_from_slice("wörld".as_bytes());
         let page = scan_byte_at_a_time(&unicode, 1, None).unwrap();
@@ -473,7 +436,6 @@ mod tests {
         assert_eq!(page.shown_lines, 0);
         assert_eq!(page.text, "");
         assert_eq!(page.total_lines, 2);
-        // A later offset skips it: the same file pages normally then.
         let rest = scan_bytes(&source, 2, None).unwrap();
         assert_eq!(rest.text, "rest");
         assert_eq!(rest.end, PageEnd::Complete);
@@ -481,15 +443,12 @@ mod tests {
 
     #[test]
     fn the_byte_budget_includes_separators_and_the_terminal_newline() {
-        // Exactly the budget of content plus a final newline still fits.
         let mut exact = vec![b'y'; MAX_TEXT_BYTES - 1];
         exact.push(b'\n');
         let page = scan_bytes(&exact, 1, None).unwrap();
         assert_eq!(page.end, PageEnd::Complete);
         assert_eq!(page.shown_lines, 2);
         assert_eq!(page.text.len(), MAX_TEXT_BYTES);
-        // One more content byte pushes the terminal separator over: the
-        // bounded page drops it and reports the byte budget.
         let mut over = vec![b'y'; MAX_TEXT_BYTES];
         over.push(b'\n');
         let page = scan_bytes(&over, 1, None).unwrap();
@@ -509,8 +468,6 @@ mod tests {
         assert_eq!(page.end, PageEnd::LineLimit);
         assert_eq!(page.shown_lines, u32::try_from(MAX_TEXT_LINES).unwrap());
         assert_eq!(page.total_lines, (MAX_TEXT_LINES + 6) as u64);
-        // 2000 counted lines plus the trailing empty fit exactly: the
-        // complete page may show 2001 elements.
         let mut fitting = Vec::new();
         for _ in 0..MAX_TEXT_LINES {
             fitting.extend_from_slice(b"l\n");
@@ -523,10 +480,6 @@ mod tests {
 
     #[test]
     fn a_limit_ending_on_an_empty_element_keeps_it_like_the_final_one() {
-        // 2000 counted lines, then the empty element the caller's limit
-        // selects, then more source: the last selected empty is exempt
-        // from the budgets exactly like the source's own trailing empty —
-        // counting it would falsely stop at the line budget.
         let mut source = Vec::new();
         for _ in 0..MAX_TEXT_LINES {
             source.extend_from_slice(b"x\n");
@@ -542,8 +495,6 @@ mod tests {
 
     #[test]
     fn a_last_selected_empty_that_cannot_fit_is_dropped() {
-        // The exemption keeps the empty element only when the whole
-        // selection — its separator included — fits the byte budget.
         let mut source = vec![b'y'; MAX_TEXT_BYTES];
         source.extend_from_slice(b"\n\nrest");
         let page = scan_bytes(&source, 1, Some(2)).unwrap();
@@ -554,8 +505,6 @@ mod tests {
 
     #[test]
     fn an_interior_empty_element_is_an_ordinary_counted_line() {
-        // Only the last selected empty is exempt: a mid-selection empty
-        // element counts against the budgets like any other line.
         let page = scan_bytes(b"a\n\nb", 1, Some(2)).unwrap();
         assert_eq!(page.text, "a\n");
         assert_eq!(page.shown_lines, 2);
@@ -568,8 +517,6 @@ mod tests {
 
     #[test]
     fn a_large_source_pages_late_ranges_with_a_fixed_result() {
-        // ~1 MiB of short lines: a page near the end stays bounded and
-        // the whole source is still validated and counted.
         let mut source = Vec::new();
         for index in 0..60_000u64 {
             source.extend_from_slice(format!("line{index}\n").as_bytes());
@@ -583,7 +530,6 @@ mod tests {
         assert_eq!(page.total_lines, 60_001);
         assert_eq!(page.original_bytes, source.len() as u64);
         assert_eq!(page.end, PageEnd::RequestedLimit);
-        // A mid-file byte-budget page keeps only its bounded prefix.
         let head = scan_bytes(&source, 1, None).unwrap();
         assert!(head.text.len() <= MAX_TEXT_BYTES);
         assert!(matches!(head.end, PageEnd::ByteLimit | PageEnd::LineLimit));

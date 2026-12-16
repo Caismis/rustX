@@ -1,4 +1,3 @@
-//! Admission snapshots and ordered phase execution shared by the native owners.
 use super::{HookHandler, HookRule, command::CommandOperation};
 use crate::credentials::CredentialSnapshot;
 use crate::durable::hooks::HookStore;
@@ -71,8 +70,6 @@ fn scoped_id(rule: &HookRule) -> String {
     )
 }
 
-/// Restore runtime-only scope from the durable scoped identity, never from the
-/// current definition (which may now describe a different handler).
 fn frozen_rule(frozen: &FrozenHook, phase: HookPhase) -> Option<HookRule> {
     let mut rule: HookRule = serde_json::from_value(frozen.authored_rule.clone()).ok()?;
     rule.workspace = match frozen.scoped_rule_id.split_once(':')? {
@@ -776,8 +773,6 @@ mod tests {
         Arc::new(layer.resolve().unwrap())
     }
 
-    /// Recovery reads a durable snapshot even after the source rule, its timeout,
-    /// the phase defaults, and unrelated grants have all been edited.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn hook_pending_start_retains_its_admitted_handler_and_deadline_after_edits() {
         for bound_at_admission in [false, true] {

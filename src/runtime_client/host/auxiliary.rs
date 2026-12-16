@@ -1,4 +1,3 @@
-//! Read and control authority are selected by the attachment before entry.
 use super::{ClientInner, RuntimeClientError};
 use crate::runtime::{
     auxiliary::{

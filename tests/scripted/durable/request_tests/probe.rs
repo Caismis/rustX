@@ -1,5 +1,3 @@
-//! Request snapshot and model-turn start regressions: probe.
-
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::request::snapshot::*;
 use crate::durable::sqlite::test_support::*;
@@ -12,7 +10,6 @@ use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::{AttemptId, EventId, RequestId, TurnId};
 
-// Semantic probes read original selected J, independently of optional layouts.
 pub(super) fn seeded_probe_request(
     store: &SqliteConversationStore,
 ) -> (RequestSnapshot, RuntimeEventEnvelope, RuntimeEventEnvelope) {
@@ -156,8 +153,6 @@ fn t14_t19_t20_native_request_probes_skip_unrelated_giant_original_journal_rows(
     assert_eq!(store.observation_read_cut().unwrap(), cut);
 }
 
-// Deliberate native Journal corruption bypasses semantic insertion to test its
-// validation boundary; no derived Source header participates in these probes.
 pub(super) fn insert_corrupt_probe_fact(connection: &Connection, event: &RuntimeEventEnvelope) {
     connection.execute(
         "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(?1,?2,?3,?4,?5,?6,?7,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
@@ -236,8 +231,6 @@ fn t14_t19_native_request_outcome_probe_keeps_earliest_original_success_or_failu
         find_request_outcome_event(&transaction, &snapshot.request_id).unwrap(),
         &completed,
     );
-    // Reversing which original kind occupies each actual sequence must retain
-    // native order, rather than preferring success or the first query branch.
     failed.sequence = completed.sequence;
     failed.event_id = completed.event_id.clone();
     let mut later_success = completed;

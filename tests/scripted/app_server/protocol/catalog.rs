@@ -1,7 +1,4 @@
-//! Session catalog over the protocol: listing and search, archive preflight,
-//! multi-client deletion and activity, explicit node switches and exact node
-//! reads.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
@@ -28,7 +25,7 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
             crate::events::types::SubagentOwnershipKind::Normal,
             &f.workspaces[0].clone(), chrono::Utc::now(),
         ));
-        store.append_agent_admission(event, &authority).unwrap(); // Required child deliberately has no allocation.
+        store.append_agent_admission(event, &authority).unwrap();
         let session = &f.sessions[1];
         let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
         let mut message = crate::message::types::UserMessageBlock {
@@ -50,13 +47,10 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
             assert!(!failure.error.message.contains(f.archive_root.to_str().unwrap()));
             let encoded = serde_json::to_value(Response::Failure(failure.clone())).unwrap();
             assert!(jsonschema::validator_for(&crate::app_server::schema::protocol_schema()).unwrap().is_valid(&encoded));
-            // These exact native errors are generated into the fixtures used by both clients.
             assert!(crate::app_server::schema::fixtures().iter().any(|fixture| {
                 matches!(fixture, ProtocolMessage::Response(Response::Failure(item)) if item.error == failure.error)
             }));
             if index == 0 {
-                // Global ownership is required even when exporting another Session.
-                // Repair the missing child before independently exercising artifacts.
                 let session = &f.sessions[0].id;
                 std::fs::create_dir_all(catalog.allocation_path(session, &child)).unwrap();
                 SqliteConversationStore::open(child.clone(), &catalog.database_path(session)).unwrap().initialize(&[]).unwrap();
@@ -68,9 +62,6 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
     }).await;
 }
 
-// P03 (app-server plane): catalog searches by identity, name, and persisted
-// projection are served from the catalog alone — zero conversation-store
-// opens on the serving thread.
 #[tokio::test]
 async fn session_list_searches_by_identity_name_and_projection_open_no_store() {
     bounded(async {
@@ -439,8 +430,6 @@ async fn explicit_node_switch_commits_aba_ownership_and_coalesces_exact_retireme
             a2.ownership_generation.parse::<u64>().unwrap()
                 > b.ownership_generation.parse::<u64>().unwrap()
         );
-        // No notification was read during either commit: the native log must
-        // coalesce through B while the newer A2 read is already authoritative.
         loop {
             if let NotificationMethod::OwnershipRetired {
                 session_id,
@@ -459,7 +448,6 @@ async fn explicit_node_switch_commits_aba_ownership_and_coalesces_exact_retireme
     .await;
 }
 
-// Real Route, Controller and Runtime Manager evidence for browser switch policy.
 async fn switch_fixture(
     f: &Fixture,
 ) -> (
@@ -516,8 +504,6 @@ async fn switch_fixture(
     else {
         panic!("branch committed")
     };
-    // Branch authors B and selects it. Restore A before switch so this test
-    // proves switch itself commits selection, not merely an earlier branch.
     controller
         .set_current_node(&source.id, &source.active_node)
         .await
@@ -642,7 +628,6 @@ async fn switch_residency_settlement_survives_failure_and_lost_acknowledgement()
                     ErrorData::StaleAttachment
                 );
             }
-            // Explicit attachment owns composition; failure cannot roll back the confirmed switch.
             let attaching = inspector.clone();
             let selected = branch.clone();
             let preparation = tokio::spawn(async move {
@@ -785,7 +770,6 @@ async fn thread_identity_tools_names_archive_and_unarchive_remain_native_metadat
         assert!(matches!(f.manager.residency(&thread.id),crate::local_runtime::session_runtime_manager::ResidencyState::Unloaded));
         assert_eq!(rejected(&first,Method::SessionAttach {thread_id:thread.id.clone()}).await,ErrorData::InvalidParams,"one connection still owns its retired route until detached");
         call(&first,105,Method::SessionDetach {target:a.clone()}).await;
-        // Keep second's old native route without consuming its Closed notification.
         assert_eq!(rejected(&first,Method::SessionAttach {thread_id:thread.id.clone()}).await,ErrorData::OperationFailed);
         let MethodResult::Threads {data,..}=call(&first,107,Method::ThreadList {offset:0,limit:32,archived:true}).await else {panic!("archived list")};assert_eq!(data.len(),1);assert_eq!(data[0].id,thread.id);
         let MethodResult::Thread {thread:restored}=call(&first,108,Method::ThreadUnarchive {thread_id:thread.id.clone()}).await else {panic!("unarchive")};assert!(!restored.archived);assert_eq!(restored.name,renamed.name);assert_eq!(restored.dynamic_tools,thread.dynamic_tools);

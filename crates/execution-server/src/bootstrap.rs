@@ -1,5 +1,3 @@
-//! Descriptor-owned bootstrap publication and cleanup.
-
 use std::{
     io,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -36,15 +34,6 @@ impl PublishedBundle {
     }
 }
 
-/// Writes the bootstrap bundle as exactly one framed record into a
-/// freshly created owner-only file inside `parent` — `O_CREAT|O_EXCL`
-/// through the verified directory descriptor, so the pathname is never
-/// re-resolved.
-///
-/// If `create_new` refuses an existing path, nothing is touched. Once the
-/// file exists and is ours, any later failure removes it by the same
-/// dev/inode proof teardown uses — failed publication never leaves a
-/// partial bootstrap behind and never deletes a foreign replacement.
 pub(super) fn publish_bootstrap(
     endpoint: BootstrapEndpoint,
     parent: &PrivateParent,
@@ -64,14 +53,10 @@ pub(super) fn publish_bootstrap(
     publish_private(parent, |file| write_record(file, &bootstrap))
 }
 
-/// Publish one secret to a new file beneath the already validated parent.
 pub(super) fn publish_private(
     parent: &PrivateParent,
     write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
 ) -> io::Result<PublishedBundle> {
-    // The parent descriptor the returned proof will own is duplicated
-    // before the file exists: a dup failure here fails cleanly, while a
-    // late one could strand a published credential.
     let publication = PrivateParent {
         dir: parent.dir.try_clone()?,
         name: parent.name.clone(),
@@ -89,8 +74,6 @@ pub(super) fn publish_private(
     .map_err(io::Error::from)?;
     let mut file = std::fs::File::from(fd);
     let result = (|| {
-        // Enforce the mode explicitly so the process umask cannot weaken
-        // or strengthen it.
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         write(&mut file)?;
         file.sync_all()?;
@@ -108,11 +91,6 @@ pub(super) fn publish_private(
     })
 }
 
-/// The verified private parent of a publication target: the directory's
-/// own descriptor and the child's file name. `create_new` publication and
-/// identity-proved teardown both run through this descriptor, so the
-/// pathname is never reopened and a swapped or renamed ancestor cannot
-/// redirect an unlink to a foreign file.
 pub(super) struct PrivateParent {
     dir: std::fs::File,
     name: std::ffi::OsString,

@@ -28,7 +28,6 @@ pub const PLUGIN_MCP_NAMESPACE: &str = "plugin:";
 /// `mcp__` prefix and any identity suffix.
 pub const MAX_EXPOSED_TOOL_NAME_BYTES: usize = 64;
 
-/// The identity-suffix length, in lowercase hex digits, of a disambiguated name.
 const SUFFIX_HEX: usize = 10;
 
 /// The plugin-qualified registration identity of one raw server name.
@@ -41,7 +40,6 @@ pub fn plugin_registration(plugin: &str, raw_server: &str) -> McpServerId {
     McpServerId::new(format!("{PLUGIN_MCP_NAMESPACE}{plugin}:{raw_server}"))
 }
 
-/// Whether an MCP registration ID has the generated plugin form.
 pub(crate) fn is_plugin_registration(id: &McpServerId) -> bool {
     id.as_str()
         .strip_prefix(PLUGIN_MCP_NAMESPACE)
@@ -214,7 +212,6 @@ mod tests {
             identity("cad", "tools", "search"),
             identity("docs", "tools", "search"),
             identity("cad", "tools", &long),
-            // Two distinct raw names that sanitize to one candidate.
             identity("cad", "tools", "a b"),
             identity("cad", "tools", "a/b"),
         ];
@@ -257,7 +254,6 @@ mod tests {
         let cad = &forward[&(plugin_registration("cad", "tools"), "search".to_owned())];
         assert_ne!(cad, "mcp__cad__tools__search");
         assert!(cad.starts_with("mcp__cad__tools__search__"));
-        // The two sanitizing-colliding raw names must not share one exposed name.
         assert_ne!(
             forward[&(plugin_registration("cad", "tools"), "a b".to_owned())],
             forward[&(plugin_registration("cad", "tools"), "a/b".to_owned())]

@@ -1,4 +1,3 @@
-//! Exact-target inert analysis of the current complete authoring document.
 use super::{UserConfigManager, WorkflowDiagnostic, presentation_diagnostic};
 use crate::local_runtime::configuration::settings::{SettingsError, SourceTarget};
 use crate::runtime::workflow::{

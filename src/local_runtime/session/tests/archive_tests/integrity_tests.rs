@@ -85,7 +85,6 @@ async fn assert_stream_failure(cut: SessionArchiveCut) {
 async fn archive_rejects_equal_length_tamper_after_settlement_before_preflight() {
     let fixture = Fixture::new(vec![b'A'; CHUNK_BYTES * 2 + 7]);
     overwrite(&fixture.artifact, 11);
-    // Seal/header preflight is bounded; body verification belongs to streaming.
     assert_stream_failure(fixture.prepare()).await;
 }
 
@@ -184,7 +183,6 @@ async fn archive_rejects_rehashed_chunk_evidence_against_captured_aggregate() {
                     .write(true)
                     .open(path.with_extension("reserved"))
                     .unwrap();
-                // The second chunk digest follows the fixed 64-byte seal header.
                 reservation.seek(SeekFrom::Start(64 + 32)).unwrap();
                 reservation.write_all(&Sha256::digest(&changed)).unwrap();
             }

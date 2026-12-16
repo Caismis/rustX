@@ -1,5 +1,3 @@
-//! One bounded filesystem owner for Skill requests and their cleanup.
-
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Instant;
@@ -10,7 +8,6 @@ use crate::{mutation::Arbitration, skills::UserSkills};
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// A data request and its following cleanup are the only queued jobs.
 #[derive(Default)]
 pub(super) struct Worker {
     sender: Mutex<Option<mpsc::SyncSender<Job>>>,
@@ -45,7 +42,6 @@ struct State {
     reply: Option<ClientReply>,
 }
 
-/// Control observation and a resource reply race under one short-lived lock.
 #[derive(Default)]
 pub(super) struct Lane {
     state: Mutex<State>,
@@ -95,8 +91,6 @@ impl Lane {
                 }
                 dispatch(&grant)
             }));
-            // A panic may follow an irreversible publication. Retire the lane
-            // without a logical reply so a mutating Host exchange stays unknown.
             let reply = if let Ok(reply) = reply {
                 Some(reply)
             } else {
@@ -171,7 +165,6 @@ mod tests {
         }
         let (entered, started) = mpsc::channel();
         let (release, held) = mpsc::channel::<()>();
-        // The child exits while its resource worker remains physically held.
         std::mem::forget(release);
         skills.hold_dispatch_for_test(entered, held);
         let marker = home.join("entered");
@@ -272,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Verify the disconnect and recovery against one journal.
+    #[allow(clippy::too_many_lines)]
     fn dispatched_skill_io_does_not_extend_disconnect_retention_or_escape_to_a_new_bind() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path().canonicalize().unwrap();

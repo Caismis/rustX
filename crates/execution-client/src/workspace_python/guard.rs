@@ -1,5 +1,3 @@
-//! Guard scripts, staging, and read-only executable-sibling validation.
-
 use std::fs::OpenOptions;
 use std::io::Write;
 #[cfg(test)]
@@ -185,7 +183,7 @@ pub(super) fn ensure_guard(diagnostic: &str) -> Option<PathBuf> {
 
 pub(super) fn install_guard(directory: &Path, diagnostic: &str) -> Option<PathBuf> {
     std::fs::create_dir_all(directory).ok()?;
-    let _ = diagnostic; // The immutable script reads the per-command diagnostic.
+    let _ = diagnostic;
     for (name, bytes) in [("python", GUARD_PYTHON), ("python3", GUARD_PYTHON3)] {
         let path = directory.join(name);
         if path.exists() {

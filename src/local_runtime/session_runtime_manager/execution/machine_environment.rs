@@ -1,5 +1,3 @@
-//! Owns the machine pair and the durable workspace registrations for the environment.
-
 use super::{EndpointAuthority, LocalExecutionEndpoint, SessionId, SessionRuntimeManager, sibling};
 use crate::local_runtime::environment::workspaces::{
     LOCAL_RECOVERY_KEY, REMOTE_RECOVERY_KEY, WorkspaceRegistration, Workspaces,
@@ -234,7 +232,6 @@ impl SessionRuntimeManager {
                 let settlement = machine.clone().settle().await;
                 match settlement {
                     Ok(()) => {
-                        // Serialize with OpenContext and publication of the last Session on this machine.
                         let _workspaces =
                             environment.workspaces.lock().expect("workspace registry");
                         manager.execution.retire_machine_contexts(&machine);
@@ -263,8 +260,6 @@ impl SessionRuntimeManager {
         Ok(endpoint)
     }
 
-    /// Cleanly stop the fixture's owned Client before installing a test carrier
-    /// or admitting a replacement against the same registrations.
     #[cfg(test)]
     pub(crate) async fn settle_fixture_local_machine(&self) -> io::Result<()> {
         if let Some(machine) = self.execution.machine.local.lock().await.take() {
@@ -509,7 +504,6 @@ impl SessionRuntimeManager {
             self.require_context_workspace_settled(records, row, check)?;
             RecoveryFence::require_session_settled(self.configuration.runtime_root(), &session)?;
             check()?;
-            // Registry serialization orders new generations with their OpenContext frames.
             let context = ContextId {
                 session,
                 generation: environment.generation()?,
@@ -751,8 +745,6 @@ impl SessionRuntimeManager {
             check_cancelled(cancelled)?;
             let registration = records.begin_remove(&environment.id(), id)?;
             if !machine_reserved {
-                // After a Server crash the old contexts are gone from memory.
-                // The domain receipt is the durable proof that they settled.
                 RecoveryFence::require_session_settled(
                     runtime,
                     &rustx_execution_protocol::SessionId::new(LOCAL_RECOVERY_KEY),

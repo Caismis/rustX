@@ -1,11 +1,3 @@
-//! Remote progress state, routing, subscriptions, and caller leases
-//! (Issue #205).
-//!
-//! The router keeps the caller, remote, and outbound-admission dimensions of
-//! a dispatched request's progress separate, retains payload-free
-//! tombstones only while a not-yet-consumed admission could resurrect caller
-//! ownership, and forgets a request at its own terminal forget point.
-
 use std::sync::{Arc, Mutex};
 
 use rmcp::model::ProgressNotificationParam;
@@ -16,11 +8,6 @@ use crate::tools::limits::bound_tool_progress;
 #[cfg(test)]
 use super::test_sync;
 
-/// The delivery capacity of one subscribed token.
-///
-/// Bounding a subscriber's queue can never erase a liveness *occurrence*: a
-/// full queue is a queue whose subscriber already holds this many
-/// undelivered proofs that the remote is alive.
 const PROGRESS_SUBSCRIPTION_CAPACITY: usize = 16;
 
 /// Routes remote progress notifications to the in-flight `tools/call` that
@@ -217,75 +204,41 @@ impl Default for McpProgressRouter {
 
 #[derive(Default)]
 pub(super) struct ProgressRouterState {
-    /// One entry per request that has been admitted or leased and has not
-    /// reached its terminal forget point. **No capacity eviction.**
     pub(super) requests: std::collections::HashMap<rmcp::model::RequestId, RequestProgress>,
-    /// The delivery index. A token appears here exactly while some caller
-    /// can still consume progress for it, which is what makes a relinquished
-    /// request's later notifications unsolicited rather than stored.
     owners: std::collections::HashMap<rmcp::model::ProgressToken, rmcp::model::RequestId>,
-    /// Unsolicited peer progress: counted, never stored.
     unsolicited: UnsolicitedProgress,
 }
 
-/// What the router retains about progress for tokens no rustX caller owns.
-///
-/// Deliberately O(1) and payload-free. An unknown token is peer-controlled,
-/// so it gets a counter and the most recent token value for diagnostics —
-/// never storage a flood could grow and never storage a live request's
-/// evidence has to compete for.
 #[derive(Default)]
 struct UnsolicitedProgress {
     dropped: u64,
     last: Option<rmcp::model::ProgressToken>,
 }
 
-/// Caller, remote, and outbound-admission state of one request.
 pub(super) struct RequestProgress {
-    /// The token rmcp minted for this request.
     token: rmcp::model::ProgressToken,
     caller: CallerOwnership,
     pub(super) remote: RemoteOwnership,
-    /// Whether the once-per-request outbound admission has reached the router.
-    /// A relinquished request only needs a tombstone while this is false.
     pub(super) admission_consumed: bool,
 }
 
-/// Where the dispatching call's progress-consumer ownership stands.
 enum CallerOwnership {
-    /// The dispatching call owns this request's progress and has not claimed
-    /// delivery yet. O(1) coalesced evidence waits here for it — including
-    /// across a correlated response, which says nothing about this
-    /// dimension.
     AwaitingSubscription(PendingProgress),
-    /// The dispatching call owns delivery directly.
     Subscribed(ProgressSubscriber),
-    /// The dispatching call is gone. Nothing is deliverable any more, and
-    /// the record exists only while a pending outbound admission could
-    /// otherwise resurrect an owner.
     Relinquished,
 }
 
-/// Whether a correlated response for this request can still arrive.
 #[derive(PartialEq, Eq)]
 pub(super) enum RemoteOwnership {
-    /// The peer has neither answered the request nor been refused it.
     Open,
-    /// The peer answered this request, or rustX refused to dispatch it. No
-    /// correlated response can ever arrive for it again.
     Terminal,
 }
 
 type ProgressSubscriber = tokio::sync::mpsc::Sender<ProgressNotificationParam>;
 
-/// The coalesced pre-subscription evidence of one known live token.
 #[derive(Default)]
 struct PendingProgress {
-    /// The most recent payload the peer sent for this token, when any.
     latest: Option<ProgressNotificationParam>,
-    /// How many notifications this entry represents. Only its non-zeroness
-    /// is load-bearing — it is the liveness occurrence — but retaining the
-    /// count keeps the coalescing honest in diagnostics.
     occurrences: u32,
 }
 
@@ -331,16 +284,12 @@ impl McpProgressRouter {
         test_sync::note_progress_admission(self.scope, id, token);
     }
 
-    /// Delivers one remote progress notification.
     pub(super) fn deliver(&self, notification: ProgressNotificationParam) {
         let mut state = self
             .state
             .lock()
             .expect("MCP progress router lock poisoned");
         let token = notification.progress_token.clone();
-        // No caller owns this token: either the peer invented it, or the
-        // request that owned it has relinquished. Either way no `ToolCall`
-        // will ever consume it, so it gets a counter, not storage.
         let owner = state.owners.get(&token).cloned();
         let live = owner.and_then(|id| state.requests.get_mut(&id));
         let Some(live) = live else {
@@ -350,10 +299,6 @@ impl McpProgressRouter {
         };
         match &mut live.caller {
             CallerOwnership::Subscribed(sender) => {
-                // Bounded, drop-on-full. This cannot erase a liveness
-                // occurrence: a full queue is a queue whose subscriber
-                // already holds `PROGRESS_SUBSCRIPTION_CAPACITY` undelivered
-                // proofs that the remote is alive.
                 let _ = sender.try_send(notification);
             }
             CallerOwnership::AwaitingSubscription(pending) => {
@@ -362,9 +307,6 @@ impl McpProgressRouter {
                 #[cfg(test)]
                 test_sync::note_pre_subscription_progress(self.scope, &token);
             }
-            // Unreachable: relinquishing removes the delivery index, so no
-            // owner is found for such a token above. Counted rather than
-            // stored, which is the fail-safe direction.
             CallerOwnership::Relinquished => {
                 state.unsolicited.dropped = state.unsolicited.dropped.saturating_add(1);
                 state.unsolicited.last = Some(token);
@@ -372,12 +314,6 @@ impl McpProgressRouter {
         }
     }
 
-    /// Takes the dispatching call's progress-consumer ownership of one
-    /// request.
-    ///
-    /// The lease owns the caller dimension above, and it is
-    /// deliberately taken *before* the call can park, fail or be cancelled:
-    /// dropping it is the single relinquish point every exit path shares.
     pub(super) fn lease(
         self: &Arc<Self>,
         id: rmcp::model::RequestId,
@@ -390,12 +326,6 @@ impl McpProgressRouter {
         }
     }
 
-    /// Claims delivery of one leased request's progress, taking anything
-    /// that arrived before this call with it.
-    ///
-    /// A request the peer has already answered may still be subscribed to:
-    /// the response ends remote execution, and this call is still alive
-    /// until it has processed that response and settled.
     fn subscribe(
         &self,
         id: &rmcp::model::RequestId,
@@ -409,27 +339,14 @@ impl McpProgressRouter {
                 .lock()
                 .expect("MCP progress router lock poisoned");
             let claimed = match state.requests.get_mut(id) {
-                // Unreachable while a lease exists, and fail-closed if it
-                // ever becomes reachable: a relinquished request is not
-                // resurrected by a subscription.
                 Some(entry) if matches!(entry.caller, CallerOwnership::Relinquished) => None,
                 Some(entry) => {
                     match std::mem::replace(&mut entry.caller, CallerOwnership::Subscribed(sender))
                     {
-                        // Whatever the outbound seam admitted, or an earlier
-                        // delivery coalesced, belongs to this call —
-                        // including across a correlated response.
                         CallerOwnership::AwaitingSubscription(pending) => pending.latest,
-                        // A token is minted once per request, so this is
-                        // unreachable in practice; taking the newest
-                        // subscriber is the fail-safe direction because the
-                        // dispatching call is the only consumer that can
-                        // report the evidence.
                         CallerOwnership::Subscribed(_) | CallerOwnership::Relinquished => None,
                     }
                 }
-                // The subscription beat the outbound seam's admission. Both
-                // orders create the same entry.
                 None => {
                     state.requests.insert(
                         id.clone(),
@@ -445,8 +362,6 @@ impl McpProgressRouter {
                 }
             };
             if let Some(latest) = claimed {
-                // The coalesced payload carries the liveness occurrence the
-                // pre-subscription state preserved.
                 let _ = claim.try_send(latest);
                 #[cfg(test)]
                 test_sync::note_progress_claimed(self.scope, id);
@@ -455,12 +370,6 @@ impl McpProgressRouter {
         McpProgressSubscription { receiver }
     }
 
-    /// The dispatching call relinquishes its progress-consumer ownership of
-    /// one request. Called exactly once, by [`McpProgressLease`]'s `Drop`.
-    ///
-    /// Nothing is deliverable to a caller that no longer exists, so the
-    /// payload and the delivery index go immediately. Only a pending
-    /// admission with an open remote side still needs a tombstone.
     fn relinquish(&self, id: &rmcp::model::RequestId, token: &rmcp::model::ProgressToken) {
         let mut state = self
             .state
@@ -471,9 +380,6 @@ impl McpProgressRouter {
             entry.caller = CallerOwnership::Relinquished;
             entry.admission_consumed || entry.remote == RemoteOwnership::Terminal
         } else {
-            // The relinquish beat the outbound seam's admission, which can
-            // still run: the record is what stops that admission from
-            // creating an owned entry nothing would forget.
             state.requests.insert(
                 id.clone(),
                 RequestProgress {
@@ -492,13 +398,6 @@ impl McpProgressRouter {
         }
     }
 
-    /// Records that no correlated response for this request can arrive any
-    /// more: the peer answered it, or rustX refused to dispatch it.
-    ///
-    /// This is **not** evidence that the dispatching call is gone, and it
-    /// therefore never removes evidence a live call has not claimed yet. It
-    /// completes the remote dimension, and forgets the request only when the
-    /// caller dimension is already terminal.
     pub(super) fn mark_remote_terminal(&self, id: &rmcp::model::RequestId) {
         let mut state = self
             .state
@@ -520,13 +419,11 @@ impl McpProgressRouter {
         test_sync::note_remote_terminal(self.scope, id);
     }
 
-    /// This router's probe identity.
     #[cfg(test)]
     pub(super) const fn scope(&self) -> u64 {
         self.scope
     }
 
-    /// How many live requests and pre-admission tombstones this router tracks.
     #[cfg(test)]
     pub(super) fn tracked_requests(&self) -> usize {
         self.state
@@ -536,7 +433,6 @@ impl McpProgressRouter {
             .len()
     }
 
-    /// How many tokens can still be delivered to a caller.
     #[cfg(test)]
     pub(super) fn deliverable_tokens(&self) -> usize {
         self.state
@@ -546,8 +442,6 @@ impl McpProgressRouter {
             .len()
     }
 
-    /// The coalesced pre-subscription occurrence count of one request, when
-    /// it is still waiting for its call to claim delivery.
     #[cfg(test)]
     pub(super) fn pending_occurrences(&self, id: &rmcp::model::RequestId) -> Option<u32> {
         match &self
@@ -563,7 +457,6 @@ impl McpProgressRouter {
         }
     }
 
-    /// Whether one request's call currently owns delivery.
     #[cfg(test)]
     fn is_subscribed(&self, id: &rmcp::model::RequestId) -> bool {
         self.state
@@ -574,7 +467,6 @@ impl McpProgressRouter {
             .is_some_and(|entry| matches!(entry.caller, CallerOwnership::Subscribed(_)))
     }
 
-    /// How many unsolicited progress notifications were counted and dropped.
     #[cfg(test)]
     fn unsolicited_dropped(&self) -> u64 {
         self.state
@@ -585,14 +477,6 @@ impl McpProgressRouter {
     }
 }
 
-/// One dispatching call's progress-consumer ownership of its own request.
-///
-/// It is taken as soon as the request id exists and dropped when the call's
-/// frame ends, whichever way it ends — a correlated response, cancellation,
-/// a deadline, transport loss, protocol corruption, a refused dispatch, or a
-/// panic. That is why no exit branch carries its own progress cleanup: the
-/// lease *is* the caller dimension of the ownership model, and dropping it
-/// is the only way to relinquish.
 pub(super) struct McpProgressLease {
     router: Arc<McpProgressRouter>,
     id: rmcp::model::RequestId,
@@ -600,8 +484,6 @@ pub(super) struct McpProgressLease {
 }
 
 impl McpProgressLease {
-    /// Claims delivery of this request's progress, taking every occurrence
-    /// observed before this moment with it.
     pub(super) fn subscribe(&self) -> McpProgressSubscription {
         self.router.subscribe(&self.id, &self.token)
     }
@@ -613,10 +495,6 @@ impl Drop for McpProgressLease {
     }
 }
 
-/// One in-flight call's claimed progress delivery.
-///
-/// Dropping it stops delivery; it is **not** the request's forget point,
-/// which belongs to [`McpProgressLease`] alone.
 pub(super) struct McpProgressSubscription {
     receiver: tokio::sync::mpsc::Receiver<ProgressNotificationParam>,
 }
@@ -626,8 +504,6 @@ impl McpProgressSubscription {
         self.receiver.recv().await
     }
 
-    /// Takes every notification already delivered to this subscription
-    /// without waiting for another.
     pub(super) fn drain(&mut self) -> Vec<ProgressNotificationParam> {
         let mut drained = Vec::new();
         while let Ok(notification) = self.receiver.try_recv() {
@@ -637,11 +513,6 @@ impl McpProgressSubscription {
     }
 }
 
-/// Forwards one remote progress notification through the generic progress
-/// seam.
-///
-/// The shared canonical normalization drops non-finite `completed`/`total`
-/// values, so the remote value needs no adapter-local filter.
 pub(super) fn report_remote_progress(
     context: &dyn McpProtocolContext,
     notification: ProgressNotificationParam,
@@ -656,12 +527,6 @@ pub(super) fn report_remote_progress(
     }));
 }
 
-/// Reports every occurrence this call already owns, in arrival order.
-///
-/// Liveness evidence the peer delivered before a terminal outcome genuinely
-/// happened first, so it is reported before that outcome is committed —
-/// including evidence the call claimed from the router only after its
-/// response had already resolved.
 pub(super) fn drain_remote_progress(
     context: &dyn McpProtocolContext,
     progress: &mut McpProgressSubscription,
@@ -671,15 +536,6 @@ pub(super) fn drain_remote_progress(
     }
 }
 
-/// Deterministic regressions for the progress ownership contract
-/// (Issue #205).
-///
-/// MCP progress is idle-liveness evidence, so state that can silently
-/// discard the only progress report of an admitted in-flight call turns
-/// genuine remote progress into a false idle timeout. These exercise the
-/// ownership boundary directly: no clock, no transport, no sleep — the
-/// router's own admission, delivery and ownership decisions are the whole
-/// contract.
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -700,11 +556,6 @@ mod tests {
         ProgressNotificationParam::new(token(value), progress)
     }
 
-    /// A known live request keeps its liveness occurrence under any amount
-    /// of payload pressure, and the payload it keeps is the most recent one.
-    ///
-    /// This is the coalescing contract stated exactly: detail may be
-    /// collapsed, the occurrence may not be lost.
     #[test]
     fn a_known_live_request_keeps_its_occurrence_under_payload_pressure() {
         let router = Arc::new(McpProgressRouter::default());
@@ -725,22 +576,12 @@ mod tests {
         );
     }
 
-    /// Peer-controlled unknown tokens can never evict a known `ToolCall`'s
-    /// liveness evidence, because they occupy no storage to evict it from.
-    ///
-    /// This is the finding the old fixed-size FIFO window failed: an unknown
-    /// token displaced an admitted request's only progress occurrence once
-    /// the window was full.
     #[test]
     fn unknown_peer_token_pressure_never_evicts_a_known_live_request() {
         let router = Arc::new(McpProgressRouter::default());
-        // One admitted request, with its only progress notification already
-        // delivered before it could subscribe.
         router.admit(&id(1), &token(1));
         let lease = router.lease(id(1), token(1));
         router.deliver(notification(1, 0.5));
-        // A peer flood, orders of magnitude above any cache a bounded
-        // pre-subscription window could have had.
         for unknown in 1_000..101_000_u32 {
             router.deliver(notification(unknown, 1.0));
         }
@@ -760,16 +601,10 @@ mod tests {
         assert!((delivered[0].progress - 0.5).abs() < f64::EPSILON);
     }
 
-    /// Far more concurrent admitted requests than the removed bound, every
-    /// one of them racing its own subscription, and every one still
-    /// observing its own remote liveness evidence.
     #[test]
     fn every_admitted_request_keeps_its_own_evidence_far_above_the_removed_bound() {
         let router = Arc::new(McpProgressRouter::default());
         let concurrent = 1_024_u32;
-        // The whole batch crosses its dispatch frontier first, and every
-        // server answers with progress, before any of them subscribes: the
-        // pre-subscription window, held open for all of them at once.
         let leases: Vec<_> = (0..concurrent)
             .map(|index| {
                 router.admit(&id(i64::from(index)), &token(index));
@@ -792,9 +627,6 @@ mod tests {
         }
     }
 
-    /// A subscriber's queue overflowing never erases the liveness fact: the
-    /// queue is full precisely because that many undelivered proofs are
-    /// already waiting for it.
     #[test]
     fn a_full_subscription_queue_still_holds_undelivered_liveness_evidence() {
         let router = Arc::new(McpProgressRouter::default());
@@ -833,20 +665,14 @@ mod tests {
         let router = Arc::new(McpProgressRouter::default());
         // 1. the outbound seam admits the request inside `Transport::send`.
         router.admit(&id(5), &token(5));
-        // 2. the dispatching call owns progress from the instant its request
-        //    id exists, and has not claimed delivery yet.
         let lease = router.lease(id(5), token(5));
-        // 3. genuine remote progress arrives first.
         router.deliver(notification(5, 0.25));
         assert_eq!(
             router.pending_occurrences(&id(5)),
             Some(1),
             "the observed occurrence is owned by the live call"
         );
-        // 4. the peer's correlated response arrives while the call is still
-        //    parked before `subscribe`.
         router.mark_remote_terminal(&id(5));
-        // 5. the evidence is still the call's.
         assert_eq!(
             router.pending_occurrences(&id(5)),
             Some(1),
@@ -854,7 +680,6 @@ mod tests {
              relinquished its progress ownership"
         );
         assert_eq!(router.tracked_requests(), 1);
-        // 6. the call finally claims delivery, and gets it.
         let delivered = lease.subscribe().drain();
         assert_eq!(
             delivered.len(),
@@ -863,7 +688,6 @@ mod tests {
              followed the response"
         );
         assert!((delivered[0].progress - 0.25).abs() < f64::EPSILON);
-        // 7. only the caller's own relinquish is terminal.
         drop(lease);
         assert_eq!(
             router.tracked_requests(),
@@ -873,7 +697,6 @@ mod tests {
         assert_eq!(router.deliverable_tokens(), 0);
     }
 
-    /// Admission is consumed even if the remote server never answers.
     #[test]
     fn an_admitted_relinquished_request_is_forgotten_while_remote_is_open() {
         let router = Arc::new(McpProgressRouter::default());
@@ -889,9 +712,6 @@ mod tests {
         assert_eq!(router.tracked_requests(), 0);
     }
 
-    /// A call that never subscribes still relinquishes: the lease is the
-    /// caller dimension, so cancellation, a deadline or any other exit
-    /// before the subscription leaves no retained token.
     #[test]
     fn a_call_that_never_subscribes_relinquishes_its_progress_state() {
         let router = Arc::new(McpProgressRouter::default());
@@ -918,9 +738,6 @@ mod tests {
         );
     }
 
-    /// A request rustX refused to dispatch can never be answered, so the
-    /// refusal is its remote terminality and it reaches the same forget
-    /// point as an answered one.
     #[test]
     fn a_refused_dispatch_reaches_the_same_forget_point() {
         let router = Arc::new(McpProgressRouter::default());
@@ -968,14 +785,8 @@ mod tests {
         assert_eq!(router.tracked_requests(), 0);
     }
 
-    /// Every ordering of the four events, and none of them leaks or loses.
-    ///
-    /// The ownership transitions are ordered by nothing, so the contract is stated
-    /// as a table rather than as one happy path: what each ordering must
-    /// preserve is the occurrence, and what each must reach is zero.
     #[test]
     fn every_ownership_ordering_preserves_evidence_and_returns_to_baseline() {
-        // admit -> subscribe -> progress -> response
         let router = Arc::new(McpProgressRouter::default());
         router.admit(&id(1), &token(1));
         let lease = router.lease(id(1), token(1));
@@ -990,7 +801,6 @@ mod tests {
         drop(lease);
         assert_eq!(router.tracked_requests(), 0);
 
-        // admit -> progress -> subscribe -> response
         let router = Arc::new(McpProgressRouter::default());
         router.admit(&id(2), &token(2));
         let lease = router.lease(id(2), token(2));
@@ -1001,7 +811,6 @@ mod tests {
         drop(lease);
         assert_eq!(router.tracked_requests(), 0);
 
-        // admit -> progress -> response -> subscribe (the review finding)
         let router = Arc::new(McpProgressRouter::default());
         router.admit(&id(3), &token(3));
         let lease = router.lease(id(3), token(3));
@@ -1011,7 +820,6 @@ mod tests {
         drop(lease);
         assert_eq!(router.tracked_requests(), 0);
 
-        // admit -> response -> subscribe, with no progress at all
         let router = Arc::new(McpProgressRouter::default());
         router.admit(&id(4), &token(4));
         let lease = router.lease(id(4), token(4));
@@ -1024,14 +832,12 @@ mod tests {
         drop(lease);
         assert_eq!(router.tracked_requests(), 0);
 
-        // admit -> relinquish -> response
         let router = Arc::new(McpProgressRouter::default());
         router.admit(&id(5), &token(5));
         drop(router.lease(id(5), token(5)));
         router.mark_remote_terminal(&id(5));
         assert_eq!(router.tracked_requests(), 0);
 
-        // subscribe -> admit: the subscription beat the outbound seam
         let router = Arc::new(McpProgressRouter::default());
         let lease = router.lease(id(6), token(6));
         let mut subscription = lease.subscribe();
@@ -1045,8 +851,6 @@ mod tests {
         assert_eq!(router.tracked_requests(), 0);
     }
 
-    /// Pending admission is the only reason a relinquished record survives;
-    /// terminal remote ownership consumes that reason too, idempotently.
     #[test]
     fn pending_admission_tombstones_end_at_admission_or_remote_terminality() {
         for subscribe in [false, true] {
@@ -1071,8 +875,6 @@ mod tests {
             }
         }
 
-        // A live subscriber retains evidence even if remote terminality
-        // precedes admission; only its lease may relinquish that evidence.
         let router = Arc::new(McpProgressRouter::default());
         let lease = router.lease(id(12), token(12));
         let mut subscription = lease.subscribe();
@@ -1085,8 +887,6 @@ mod tests {
         assert_eq!(router.deliverable_tokens(), 0);
     }
 
-    /// A long run of complete request lifecycles leaves the router at its
-    /// baseline cardinality, so nothing accumulates per historical request.
     #[test]
     fn a_completed_request_lifecycle_returns_the_router_to_baseline() {
         let router = Arc::new(McpProgressRouter::default());

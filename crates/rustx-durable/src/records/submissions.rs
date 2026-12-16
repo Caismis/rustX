@@ -261,7 +261,6 @@ mod tests {
             )
             .is_err()
         );
-        // The same correlation in another channel is a different submission.
         assert_eq!(
             put_submission(
                 &connection,

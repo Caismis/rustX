@@ -220,8 +220,6 @@ impl AuxiliaryWriter {
         cancelled
     }
 
-    /// One-shot test rendezvous after a real transaction returns successfully.
-    /// Disconnecting its release simulates loss of the committed acknowledgement.
     #[cfg(test)]
     pub(super) fn hold_next_commit_for_test(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
         let (entered, observed) = oneshot::channel();
@@ -232,7 +230,6 @@ impl AuxiliaryWriter {
         (observed, release)
     }
 
-    /// Keeps the existing worker's exact-confirmation path active after SQL exit.
     #[cfg(test)]
     pub(super) fn hold_confirmation_for_test(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
         let (entered, observed) = oneshot::channel();
@@ -249,7 +246,7 @@ impl AuxiliaryWriter {
     /// Reports `NotStarted` if the operating system cannot create the worker.
     /// # Panics
     /// A poisoned owner mutex indicates an internal invariant violation in the worker.
-    #[allow(clippy::too_many_lines)] // Required writes and their exact confirmation stay on this one reserved worker.
+    #[allow(clippy::too_many_lines)]
     pub fn start(
         store: Arc<dyn ConversationStore>,
         permit: impl Into<Arc<CallPermit>>,
@@ -315,8 +312,6 @@ impl AuxiliaryWriter {
                                 .expect("known-failure gate released");
                         }
                     }
-                    // The synchronous transaction call/unwind has finished before
-                    // an exact read is attempted. There is no replacement write.
                     let outcome = Arc::new(
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match written {
                             Err(AuxiliaryWriteFailure::Unknown { error }) => {
@@ -463,7 +458,6 @@ impl AuxiliaryWriterClient {
         })
     }
 
-    /// Nonblocking submission under the native cancellation/grant boundary.
     pub(super) fn submit(&self, intent: RequiredWrite) -> Result<SubmittedWrite, ContextError> {
         let intent = Arc::new(intent);
         let (reply, completed) = oneshot::channel();
@@ -688,8 +682,6 @@ mod tests {
                     .await
             });
             committed.await.unwrap();
-            // The real transaction committed, then its acknowledgement was lost
-            // by unwinding outside SQL. Only the exact read may resolve it.
             drop(lose_ack);
             confirmation_entered.await.unwrap();
             assert!(

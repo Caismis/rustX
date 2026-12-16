@@ -100,9 +100,6 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
             let mut goal = current
                 .cloned()
                 .ok_or_else(|| reject("No current Goal", current))?;
-            // Configuration revokes future pursuit without superseding an
-            // admitted round's exact interrupt authority. A later authorized
-            // resume changes the revision before any new round can start.
             goal.activation = GoalActivation::Disarmed;
             Ok(goal)
         }

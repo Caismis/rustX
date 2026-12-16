@@ -1,5 +1,3 @@
-//! Cold Skill readiness over real TLS/WSS with controlled propagation delay.
-
 use super::{Fixture, bounded, skill_review_regressions::admit_wss_pair};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -87,8 +85,6 @@ impl Direction {
     }
 }
 
-/// Reader and writer run independently: bytes wait until their arrival timestamp
-/// plus propagation delay. Consecutive reads do not each add a serialized sleep.
 async fn delay_direction(
     mut reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
@@ -203,7 +199,6 @@ impl DelayedProxy {
 
 impl Drop for DelayedProxy {
     fn drop(&mut self) {
-        // Dropping the accept owner's JoinSet aborts every connection direction.
         self.task.abort();
     }
 }
@@ -491,7 +486,7 @@ async fn calibrated_rtt(endpoint: &Endpoint) -> Vec<f64> {
     rtt_ms
 }
 
-#[allow(clippy::too_many_lines)] // One authoritative cold bind includes network and physical-read evidence.
+#[allow(clippy::too_many_lines)]
 async fn cold_distinct_filesystem_wss(attachment_mib: u64, full: bool) -> serde_json::Value {
     let fixture = Fixture::with_session_count(None, 1).await;
     let host_home = fixture
@@ -623,7 +618,7 @@ async fn cold_wss_distinct_filesystem_with_twenty_ms_added_rtt_is_complete() {
     .await;
 }
 
-#[allow(clippy::too_many_lines)] // One cold acceptance proof includes complete Client manifest and serialized ACK evidence.
+#[allow(clippy::too_many_lines)]
 async fn cold_many_empty_attachments_wss(attachments: usize) -> serde_json::Value {
     let fixture = Fixture::with_session_count(None, 1).await;
     let host_home = fixture
@@ -664,8 +659,6 @@ async fn cold_many_empty_attachments_wss(attachments: usize) -> serde_json::Valu
     let largest = Arc::new(AtomicU64::new(0));
     let (counted, acknowledged, maximum) =
         (bytes.clone(), acknowledgments.clone(), largest.clone());
-    // This observes one successful payload-record ACK, including zero-byte
-    // Entries batches; it does not count local visits or individual entries.
     endpoint.on_user_skill_chunk(move |length| {
         counted.fetch_add(length, Ordering::Relaxed);
         acknowledged.fetch_add(1, Ordering::Relaxed);
@@ -765,7 +758,6 @@ async fn cold_wss_3100_empty_attachments_at_twenty_ms_added_rtt_are_complete() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_wss_entry_count_limit_publishes_every_file() {
     Box::pin(bounded(async {
-        // The regular marker consumes one entry in the active package cap.
         let result = cold_many_empty_attachments_wss(MAX_PACKAGE_ENTRIES - 1).await;
         assert_eq!(
             result["bound_client_manifest"]["entries"],
@@ -818,7 +810,7 @@ async fn assert_only_bound_skill(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One real bind proves whole-catalog refusal and explicit .ignore recovery.
+#[allow(clippy::too_many_lines)]
 async fn cold_wss_entry_count_overflow_names_skill_and_ignore_restores_other_skill() {
     const VALID: &[u8] =
         b"---\nname: a-valid\ndescription: Earlier valid Skill\n---\nValid instructions.\n";
@@ -895,7 +887,6 @@ async fn cold_wss_entry_count_overflow_names_skill_and_ignore_restores_other_ski
         );
         assert!(client.try_wait().unwrap().is_none());
 
-        // Only the explicit author exclusion changes which packages are ready.
         std::fs::write(collection.join(".ignore"), "guide/\n").unwrap();
         fixture.load(0).await.unwrap().unwrap();
         assert!(Arc::ptr_eq(
@@ -933,7 +924,7 @@ enum RootOverflow {
     Bytes,
 }
 
-#[allow(clippy::too_many_lines)] // Both limits exercise the same real bind and author repair.
+#[allow(clippy::too_many_lines)]
 async fn root_overflow_recovers_sibling(overflow: RootOverflow) {
     const VALID: &[u8] =
         b"---\nname: a-valid\ndescription: Preserved sibling\n---\nSibling instructions.\n";
@@ -1015,7 +1006,6 @@ async fn root_overflow_recovers_sibling(overflow: RootOverflow) {
         );
         assert!(client.try_wait().unwrap().is_none());
 
-        // Move the root package, leaving the independent sibling outside the ignore.
         let moved = collection.join("guide");
         std::fs::create_dir(&moved).unwrap();
         std::fs::rename(&root_marker, moved.join("SKILL.md")).unwrap();
@@ -1071,7 +1061,7 @@ async fn cold_wss_root_byte_overflow_requires_named_move_and_ignore_recovers_sib
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One real WSS proof attributes routing and complete integrity to all three boundary files.
+#[allow(clippy::too_many_lines)]
 async fn cold_wss_entry_batch_byte_boundary_is_inclusive_and_complete() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
@@ -1195,8 +1185,6 @@ async fn cold_wss_entry_batch_byte_boundary_is_inclusive_and_complete() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opt-in 400 MiB attachment plus marker cold WSS transfer; set RUSTX_SKILL_WSS_MEASUREMENT_OUT to retain JSON"]
 async fn measure_400_mib_cold_wss_distinct_filesystem_at_twenty_ms_added_rtt() {
-    // This outer hang guard includes fixture materialization and readback;
-    // the production eager bind still has its unchanged 120-second deadline.
     tokio::time::timeout(
         Duration::from_secs(300),
         Box::pin(cold_distinct_filesystem_wss(400, true)),

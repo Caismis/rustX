@@ -64,7 +64,7 @@ impl Credential {
             ));
         }
         let digest = Sha256::digest(value.as_bytes()).into();
-        drop(value); // The policy retains no plaintext capability.
+        drop(value);
         Ok(Self(Mode::Capability(digest)))
     }
 
@@ -151,8 +151,6 @@ impl Credential {
                 if token.is_empty() || token.len() > MAX_JWT_BYTES {
                     return false;
                 }
-                // Signature and HS256 are library-owned. Claims use an explicit
-                // clock and the pinned Codex inclusive skew boundaries.
                 let mut validation = Validation::new(Algorithm::HS256);
                 validation.required_spec_claims.clear();
                 validation.validate_exp = false;

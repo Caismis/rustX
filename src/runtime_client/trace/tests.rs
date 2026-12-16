@@ -1,10 +1,3 @@
-//! Deterministic regressions for the native Trace inspection contract.
-//!
-//! Every scenario is built from real durable transitions on a real store, so
-//! what is asserted is what the authorities actually recorded. Nothing here
-//! sleeps or races: ordering is established by committing facts in order, and
-//! read cuts are captured explicitly at the point the assertion is about.
-
 use super::record::bound_record;
 use super::*;
 use crate::context::assembly::ContextGeneration;
@@ -39,19 +32,12 @@ use crate::tools::types::{
 };
 use chrono::{DateTime, TimeZone, Utc};
 
-// ---------------------------------------------------------------------------
-// Fixture vocabulary
-// ---------------------------------------------------------------------------
-
-/// Values that must never cross the inspection boundary. Each names the
-/// infrastructure authority it belongs to, so a failure says what leaked.
 const PROVIDER_CREDENTIAL: &str = "sk-live-provider-credential";
 const MCP_CREDENTIAL: &str = "mcp-server-bearer-credential";
 const EXECUTOR_ENVIRONMENT: &str = "EXECUTOR_SECRET_ENVIRONMENT_VALUE";
 const PROVIDER_CONTINUATION: &str = "opaque-provider-continuation-state";
 const MANAGED_OUTPUT_LOCATOR: &str = "/var/rustx/managed-output/private-store";
 
-/// Session-owned facts an inspector legitimately needs to see.
 const SYSTEM_PROMPT: &str = "You are the historical rustX agent under inspection.";
 const TOOL_DESCRIPTION: &str = "Run one non-interactive command inside the workspace.";
 
@@ -132,8 +118,6 @@ fn append(store: &dyn ConversationStore, kind: E, seconds: i64) {
     }
 }
 
-/// Appends one fact inside an explicitly named logical Step, so a regression
-/// can open a second Step instead of reusing the fixture's default one.
 fn append_in_step(store: &dyn ConversationStore, kind: E, seconds: i64, turn: &str) {
     let mut envelope = event(store, kind, seconds);
     envelope.turn_id = Some(TurnId::new(turn));
@@ -151,8 +135,6 @@ fn start(store: &dyn ConversationStore) {
     append(store, E::TurnStarted, 1);
 }
 
-/// Commits one actual request whose frozen snapshot carries both legitimate
-/// Session-owned input and every infrastructure secret Trace must withhold.
 fn request(store: &dyn ConversationStore, retry: u32) -> RequestSnapshot {
     request_with_tools(store, retry, None)
 }
@@ -183,9 +165,6 @@ fn request_with_identity(
     commit_request(store, prepared_request(store, retry, tools, identity), &[])
 }
 
-/// Builds one frozen snapshot without committing it, so a regression can
-/// state the exact immutable authority it is about — the frozen prompt or
-/// the frozen request-scoped context identities — before the start commit.
 fn prepared_request(
     store: &dyn ConversationStore,
     retry: u32,
@@ -245,11 +224,6 @@ fn prepared_request(
     snapshot
 }
 
-/// Commits one prepared request through the real durable start transition.
-///
-/// The store validates that `context` is exactly the ordered request-scoped
-/// context the snapshot froze, so a fixture cannot manufacture a disagreement
-/// between the two authorities this issue's Context path depends on.
 fn commit_request(
     store: &dyn ConversationStore,
     mut snapshot: RequestSnapshot,
@@ -462,7 +436,6 @@ fn request_record_of<'a>(page: &'a TracePage, snapshot: &RequestSnapshot) -> &'a
         .expect("the exact actual request record")
 }
 
-/// Commits one canonical Assistant message proposing one Tool call.
 fn propose_tool_call(
     store: &dyn ConversationStore,
     message_id: &str,
@@ -488,7 +461,6 @@ fn propose_tool_call(
         .unwrap();
 }
 
-/// Commits one canonical Tool message answering an exact call.
 fn settle_tool_call(
     store: &dyn ConversationStore,
     owner: &str,
@@ -530,10 +502,6 @@ fn bash_call(call_id: &str) -> ToolCall {
         arguments_error: None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Native semantics
-// ---------------------------------------------------------------------------
 
 #[test]
 fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
@@ -623,8 +591,6 @@ fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
     );
 }
 
-/// Retries are actual requests under one logical Step, ordered by the native
-/// ordinal, and reopening the durable store reproduces the page exactly.
 #[test]
 fn retries_stay_actual_requests_under_one_native_step_and_reopen_identically() {
     let directory = tempfile::tempdir().unwrap();
@@ -706,9 +672,6 @@ fn retries_stay_actual_requests_under_one_native_step_and_reopen_identically() {
     assert_eq!(page(&reopened), projected, "history reopens identically");
 }
 
-/// Historical request detail comes from the frozen snapshot and the Surface
-/// revision it referenced, so later configuration and later history cannot
-/// rewrite what an old request shows.
 #[test]
 fn historical_request_detail_ignores_later_configuration_and_later_history() {
     let store = store("conv_1d0b6c2a-41b1-7a37-9e11-f0b6a9a8c111");
@@ -727,8 +690,6 @@ fn historical_request_detail_ignores_later_configuration_and_later_history() {
     assert_eq!(before_request.context_window_tokens, 4096);
     let historical_context = before_request.messages.len();
 
-    // The Session moves on: new canonical history, and a later request that
-    // freezes a different model, a different prompt and a different catalog.
     store
         .append_canonical(&MessageBlock::User(
             crate::message::types::UserMessageBlock {
@@ -790,8 +751,6 @@ fn historical_request_detail_ignores_later_configuration_and_later_history() {
     assert!(!wire.contains("a-completely-different-model"));
 }
 
-/// Tool arguments, schema and result each come from their own authority, and
-/// the schema is the one the owning request actually carried.
 #[test]
 fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     let store = store("conv_5c27f0d1-93af-7a24-8e01-39d4cb3f1a22");
@@ -853,12 +812,10 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     let detail = detail_of(&store, &record.id);
     let tool = detail.tool.as_ref().expect("tool detail");
     assert_eq!(tool.lifecycle, TraceToolLifecycle::Settled);
-    // Arguments come from the canonical proposal, exactly as recorded.
     assert_eq!(
         tool.arguments.as_ref().unwrap().value,
         serde_json::json!({ "command": "ls -la\necho done", "timeout_seconds": 30, "description": "List the workspace <safely>" })
     );
-    // The schema comes from the owning request's own frozen catalog.
     let definition = tool.definition.as_ref().expect("historical definition");
     assert_eq!(definition.name, "bash");
     assert_eq!(definition.description.text, TOOL_DESCRIPTION);
@@ -866,12 +823,10 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
         definition.input_schema.value["properties"]["command"]["type"],
         serde_json::json!("string")
     );
-    // The native Bash contract identifies `command` as shell source.
     let source = tool.source.as_ref().expect("native source view");
     assert_eq!(source.field, "command");
     assert_eq!(source.language.as_deref(), Some("shell"));
     assert_eq!(source.text.text, "ls -la\necho done");
-    // The result comes from the canonical ToolMessage, not from Trace state.
     let result = tool.result.as_ref().expect("canonical result");
     assert_eq!(result.outcome, TraceToolOutcome::Success);
     assert_eq!(result.duration_ms, 1234);
@@ -894,7 +849,6 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     );
 }
 
-/// Frozen request input and the committed output have independent sources.
 #[test]
 fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_bytes() {
     use base64::Engine as _;
@@ -976,7 +930,6 @@ fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_byt
     );
 }
 
-/// A proposed call is not a started execution and never acquires a result.
 #[test]
 fn a_proposed_tool_call_does_not_imply_started_execution() {
     let store = store("conv_9ab3ee6f-1dcb-71b0-8ac3-1c6e2ad77f40");
@@ -1003,7 +956,6 @@ fn a_proposed_tool_call_does_not_imply_started_execution() {
         "an Assistant record carries proposals, never execution"
     );
 
-    // The same call inspected directly reports only what is proven.
     let anchor = TraceProjection::new(&store).unwrap();
     let detail = anchor.detail(&assistant.id).unwrap().unwrap();
     assert_eq!(detail.kind, TraceKind::Assistant);
@@ -1155,7 +1107,6 @@ fn execution_refines_the_request_without_adding_a_second_tool_row() {
     );
 }
 
-/// Provider completion is not canonical Assistant acceptance.
 #[test]
 fn provider_completion_does_not_imply_canonical_assistant_acceptance() {
     let store = store("conv_3f7b41c9-0a2e-7c55-93de-7cb0a2e41b90");
@@ -1182,8 +1133,6 @@ fn provider_completion_does_not_imply_canonical_assistant_acceptance() {
     );
 }
 
-/// An adoption committed while idle carries no Attempt of its own; it belongs
-/// to the first Attempt started after it, never to the previous turn.
 #[test]
 fn idle_adoption_belongs_to_the_attempt_started_after_it() {
     let store = store("conv_5b2c8e14-7d3a-7f19-a0c6-2e9b41d7f3a8");
@@ -1236,7 +1185,6 @@ fn idle_adoption_belongs_to_the_attempt_started_after_it() {
         .unwrap();
     start_attempt("attempt-a", 1);
     assert_eq!(users(), [Some("attempt-a".to_owned())]);
-    // The same retained input changes ownership only at the new native cut.
     assert_eq!(
         idle_read
             .refresh(std::slice::from_ref(&first.position), None)
@@ -1269,7 +1217,6 @@ fn idle_adoption_belongs_to_the_attempt_started_after_it() {
         .nth(1)
         .unwrap();
     assert_eq!(second.location.step_id, None);
-    // Both inputs can have left the latest page while the browser retains them.
     let read = TraceProjection::new(&store).unwrap();
     let latest = read.page(None, 1).unwrap();
     assert!(latest.records.iter().all(|row| row.kind != TraceKind::User));
@@ -1288,12 +1235,9 @@ fn idle_adoption_belongs_to_the_attempt_started_after_it() {
     );
 }
 
-/// Adopted inbound becomes a User record carrying its canonical content.
 #[test]
 fn adopted_inbound_becomes_a_user_record_with_canonical_content() {
     let store = store("conv_7e11c0a3-55bf-7d44-8bb2-6a41f0d8e5a7");
-    // The real acceptance and adoption path, so the anchor is the durable
-    // adoption transaction rather than a hand-built event.
     store
         .accept_inbound(crate::durable::InboundDraft {
             message_id: Some(MessageId::new("adopted-user")),
@@ -1360,8 +1304,6 @@ fn adopted_inbound_becomes_a_user_record_with_canonical_content() {
     ));
 }
 
-/// A request without a terminal stays incomplete even once its Attempt
-/// settled, and keeps no duration.
 #[test]
 fn a_missing_request_terminal_stays_incomplete_after_attempt_cancellation() {
     let store = store("conv_2374d917-94b7-7f4f-84ec-9587d2cf00ae");
@@ -1391,7 +1333,6 @@ fn a_missing_request_terminal_stays_incomplete_after_attempt_cancellation() {
     );
 }
 
-/// The terminal vocabulary never invents an outcome it was not given.
 #[test]
 fn the_terminal_vocabulary_does_not_infer_missing_outcomes() {
     use crate::events::types::{AttemptFailure, AttemptLimit};
@@ -1433,7 +1374,6 @@ fn the_terminal_vocabulary_does_not_infer_missing_outcomes() {
     );
 }
 
-/// Non-checkpoint terminals keep their outcome and operation identity after reopen.
 #[test]
 fn cancelled_and_skipped_compactions_survive_cold_trace_reconstruction() {
     use crate::runtime::identity::CompactionOperationId;
@@ -1503,8 +1443,6 @@ fn cancelled_and_skipped_compactions_survive_cold_trace_reconstruction() {
     check(&reopened);
 }
 
-/// Each native operation retains its own Started/terminal correlation even
-/// when many later compactions appear in the durable Journal.
 #[test]
 fn compaction_uses_the_next_boundary_even_far_back_in_history() {
     let store = store("conv_96847128-a59a-7bfa-8bf9-526873a32546");
@@ -1580,8 +1518,6 @@ fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
         .unwrap();
 }
 
-/// Parallel physical completion never reorders calls, and outcome certainty
-/// survives exactly as the canonical status recorded it.
 #[test]
 fn parallel_tool_completion_keeps_exact_call_order_and_certainty() {
     let store = store("conv_f9d35d43-770d-7909-8a66-3e665e82ae1d");
@@ -1668,7 +1604,6 @@ fn parallel_tool_completion_keeps_exact_call_order_and_certainty() {
     assert_eq!(tools[2].timing.duration_ms, None);
 }
 
-/// Workflow runs join by exact native run identity, never by definition name.
 #[test]
 fn workflow_runs_join_exact_native_identity_not_definition_name() {
     use crate::runtime::workflow::{WorkflowId, WorkflowRunId};
@@ -1711,12 +1646,6 @@ fn workflow_runs_join_exact_native_identity_not_definition_name() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Timing
-// ---------------------------------------------------------------------------
-
-/// Generation metrics use the request's own settled endpoints, and each one
-/// is unavailable rather than estimated when its evidence is missing.
 #[test]
 fn generation_metrics_use_authoritative_endpoints_only() {
     let usage = ModelUsage {
@@ -1743,7 +1672,6 @@ fn generation_metrics_use_authoritative_endpoints_only() {
     assert_eq!(complete.terminal_ms, 2_400);
     assert_eq!(complete.output_tokens_per_second, Some(125.0));
 
-    // No model output: TTFT, decode and throughput are all unknown.
     let silent = generation_metrics(
         GenerationEvidence {
             dispatch_after_start_ms: None,
@@ -1759,7 +1687,6 @@ fn generation_metrics_use_authoritative_endpoints_only() {
     assert_eq!(silent.terminal_ms, 900);
 }
 
-/// Throughput exists only when usage evidence supports it.
 #[test]
 fn throughput_requires_usage_evidence() {
     let evidence = GenerationEvidence {
@@ -1785,8 +1712,6 @@ fn throughput_requires_usage_evidence() {
     assert_eq!(measured.output_tokens_per_second, Some(500.0));
 }
 
-/// Reopening a Session reproduces the identical historical timing, because
-/// the evidence is durable and no wall clock participates.
 #[test]
 fn reopening_a_session_reproduces_identical_historical_timing() {
     let directory = tempfile::tempdir().unwrap();
@@ -1845,8 +1770,6 @@ fn reopening_a_session_reproduces_identical_historical_timing() {
     );
 }
 
-/// A request settled before generation evidence existed keeps no metrics
-/// rather than acquiring invented ones.
 #[test]
 fn a_request_without_generation_evidence_reports_no_metrics() {
     let store = store("conv_45ab90c1-0e7d-7ff2-8b7c-6d20ae91c334");
@@ -1866,17 +1789,10 @@ fn a_request_without_generation_evidence_reports_no_metrics() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Summary / detail transport
-// ---------------------------------------------------------------------------
-
-/// Summary pages stay bounded and carry no heavy request or Tool payload.
 #[test]
 fn summary_pages_carry_no_heavy_request_or_tool_payload() {
     let store = store("conv_8b336994-4dd2-73fa-839e-32d1aeb1f763");
     start(&store);
-    // A prompt far larger than any summary bound, so "the page carries a
-    // bounded preview" and "the page carries the prompt" stay distinguishable.
     let heavy_prompt = format!("{SYSTEM_PROMPT} {}", "P".repeat(40_000));
     let mut prepared = prepared_request(
         &store,
@@ -1966,7 +1882,6 @@ fn summary_pages_carry_no_heavy_request_or_tool_payload() {
             "each summary record stays inside its own bound"
         );
     }
-    // The heavy content is reachable, on demand, for the selected record.
     let detail = detail_of(&store, &record_of(&projected, TraceKind::Tool).id);
     let result = detail.tool.unwrap().result.unwrap();
     assert!(matches!(
@@ -1975,8 +1890,6 @@ fn summary_pages_carry_no_heavy_request_or_tool_payload() {
     ));
 }
 
-/// Detail is addressed by exact stable identity; an identity that names no
-/// record at this cut reports absence rather than a neighbour.
 #[test]
 fn detail_identity_is_exact_and_absent_records_report_absence() {
     let store = store("conv_20d19a4e-8bcf-7cb0-8b41-1ab2c9370f45");
@@ -1990,7 +1903,6 @@ fn detail_identity_is_exact_and_absent_records_report_absence() {
         assert_eq!(detail.id, record.id);
         assert_eq!(detail.kind, record.kind);
     }
-    // A sequence between two anchors resolves to nothing at all.
     let occupied: std::collections::BTreeSet<_> =
         projected.records.iter().map(|r| r.id.clone()).collect();
     let free = (1..200)
@@ -2003,7 +1915,6 @@ fn detail_identity_is_exact_and_absent_records_report_absence() {
     }
 }
 
-/// Paging terminates, every page is disjoint, and reads mutate nothing.
 #[test]
 fn paging_and_the_read_cut_are_finite_and_mutate_nothing() {
     let store = store("conv_26ca59cb-e63e-7f7f-8903-10861c5839ba");
@@ -2039,17 +1950,13 @@ fn paging_and_the_read_cut_are_finite_and_mutate_nothing() {
         "pages never repeat a record"
     );
 
-    // No read advanced any durable or live position.
     assert_eq!(store.load_head().unwrap(), before_head);
     assert_eq!(store.load_transcript_page(None, 64).unwrap(), transcript);
     assert_eq!(store.presentation_frontier().unwrap(), frontier);
-    // Detail reads are equally inert.
     let _ = read.detail(&all[0].id).unwrap();
     assert_eq!(store.load_head().unwrap(), before_head);
     assert_eq!(store.presentation_frontier().unwrap(), frontier);
 
-    // Explicit ordering point: native progress happens after the cut was
-    // captured and before the historical read. No sleep is involved.
     let later = request(&store, 40);
     assert_eq!(read.page(None, 7).unwrap(), newest, "the cut is immutable");
     assert!(page(&store).records.iter().any(|record| {
@@ -2072,7 +1979,6 @@ fn paging_and_the_read_cut_are_finite_and_mutate_nothing() {
     }
 }
 
-/// Lifecycle refresh stays bounded and repeats no immutable historical input.
 #[test]
 fn lifecycle_refresh_is_bounded_and_repeats_no_historical_input() {
     use crate::observation::capability_source::CapabilityView;
@@ -2191,9 +2097,6 @@ fn trace_page_native_proof_matches_structural_admission_at_budget_boundaries() {
         actual
     };
     compare(&original).unwrap();
-    // The native proof is conservative. Exercise both its boundary and the
-    // original structural admission boundary, rather than equating either
-    // admission budget with the smaller actual JSON byte count.
     for structural in [false, true] {
         for delta in [-1_isize, 0, 1] {
             let mut page = original.clone();
@@ -2430,8 +2333,6 @@ fn frozen_input_exposes_continuation_scope_without_opaque_replay_state() {
     );
 }
 
-/// The typed allowlist exposes Session-owned model-visible facts and keeps
-/// every infrastructure authority on the other side of the boundary.
 #[test]
 fn the_inspection_allowlist_exposes_session_facts_and_withholds_infrastructure() {
     let store = store("conv_61fd83b0-2f3a-70b6-8e4d-8c9e2a5d7103");
@@ -2495,7 +2396,6 @@ fn the_inspection_allowlist_exposes_session_facts_and_withholds_infrastructure()
         serde_json::to_string(&tool_detail).unwrap()
     );
 
-    // Session-owned, model-visible facts an inspector needs.
     for present in [
         SYSTEM_PROMPT,
         TOOL_DESCRIPTION,
@@ -2508,7 +2408,6 @@ fn the_inspection_allowlist_exposes_session_facts_and_withholds_infrastructure()
         assert!(exposed.contains(present), "withheld {present}");
     }
 
-    // Infrastructure authority and credentials, on the other side.
     for absent in [
         PROVIDER_CREDENTIAL,
         MCP_CREDENTIAL,
@@ -2541,7 +2440,6 @@ fn the_inspection_allowlist_exposes_session_facts_and_withholds_infrastructure()
     );
 }
 
-/// Oversized values are explicitly truncated rather than silently shortened.
 #[test]
 fn oversized_values_are_explicitly_truncated() {
     let store = store("conv_be417d20-6ab4-70a2-8b23-30c4e8f95cd2");
@@ -2581,8 +2479,6 @@ fn oversized_values_are_explicitly_truncated() {
     assert!(bounded.text.len() <= TRACE_DETAIL_TEXT_BYTES);
 }
 
-/// Record bounds account for JSON escaping and omit oversized identities
-/// whole rather than shortening them into different identities.
 #[test]
 fn record_bounds_account_for_escaping_and_omit_oversized_identities() {
     let store = store("conv_480c9ce8-b0e2-70c4-882d-ae5878fe0801");
@@ -2628,7 +2524,6 @@ fn record_bounds_account_for_escaping_and_omit_oversized_identities() {
     assert!(serde_json::to_vec(&record).unwrap().len() <= TRACE_RECORD_BYTES);
 }
 
-/// Request failure preserves the native cancellation and timeout classes.
 #[test]
 fn request_failure_preserves_native_cancellation_and_timeout_classes() {
     for (kind, state) in [
@@ -2643,12 +2538,6 @@ fn request_failure_preserves_native_cancellation_and_timeout_classes() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Current lifecycle evidence
-// ---------------------------------------------------------------------------
-
-/// Current runtime labels require an exact identity match and never supply
-/// timing; a durable terminal always wins.
 #[test]
 fn live_labels_require_exact_runtime_identity_and_never_supply_timing() {
     use crate::observation::capability_source::CapabilityView;
@@ -2719,10 +2608,8 @@ fn live_labels_require_exact_runtime_identity_and_never_supply_timing() {
     );
 }
 
-/// Records outside the newest window are repaired by identity and settle
-/// from their own durable terminals at a later cut.
 #[test]
-#[allow(clippy::too_many_lines)] // Two independent native lifecycles, one history.
+#[allow(clippy::too_many_lines)]
 fn older_records_are_repaired_and_settle_by_identity() {
     use crate::observation::capability_source::CapabilityView;
     use crate::runtime::identity::{RuntimeResourceRevision, ToolExecutionId};
@@ -2874,8 +2761,6 @@ fn older_records_are_repaired_and_settle_by_identity() {
     );
 }
 
-/// Canonical Tool artifacts merge by identity, first canonical occurrence
-/// owning image typing, and display metadata never decides type.
 #[test]
 fn canonical_tool_artifacts_merge_by_identity_with_first_occurrence_typing() {
     use crate::message::content::{FileReference, ImageReference};
@@ -2962,7 +2847,7 @@ fn canonical_tool_artifacts_merge_by_identity_with_first_occurrence_typing() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One durable scenario checks all bounded canonical categories.
+#[allow(clippy::too_many_lines)]
 fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
     use crate::message::content::{FileReference, ImageReference};
     for oversized in [false, true] {
@@ -3336,8 +3221,6 @@ fn managed_output_locators_and_diagnostics_are_exact_recorded_facts() {
 #[test]
 fn mandatory_request_identities_bound_the_entire_request_detail() {
     let bound = crate::observation::trace::bounds::TRACE_IDENTITY_BYTES;
-    // Includes derived Request/Assistant identities that exceed the bound
-    // even though their individual Attempt and Step components fit.
     for (attempt_len, step_len) in [(bound + 1, 1), (1, bound + 1), (bound / 2, bound / 2)] {
         let store = store("conv_ac56fc5d-a6f5-7885-8745-ac1fad19bb38");
         let identity = RequestIdentity {
@@ -3358,20 +3241,6 @@ fn mandatory_request_identities_bound_the_entire_request_detail() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Request-relative presentation facts (#372)
-//
-// Three relationships that a browser must never discover for itself. Every
-// scenario below establishes the relationship through the same durable
-// transitions production uses, then asserts what the server resolved — never
-// what a client could have inferred from the rows it happened to load.
-// ---------------------------------------------------------------------------
-
-/// Builds one canonical admitted Context fact, as Context Assembly commits
-/// it: the provenance is stated explicitly, because provenance is exactly
-/// what the Context presentation contract is about. A fixture that stamped
-/// every fact `Runtime` could not tell a native fact apart from an
-/// extension's, which is the distinction Trace has to preserve.
 fn context_message(id: &str, source: UserSource, kind: ContextKind, text: &str) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new(id),
@@ -3382,16 +3251,10 @@ fn context_message(id: &str, source: UserSource, kind: ContextKind, text: &str) 
     })
 }
 
-/// One native runtime-owned Context fact. Context Assembly assigns
-/// `UserSource::Runtime` to every native contributor lane.
 fn runtime_context(id: &str, kind: ContextKind, text: &str) -> MessageBlock {
     context_message(id, UserSource::Runtime, kind, text)
 }
 
-/// One certified extension's Context fact, with the exact contributor
-/// identity rustX assigns at admission. The extension lane always produces
-/// `ContextKind::ExtensionEnvironment`, so the family alone can never
-/// identify which extension produced the fact.
 fn extension_context(id: &str, extension: &str, text: &str) -> MessageBlock {
     context_message(
         id,
@@ -3403,7 +3266,6 @@ fn extension_context(id: &str, extension: &str, text: &str) -> MessageBlock {
     )
 }
 
-/// The exact certified-extension provenance of one projected Context fact.
 fn extension_source(extension: &str) -> TraceContextSource {
     TraceContextSource::CertifiedExtension {
         contributor: CertifiedExtensionIdentity::new(extension).expect("extension identity"),
@@ -3435,8 +3297,6 @@ fn identity_of(turn: &str, retry: u32) -> RequestIdentity {
     }
 }
 
-/// Commits one actual request with an exact frozen prompt and exact frozen
-/// request-scoped context identities.
 fn request_with(
     store: &dyn ConversationStore,
     turn: &str,
@@ -3516,8 +3376,6 @@ fn context_of(page: &TracePage, index: usize) -> Vec<TraceContextPresentation> {
         .clone()
 }
 
-/// §13.1–3: the classification is resolved against the nearest preceding
-/// actual request, by exact historical value equality of two frozen prompts.
 #[test]
 fn system_prompt_state_follows_the_previous_actual_request() {
     let store = store("conv_5f1d0f60-2f4e-7a11-9b02-6b8cf1a0d301");
@@ -3542,7 +3400,6 @@ fn system_prompt_state_follows_the_previous_actual_request() {
         system_of(&projected, 2).state,
         TraceSystemPromptState::Changed
     );
-    // `Unchanged` does not repeat a preview the preceding row already carries.
     assert!(system_of(&projected, 1).preview.is_none());
     assert_eq!(
         system_of(&projected, 0).preview.unwrap().text,
@@ -3552,8 +3409,6 @@ fn system_prompt_state_follows_the_previous_actual_request() {
     assert_eq!(system_of(&projected, 2).preview.unwrap().text, "prompt-B");
 }
 
-/// §13.7: a fresh logical Step opens at `retry_number == 0`, which is not
-/// evidence that no earlier actual request exists.
 #[test]
 fn a_fresh_step_at_retry_zero_is_still_compared_with_the_previous_request() {
     let store = store("conv_61ab8f2c-9d7a-7c41-8f13-2a9c0e5f1b22");
@@ -3587,8 +3442,6 @@ fn a_fresh_step_at_retry_zero_is_still_compared_with_the_previous_request() {
     );
 }
 
-/// §13.4: page boundaries are a client's view, not native authority. A page
-/// that starts after the predecessor reports exactly what a whole page does.
 #[test]
 fn a_page_boundary_cannot_turn_changed_into_initial() {
     let store = store("conv_7c4f2b80-1e55-7d20-8a64-0cb4e2d7f911");
@@ -3600,7 +3453,6 @@ fn a_page_boundary_cannot_turn_changed_into_initial() {
 
     let whole = page(&store);
     let read = TraceProjection::new(&store).unwrap();
-    // One record at a time, so the newest page contains no predecessor row.
     let newest = read.page(None, 1).unwrap();
     assert_eq!(newest.records.len(), 1);
     let only = newest.records[0]
@@ -3616,9 +3468,6 @@ fn a_page_boundary_cannot_turn_changed_into_initial() {
     assert_eq!(only.system_prompt, system_of(&whole, 1));
 }
 
-/// §13.5–6: the classification is a historical fact. Reopening the durable
-/// store reproduces it, and later requests with other prompts — the shape a
-/// reconfigured Session produces — never rewrite an older row.
 #[test]
 fn historical_system_classification_survives_reopen_and_later_requests() {
     let directory = tempfile::tempdir().unwrap();
@@ -3633,8 +3482,6 @@ fn historical_system_classification_survives_reopen_and_later_requests() {
     completion(&store, &second, None, None, 6);
     let historical = page(&store);
 
-    // A later request froze a third prompt, exactly as a reconfigured System
-    // contributor generation would. It is a new row, not a rewrite.
     let third = request_with(&store, "1", 2, "prompt-C", &[]);
     completion(&store, &third, None, None, 8);
     let extended = page(&store);
@@ -3650,8 +3497,6 @@ fn historical_system_classification_survives_reopen_and_later_requests() {
     assert_eq!(page(&reopened).records, extended.records);
 }
 
-/// §13.8, 13.10–12: identity, order, provenance and semantic family all come
-/// from the immutable snapshot and keyed Ledger reads.
 #[test]
 fn canonical_context_is_projected_from_the_frozen_request_identities() {
     let store = store("conv_2d90c1af-6b34-7a05-8e77-9f1c4b6a2e50");
@@ -3717,17 +3562,11 @@ fn canonical_context_is_projected_from_the_frozen_request_identities() {
         );
     }
     assert_eq!(additions[0].preview.as_ref().unwrap().text, "Goal: active");
-    // The internal ContextKind payload stays inside the runtime: a family
-    // name crosses, a complete GoalSnapshot does not.
     let wire = serde_json::to_string(&page(&store)).unwrap();
     assert!(!wire.contains("ship the release"));
     assert!(!wire.contains("autonomous_round_budget"));
 }
 
-/// §13.9: the Context Engine admits request context once, at the first
-/// successful start. Retry and recovery requests reuse it, so their own
-/// snapshots list none and Trace re-emits nothing. No Trace-local "already
-/// displayed" state exists to get this right or wrong.
 #[test]
 fn retry_and_recovery_requests_introduce_no_duplicate_context() {
     let store = store("conv_4e77b013-8c2a-7f39-9d54-3b6a1c8e70df");
@@ -3764,9 +3603,6 @@ fn retry_and_recovery_requests_introduce_no_duplicate_context() {
     );
 }
 
-/// §13.13–14: Trace states what the authorities recorded. Compaction is not
-/// a Context-removal fact, and request-only input has no canonical identity
-/// to promote into one.
 #[test]
 fn compaction_and_request_only_input_never_become_context_facts() {
     use crate::model::input::{
@@ -3794,8 +3630,6 @@ fn compaction_and_request_only_input_never_become_context_facts() {
         5,
     );
 
-    // A request whose only extra input is request-only carryover: it has no
-    // canonical MessageId, so it is request detail and nothing else.
     let stream = crate::runtime::identity::PublicationStreamId::new("stream-1");
     let mut prepared = prepared_request(&store, 1, None, identity_of("1", 1));
     "prompt-A".clone_into(&mut prepared.effective_system_prompt);
@@ -3821,8 +3655,6 @@ fn compaction_and_request_only_input_never_become_context_facts() {
         context_of(&projected, 1).is_empty(),
         "request-only carryover is never canonical Context presentation"
     );
-    // It is still reachable where it belongs: as a request-only item of the
-    // heavy request detail, with no canonical identity attached to it.
     let detail = detail_of(
         &store,
         &projected
@@ -3848,7 +3680,6 @@ fn compaction_and_request_only_input_never_become_context_facts() {
         .expect("the request-only item remains request detail");
     assert!(carryover.message_id.is_none());
     assert_eq!(carryover.role, TraceMessageRole::User);
-    // Compaction contributes a record, never a Context fact of its own.
     let compaction = record_of(&projected, TraceKind::Compaction);
     assert!(compaction.request.is_none());
     assert_eq!(
@@ -3860,9 +3691,6 @@ fn compaction_and_request_only_input_never_become_context_facts() {
     );
 }
 
-/// §13.15–16: a Context presentation is reproducible and bounded. An
-/// adversarial payload shortens the list deterministically, in native order,
-/// and never invents or shortens an identity.
 #[test]
 fn context_presentation_is_reproducible_and_bounded() {
     let directory = tempfile::tempdir().unwrap();
@@ -3899,8 +3727,6 @@ fn context_presentation_is_reproducible_and_bounded() {
     );
     assert!(serde_json::to_vec(record).unwrap().len() <= TRACE_RECORD_BYTES);
     assert!(serde_json::to_vec(&projected).unwrap().len() <= TRACE_PAGE_BYTES);
-    // A deterministic prefix in frozen order: never a sampled or reordered
-    // subset, and never a synthetic replacement identity.
     for (index, addition) in summary.context_additions.iter().enumerate() {
         assert_eq!(
             addition
@@ -3916,8 +3742,6 @@ fn context_presentation_is_reproducible_and_bounded() {
     assert_eq!(page(&reopened).records, projected.records);
 }
 
-/// An identity longer than the Trace identity bound is omitted whole. It is
-/// never shortened into a different identity that refers to nothing.
 #[test]
 fn an_oversized_context_identity_is_omitted_whole() {
     let store = store("conv_0f6b52d7-9a48-7bc3-8e01-74d3fa26c519");
@@ -3976,11 +3800,6 @@ fn an_oversized_context_identity_is_omitted_whole() {
     );
 }
 
-/// Request-scoped context that is not an admitted Context fact never becomes
-/// durable in the first place: the start transition rejects it, so no Trace
-/// read can encounter one. Trace keeps its own typed guard for the same
-/// invariant rather than downgrading such a message into an ordinary User
-/// message, but the durable authority is what makes the case unreachable.
 #[test]
 fn request_scoped_context_that_is_not_an_admitted_context_fact_never_commits() {
     let store = store("conv_36c0a4e1-8f27-7d5a-9b34-1e78cd05f2a6");
@@ -4004,7 +3823,6 @@ fn request_scoped_context_that_is_not_an_admitted_context_fact_never_commits() {
         ConversationStoreError::InvalidReference(ref detail)
             if detail.contains("canonical context has no accepted contribution record")
     ));
-    // Nothing committed, so the conversation still has no request at all.
     assert!(
         !page(&store)
             .records
@@ -4013,11 +3831,8 @@ fn request_scoped_context_that_is_not_an_admitted_context_fact_never_commits() {
     );
 }
 
-/// §13.17–20: Background, Subagent and Workflow records carry the exact
-/// outer `ToolCallId` their own native start fact froze. Reused Tool, Agent
-/// and Workflow names cannot cross-correlate them.
 #[test]
-#[allow(clippy::too_many_lines)] // One native correlation fixture spans both identity domains.
+#[allow(clippy::too_many_lines)]
 fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     let store = store("conv_a7f34b28-5c91-7e06-8d42-3fb8c0e17d54");
     start(&store);
@@ -4062,8 +3877,6 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
         },
         3,
     );
-    // The durable contract derives this event's canonical identity from the
-    // subagent it opens; ownership is not an ordinary standalone fact.
     ownership.event_id = EventId::new(format!("subagent-committed-event:{subagent}"));
     let mut resumed_ownership = ownership.clone();
     let mut client_ownership = ownership.clone();
@@ -4218,8 +4031,6 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
         correlated(TraceKind::Workflow).as_deref(),
         Some("call-workflow")
     );
-    // Every other kind carries none: the relation exists only where a native
-    // start fact recorded it.
     for record in &projected.records {
         if !matches!(
             record.kind,
@@ -4230,9 +4041,6 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     }
 }
 
-/// §13.21–22: the correlation is a frozen native fact, so it survives both a
-/// page that excludes the parent Tool row and a lifecycle refresh — and a
-/// lifecycle refresh never carries immutable presentation data at all.
 #[test]
 fn tool_correlation_survives_paging_and_lifecycle_refresh() {
     let store = store("conv_b0925de4-4a13-7f87-8c56-2d7e9a0b1f64");
@@ -4294,7 +4102,6 @@ fn tool_correlation_survives_paging_and_lifecycle_refresh() {
         Some("call-parent".to_owned())
     );
 
-    // Lifecycle refresh carries mutable lifecycle facts only.
     let updates = read
         .refresh(
             &page(&store)
@@ -4329,17 +4136,6 @@ fn tool_correlation_survives_paging_and_lifecycle_refresh() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Read-responsibility ownership (#372 revision)
-//
-// Immutable historical presentation and mutable lifecycle repair are separate
-// responsibilities. The regressions below prove that as an implementation
-// property — deterministic counters around the two immutable relationship
-// paths — rather than inferring it from how long a refresh took.
-// ---------------------------------------------------------------------------
-
-/// A current-runtime snapshot with no running attempt, so live repair is
-/// exercised without refining any durable state.
 fn quiet_snapshot(
     store: &dyn ConversationStore,
 ) -> crate::runtime_client::snapshot::RuntimeClientSnapshot {
@@ -4364,9 +4160,6 @@ fn quiet_snapshot(
     .0
 }
 
-/// Commits one actual request that owns both immutable relationships: a
-/// System Prompt to classify against its predecessor, and canonical Context
-/// of its own.
 fn related_request(store: &dyn ConversationStore, retry: u32, prompt: &str) -> RequestSnapshot {
     let context = [
         runtime_context(
@@ -4385,13 +4178,6 @@ fn related_request(store: &dyn ConversationStore, retry: u32, prompt: &str) -> R
     frozen
 }
 
-/// A lifecycle refresh resolves no immutable relationship.
-///
-/// Building a summary page runs both relationship paths; refreshing the same
-/// record runs neither. This is not a performance note: a refresh may cover
-/// `TRACE_RECORD_LIMIT` records, and an error reached only while resolving a
-/// request's Context presentation must not be able to make that record's
-/// lifecycle repair unavailable. A path that is never entered cannot fail.
 #[test]
 fn a_lifecycle_refresh_resolves_no_immutable_presentation_relationship() {
     use super::summary::probe;
@@ -4401,7 +4187,6 @@ fn a_lifecycle_refresh_resolves_no_immutable_presentation_relationship() {
     let frozen = related_request(&store, 1, "prompt-B");
     let projection = TraceProjection::new(&store).unwrap();
 
-    // 1. A summary page resolves both relationships, exactly as it must.
     probe::reset();
     let page = projection.page(None, TRACE_PAGE_LIMIT).unwrap();
     let (system, context) = probe::counts();
@@ -4417,7 +4202,6 @@ fn a_lifecycle_refresh_resolves_no_immutable_presentation_relationship() {
     assert_eq!(summary.system_prompt.state, TraceSystemPromptState::Changed);
     assert_eq!(summary.context_additions.len(), 2);
 
-    // 2. The same record's lifecycle resolves neither.
     probe::reset();
     let updates = projection
         .refresh(
@@ -4431,7 +4215,6 @@ fn a_lifecycle_refresh_resolves_no_immutable_presentation_relationship() {
         "lifecycle refresh entered an immutable presentation path"
     );
 
-    // 3. And the lifecycle it produced is still correct.
     assert_eq!(updates.len(), 1);
     let update = &updates[0];
     assert_eq!(update.id, record.id);
@@ -4456,8 +4239,6 @@ fn a_lifecycle_refresh_resolves_no_immutable_presentation_relationship() {
     }
 }
 
-/// The relationship paths stay unentered for every retained cursor, so a
-/// larger interest set cannot reintroduce O(N) immutable reconstruction.
 #[test]
 fn refreshing_many_request_cursors_reconstructs_no_immutable_presentation() {
     use super::summary::probe;
@@ -4499,7 +4280,6 @@ fn refreshing_many_request_cursors_reconstructs_no_immutable_presentation() {
         (0, 0),
         "a wider interest set reintroduced immutable reconstruction"
     );
-    // Every admitted batch is complete; the ninth interest is rejected.
     assert!(
         projection
             .refresh(
@@ -4510,8 +4290,6 @@ fn refreshing_many_request_cursors_reconstructs_no_immutable_presentation() {
     );
 }
 
-/// A lifecycle update states exactly the mutable facts of the summary row it
-/// refreshes — no more, and nothing different.
 #[test]
 fn a_lifecycle_update_restates_its_summary_rows_mutable_facts_exactly() {
     let store = store("conv_9d47f0ba-1c35-7b84-8e20-6f3a5d1c9e74");
@@ -4602,16 +4380,6 @@ fn a_lifecycle_update_restates_its_summary_rows_mutable_facts_exactly() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Exact canonical Context provenance (#372 revision)
-// ---------------------------------------------------------------------------
-
-/// Provenance is the canonical message's own `UserSource`, kept exact.
-///
-/// Two certified extensions contribute the same context family in the same
-/// request. The family, the assembly generation, the contributor list and the
-/// message order are all identical between them, so nothing but the frozen
-/// `UserSource` can tell them apart — and Trace must.
 #[test]
 fn two_certified_extensions_stay_distinguishable_by_exact_contributor_identity() {
     let directory = tempfile::tempdir().unwrap();
@@ -4670,14 +4438,10 @@ fn two_certified_extensions_stay_distinguishable_by_exact_contributor_identity()
         additions[1].source, additions[2].source,
         "two extensions of one family must not collapse to one provenance"
     );
-    // The exact identity is on the wire, not a coarse namespace standing in
-    // for it, and the internal Context payload still never crosses.
     let wire = serde_json::to_string(&page(&store)).unwrap();
     assert!(wire.contains("vendor-a.environment"));
     assert!(wire.contains("vendor-b.environment"));
     assert!(!wire.contains("agent_status_metadata"));
-    // Exact extension identity is bounded by its own contract, well inside
-    // the Trace identity and summary byte bounds.
     let projected = page(&store);
     let record = record_of(&projected, TraceKind::Request);
     assert!(
@@ -4836,9 +4600,6 @@ fn non_admitted_context_provenance_is_rejected_after_durable_request_start() {
     }
 }
 
-/// The current producer resolves one whole predecessor snapshot. Only six pairs
-/// can be emitted here; the wire's independent enums do not encode this narrower
-/// construction invariant, so clients must still preserve each supplied fact.
 #[test]
 fn predecessor_presentation_state_matrix() {
     use super::oracle_summary::OriginalPreviousRequest as PreviousRequest;
@@ -4876,8 +4637,6 @@ fn predecessor_presentation_state_matrix() {
     }
 }
 
-/// T1-01/02/03: both relationships use one exact predecessor, even when the
-/// newest page excludes it. Full frozen values determine equality, not prefixes.
 #[test]
 fn shared_predecessor_compares_complete_prompt_and_tool_definitions() {
     use super::summary::probe;
@@ -4960,7 +4719,6 @@ fn shared_predecessor_compares_complete_prompt_and_tool_definitions() {
     }
 }
 
-/// T1-02: four independent content bounds plus empty values and no predecessor.
 #[test]
 fn predecessor_prompt_bounds_are_independent_and_empty_is_available() {
     for (previous_long, current_long) in
@@ -5055,7 +4813,6 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
         projection.detail(&current.id).is_err(),
         "detail cannot downgrade the same error"
     );
-    // Lifecycle only reads the current snapshot, never the broken predecessor.
     super::summary::probe::reset();
     assert_eq!(
         projection
@@ -5106,8 +4863,6 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     assert!(detail.previous_system_prompt.is_none());
 }
 
-/// One exact proposal supplies both immutable summary fields. Same-name calls
-/// and a reused provider id in another Step cannot supply each other's input.
 #[test]
 fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
     use super::summary::probe;
@@ -5425,8 +5180,6 @@ fn native_numeric_tool_locator(
     }
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
 
@@ -5666,7 +5419,7 @@ mod header_tests;
 mod inspection_tests;
 
 #[test]
-#[allow(clippy::too_many_lines)] // One immutable-cut and original-body read proof.
+#[allow(clippy::too_many_lines)]
 fn workflow_node_frontiers_refresh_at_the_original_tool_step_without_reading_bodies() {
     use base64::Engine;
     let store = store("conv_a7f34b28-5c91-7e06-8d42-3fb8c0e17d54");

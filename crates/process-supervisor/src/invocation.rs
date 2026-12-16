@@ -35,9 +35,6 @@ pub struct HookExecutableIdentity {
 /// The environment variable carrying the serialized [`ProgramInvocation`].
 pub const PROGRAM_INVOCATION_ENV: &str = "RUSTX_SUPERVISOR_PROGRAM";
 
-/// The runner queues a single descriptor on its anonymous control socket
-/// before spawning the supervisor. The inner supervisor takes it before READY,
-/// so it cannot consume a byte from the subsequent START/TERMINATE stream.
 #[cfg(unix)]
 pub(crate) mod private_stdin {
     use std::io::{self, IoSlice, IoSliceMut};

@@ -1,4 +1,3 @@
-//! Constructor-only finite historical reading, with no live publication or execution owner.
 use crate::durable::observation::{
     ObservationReadCut, TraceBootstrapFact as B, TraceFactData as D, TraceFactHeader,
     TraceFactKind as K, TraceFactQuery, TraceFactScope,
@@ -191,9 +190,6 @@ fn read_compaction(
             "compaction_started" | "compaction_chunk_accepted" => {
                 context.compaction_progress =
                     read_compaction_progress(store, witness.sequence, witness.value)?;
-                // This reader has only historical authorities and no execution
-                // owner. An unfinished prefix is not proof that work survived
-                // a process restart; live hosts receive owner publications.
                 context.compaction_in_progress = false;
             }
             "compaction_failed"
@@ -210,7 +206,6 @@ fn read_compaction(
             _ => {}
         }
     }
-    // A fresh process does not own unfinished historical work.
     context.compaction_operations = store
         .latest_compaction_operations(cut.read.journal)?
         .into_iter()
@@ -279,7 +274,6 @@ fn read_compaction_progress(
     })
 }
 
-/// Reads one committed completion at the bootstrap cut without replaying live state.
 pub(super) fn read_latest_compaction(
     store: &dyn ConversationStore,
     cut: &ObservationReadCut,

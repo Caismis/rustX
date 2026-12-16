@@ -1,6 +1,3 @@
-//! Pi's first-line source directive. Parse before worker admission so the
-//! requested time includes startup and a misplaced directive cannot run code.
-
 use rustx_execution_protocol::Seconds;
 use std::time::Duration;
 

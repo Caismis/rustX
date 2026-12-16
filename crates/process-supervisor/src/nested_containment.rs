@@ -186,12 +186,6 @@ pub trait NestedAnchorAuthority: Send + Sync + std::fmt::Debug {
     fn release(&self, unit: ProcessUnitId, pgid: i32) -> BoxFuture<'static, ()>;
 }
 
-/// The process's one nested anchor authority.
-///
-/// The slot is a lock rather than a `OnceLock` only so the test suite can
-/// install a recording authority around one test and remove it again;
-/// [`INSTALLED`] preserves the production one-time-and-sticky contract
-/// regardless.
 static AUTHORITY: std::sync::RwLock<Option<std::sync::Arc<dyn NestedAnchorAuthority>>> =
     std::sync::RwLock::new(None);
 static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -346,8 +340,6 @@ impl ProcessUnitAnchor {
         }
     }
 
-    /// Discards the lease without emitting a release, keeping the parent's
-    /// retained anchor alive.
     fn forget(&mut self) {
         self.authority = None;
     }
@@ -403,7 +395,6 @@ impl AnchorGate {
     /// Awaits the outstanding offer. Only valid while [`AnchorGate::is_pending`].
     pub async fn settle_offer(&mut self) -> Result<(), AnchorError> {
         let Self::Pending(pending) = self else {
-            // Not pending: park forever so this select arm never fires.
             std::future::pending::<()>().await;
             unreachable!("a non-pending anchor gate never resolves");
         };
@@ -448,9 +439,6 @@ impl AnchorGate {
 mod tests {
     use super::{AnchorError, AnchorGate, allocate_unit_id, is_nested, retain_with};
 
-    /// In the top-level process there is no authority, so retention is an
-    /// immediate unanchored lease and existing single-level behaviour is
-    /// unchanged.
     #[tokio::test]
     async fn the_top_level_process_retains_nothing() {
         let _serial = super::test_authority_lock().lock().await;
@@ -461,7 +449,6 @@ mod tests {
         assert!(!anchor.is_anchored());
     }
 
-    /// Unit identities are unique within a process.
     #[test]
     fn unit_identities_are_unique() {
         let first = allocate_unit_id();
@@ -474,8 +461,6 @@ mod tests {
         );
     }
 
-    /// A gate that never received an offer parks forever rather than
-    /// resolving, so its select arm can be written unconditionally.
     #[tokio::test]
     async fn an_idle_gate_never_resolves() {
         let mut gate = AnchorGate::Idle;
@@ -485,8 +470,6 @@ mod tests {
         assert!(parked.is_err(), "an idle gate must not resolve");
     }
 
-    /// A failed offer leaves the gate released: the unit may never start
-    /// and there is nothing to release later.
     #[tokio::test]
     async fn a_failed_offer_never_holds_an_anchor() {
         #[derive(Debug)]
@@ -525,12 +508,6 @@ mod global_authority_tests {
     use crate::nested_containment::{AnchorError, NestedAnchorAuthority};
     use std::sync::{Arc, Mutex};
 
-    /// An authority that accepts every offer immediately and records it.
-    ///
-    /// Accepting immediately matters: this test installs a **process-global**
-    /// authority, exactly as the child dispatcher does, so any other
-    /// supervised unit running concurrently in this test binary also passes
-    /// through it and must not be blocked by it.
     #[derive(Debug, Default)]
     struct RecordingAuthority {
         offers: Mutex<Vec<(ProcessUnitId, i32)>>,
@@ -563,9 +540,6 @@ mod global_authority_tests {
         }
     }
 
-    /// The **production wiring**: a supervised unit created with no
-    /// per-invocation override reads the process-global authority, which is
-    /// what the subagent child's control dispatcher installs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_globally_installed_authority_anchors_ordinary_supervised_units() {
         let _serial = super::test_authority_lock().lock().await;
@@ -606,10 +580,6 @@ mod global_authority_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        // The authority is process-global, so concurrently running tests in
-        // this binary also route their units through it. The assertions are
-        // therefore written over facts that hold regardless of which other
-        // units happened to be in flight.
         assert!(
             !offers.is_empty(),
             "an ordinary supervised unit offers its anchor to the installed authority"
@@ -636,13 +606,6 @@ mod global_authority_tests {
 mod containment_tests {
     use crate::supervised_unit::{EmergencyContainment, contain_adopted_group};
 
-    /// A direct child of this process in its own process group is a valid
-    /// adopted anchor: containment retains its identity, kills the group,
-    /// and proves the group terminal group-scoped.
-    ///
-    /// This is the exact primitive the parent uses for a nested unit whose
-    /// owning subagent child has died: it must not wait for the inner to
-    /// exit on its own, because nothing remains to drive it there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_adopted_live_group_is_contained_and_proven_terminal() {
         let mut command = tokio::process::Command::new("sleep");

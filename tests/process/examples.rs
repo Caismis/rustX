@@ -123,8 +123,6 @@ async fn checked_in_local_runtime_example_composes_its_real_resources() {
     let runtime = HeadlessConversationRuntime::compose(
         &(LaunchFixture {
             config: examples.join("rustx.toml"),
-            // Keep this test independent of the developer's home directory
-            // while exercising the actual checked-in project Skill root.
             startup_session: StartupSession::Empty,
             workspace,
             runtime_root: root.path().join("runtime-root"),

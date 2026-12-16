@@ -158,8 +158,6 @@ pub struct Request {
     execution_public_url: Option<String>,
 }
 
-// These roots are exposed by SourceSettings in the JSON protocol. This is
-// App Server policy, not a restriction on native configuration or CLI paths.
 fn validate_wire_bindings(sources: &UserConfigSources) -> Result<(), String> {
     for (name, path) in [
         ("config", &sources.config_path),
@@ -196,8 +194,6 @@ fn compose(options: &Request) -> Result<AppServerHost, String> {
         home_directory: host.home_directory,
     };
     validate_wire_bindings(&sources)?;
-    // Explicit selection is required; only the omitted canonical default may
-    // be absent. Parsing and canonical source binding remain in the shared owner.
     if options.config.is_some()
         && !std::fs::metadata(&sources.config_path).is_ok_and(|metadata| metadata.is_file())
     {
@@ -210,10 +206,6 @@ fn compose(options: &Request) -> Result<AppServerHost, String> {
     validate_wire_bindings(configuration.source_bindings())?;
     let sessions =
         SessionController::open(configuration.runtime_root()).map_err(|error| error.to_string())?;
-    // Automatic repair of the bound User source precedes process policy
-    // parsing and every transport. Its outcome is a ledger observation the
-    // first client reads; an unrepairable source keeps its strict failure.
-    // No Workspace is selected yet, so the scope is the User alone.
     configuration.repair_source(
         &crate::local_runtime::configuration::settings::SourceTarget::User,
         &crate::local_runtime::configuration::repair::RepairScope::user(),
@@ -298,7 +290,6 @@ fn connection_credential(options: &Request) -> io::Result<websocket::Credential>
     }
 }
 
-/// A mapped IPv4 loopback (`::ffff:127.0.0.1`) is loopback, not a network bind.
 fn warns_plaintext(address: std::net::SocketAddr) -> bool {
     !address.ip().to_canonical().is_loopback()
 }
@@ -382,7 +373,6 @@ fn unsupported(kind: nix::sys::stat::SFlag) -> io::Error {
     ))
 }
 
-/// Binds the inherited protocol input to the reactor.
 fn inherited_reader(
     fd: std::os::fd::OwnedFd,
 ) -> io::Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>> {
@@ -395,7 +385,6 @@ fn inherited_reader(
     }
 }
 
-/// Binds the inherited protocol output to the reactor.
 fn inherited_writer(
     fd: std::os::fd::OwnedFd,
 ) -> io::Result<Box<dyn tokio::io::AsyncWrite + Unpin + Send>> {
@@ -408,9 +397,6 @@ fn inherited_writer(
     }
 }
 
-/// Resolves the IP a direct execution endpoint advertises. A wildcard
-/// listener has no address a Client can dial, so it must name one unless
-/// a public ingress URL carries the address instead.
 fn execution_advertise_ip(
     listen: Option<std::net::SocketAddr>,
     advertise: Option<std::net::IpAddr>,
@@ -434,9 +420,8 @@ fn execution_advertise_ip(
     Ok(Some(listen.ip()))
 }
 
-#[allow(clippy::too_many_lines)] // One process supervision and bounded shutdown sequence.
+#[allow(clippy::too_many_lines)]
 async fn run(options: Request) -> Result<(), String> {
-    // Transport selection is native process policy, checked before composition.
     if options.listen == "stdio" {
         if options.token.is_some()
             || options.token_sha256.is_some()
@@ -460,8 +445,6 @@ async fn run(options: Request) -> Result<(), String> {
                 "rustx app-server: WARNING: plaintext WebSocket listener on {address} is reachable beyond this machine"
             );
         }
-        // Validate before composition/listening; including loopback, there is
-        // no unauthenticated network configuration.
         connection_credential(&options).map_err(|error| error.to_string())?;
     }
     let execution_advertise = execution_advertise_ip(
@@ -483,8 +466,6 @@ async fn run(options: Request) -> Result<(), String> {
         options.local_execution_workspace.as_deref(),
     )
     .await?;
-    // Remote enrollment publishes a reservation. Management remains
-    // available while the operator starts the bound Client independently.
     let remote_stop = shutdown.child_token();
     let mut remote_accept = match (
         options.execution_session.as_deref(),
@@ -539,8 +520,6 @@ async fn run(options: Request) -> Result<(), String> {
     let reaper_stop = CancellationToken::new();
     let stop = reaper_stop.clone();
     let reaper = tokio::spawn(async move { reaper_host.manager().run_idle_reaper(stop).await });
-    // User and admitted Workspace source hints enter native application.
-    // Both observation owners stop with the reaper at drain.
     let watch_manager = host.manager().clone();
     let watch_stop = reaper_stop.clone();
     let source_watch = tokio::spawn(async move {
@@ -587,8 +566,6 @@ async fn run(options: Request) -> Result<(), String> {
     eprintln!("rustx app-server: Draining; new semantic admission closed");
     let graceful = async {
         let client_exit = async {
-            // Keep the listener available for the already admitted Client's
-            // cleanup authentication until the binding settlement budget ends.
             if let Some(accept) = remote_accept.take() {
                 let _ = host.settle_execution().await;
                 let settlement = host.manager().settle_remote_workspace_machine().await;
@@ -650,8 +627,6 @@ async fn run(options: Request) -> Result<(), String> {
     }
 }
 
-// Executor destruction may wait on blocking operations. Forced host exit
-// bypasses destruction; it neither claims nor fabricates semantic settlement.
 fn force_exit(phase: &str, host: &AppServerHost) -> ! {
     eprintln!(
         "rustx app-server: forced host termination: {phase}; runtime settlement unproven: {:?}",

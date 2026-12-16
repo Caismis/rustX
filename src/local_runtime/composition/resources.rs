@@ -1,7 +1,3 @@
-//! Root runtime resource composition: the off-side loader that prepares one
-//! atomic resource candidate from the configuration owner's immutable capture,
-//! admitted source demand, and catalog admission against that candidate.
-
 use super::super::config::CurrentRuntimeConfig;
 use super::super::config::CurrentRuntimeConfigError;
 use super::super::configuration::AdmittedSessionConfig;
@@ -23,11 +19,6 @@ use futures_util::future::BoxFuture;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// Off-side resource composition from the configuration owner’s immutable input capture.
-///
-/// Owned by the application composition next to the runtime it composed; the
-/// configuration owner hands its preparation to
-/// [`ConversationRuntime::prepare_configuration`].
 pub(crate) struct LocalRuntimeResourceLoader {
     paths: AdmittedSessionConfig,
     native_resources: NativeToolResources,
@@ -50,8 +41,7 @@ impl LocalRuntimeResourceLoader {
         }
     }
 
-    /// Builds one complete candidate off-side from an immutable capture.
-    #[allow(clippy::too_many_lines)] // one atomic candidate construction pipeline
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn prepare<'a>(
         &'a self,
         capability: &'a CapabilityCoordinator,
@@ -153,12 +143,6 @@ impl LocalRuntimeResourceLoader {
             let prepared = prepared
                 .with_workflow_catalog(workflows)
                 .with_managed_python_catalog(managed_python);
-            // The catalog is admitted against the very candidate that is
-            // about to be published, and rejection happens entirely
-            // off-side: nothing of this candidate generation — catalog,
-            // capability state, project instructions, Skills, model
-            // selection, or the active generation — has been published yet,
-            // so the previous complete generation stays authoritative.
             validate_subagent_catalog(&prepared, &models)?;
             let prepared = prepared.with_configuration(capture.runtime_configuration(models));
             #[cfg(test)]
@@ -169,8 +153,6 @@ impl LocalRuntimeResourceLoader {
             Ok(prepared)
         })
     }
-    /// Revalidate a successful owned catalog against exactly the adopted
-    /// sources, models, instructions and context. No source capture or I/O.
     pub(crate) fn prepare_runtime_catalogs(
         &self,
         mut candidate: crate::capabilities::PreparedCapabilityCandidate,
@@ -193,8 +175,6 @@ impl LocalRuntimeResourceLoader {
     }
 }
 
-/// Root sources and explicitly admitted Workflow programs create startup demand.
-/// Named Agent profiles are inert until child admission.
 pub(in crate::local_runtime) fn admitted_source_demand(
     config: &CurrentRuntimeConfig,
     agents: &crate::runtime::subagent::AgentCatalog,
@@ -216,7 +196,6 @@ pub(in crate::local_runtime) fn admitted_source_demand(
     demand
 }
 
-/// Only admitted profiles contribute to the selected Skill comparison closure.
 pub(in crate::local_runtime) fn delegated_skill_selections(
     config: &CurrentRuntimeConfig,
     agents: &crate::runtime::subagent::AgentCatalog,
@@ -241,8 +220,6 @@ pub(in crate::local_runtime) fn delegated_skill_selections(
     selected
 }
 
-/// Requested Workflow sources receive live preparation; source failures are
-/// dependency-admission diagnostics, never fatal Session requirements.
 fn workflow_source_demand(
     config: &CurrentRuntimeConfig,
     agents: &crate::runtime::subagent::AgentCatalog,
@@ -297,8 +274,6 @@ pub(crate) fn session_mcp_bindings(
     Ok(bindings)
 }
 
-/// Adapts the winning plugin servers, reserving effective native keys even
-/// when their authored definitions are invalid.
 pub(crate) fn capture_plugin_mcp_bindings(
     plugins: &super::super::plugin_resources::PluginBindingSet,
     native_owns: impl Fn(&crate::runtime::identity::McpServerId) -> bool,
@@ -349,8 +324,6 @@ pub(crate) fn capture_plugin_mcp_bindings(
     (bindings, diagnostics)
 }
 
-/// Admits the prepared catalog against the very capability/Skill/model
-/// authority of the candidate generation that will publish it.
 pub(super) fn validate_subagent_catalog(
     prepared: &PreparedRuntimeResources,
     models: &ModelBindingRegistry,
@@ -371,10 +344,6 @@ pub(super) fn validate_subagent_catalog(
     .map_err(|(agent, error)| RuntimeResourceLoadError::new(format!("agents.{agent}: {error}")))
 }
 
-/// Rejects a model-facing Workflow id that is already used by another
-/// capability in the same candidate generation. The active Tool selection can
-/// hide a duplicate under `noDirectTools`, but hiding it must not turn an identity
-/// collision into a valid configuration.
 pub(super) fn validate_workflow_tool_name_collisions(
     candidate: &crate::capabilities::PreparedCapabilityCandidate,
     workflows: &WorkflowCatalog,
@@ -477,8 +446,6 @@ mod tests {
                 tool_exposure: std::collections::BTreeMap::new(),
             },
         );
-        // Independent Workflow Tool authority still demands github. The Agent
-        // node does not add any live demand for its Code Mode policies.
         assert_eq!(demand(&config, &code_mode), [github].into());
     }
 

@@ -290,8 +290,6 @@ mod tests {
         );
     }
 
-    /// Runtime-owned baseline keys cannot be supplied as conflicting
-    /// ordinary authorized entries.
     #[test]
     fn runtime_owned_keys_are_rejected_as_authorized_entries() {
         for key in super::RUNTIME_OWNED_KEYS {
@@ -341,7 +339,6 @@ mod tests {
         }
     }
 
-    /// Authorized entries are visible, and Skills have no path into `PATH`.
     #[test]
     fn authorized_entries_compose_without_a_skill_overlay() {
         let environment = ToolEnvironment::from_authorized([("MY_VAR".to_owned(), "1".to_owned())])

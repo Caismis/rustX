@@ -1,4 +1,3 @@
-//! Bounded two-scope Workflow discovery, shared by prospective analysis and immutable input capture.
 use super::resource_directory::BoundDefinitions;
 use crate::runtime::resources::RuntimeResourceLoadError;
 use crate::runtime::resources::SourceScope;
@@ -9,8 +8,6 @@ use crate::runtime::workflow::{
 use crate::workflow_file::{MAX_WORKFLOW_FILE_BYTES, WorkflowFileDocument};
 use std::path::Path;
 
-/// Discover and compile canonical Workflow files before resource publication.
-/// A missing Workspace means User-only discovery, with no cwd-derived authority.
 pub(crate) fn load(
     workspace: Option<&Path>,
     user_root: &Path,
@@ -26,7 +23,6 @@ pub(super) fn load_sources(
     load_sources_with_policy(workspace, user_root, bound, WorkflowPolicy::default())
 }
 
-/// Only the native resource owner supplies this policy. Session overlays inherit it.
 #[allow(clippy::too_many_lines)]
 pub(super) fn load_sources_with_policy(
     workspace: Option<&Path>,
@@ -263,8 +259,6 @@ pub(super) fn apply_session(
     Ok(effective)
 }
 
-/// Parse one Workflow file's bytes with the native authoring type. The
-/// diagnostic carries only native structural coordinates and static reasons.
 pub(super) fn parse_source(
     id: &WorkflowId,
     path: &Path,
@@ -322,8 +316,6 @@ pub(super) fn parse_source(
     Ok(document)
 }
 
-/// Compile one parsed definition under its filename identity, with the
-/// discovery diagnostic contract.
 pub(super) fn compile_definition(
     id: &WorkflowId,
     path: &Path,
@@ -332,8 +324,6 @@ pub(super) fn compile_definition(
     map_compile_error(id, path, WorkflowProgram::compile(id.clone(), definition))
 }
 
-/// Compile one parsed document under its filename identity, retaining its
-/// exact source revision and same-revision presentation snapshot.
 fn compile_document(
     id: &WorkflowId,
     path: &Path,
@@ -404,9 +394,6 @@ fn map_compile_error(
     })
 }
 
-// Unknown failing field names are untrusted content (and may themselves contain
-// credentials). Keep their typed container and parser coordinates, not that text.
-// The structural field vocabulary comes from the authoring type, not a second schema.
 fn safe_parser_path(path: &serde_path_to_error::Path) -> String {
     fn fields(schema: &serde_json::Value, names: &mut std::collections::BTreeSet<String>) {
         match schema {
@@ -553,8 +540,6 @@ mod tests {
     #[test]
     fn user_discovery_does_not_read_workspace_overrides() {
         let dir = tempfile::tempdir().unwrap();
-        // The workspace argument is canonical authority; model the production
-        // binding point instead of passing an aliased temporary root.
         let root = dir.path().canonicalize().unwrap();
         let user = root.join("user");
         std::fs::create_dir_all(user.join("workflows")).unwrap();
@@ -752,7 +737,6 @@ editor:
         );
         assert!(snap1.has_source_presentation);
 
-        // Layout-only edit moves the start node and changes editor title, keeping executable semantics identical.
         let rev2_yaml = r"description: Layout test
 block:
   input:

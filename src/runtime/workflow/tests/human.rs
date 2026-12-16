@@ -1,4 +1,3 @@
-//! Native human waits: channel publication, manual deadlines, exact typed responses.
 use super::*;
 use crate::durable::JournalStore;
 use crate::runtime::interaction::*;
@@ -95,7 +94,6 @@ fn human_program(question: bool) -> Arc<WorkflowProgram> {
 }
 fn human_definition(question: bool) -> WorkflowDefinition {
     if !question {
-        // Each action is its own exit, as Dify's Human Input.
         return serde_json::from_value(json!({"description":"Human business decision","timeout_seconds":0.1,"block":{
             "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),
             "nodes": {"workflow_start":{"type":"start"},"human":review_node(3600.0),
@@ -134,12 +132,8 @@ fn human_context(
     )
 }
 
-/// A Loop asking again until the answer is accepted (Review) or answered
-/// (questionnaire), which an Assigner records in its `done` variable.
 fn feedback_definition(question: bool) -> WorkflowDefinition {
     let human = serde_json::to_value(&human_definition(question).block.nodes["human"]).unwrap();
-    // The questionnaire's answer goes through a Branch; a Human Input's
-    // `yes` action is its own exit.
     let (nodes, edges) = if question {
         let condition = selected_target_a();
         (
@@ -328,7 +322,7 @@ async fn fixed_native_questions_and_plan_review_branch_without_model_or_history_
             });
             let request = published.recv().await.unwrap();
             assert!(!task.is_finished());
-            assert_eq!(audit.events().len(), 1); // durable before prompt callback
+            assert_eq!(audit.events().len(), 1);
             if let InteractionKind::Questionnaire { invocation_id, .. } = &request.kind {
                 assert!(matches!(invocation_id, ToolInvocationId::Workflow { .. }));
             }
@@ -563,8 +557,6 @@ async fn simultaneous_workflow_review_and_questionnaire_settle_only_their_origin
     assert_eq!(audit.events().len(), 4);
 }
 
-/// As Dify's Human Input, an unanswered question leaves through `timeout`,
-/// and the late answer is refused.
 #[tokio::test]
 async fn unanswered_review_takes_its_timeout_exit() {
     let plane = workflow_test_plane(1);

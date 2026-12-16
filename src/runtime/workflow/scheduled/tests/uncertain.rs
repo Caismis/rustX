@@ -1,4 +1,3 @@
-//! Real scheduled Tool dispatch and SQLite ownership with controlled response loss.
 #![allow(clippy::too_many_lines)]
 use super::*;
 use crate::runtime::workflow::scheduled::lifecycle::*;

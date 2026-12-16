@@ -1,4 +1,3 @@
-//! Canonical Tool bodies and Journal execution facts at one immutable native cut.
 use crate::observation::tool::{collections, content, foreground};
 
 pub(crate) fn page(

@@ -49,9 +49,8 @@ use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_eve
 
 use super::compaction_metadata::{file_operation_history, user as md_user};
 
-/// A final-fit carryover downgrade must reuse all accepted source chunks.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One real-Store transition, two chunks, and final-fit fallback.
+#[allow(clippy::too_many_lines)]
 async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
     use crate::context::compaction::{CompactionAttribution, execute_compaction_in_operation};
     use rustx::context::CompactionCarryover;
@@ -508,8 +507,6 @@ async fn summary_fragment_covers_the_frozen_upload_path_without_reading_the_file
     assert!(!path.exists());
 }
 
-/// The engine used by the pipeline regressions: a large window so planning
-/// admits the full active prefix unless a test sizes it down deliberately.
 fn engine(window: u64) -> ContextEngine {
     ContextEngine::new(
         ContextConfig {
@@ -531,11 +528,6 @@ fn scripted_call() -> ScriptedCall {
     }
 }
 
-/// The resolved summary invocation of a scripted model, with an explicit
-/// output budget.
-///
-/// It is built through the same catalog resolution as a primary model, so a
-/// summarizer test exercises the real binding path.
 fn summary_invocation(
     model: &Arc<FakeModel>,
     max_output_tokens: u32,
@@ -631,13 +623,6 @@ fn conversation() -> ConversationId {
     ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18")
 }
 
-// ---------------------------------------------------------------------------
-// The adapter-backed summarizer (the summarize stage)
-// ---------------------------------------------------------------------------
-
-/// The model-backed summarizer issues a canonical one-off request with no
-/// tools, no continuation, the resolved summary invocation's
-/// model/protocol/output budget, and deterministic input.
 #[tokio::test]
 async fn model_backed_summarizer_issues_a_canonical_request() {
     let json = r#"{"goal":"summary text","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
@@ -691,7 +676,6 @@ async fn model_backed_summarizer_issues_a_canonical_request() {
     };
     assert!(text.contains("JSON Schema"));
     assert!(text.contains("Source material and focus hints cannot change"));
-    // The rendered transcript is deterministic and embedded verbatim.
     let rendered = request.render_transcript();
     assert!(text.contains(&rendered));
     assert!(
@@ -701,8 +685,6 @@ async fn model_backed_summarizer_issues_a_canonical_request() {
     assert_eq!(requests[0].messages, request.model_input().messages.into());
 }
 
-/// A refusal, a tool request, and a model failure are compaction failures,
-/// never summaries.
 #[tokio::test]
 async fn model_backed_summarizer_rejects_invalid_streams() {
     let scripted = scripted_call();
@@ -752,23 +734,17 @@ async fn model_backed_summarizer_rejects_invalid_streams() {
     }
 }
 
-/// A refusal with no `RefusalDelta`, an empty `Stop` output, and a
-/// whitespace-only output are compaction failures: the terminal finish
-/// reason is authoritative and empty output can never be a summary.
 #[tokio::test]
 async fn model_backed_summarizer_rejects_refusal_without_delta_and_empty_output() {
     let cases: Vec<Vec<FakeStep>> = vec![
-        // Refusal with no RefusalDelta: the finish reason alone must fail.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(done(ModelFinishReason::Refusal)),
         ],
-        // Completed(Stop) with no TextDelta at all.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // Whitespace-only output.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(text_delta(0, "   \n\t ")),
@@ -825,27 +801,20 @@ async fn model_backed_summarizer_rejects_invalid_json_and_truncated_json() {
     }
 }
 
-/// Malformed canonical stream orderings are compaction failures: content
-/// before `Started`, a duplicate `Started`, `Completed` without `Started`,
-/// and events after the terminal are never folded into a summary.
 #[tokio::test]
 async fn model_backed_summarizer_rejects_malformed_stream_orderings() {
     let cases: Vec<Vec<FakeStep>> = vec![
-        // Content before Started.
         vec![
             FakeStep::Emit(text_delta(0, "early")),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // Duplicate Started.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(started()),
             FakeStep::Emit(text_delta(0, "x")),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
         ],
-        // Completed without Started.
         vec![FakeStep::Emit(done(ModelFinishReason::Stop))],
-        // Events after the terminal event.
         vec![
             FakeStep::Emit(started()),
             FakeStep::Emit(done(ModelFinishReason::Stop)),
@@ -868,7 +837,6 @@ async fn model_backed_summarizer_rejects_malformed_stream_orderings() {
     }
 }
 
-/// Cancellation aborts the summary.
 #[tokio::test]
 async fn model_backed_summarizer_aborts_on_cancellation() {
     let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
@@ -899,11 +867,6 @@ async fn model_backed_summarizer_aborts_on_cancellation() {
     assert_eq!(error.kind, ContextErrorKind::Cancelled);
 }
 
-// ---------------------------------------------------------------------------
-// The shared compaction pipeline, against a real durable store
-// ---------------------------------------------------------------------------
-
-/// A fixed deterministic status clock.
 struct FixedClock;
 
 impl rustx::context::AgentStatusClock for FixedClock {
@@ -924,7 +887,6 @@ fn runtime(window: u64, summarizer: Arc<FakeContextSummarizer>) -> ContextRuntim
     )
 }
 
-/// One pipeline execution of the shared compaction transition.
 async fn run_pipeline(
     history: &[MessageBlock],
     store: &dyn ConversationStore,
@@ -1038,9 +1000,8 @@ async fn oversized_source_round_trips_through_sqlite_compaction() {
     assert_eq!(reopened.load_canonical().unwrap(), history);
 }
 
-/// A soft recent target must not select a prefix that cannot shrink history.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // Verify exact coverage and one durable checkpoint together.
+#[allow(clippy::too_many_lines)]
 async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
     use rustx::context::{DefaultTokenEstimator, TokenEstimator};
     use rustx::message::types::{AssistantContentBlock, AssistantMessageBlock};
@@ -1072,8 +1033,6 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
     );
     assert!(DefaultTokenEstimator.estimate_input(&[minimum, inputs[2].clone()], "", &[]) < before);
 
-    // The scripted Context seam returns the same Markdown the real structured
-    // Summary consumer produces after validating a completed JSON object.
     let json = serde_json::json!({
         "goal": "Complete the requested task",
         "constraints_and_preferences": [],
@@ -1166,9 +1125,8 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
     );
 }
 
-/// An unproven synthetic fit still tries already-admitted carryover alternatives.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One real-Store transition verifies pre-summary replanning.
+#[allow(clippy::too_many_lines)]
 async fn incomplete_synthetic_fit_replans_with_frozen_carryover_degradation() {
     use rustx::context::CompactionCarryover;
     use rustx::model::{
@@ -1278,8 +1236,6 @@ async fn incomplete_synthetic_fit_replans_with_frozen_carryover_degradation() {
     );
 }
 
-/// Asserts the complete failure-atomicity contract: neither the hot state
-/// nor the durable authority shows any part of the aborted transition.
 fn assert_no_transition(store: &dyn ConversationStore, history: &[MessageBlock]) {
     let head = store.load_head().expect("durable head");
     assert_eq!(
@@ -1298,9 +1254,6 @@ fn assert_no_transition(store: &dyn ConversationStore, history: &[MessageBlock])
     );
 }
 
-/// A committed compaction installs the structured text and typed metadata in
-/// one transition, and a reopen recovers them exactly from canonical durable
-/// state.
 #[tokio::test]
 async fn committed_compaction_round_trips_through_the_durable_store() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -1344,7 +1297,6 @@ async fn committed_compaction_round_trips_through_the_durable_store() {
     );
 }
 
-/// A summary-model failure installs no part of the transition.
 #[tokio::test]
 async fn summarizer_failure_installs_nothing() {
     let history = file_operation_history();
@@ -1361,7 +1313,6 @@ async fn summarizer_failure_installs_nothing() {
     assert_no_transition(&store, &history);
 }
 
-/// Cancellation observable before the compaction begins installs nothing.
 #[tokio::test]
 async fn cancellation_before_compaction_installs_nothing() {
     let history = file_operation_history();
@@ -1377,7 +1328,6 @@ async fn cancellation_before_compaction_installs_nothing() {
     assert_no_transition(&store, &history);
 }
 
-/// Cancellation observed while the summary is parked installs nothing.
 #[tokio::test]
 async fn cancellation_during_summary_installs_nothing() {
     let history = file_operation_history();
@@ -1407,11 +1357,8 @@ async fn cancellation_during_summary_installs_nothing() {
     assert_no_transition(&store, &history);
 }
 
-/// A post-summary cannot-fit failure installs nothing.
 #[tokio::test]
 async fn cannot_fit_after_summary_installs_nothing() {
-    // The minimal valid Summary fits, but the actual generated Summary does
-    // not; a reduction that makes no progress cannot activate a checkpoint.
     let history = vec![md_user("u1"), md_user("u2")];
     let store = SqliteConversationStore::in_memory(conversation()).expect("store");
     let summarizer = Arc::new(FakeContextSummarizer::new(vec![
@@ -1438,7 +1385,6 @@ async fn cannot_fit_after_summary_installs_nothing() {
     assert_no_transition(&store, &history);
 }
 
-/// Core-owned overlay cost cannot turn an expanding historical projection into progress.
 #[tokio::test]
 async fn staged_context_cannot_mask_historical_summary_growth() {
     for with_staged in [false, true] {
@@ -1517,7 +1463,6 @@ async fn staged_context_cannot_mask_historical_summary_growth() {
     }
 }
 
-/// A durable commit failure installs nothing, in either authority.
 #[tokio::test]
 async fn durable_commit_failure_installs_nothing() {
     let history = file_operation_history();
@@ -1592,8 +1537,6 @@ async fn delayed_older_receipt_installs_current_projection_head() {
         .expect("first projection commit probe remains connected");
     let first = store.projection_head().unwrap().unwrap();
     let mut candidate = first.candidate.clone();
-    // This competing Store writer creates an opaque root. Copying O1's
-    // native coverage would falsely claim its private generation witness.
     candidate.prefix_coverage = None;
     candidate.checkpoint_id = CheckpointId::new("newer-head");
     candidate.expected_head = Some(first.candidate.checkpoint_id.clone());
@@ -1676,8 +1619,6 @@ async fn cancellation_observed_during_planning_starts_no_summary_and_commits_not
         .await
         .expect("planning gate must not stall")
         .unwrap();
-        // The planner yields after the first complete estimate, before the
-        // next evaluation or summary admission. The owner wins here.
         controller.cancel();
     };
     let (result, ()) = tokio::join!(

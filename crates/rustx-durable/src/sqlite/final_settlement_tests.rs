@@ -967,7 +967,7 @@ fn final_model_shared_family_retains_terminal_and_tool_boundaries() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Validate one atomic family across original and displaced canonical heads.
+#[allow(clippy::too_many_lines)]
 fn final_model_adoption_family_keeps_assistant_when_more_than_eight_users_replace_head() {
     use crate::observation::{ModelTurnObservationBoundary, NativeObservationTransition};
     let fixture = FinalFixture::new();
@@ -1379,7 +1379,7 @@ fn publication_display_rows(store: &SqliteConversationStore) -> Vec<Vec<rusqlite
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One exact-output/work oracle across finite and unretained native bodies.
+#[allow(clippy::too_many_lines)]
 fn publication_header_reuses_one_body_capture() {
     for kind in ["text", "large_text", "tool", "unretained_tool"] {
         let mut fixture = FinalFixture::new();
@@ -1441,8 +1441,6 @@ fn publication_header_reuses_one_body_capture() {
         );
         let actual = publication_display_rows(&fixture.store);
         {
-            // Independent original complete capture at the actual final T/raw
-            // coordinates must produce the same byte-level stored descriptors.
             let connection = fixture.store.lock().unwrap();
             observation::index::index_message(&connection, &fixture.message, Some(1)).unwrap();
         }
@@ -1460,7 +1458,7 @@ fn publication_header_reuses_one_body_capture() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Compare every independently failed optional stage with native-first ordering.
+#[allow(clippy::too_many_lines)]
 fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
     for fault in [
         "header_before_t",

@@ -1,7 +1,5 @@
 use super::*;
 
-// The shape index is derived storage. Every comparison below is against the
-// uncached native producer, never a shape, anchor, or prior request SQL row.
 pub type ShapeField = (Vec<String>, u64, u64, u64, Vec<u8>);
 
 pub struct ShapeOracle {
@@ -199,7 +197,6 @@ fn t08_t12_t14_t19_request_shapes_preserve_every_original_field_page_and_range_a
     let second_oracle = shape_oracle(&store, &second, next.sequence);
     assert_shape_oracle(&store, &first, start.sequence, &first_oracle);
     assert_shape_oracle(&store, &second, next.sequence, &second_oracle);
-    // No process-local cache is needed for retained Source reads.
     assert_shape_oracle(&store, &second, next.sequence, &second_oracle);
     drop(store);
     let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
@@ -275,7 +272,6 @@ fn t12_t14_t19_request_shapes_keep_old_requests_exact_after_header_and_raw_json_
     );
     assert_shape_oracle(&store, &first, start.sequence, &first_oracle);
     assert_shape_oracle(&store, &second, next.sequence, &second_oracle);
-    // No process-local cache is needed for retained Source reads.
     assert_shape_oracle(&store, &first, start.sequence, &first_oracle);
     assert_shape_oracle(&store, &second, next.sequence, &second_oracle);
     assert_eq!(

@@ -20,7 +20,6 @@ macro_rules! sql {
             " WHEN 'tool_execution_started' THEN x'000a'",
             " WHEN 'tool_execution_completed' THEN x'000b'",
             " WHEN 'tool_execution_failed' THEN x'000c'",
-            // Arbitrary corrupt BLOBs must never alias an encoded text kind.
             " ELSE CASE WHEN typeof(",
             $value,
             ")='blob' THEN CAST(x'01'||",

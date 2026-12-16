@@ -249,7 +249,7 @@ impl RequestSnapshot {
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // Freeze the admitted request and the exact staged context metadata.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_selected(
         permission_mode: rustx_types::runtime::types::ApprovalMode,
         identity: RequestIdentity,
@@ -284,7 +284,7 @@ impl RequestSnapshot {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)] // One constructor for the complete snapshot representation.
+    #[allow(clippy::too_many_arguments)]
     fn with_input(
         permission_mode: rustx_types::runtime::types::ApprovalMode,
         identity: RequestIdentity,

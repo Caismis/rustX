@@ -1,28 +1,3 @@
-//! MCP protocol-revision negotiation (Issue #46).
-//!
-//! Every protocol assertion drives the real `McpServerRuntime` connect path
-//! against a fixture whose protocol behavior is configured deterministically.
-//! Nothing here inspects a version string without also exercising the
-//! connection and discovery it belongs to.
-//!
-//! # The two fixture kinds, and why both exist
-//!
-//! Most tests use the official-rmcp [`FixtureServer`], narrowing its
-//! revisions through `ServerHandler::supported_protocol_versions` — the seam
-//! that bounds `server/discover` advertisement, `initialize` negotiation, and
-//! per-request version validation alike. That covers rmcp's real
-//! `UNSUPPORTED_PROTOCOL_VERSION` retry walk *inside* the inline lifecycle.
-//!
-//! An rmcp server cannot express the one peer that matters most for
-//! interoperability, though: a server that has never heard of
-//! `server/discover`. rmcp's server handshake treats any non-`initialize`
-//! opener as an inline-lifecycle opener and permanently requires
-//! self-contained request metadata on that session, even after answering the
-//! opener with `METHOD_NOT_FOUND`. So
-//! `a_discover_less_server_falls_back_to_the_legacy_initialize_handshake`
-//! uses [`fixture::legacy`], a minimal hand-written pre-2026 wire fixture,
-//! to cover rustX's own legacy-path behavior end to end.
-
 #[cfg(all(unix, feature = "mcp-fixture"))]
 mod unix_tests {
     use crate::launch_fixture::LaunchFixture;
@@ -43,8 +18,6 @@ mod unix_tests {
         fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
     }
 
-    /// A model catalog whose only model is never invoked: these tests
-    /// compose the runtime, they do not run an attempt.
     const MODELS_TOML: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
 base_url = "https://local.fixture.invalid/v1"
@@ -63,8 +36,6 @@ output_modalities = ["text"]
 chat_reasoning_replay = "omit"
 "#;
 
-    /// A stdio binding that re-runs this test binary as its own MCP server,
-    /// with the given fixture protocol behavior.
     fn fixture_binding(test_name: &str, environment: BTreeMap<String, String>) -> McpServerBinding {
         let mut environment = environment;
         environment.insert(
@@ -104,8 +75,6 @@ chat_reasoning_replay = "omit"
         .await
     }
 
-    /// Executes one discovered tool through the canonical executor boundary,
-    /// the same path the Agent Loop uses.
     async fn call_canonical_tool(
         runtime: &Arc<McpServerRuntime>,
         server_id: &McpServerId,
@@ -126,7 +95,6 @@ chat_reasoning_replay = "omit"
         .await
     }
 
-    /// The same canonical executor boundary with explicit tool arguments.
     async fn call_canonical_tool_with(
         runtime: &Arc<McpServerRuntime>,
         server_id: &McpServerId,
@@ -217,19 +185,6 @@ chat_reasoning_replay = "omit"
         runtime.close().await.expect("physical settlement");
     }
 
-    /// A **discover-capable** server that advertises only one 2025-era
-    /// revision is negotiated down to exactly that revision, through rmcp's
-    /// real `UNSUPPORTED_PROTOCOL_VERSION` retry walk inside the inline
-    /// lifecycle.
-    ///
-    /// This covers the *negotiation walk*, not legacy interoperability: the
-    /// peer still implements `server/discover`. The discover-less legacy
-    /// handshake is covered by
-    /// `a_discover_less_server_falls_back_to_the_legacy_initialize_handshake`.
-    ///
-    /// Invalidation must follow the negotiated revision even here:
-    /// `subscriptions/listen` does not exist before 2026-07-28, so rustX must
-    /// take `tools/list_changed` from the plain server notification.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn discover_negotiation_walks_down_to_an_older_shared_revision() {
         if fixture::serve_if_fixture_mode(FixtureServer::from_env()).await {
@@ -317,7 +272,7 @@ chat_reasoning_replay = "omit"
     /// `tools/list_changed` sink instead of `subscriptions/listen`, and the
     /// stdio unit's physical settlement.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // one complete legacy-handshake regression
+    #[allow(clippy::too_many_lines)]
     async fn a_discover_less_server_falls_back_to_the_legacy_initialize_handshake() {
         use rustx::tools::mcp::fixture::legacy;
 
@@ -371,9 +326,6 @@ chat_reasoning_replay = "omit"
             "the negotiated revision is the one the legacy InitializeResult named"
         );
 
-        // rustX must have offered the newest revision it speaks that predates
-        // the inline lifecycle — never an inline-only revision, and never a
-        // revision outside its own offered set.
         let expected_legacy_offer = rustx::tools::mcp::supported_protocol_versions()
             .into_iter()
             .find(|version| version.as_str() < ProtocolVersion::V_2026_07_28.as_str())
@@ -406,8 +358,6 @@ chat_reasoning_replay = "omit"
             ["echo", "mutate"],
             "the legacy connection publishes the canonical catalog exactly once"
         );
-        // The fixture handles messages strictly in order, so answering
-        // `tools/list` proves the preceding notification was processed.
         let after_list = legacy::read_journal(&journal);
         assert_eq!(
             count(&after_list, legacy::JOURNAL_INITIALIZED),
@@ -797,8 +747,6 @@ chat_reasoning_replay = "omit"
         }
     }
 
-    /// rustX offers every revision the resolved rmcp build knows, newest
-    /// first, and no revision is hard-coded as the only acceptable one.
     #[test]
     fn the_offered_revision_set_is_the_sdk_set_newest_first() {
         let offered = rustx::tools::mcp::supported_protocol_versions();
@@ -812,13 +760,8 @@ chat_reasoning_replay = "omit"
         );
     }
 
-    /// The whole ownership chain, end to end: one named `mcpServers` entry
-    /// plus explicit source selection become exactly one runtime server
-    /// identity whose stdio command/args/env reach the real stdio transport,
-    /// and whose tools reach the committed capability snapshot as canonical
-    /// tools under the product-default foreground execution policy.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // one complete composition fixture
+    #[allow(clippy::too_many_lines)]
     async fn a_named_map_entry_composes_into_exactly_one_runtime_server() {
         if fixture::serve_if_fixture_mode(FixtureServer::from_env()).await {
             return;
@@ -905,9 +848,6 @@ chat_reasoning_replay = "omit"
         }
     }
 
-    /// An inline-lifecycle connection opens exactly one `subscriptions/listen`
-    /// stream: negotiation never installs a second invalidation mechanism
-    /// alongside it, and never publishes a tool twice.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_inline_connection_opens_exactly_one_subscription() {
         use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -955,9 +895,6 @@ chat_reasoning_replay = "omit"
         )
         .await
         .expect("HTTP MCP connect");
-        // Connection completion does not itself linearize delivery of the
-        // server-side subscription handler. Await its explicit fixture
-        // acknowledgement before inspecting the exact-once counter.
         listen_ready.notified().await;
         assert_eq!(runtime.protocol_version(), &ProtocolVersion::V_2026_07_28);
         assert_eq!(
@@ -966,8 +903,6 @@ chat_reasoning_replay = "omit"
             "one connection opens one subscription"
         );
         let tools = runtime.list_tools().await.expect("tools/list");
-        // Composing the canonical registry proves no name or id is published
-        // twice: the registry rejects a collision.
         let registry = rustx::tools::executor::ToolRegistry::new()
             .compose(rustx::tools::mcp::definitions(
                 &McpServerId::new("http-fixture"),
@@ -983,11 +918,6 @@ chat_reasoning_replay = "omit"
         let _ = server_task.await;
     }
 
-    /// A stdio binding that re-runs this test binary as the raw-wire
-    /// corruption fixture (Issue #174 review: a confirmed structurally
-    /// invalid MCP peer message is a rustX protocol failure, never
-    /// peer-only traffic). The child re-executes exactly the fixture test
-    /// (the same `--exact` convention as the other stdio fixtures).
     fn raw_fixture_binding(
         test_name: &str,
         corruption: &str,
@@ -1029,7 +959,6 @@ chat_reasoning_replay = "omit"
         }
     }
 
-    /// Connects the raw fixture directly at the runtime boundary.
     async fn connect_raw_fixture(
         test_name: &str,
         corruption: &str,
@@ -1051,8 +980,6 @@ chat_reasoning_replay = "omit"
         .await
     }
 
-    /// Discovers the catalog and returns the canonical `echo` definition
-    /// and executor pair.
     async fn raw_echo(
         runtime: &Arc<McpServerRuntime>,
     ) -> (
@@ -1074,8 +1001,6 @@ chat_reasoning_replay = "omit"
             .expect("echo definition")
     }
 
-    /// Executes one tool call through the canonical executor boundary, the
-    /// same path the Agent Loop uses.
     async fn execute_raw(
         definition: &rustx::tools::types::ToolDefinition,
         executor: &dyn rustx::tools::executor::ToolExecutor,
@@ -1120,9 +1045,6 @@ chat_reasoning_replay = "omit"
         .await
     }
 
-    /// Connects the raw fixture and drives one `echo` call through the
-    /// canonical executor boundary, returning the fixture's inbound journal.
-    /// Used by the noise regression, whose exchange must succeed.
     async fn drive_raw_fixture(
         test_name: &str,
         corruption: &str,
@@ -1150,11 +1072,6 @@ chat_reasoning_replay = "omit"
         rustx::tools::mcp::fixture::raw::read_journal(&workspace_dir.path().join("raw-journal"))
     }
 
-    /// Plain non-protocol noise is deliberately ignored by the generic MCP
-    /// framing: a non-JSON line at import-time and mid-call never corrupts
-    /// the wire, and — being `Syntax`-class input — is *not* answered with
-    /// a protocol error reply. This is an implementation characteristic of
-    /// the transport, not a user-facing logging contract.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn plain_non_protocol_noise_is_deliberately_ignored_by_the_generic_framing() {
         if rustx::tools::mcp::fixture::raw::serve_if_raw_fixture_mode().await {
@@ -1175,15 +1092,6 @@ chat_reasoning_replay = "omit"
         );
     }
 
-    /// A genuinely malformed MCP protocol message — well-formed JSON that
-    /// is not a valid MCP message — emitted while the handshake is pending
-    /// is a rustX structural failure, not peer-only traffic: the generic
-    /// runtime observes the violation, the connect fails with a bounded
-    /// protocol diagnostic naming the server, no runtime is published, and
-    /// the physical process settles through the ordinary connect-failure
-    /// ownership. rmcp's bounded peer-facing `Invalid Request` reply still
-    /// goes out (the fixture journals it), but that reply is not the
-    /// diagnostic rustX acts on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn protocol_invalid_output_during_initialize_fails_the_connection_structurally() {
         if rustx::tools::mcp::fixture::raw::serve_if_raw_fixture_mode().await {
@@ -1209,15 +1117,6 @@ chat_reasoning_replay = "omit"
             diagnostic.contains("could not be decoded as an MCP message"),
             "the diagnostic is bounded and actionable: {diagnostic}"
         );
-        // The connect error returned only after the physical settlement was
-        // proven, so the fixture process has exited and its journal is
-        // complete: the corrupt line reached rustX as a violation, and the
-        // handshake never completed.
-        //
-        // Whether the peer also observed rmcp's bounded `Invalid Request`
-        // reply is deliberately not asserted — see the call-phase
-        // regression below for why that is rmcp's best-effort courtesy to
-        // the violator rather than a rustX contract.
         let journal = rustx::tools::mcp::fixture::raw::read_journal(
             &workspace_dir.path().join("raw-journal"),
         );
@@ -1296,13 +1195,6 @@ chat_reasoning_replay = "omit"
         ));
     }
 
-    /// A structurally invalid MCP message emitted mid-`tools/call` leaves the
-    /// in-flight call's external outcome unknown — never a success and never
-    /// a confirmed failure, because the dispatched call may have partially or
-    /// fully completed — and poisons the connection generation: subsequent
-    /// calls are rejected with the same protocol fact instead of being served
-    /// by a transport that already violated the protocol. Physical settlement
-    /// still goes through the ordinary runtime close.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn protocol_invalid_output_during_a_call_is_outcome_unknown_and_poisons_the_generation() {
         if rustx::tools::mcp::fixture::raw::serve_if_raw_fixture_mode().await {
@@ -1330,8 +1222,6 @@ chat_reasoning_replay = "omit"
             detail.contains("MCP protocol violation") && detail.contains("raw-fixture"),
             "the unknown outcome carries the bounded protocol diagnostic: {detail}"
         );
-        // The generation is poisoned: a later call is rejected with the
-        // same protocol fact instead of being treated as healthy.
         let second =
             execute_raw(&definition, executor.as_ref(), &workspace_dir, "raw-echo-2").await;
         let rustx::tools::types::ToolExecutionStatus::Failed { error } = &second.status else {
@@ -1344,22 +1234,6 @@ chat_reasoning_replay = "omit"
             error.contains("MCP protocol violation"),
             "the rejection carries the protocol fact: {error}"
         );
-        // What is deliberately *not* asserted: that the peer observed rmcp's
-        // bounded `Invalid Request` reply to the corrupt line. rmcp writes
-        // that reply inline while decoding the offending line, but the
-        // observation seam records the violation from the same line one
-        // layer lower — inside the read rmcp is decoding — so rustX's
-        // reaction is already running: the settled call poisons the
-        // generation and asks the owned stdio unit to retire. Whether the
-        // peer process is still reading its stdin when that reply lands is
-        // a race rustX creates on purpose by fencing the protocol boundary
-        // promptly, and no wait can manufacture a line a killed peer never
-        // read. It is rmcp's best-effort courtesy to the violator, not a
-        // rustX contract, and this test asserts only facts rustX owns.
-        //
-        // Physical settlement of the poisoned generation still goes through
-        // the ordinary close ownership. The fixture process has exited once
-        // close returns, so its journal is complete.
         runtime.close().await.expect("physical settlement");
         let journal = rustx::tools::mcp::fixture::raw::read_journal(
             &workspace_dir.path().join("raw-journal"),
@@ -1433,10 +1307,6 @@ chat_reasoning_replay = "omit"
             };
 
             let cancellation = tokio_util::sync::CancellationToken::new();
-            // Defaults, deliberately: `legacy_session_mode` stays on, so this
-            // server *is* session-capable. A modern connection that carries no
-            // session id therefore proves a negotiated protocol property, not
-            // a server that never had sessions to give.
             let mut config = StreamableHttpServerConfig::default();
             config.cancellation_token = cancellation.child_token();
             config.sse_keep_alive = None;
@@ -1562,17 +1432,6 @@ chat_reasoning_replay = "omit"
         host.shutdown().await;
     }
 
-    /// **The modern invalidation contract.** A negotiated `2026-07-28`
-    /// connection installs `subscriptions/listen` exactly once, and one
-    /// received `tools/list_changed` advances the shared invalidation epoch
-    /// exactly once.
-    ///
-    /// Ordering is proven by the fixture's own acknowledgements — the
-    /// subscription-installed notify and the epoch's change notify — never
-    /// by elapsed time. The legacy callback path is not installed here: the
-    /// server emits the change *through the subscription sink*, so an epoch
-    /// advance is evidence the modern mechanism carried it, and the
-    /// unchanged listen counter is evidence no second mechanism exists.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_modern_change_notification_advances_the_epoch_exactly_once() {
         let fixture = FixtureServer {
@@ -1632,10 +1491,6 @@ chat_reasoning_replay = "omit"
             ["echo", "new_tool"],
             "the refresh that follows invalidation observes the new catalog"
         );
-        // The refresh above is a full round trip on the same ordered stream
-        // the notification travelled, so any duplicate delivery of that one
-        // change would already have been processed by now. The epoch is
-        // still exactly one advance ahead: one event, one advance.
         assert_eq!(
             runtime.change_epoch(),
             epoch_before + 1,
@@ -1722,8 +1577,6 @@ chat_reasoning_replay = "omit"
             2,
             "the failing refresh reached the peer instead of a cached entry"
         );
-        // The transport is healthy: only the catalog request failed, so the
-        // generation is still usable and the failure is not transport loss.
         runtime.close().await.expect("physical settlement");
         host.shutdown().await;
     }
@@ -1839,15 +1692,6 @@ chat_reasoning_replay = "omit"
         host.shutdown().await;
     }
 
-    /// **The modern result-framing contract.** MCP 2026 complete results
-    /// whose `structuredContent` is a scalar or an array are accepted and
-    /// projected deterministically into rustX's existing canonical tool
-    /// result representation.
-    ///
-    /// `structuredContent` is arbitrary JSON at the adapter boundary and
-    /// stays arbitrary JSON in the canonical projection: rustX narrows it to
-    /// neither an object nor a typed output schema, and no new typed-output
-    /// framework exists to make that true.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn modern_result_framing_accepts_non_object_structured_content() {
         let fixture = FixtureServer {
@@ -1902,7 +1746,6 @@ chat_reasoning_replay = "omit"
     }
 }
 
-/// Opt-in external measurement; normal tests use only local fixtures.
 #[cfg(feature = "test-support")]
 #[tokio::test]
 #[ignore = "requires RUSTX_MCP_PROFILE_ENDPOINT and a reachable external MCP server"]

@@ -502,8 +502,6 @@ async fn fit_failure_labels_fixed_input_without_treating_components_as_additive(
     );
     assert!(error.message.contains("complete candidate estimate="));
 
-    // A nonmonotone estimator can price a combined request below either
-    // component; component-only estimates must never reject this candidate.
     let arbitrary = ContextEngine::new(
         ContextConfig {
             context_window_tokens: 100,
@@ -704,9 +702,6 @@ async fn non_additive_planning_checks_complete_requests_and_retention_without_in
         },
         Arc::new(rustx::context::ClosureTokenEstimator::new(
             |messages, prompt, _| {
-                // A whole suffix can cost less than each constituent, and adding
-                // staged material may make it much more expensive. Neither cost
-                // is inferable from singleton prices or monotonicity.
                 if prompt == "primary" {
                     if messages.len() == 5 { 50 } else { 500 }
                 } else if messages.len() == 6

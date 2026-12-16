@@ -1,4 +1,3 @@
-// Native original requests remain intact; occupancy reads only finite committed scalars.
 fn occupancy_original_snapshot(store: &SqliteConversationStore) -> RequestSnapshot {
     let mut snapshot = progress_request_snapshot(
         "occupancy-source",

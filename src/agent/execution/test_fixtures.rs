@@ -1,5 +1,3 @@
-//! Scripted execution fixtures shared by the execution test modules.
-
 use crate::agent::execution::AgentExecutionRequest;
 use crate::agent::observer::AgentExecutionObserver;
 use crate::agent::{AgentCancellation, AgentExecution};
@@ -35,8 +33,6 @@ use crate::tools::types::{
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-/// A scripted model adapter: each invocation pops the next event script
-/// and yields it synchronously, recording every request.
 pub(super) struct ScriptedAdapter {
     pub(super) scripts: Mutex<VecDeque<Vec<ModelEvent>>>,
     pub(super) requests: Arc<Mutex<Vec<ModelRequest>>>,
@@ -93,10 +89,8 @@ pub(super) struct FinalPublicationProbe {
     producer: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
-/// Cancellation at the first post-commit notification cannot reclassify
-/// the already committed empty-inbox completion winner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // Complete execution fixture and exact publication oracle.
+#[allow(clippy::too_many_lines)]
 async fn cancellation_after_atomic_final_commit_preserves_completed_winner() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![
         ModelEvent::Started,
@@ -229,9 +223,6 @@ async fn cancellation_after_atomic_final_commit_preserves_completed_winner() {
     );
 }
 
-/// Failing the final Attempt terminal rolls back the entire accepted answer.
-/// A failure terminal/audit may subsequently describe the durable error;
-/// neither canonical success nor a successful terminal may be fabricated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn final_terminal_failure_rolls_back_answer_and_never_publishes_success() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![
@@ -334,13 +325,7 @@ pub(super) struct RecordingObserver {
     pub(super) events: Mutex<Vec<RuntimeEvent>>,
     pub(super) committed: Mutex<Vec<MessageBlock>>,
     pub(super) statuses: Mutex<Vec<crate::agent::AgentStatusObservation>>,
-    /// The released publication frames, in release order. Every frame
-    /// here is already durably committed for release.
     pub(super) frames: Mutex<Vec<PublicationFrame>>,
-    /// The audits of every stream that settled without canonical
-    /// acceptance.
-    /// The live (not yet durable) foreground tool progress reports, in
-    /// observation order (Issue #178).
     pub(super) tool_progress: Mutex<Vec<(ToolCallId, crate::tools::types::ToolProgress)>>,
 }
 
@@ -468,7 +453,6 @@ impl AgentExecutionObserver for RecordingObserver {
     }
 }
 
-/// An instant fake executor returning one fixed successful result.
 pub(super) struct InstantTool;
 
 impl InstantTool {
@@ -556,9 +540,6 @@ impl ModelAdapter for ParkedUntilCancelledAdapter {
     }
 }
 
-/// One attempt request bound to a scripted adapter through a real
-/// catalog resolution: the binding still requires an explicit endpoint
-/// and credential, exactly as in production.
 pub(super) fn request<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> AgentExecutionRequest {
     let adapter: Arc<dyn ModelAdapter> = adapter.clone();
     AgentExecutionRequest {
@@ -571,9 +552,6 @@ pub(super) fn request<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> AgentExecu
     }
 }
 
-/// A deterministic context runtime derived from the same immutable model
-/// snapshot as the execution. The window is far larger than any scripted
-/// request, so no compaction ever triggers in these tests.
 pub(super) fn runtime<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> ContextRuntime {
     let mut context = ContextRuntime::for_attempt(
         Arc::new(crate::context::DefaultTokenEstimator),
@@ -583,14 +561,11 @@ pub(super) fn runtime<A: ModelAdapter + 'static>(adapter: &Arc<A>) -> ContextRun
         crate::scripted_suites::support::default_monotonic_clock(),
     )
     .expect("valid context runtime");
-    // Boundary fixtures intentionally have no canonical history. Supply a
-    // real trusted System input so adapter preflight can admit the request.
     context.native_system.core_runtime_identity =
         Some("Execute the scripted boundary fixture.".into());
     context
 }
 
-/// One turn of a single tool call, scripted as canonical events.
 pub(super) fn tool_call_script(call: &ToolCall) -> Vec<ModelEvent> {
     vec![
         ModelEvent::Started,
@@ -618,10 +593,6 @@ pub(super) fn tool_call_script(call: &ToolCall) -> Vec<ModelEvent> {
     ]
 }
 
-/// Builds one deterministic Workflow terminal-protocol model turn. The
-/// helper uses the real normalized model-event assembler, so the tests
-/// exercise the same call batching and argument assembly as a provider
-/// adapter rather than calling `complete_turn` with an artificial value.
 pub(super) fn workflow_output_turn(calls: &[ToolCall], text: Option<&str>) -> Vec<ModelEvent> {
     let mut events = vec![ModelEvent::Started];
     if let Some(text) = text {
@@ -665,8 +636,6 @@ pub(super) fn workflow_output_turn(calls: &[ToolCall], text: Option<&str>) -> Ve
     events
 }
 
-/// Reads committed Event Journal facts through bounded pages for tests
-/// that explicitly audit the complete attempt history.
 pub(super) fn event_history(store: &dyn ConversationStore) -> Vec<RuntimeEvent> {
     const PAGE_SIZE: usize = 32;
     let mut cursor = None;
@@ -676,9 +645,6 @@ pub(super) fn event_history(store: &dyn ConversationStore) -> Vec<RuntimeEvent> 
         if page.events.is_empty() {
             break;
         }
-        // Recorded traces compare semantics. Generation timing evidence
-        // is a measurement of one physical generation, so it is
-        // normalized out here and asserted by the timing regressions.
         events.extend(
             page.events
                 .into_iter()
@@ -689,8 +655,6 @@ pub(super) fn event_history(store: &dyn ConversationStore) -> Vec<RuntimeEvent> 
     events
 }
 
-/// Reads retained Request Snapshots through bounded pages for tests that
-/// explicitly audit historical request facts.
 pub(super) fn request_snapshot_history(
     store: &dyn ConversationStore,
 ) -> Vec<crate::model::RequestSnapshot> {

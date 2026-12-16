@@ -1,4 +1,3 @@
-//! Fragment envelopes retain provenance even after lossy accepted summaries.
 use rustx::context::summarizer::SummaryGeneration;
 use rustx::message::content::TextBlock;
 use rustx::message::types::{

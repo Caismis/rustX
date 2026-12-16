@@ -48,15 +48,10 @@ fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "execution record deadline expired")
 }
 
-/// Probes the armed absolute deadline without doing I/O. Buffered input
-/// — an already-received frame or a queued Pong — must not extend a peer
-/// past its budget, so every send/receive/decode leg checks explicitly.
 fn check(deadline: &ArmedDeadline) -> io::Result<()> {
     remaining(deadline).map(|_| ())
 }
 
-/// Maps a transport-level error to `io::Error`. Diagnostics never carry
-/// peer-controlled record bytes.
 #[cfg(test)]
 pub(crate) fn ws_error_for_test(error: Error) -> io::Error {
     ws_error(error)
@@ -87,8 +82,6 @@ fn handshake_error<Mid: tungstenite::handshake::HandshakeRole>(
 ) -> io::Error {
     match error {
         HandshakeError::Failure(error) => ws_error(error),
-        // DeadlineTcp never returns WouldBlock, so an interrupted
-        // handshake cannot occur; treat it as a transport failure.
         HandshakeError::Interrupted(_) => io::Error::other("interrupted WebSocket handshake"),
     }
 }
@@ -348,13 +341,6 @@ impl RecordChannel {
 }
 
 impl WebSocketChannel {
-    /// Reads messages until a data-bearing or closing one arrives. RFC
-    /// control frames are transport-level only: tungstenite queues the
-    /// mandated Pong/Close reply automatically, so flushing here keeps the
-    /// answer inside this call's armed deadline; a control flood burns the
-    /// same absolute budget as record traffic. The armed deadline is
-    /// probed on every loop so already-buffered frames cannot slip past
-    /// it without an I/O check.
     fn read_message(&mut self) -> io::Result<Option<Vec<u8>>> {
         loop {
             check(&self.deadline)?;
@@ -423,8 +409,6 @@ fn connect_with_trust(
     if budget.is_zero() {
         return Err(timed_out());
     }
-    // The operator CA bundle is validated and loaded before any socket
-    // is opened: a bad bundle fails without touching the network.
     let config = endpoint
         .secure
         .then(|| endpoint::client_config(ca_file, certificate_der))
@@ -438,7 +422,6 @@ fn connect_with_trust(
     arm(&armed, Some(deadline));
     let deadline_tcp = DeadlineTcp::new(stream, armed.clone())?;
     let socket = if endpoint.secure {
-        // `secure` endpoints always build a config at URL validation.
         let Some(config) = config else {
             return Err(invalid("wss endpoint requires a TLS config"));
         };
@@ -446,8 +429,6 @@ fn connect_with_trust(
             rustls::ClientConnection::new(Arc::new(config), endpoint.server_name.clone())
                 .map_err(io::Error::other)?;
         let mut transport = deadline_tcp;
-        // complete_io drives the handshake; every read/write shares the
-        // armed deadline, so a stalled peer cannot outlive it.
         while connection.is_handshaking() {
             connection.complete_io(&mut transport)?;
         }
@@ -568,10 +549,6 @@ fn accept_with_tls(
                 *reply.status_mut() = status;
                 ErrorResponse::from(reply)
             };
-            // Origin-form only: an absolute-form request-target carries a
-            // scheme/authority and is refused outright, and path+query
-            // must be exactly `/execution/v11` — a query or fragment is
-            // never tolerated.
             let exact_path = request.uri().scheme().is_none()
                 && request.uri().authority().is_none()
                 && request

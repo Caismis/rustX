@@ -1,5 +1,3 @@
-//! Trace, transcript, conversation-window and request-history reads over
-//! native durable authorities.
 use super::{
     Arc, ClientInner, ModelRequest, RequestHistory, RequestHistoryError, RequestIdentity,
     RuntimeClientError, RuntimeClientResult, RuntimeClientTranscriptCursor,
@@ -16,7 +14,6 @@ pub(super) fn validate_transcript_page_limit(limit: usize) -> Result<(), Runtime
     }
     Ok(())
 }
-/// Shared durable transcript projection for root and exact owned children.
 pub(super) fn read_transcript_page(
     store: &dyn crate::durable::ConversationStore,
     before: Option<RuntimeClientTranscriptCursor>,
@@ -43,7 +40,6 @@ pub(super) fn read_transcript_page(
     })?;
     Ok(page)
 }
-/// Both parent and child navigation read from their own canonical store.
 pub(super) fn read_conversation_window(
     store: &dyn crate::durable::ConversationStore,
     at: &crate::durable::reading::ConversationWindowAt,
@@ -94,8 +90,7 @@ impl ClientInner {
         fanout.trace_live.read(request, tool, after).await
     }
 
-    /// Read Trace through its independent presentation owner. No cursor mutation.
-    #[allow(clippy::needless_pass_by_value)] // Attachment dispatch owns request parameters.
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn trace_page(
         &self,
         before: Option<crate::observation::trace::TraceCursor>,
@@ -139,13 +134,11 @@ impl ClientInner {
         Ok(RuntimeClientResult::TracePage { page, refreshed })
     }
 
-    /// Locate an exact Tool occurrence through the complete native history.
     pub(crate) async fn trace_locate_tool(
         self: &Arc<Self>,
         locator: super::super::trace::TraceToolLocator,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         let owner = Arc::clone(self);
-        // Durable projection work cannot occupy an async transport worker.
         tokio::task::spawn_blocking(move || {
             let (current, cut) = {
                 let state = owner
@@ -186,13 +179,11 @@ impl ClientInner {
         })?
     }
 
-    /// Locate an exact Workflow run through the complete native history.
     pub(crate) async fn trace_locate_workflow(
         self: &Arc<Self>,
         run_id: crate::runtime::workflow::WorkflowRunId,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         let owner = Arc::clone(self);
-        // Durable projection work cannot occupy an async transport worker.
         tokio::task::spawn_blocking(move || {
             let (current, cut) = {
                 let state = owner
@@ -233,14 +224,7 @@ impl ClientInner {
         })?
     }
 
-    /// Reads one bounded page of historical compaction records.
-    ///
-    /// A page is a pure historical read at the same kind of cut a detail read
-    /// uses: it drains no observation, advances no cursor, consumes no pending
-    /// work and settles nothing. Its lifecycle-bearing summary counterpart
-    /// stays the authority for current state, so no live repair applies here
-    /// — a page carries immutable historical facts only.
-    #[allow(clippy::needless_pass_by_value)] // Attachment dispatch owns request parameters.
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn projection_page(
         &self,
         after: crate::context::checkpoint::ProjectionActivationId,
@@ -258,7 +242,7 @@ impl ClientInner {
             })
     }
 
-    #[allow(clippy::needless_pass_by_value)] // Attachment dispatch owns request parameters.
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn trace_detail(
         &self,
         record_id: String,
@@ -278,8 +262,6 @@ impl ClientInner {
         self.domain_page(&domain, 0, 32)
     }
 
-    /// Reads one bounded durable transcript page. The transcript cursor is
-    /// intentionally distinct from the Runtime Client observation cursor.
     pub(crate) fn transcript_page(
         &self,
         before: Option<RuntimeClientTranscriptCursor>,
@@ -314,12 +296,6 @@ impl ClientInner {
         read_conversation_window(self.store.as_ref(), at, limit)
     }
 
-    /// Reads one bounded page of historical user-message boundaries, selected
-    /// against the current committed Surface head.
-    ///
-    /// The revision travels with the page because it is part of what a `/fork`
-    /// or `/tree` selection *means*: a later append must not silently change
-    /// which conversation cut the reader chose.
     pub(crate) fn user_message_boundaries(
         &self,
         offset: usize,
@@ -371,24 +347,11 @@ impl ClientInner {
         ))
     }
 
-    /// Returns a durable request-history read handle owned by the
-    /// conversation runtime.
-    ///
-    /// The durable `ConversationStore` owns these snapshots. The returned
-    /// value is a read-only handle; each historical read is resolved through
-    /// the runtime authority and does not create another conversation or
-    /// transcript authority.
     #[must_use]
     pub(crate) fn request_history(&self) -> RequestHistory {
         RequestHistory::new(self.store.clone())
     }
 
-    /// Reconstructs one retained provider-neutral request from durable facts.
-    ///
-    /// # Errors
-    ///
-    /// Returns a lookup or historical reconstruction error for an unknown or
-    /// invalid request.
     pub(crate) fn reconstruct_request(
         &self,
         identity: &RequestIdentity,

@@ -1,9 +1,3 @@
-//! Real process death while an independently owned Summary is generating or Ready.
-//!
-//! The parent owns the provider and temporary workspace. A re-executed
-//! conformance binary owns the real `SessionRuntimeManager` and App Server;
-//! the provider's gates and native Ready notification are the only barriers.
-
 use super::*;
 use crate::common::provider_emulator::ProviderEmulator;
 use rustx::context::operation::{CompactionOperationPhase, CompactionOperationStatus};
@@ -38,7 +32,6 @@ struct ChildInfo {
     database: PathBuf,
 }
 
-/// Only the parent launches this ignored entry with an externally owned provider.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "child entry for the process-death conformance test"]
 async fn crash_child() {
@@ -109,8 +102,6 @@ async fn crash_child() {
     );
     std::io::stdout().flush().unwrap();
     if case == "ready" {
-        // Begin the readiness wait only after the parent has observed both
-        // real provider gates and released the Summary response.
         command.clear();
         commands.read_line(&mut command).await.unwrap();
         assert_eq!(command, "await-ready\n");
@@ -204,8 +195,6 @@ async fn while_primary_connected<T>(
             );
             let response = reqwest::get(url).await.expect("primary disconnect watch");
             if response.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-                // No disconnect is the expected state. The enclosing semantic
-                // barrier, rather than one bounded observation read, owns expiry.
                 if !diagnosed {
                     eprintln!(
                         "primary remains connected while awaiting {barrier}; native timeline: {:?}",
@@ -242,8 +231,6 @@ struct ProcessOwner {
 
 impl ProcessOwner {
     async fn kill(&mut self) {
-        // Leave the independent machine supervisor alive so it can observe
-        // lease loss, reap the Client domain, and publish the settlement proof.
         nix::sys::signal::kill(self.group, nix::sys::signal::Signal::SIGKILL)
             .expect("kill the isolated Server process");
         let status = tokio::time::timeout(TIMEOUT, self.child.wait())
@@ -368,7 +355,6 @@ async fn await_client_settlement(root: &Path) {
     .expect("the machine supervisor published the Client settlement proof");
 }
 
-/// Reopen the same on-disk Session through the real Manager and App Server.
 async fn reopen(
     info: &ChildInfo,
 ) -> (

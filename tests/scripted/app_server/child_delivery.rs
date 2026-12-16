@@ -1,4 +1,3 @@
-//! Exact native child ownership and physical-root admission, with existing fences.
 use super::delivery::{
     DELIVERED, FILE_HOST_TOKEN, TrustedFileHost, cancel_delivery, delivered_bytes, failed_with,
 };
@@ -70,8 +69,6 @@ impl ChildDelivery {
         eprintln!("ChildDelivery setup: TurnStart admitted; actual Child provider gate wait");
         fixture.gates[1].wait_entered().await;
         eprintln!("ChildDelivery setup: actual Child provider gate held");
-        // The child is physically parked; the parent's unrelated continuation
-        // must settle before file reads assert that no model request is created.
         completion.observed(&connection, &target).await;
         eprintln!("ChildDelivery setup: exact parent settlement observed");
         let runtime = fixture
@@ -82,8 +79,6 @@ impl ChildDelivery {
         let (agent, _) = registry.list_agents(1).agents.into_iter().next().unwrap();
         let workspace = registry.agent_workspace(&agent.agent_id).unwrap();
         assert_eq!(workspace, fixture.workspaces[0]);
-        // Fixture commits use a writer; the production inspection accessor is
-        // intentionally read-only and must retain that contract.
         let store = crate::durable::SqliteConversationStore::open(
             agent.conversation_id.clone(),
             &crate::runtime::subagent::session_store_path(
@@ -177,8 +172,6 @@ impl ChildDelivery {
     }
     pub(crate) async fn close(self) {
         self.fixture.gates[1].release();
-        // A durable ordinary Agent can remain resident after its Turn ends.
-        // Session unload owns process cancellation and physical settlement.
         self.connection.close();
         self.fixture.close().await;
     }
@@ -510,7 +503,6 @@ async fn child_delivery_mapping_change_and_root_replacement_cannot_retarget_a_re
             delivered_bytes(&host.response(child.host_read()).await),
             DELIVERED
         );
-        // Replacing the root cannot substitute new bytes for the committed snapshot.
         let original = child.workspace.with_extension("original");
         std::fs::rename(&child.workspace, &original).unwrap();
         std::fs::create_dir(&child.workspace).unwrap();

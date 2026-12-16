@@ -3,7 +3,6 @@
 
 pub use rustx_types::context::contribution::*;
 
-/// Engine-side observation notification for a contribution start.
 pub(crate) fn observe_contribution(
     start: &ContributionStart,
     observer: &dyn crate::agent::AgentExecutionObserver,

@@ -1,5 +1,3 @@
-//! Immutable read layout owned by one admitted pending interaction.
-//! It is derived once on physical inspection after native publication, and has no settlement authority.
 #[cfg(test)]
 use super::InteractionKind;
 use super::InteractionRequest;
@@ -32,8 +30,6 @@ impl PendingInteractionSource {
     fn build_layout(
         request: &InteractionRequest,
     ) -> Result<rustx_durable::read_layout::SeekableObservationSource, &'static str> {
-        // Stream the borrowed native request through its typed structural codec;
-        // opaque arguments keep their original JSON semantics without a second Value tree.
         rustx_durable::read_layout::SeekableObservationSource::new(request)
     }
     pub(crate) fn header(

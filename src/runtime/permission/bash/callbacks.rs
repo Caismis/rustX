@@ -40,8 +40,6 @@ pub fn is_sed_in_place_option(word: &str) -> bool {
     word.starts_with("-i") || word == "--in-place" || word.starts_with("--in-place=")
 }
 
-/// `uniq` accepts an optional OUTPUT positional that creates or overwrites a
-/// file without redirection. More than one positional is therefore a write.
 #[must_use]
 fn uniq_dangerous(args: &[String]) -> bool {
     let mut positionals = 0usize;
@@ -53,7 +51,6 @@ fn uniq_dangerous(args: &[String]) -> bool {
             break;
         }
         if arg.starts_with('-') && arg != "-" {
-            // Long options that take a value (`--key=`, `--check-chars N`).
             if let Some(name) = arg.strip_prefix("--") {
                 let (flag, inline) = name
                     .split_once('=')
@@ -62,7 +59,6 @@ fn uniq_dangerous(args: &[String]) -> bool {
                     index += 1;
                 }
             } else {
-                // Short options that take a following value: `-f N`, `-s N`, `-w N`.
                 let chars: Vec<char> = arg[1..].chars().collect();
                 if chars.len() == 1 && matches!(chars[0], 'f' | 's' | 'w') {
                     index += 1;
@@ -292,9 +288,6 @@ fn date_dangerous(args: &[String]) -> bool {
     false
 }
 
-/// GNU/BSD `hostname NAME` sets the host name. Safe flags are query-only;
-/// any positional operand (including after `--`, a lone `-`, or `""`) is a
-/// mutation — those forms are still NAME operands to `sethostname`.
 fn hostname_dangerous(args: &[String]) -> bool {
     let mut after_dd = false;
     for arg in args {
@@ -305,7 +298,6 @@ fn hostname_dangerous(args: &[String]) -> bool {
             after_dd = true;
             continue;
         }
-        // Empty and lone `-` are not query flags; GNU/BSD treat them as NAME.
         if arg.is_empty() || arg == "-" || !arg.starts_with('-') {
             return true;
         }

@@ -78,7 +78,6 @@ async fn assert_raw_endpoints() {
     let store = Arc::default();
     let recording = start(root, &store, "global-attributes");
     recording.before_tools().await;
-    // No native-tool captures: the snapshots must also cover shell/child edits.
     fs::write(root.join("text.txt"), after_text).unwrap();
     fs::write(root.join("binary.bin"), after_binary).unwrap();
     recording.finish().await;

@@ -205,50 +205,28 @@ impl std::io::Write for ReplayWeight {
 /// stalled subscriber therefore cannot grow memory and cannot make the
 /// publisher block.
 struct Subscriber {
-    /// The opaque registration identity (attachment-scoped).
     id: u64,
-    /// The cursor through which this subscriber already consumed events.
     consumed: RuntimeClientCursor,
     bases: publication::DeliveryBases,
-    /// The edge-triggered wakeup handle. Carries no payload.
     notify: Arc<Notify>,
 }
 
-/// The result of one subscriber poll against the bounded replay ring.
-// The event variant is the overwhelmingly common one and is produced once
-// per delivered event; boxing it would add an allocation to every delivery
-// to shrink a short-lived stack value.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SubscriberPoll {
-    /// The next retained event after the subscriber's consumed cursor.
-    /// The subscriber's cursor advanced to this event's cursor.
     Event(RuntimeClientProtocolEvent),
-    /// The subscriber is caught up: nothing published after its cursor.
     Pending,
-    /// The subscription is no longer registered (detach, re-subscribe, or
-    /// a dropped handle).
     Closed,
-    /// The subscriber fell behind the bounded retention: the events it
-    /// still needs were evicted. This is terminal for the subscription and
-    /// is reported explicitly instead of silently skipping the gap.
     Lagged {
-        /// The cursor the subscriber consumed through.
         after_cursor: RuntimeClientCursor,
-        /// The oldest cursor the runtime can still serve.
         earliest_serviceable: RuntimeClientCursor,
     },
-    /// The native live source failed; retained cursors have not been skipped.
-    Unavailable { message: String },
-    /// The cursor space is exhausted; the observation stream is over.
+    Unavailable {
+        message: String,
+    },
     Exhausted,
 }
 
-/// The result of applying one foreground settlement to the projection.
-///
-/// Only an execution-terminal Journal fact settles the lifecycle. Canonical
-/// result commitment is retained separately. A missing slot never invents an
-/// execution or tool occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForegroundSettlement {
     Applied,
@@ -256,8 +234,6 @@ enum ForegroundSettlement {
     Missing,
 }
 
-// The working owner and an issued cut share immutable map nodes. Updating a
-// single source copies only its tree path; published roots remain unchanged.
 type DomainSources = imbl::OrdMap<String, (Arc<super::domain::DomainSource>, usize, u64)>;
 type ContentMetadata = imbl::OrdMap<
     (&'static str, String, u32, &'static str),
@@ -279,8 +255,6 @@ struct NativePublicationState {
     attempt_receipt_required: u64,
 }
 
-/// Preserve source order and the first matching output, including duplicates.
-/// Index only borrowed source names; output growth cannot invalidate the keys.
 fn merge_source_frontiers(
     sources: &imbl::OrdMap<String, crate::observation::cut::CollectionFrontier>,
     output: &mut Vec<crate::observation::cut::CollectionFrontier>,
@@ -331,10 +305,6 @@ fn merge_source_frontiers(
     }
 }
 
-/// Finite working state and the published seed guarded by the host's projection
-/// lock. Native owners install complete receipts through the CPU publication
-/// sink; the worker prepares indexed source facts outside this lock. Acquiring
-/// the lock alone never drains source work or advances the published cursor.
 pub(crate) struct RuntimeClientProjection {
     #[cfg(test)]
     encoding_profile: Option<Arc<std::sync::Mutex<PublicationEncodingProfile>>>,
@@ -345,19 +315,15 @@ pub(crate) struct RuntimeClientProjection {
 
     seen_activations: std::collections::HashSet<crate::runtime::identity::SubagentId>,
     journal_through: u64,
-    /// Highest canonical position required by a committed observation.
     native_canonical_highwater: u64,
     canonical_observed_through: u64,
     publication_state: NativePublicationState,
-    /// Latest represented prefix that changed a durable read dependency.
-    /// Trace-only progress must not starve a Session snapshot candidate.
     read_through: u64,
     source_cut: Option<crate::durable::observation::ObservationReadCut>,
     head_bindings: imbl::OrdMap<MessageId, prepared_capture::PreparedBindingHead>,
     transcript_bindings: prepared_capture::PreparedBindingHead,
     transcript_head: crate::observation::transcript::PreparedTranscriptHead,
     foreground_content: Vec<ForegroundResultContent>,
-    // Direct Committed fixtures use these headers; native receipts own theirs.
     #[cfg(test)]
     prepared_messages: std::collections::BTreeMap<
         MessageId,
@@ -416,14 +382,9 @@ pub(crate) struct RuntimeClientProjection {
         crate::observation::content::ContentRef,
     >,
     read_domains_dirty: bool,
-    /// One explicit checkpoint demand, coalesced until its bounded read completes.
     read_domains_requested: bool,
-    /// Failure of the current read-domain fence; cleared by matching success
-    /// or a new invalidating revision, never by an obsolete read.
     read_failure: Option<String>,
     read_revision: u64,
-    /// Mirrors `read_revision` for off-lock readers: a read whose fence
-    /// revision is no longer current can never be installed.
     latest_read_revision: Arc<std::sync::atomic::AtomicU64>,
     domain_sources: DomainSources,
     domain_source_bytes: usize,
@@ -442,33 +403,21 @@ pub(crate) struct RuntimeClientProjection {
     domain_revisions: crate::observation::metadata::MetadataFragment<
         crate::observation::metadata::ReadCutMap<u64>,
     >,
-    /// Exact dense auxiliary-audit total seeded by the owning Store read.
     auxiliary_audit_total: Option<u64>,
-    /// The cursor of the last published event (0 = nothing published yet).
     cursor: RuntimeClientCursor,
-    /// Set when the cursor space is exhausted: publishing stops and
-    /// snapshot/subscribe fail explicitly. Never wraps.
     exhausted: bool,
-    /// The deterministic snapshot read model.
     snapshot: SharedSnapshot,
     capability_head: crate::observation::capability_source::PreparedCapabilityHead,
     trace_head: super::checkpoint::PreparedTraceHead,
-    /// The bounded projection replay ring, oldest first.
     replay: VecDeque<(RuntimeClientCursor, Arc<RuntimeClientEvent>)>,
-    /// Scalar cut-to-cursor lookup, bounded by the same replay retention.
     replay_cut_cursors: HashMap<u64, RuntimeClientCursor>,
     live_page_revisions: HashMap<u64, (crate::runtime::identity::PublicationStreamId, u64)>,
-    /// Genuine constructor cut, retained only while replay after cursor zero is serviceable.
     initial_read_cut: Option<crate::observation::cut::CheckpointReadCut>,
     replay_sizes: VecDeque<usize>,
     replay_bytes: usize,
-    /// The explicit bounded retention limit.
     replay_limit: usize,
-    /// The registered subscribers in registration order.
     subscribers: Vec<Subscriber>,
-    /// The next opaque subscriber registration identity.
     next_subscriber_id: u64,
-    /// Test-only linearization hooks for controlled race tests.
     #[cfg(test)]
     probe: Option<crate::runtime_client::test_sync::ProjectionProbe>,
 }
@@ -488,7 +437,6 @@ fn canonical_header_position(header: &crate::durable::observation::MessageHeader
     header.ledger_position
 }
 
-/// One constructor-prepared finite Tool reading with its immutable sources.
 pub(crate) struct PreparedDurableToolReading {
     pub occurrence: crate::observation::tool::RuntimeClientToolOccurrence,
     pub content: Vec<crate::observation::cut::ContentBinding>,
@@ -576,8 +524,6 @@ pub(crate) struct EncodedPublication {
     sources: DomainSources,
 }
 
-/// Host identity is fixed for the lifetime of a live projection. Revision
-/// fences every durable-domain observation, independently of publication cursors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReadDomainCut {
     revision: u64,
@@ -585,8 +531,6 @@ pub(crate) struct ReadDomainCut {
     source_cut: Option<crate::durable::observation::ObservationReadCut>,
 }
 
-/// Off-lock view of the newest read-domain revision. Revisions only grow, so a
-/// cut whose revision differs is already retired: installation rejects it.
 #[derive(Clone, Debug)]
 pub(crate) struct ReadSupersession(Arc<std::sync::atomic::AtomicU64>);
 
@@ -679,7 +623,6 @@ pub(crate) enum LiveReadError {
     Store(crate::durable::ConversationStoreError),
 }
 
-/// Request-owned copy, independent of the live materializer's installation fence.
 #[cfg(test)]
 pub(crate) struct SnapshotCandidate {
     pub(crate) snapshot: RuntimeClientSnapshot,
@@ -688,7 +631,6 @@ pub(crate) struct SnapshotCandidate {
     pub(crate) read_cut: ReadDomainCut,
 }
 
-/// The text block kinds folded into the in-flight message.
 #[derive(Debug, Clone, Copy)]
 enum TextKind {
     Text,

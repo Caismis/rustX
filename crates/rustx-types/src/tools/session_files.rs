@@ -179,9 +179,6 @@ fn directory(parent: &File, name: &std::ffi::OsStr) -> io::Result<File> {
     )?))
 }
 
-/// Keep every ancestor descriptor until read completes. Validate edges against
-/// those descriptors before any bytes are read; replacement cannot redirect an
-/// already-open fd. No realpath -> ordinary open security boundary exists.
 struct OpenFile {
     file: File,
     chain: Vec<(File, std::ffi::OsString)>,
@@ -352,7 +349,6 @@ pub fn locate_authorized(
 ) -> io::Result<SessionFileLocation> {
     authorized()?;
     let (opened, _) = open_file(root, &reference.path, Some(&reference.scope), || {})?;
-    // The same post-open fence position as a read's pre-byte fence.
     authorized()?;
     let metadata = opened.file.metadata()?;
     opened.verify()?;
@@ -565,15 +561,11 @@ mod tests {
                 inode: metadata.ino(),
             }
         );
-        // A removed leaf is Missing. The original stays allocated (moved
-        // aside) while its replacement is created, so the two identities are
-        // distinct by construction: unlink + recreate may reuse an inode.
         let aside = root.join("sub/original aside");
         std::fs::rename(&leaf, &aside).unwrap();
         let missing = locate_authorized(&root, &file, || Ok(())).unwrap_err();
         assert_eq!(read_failure(&missing), SessionFileReadFailure::Missing);
         std::fs::write(&leaf, b"replacement").unwrap();
-        // A fresh lookup observes the current leaf, explicitly.
         let current = std::fs::symlink_metadata(&leaf).unwrap();
         let relocated = locate_authorized(&root, &file, || Ok(())).unwrap();
         assert_eq!(
@@ -581,8 +573,6 @@ mod tests {
             (current.dev(), current.ino())
         );
         assert_ne!(relocated.inode, located.inode);
-        // A swap after the owned leaf open cannot redirect the retained
-        // descriptor: verification fails instead of publishing either identity.
         let calls = std::cell::Cell::new(0);
         let swapped = locate_authorized(&root, &file, || {
             calls.set(calls.get() + 1);
@@ -593,7 +583,6 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(read_failure(&swapped), SessionFileReadFailure::Replaced);
-        // Symlinked leaves and unrelated roots never resolve.
         std::fs::remove_file(&leaf).unwrap();
         symlink("/etc/hostname", &leaf).unwrap();
         assert!(locate_authorized(&root, &file, || Ok(())).is_err());
@@ -601,7 +590,6 @@ mod tests {
         assert!(
             locate_authorized(&unrelated.path().canonicalize().unwrap(), &file, || Ok(())).is_err()
         );
-        // Revocation at the post-open fence publishes no location.
         std::fs::remove_file(&leaf).unwrap();
         std::fs::write(&leaf, b"x").unwrap();
         let calls = std::cell::Cell::new(0);

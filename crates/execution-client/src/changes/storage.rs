@@ -1,5 +1,3 @@
-//! One exact, owner-marked namespace shared by recorders using a temporary root.
-//! Each runtime owns its private object store and first-mutation file captures.
 use std::{
     fs,
     io::{self, Read, Write},
@@ -9,8 +7,6 @@ use std::{
 };
 
 const OWNER: &[u8] = b"rustX workspace change snapshots\n";
-// Session admission can start several recorders together. Publish the marker
-// before another local recorder attempts to open the new namespace.
 static INITIALIZATION: Mutex<()> = Mutex::new(());
 
 pub(super) struct SnapshotDirectory {
@@ -55,9 +51,6 @@ impl SnapshotDirectory {
                 .open(&marker)?
                 .write_all(OWNER)?;
         } else {
-            // Never adopt an existing user directory, even when its permissions
-            // match. Incomplete initialization makes this optional observation
-            // unavailable; it does not authorize overwriting someone else's data.
             let mut file = fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

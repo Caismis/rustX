@@ -1,32 +1,3 @@
-//! Runtime integration: `AgentExecution` / `ConversationRuntime` composition
-//! with the context plane.
-//!
-//! Every test here drives a real `AgentExecution` with the `ContextRuntime`
-//! bundle over scripted fixture models, tools, and summarizers, and asserts
-//! the **observable boundary contract** of the composition:
-//!
-//! - proactive compaction is requested before the next model request;
-//! - provider overflow triggers the one allowed compact-and-retry path, with
-//!   its budget, replay, and settlement rules at the attempt boundary;
-//! - context preparation/compaction errors are classified correctly at the
-//!   Agent Loop boundary;
-//! - cancellation at the boundary prevents a later request and settles the
-//!   attempt structurally;
-//! - provider continuation is preserved, invalidated exactly once by a
-//!   committed rewrite, and never fabricated;
-//! - the adapter-backed summarizer never contaminates the attempt's request
-//!   state;
-//! - drained inbound batches join the projection/compaction correctly.
-//!
-//! The internal compaction pipeline state machine (plan -> summarize ->
-//! validate -> durable commit -> install, failure atomicity) is owned by
-//! `compaction_pipeline.rs`; the provider-independent planning/projection
-//! semantics are owned by `engine.rs`. Nothing here re-proves those
-//! lower-layer contracts beyond their observable boundary effect.
-//! Multi-attempt `ConversationRuntime` composition (request reconstruction,
-//! client detach/reattach, session-model freeze) lives in
-//! `runtime_multi_compaction.rs`.
-
 use super::super::{common, support};
 use rustx::durable::RequestStore;
 use support::model::{FixtureModel, ScriptedAdapterFactory, fixture_session_model};
@@ -80,7 +51,6 @@ fn text_delta(index: u32, delta: &str) -> ModelEvent {
 
 const VALID_SUMMARY_JSON: &str = r#"{"goal":"summary","constraints_and_preferences":[],"progress":{"done":[],"in_progress":[],"blocked":[]},"key_decisions":[],"next_steps":[],"critical_context":[]}"#;
 
-/// Check complete detached coverage against the actual projected source bodies.
 fn assert_complete_fragment(
     request: &rustx::context::SummaryRequest,
     sources: &[ModelInputMessage],
@@ -153,8 +123,6 @@ fn assert_summary_original_sources(
     }
 }
 
-/// Checkpoint activation preserves the frozen contributor batch and adds one
-/// start-owned canonical permission reminder, without moving it into System.
 pub(super) fn assert_reminder_activation_refresh(
     before: &rustx::model::snapshot::RequestSnapshot,
     after: &rustx::model::snapshot::RequestSnapshot,
@@ -425,11 +393,6 @@ fn runtime_with_assembly(
     )
 }
 
-/// A pre-step policy that only counts how often it was evaluated.
-///
-/// It exists to prove the Issue #56 admission contract inside the Issue #55
-/// overflow-retry regression: an overflow retry is not a new model-step
-/// admission, so the policy must not run a second time.
 struct CountingPreStepPolicy {
     evaluations: Arc<AtomicUsize>,
 }
@@ -447,7 +410,6 @@ impl rustx::agent::PreStepPolicy for CountingPreStepPolicy {
     }
 }
 
-/// Absence of a durable projection activation proves no compaction committed.
 fn assert_no_compaction_committed(result: &AgentExecutionResult) {
     assert_eq!(
         result.projections,
@@ -461,7 +423,6 @@ fn assert_no_compaction_committed(result: &AgentExecutionResult) {
     );
 }
 
-/// Materialized summary body from the durable historical checkpoint domain.
 fn committed_summary(result: &AgentExecutionResult) -> &rustx::model::projected::ProjectedMessage {
     let checkpoint = result
         .projections
@@ -512,8 +473,6 @@ fn operation(result: &AgentExecutionResult) -> rustx::runtime::identity::Compact
     operation_id
 }
 
-/// A fixed deterministic UTC clock for status composition in these
-/// classification regressions.
 #[derive(Debug, Clone, Copy)]
 struct FixedClock(chrono::DateTime<chrono::Utc>);
 
@@ -529,8 +488,6 @@ fn fixed_time() -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-/// A fresh-inbound request: the first turn carries a pending fresh inbound
-/// turn, so the optional `FreshInbound` Agent Status opportunity is eligible.
 fn fresh_request(
     attempt: &str,
     initial_messages: Vec<MessageBlock>,
@@ -549,7 +506,6 @@ fn fresh_request(
     }
 }
 
-/// A timestamped ordinary inbound user message.
 fn fresh_user(id: &str, text: &str) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new(id),
@@ -675,7 +631,6 @@ fn stateless_state() -> ProviderContinuationState {
     })
 }
 
-/// A timestamped ordinary inbound message for mailbox enqueue.
 fn inbound_user(id: &str, text: &str, source: UserSource) -> UserMessageBlock {
     UserMessageBlock {
         id: MessageId::new(id),
@@ -700,8 +655,6 @@ fn block_id(block: &MessageBlock) -> String {
     }
 }
 
-/// Scripts a two-turn model whose first turn parks (with a released text
-/// delta) and completes with Stop; the second turn completes immediately.
 fn parked_two_turn_model(release: tokio::sync::watch::Receiver<bool>) -> Arc<FakeModel> {
     fake_model(vec![
         vec![
@@ -717,8 +670,6 @@ fn parked_two_turn_model(release: tokio::sync::watch::Receiver<bool>) -> Arc<Fak
     ])
 }
 
-/// Enqueues human A and runtime B while turn 1 is parked, then releases the
-/// turn; returns the spawned controller task.
 fn controller_enqueue_a_and_b(
     model: &FakeModel,
     mailbox: &ConversationInboundMailbox,
@@ -748,7 +699,6 @@ fn controller_enqueue_a_and_b(
     })
 }
 
-/// One conversation state bootstrapped from ordered canonical messages.
 fn state(messages: Vec<MessageBlock>) -> ConversationState {
     ConversationState::from_messages(messages).expect("bootstrap conversation")
 }
@@ -786,18 +736,6 @@ fn message_id_of(message: &MessageBlock) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Context assembly
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Proactive compaction at the attempt boundary
-// ---------------------------------------------------------------------------
-
-/// Proactive compaction uses the complete frozen `ContextAssembly`, including
-/// extension System sections, before it selects a Surface span. Otherwise a
-/// candidate can pass baseline accounting and fail again after staging the
-/// real request-time System authority.
 #[tokio::test]
 async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
     let extension_guidance = "[baseline-extension-system-guidance]\n".repeat(6);
@@ -822,8 +760,6 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
         "baseline summary".to_owned(),
     )]));
     let runtime = ContextRuntime::with_scripted_summarizer_and_assembly(
-        // Retained recent history and Summary must fit alongside extension guidance
-        // and the real permission reminder while exactly two sources retire.
         engine(310, 0, 100, weighted(100, 10, 0)),
         summarizer.clone(),
         Some(rustx::context::AgentStatusEngine::default()),
@@ -906,9 +842,6 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
             .effective_system_prompt
             .contains(&extension_guidance)
     );
-    // Inspect the actual provider input, not just the hot conversation's ids:
-    // the retired prefix is replaced, while the recent message keeps its exact
-    // original body and canonical identity after the summary.
     assert_eq!(requests[0].messages.len(), 3);
     let ModelInputMessage::Derived(summary) = &requests[0].messages[0] else {
         panic!("the compacted prefix must be a derived summary");
@@ -933,18 +866,9 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
     );
 }
 
-/// A long history compacts proactively before the next model request: the
-/// trace order is `TurnStarted`, `CompactionStarted`, `CompactionCompleted`,
-/// `ModelRequestStarted`; the request receives the projection, and the
-/// committed result remains canonical history.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // the full expected trace is asserted verbatim
+#[allow(clippy::too_many_lines)]
 async fn proactive_compaction_before_the_next_turn() {
-    // The first request's reported usage is load-bearing: it becomes the
-    // anchor of the next turn's measurement, so it is scripted to agree with
-    // this estimator's view of the same context (one User message at weight
-    // 100). The pressure that triggers compaction therefore comes from the
-    // assistant turn and tool result appended after it.
     let scripted = scripted_call();
     let model = fake_model(vec![
         vec![
@@ -964,9 +888,6 @@ async fn proactive_compaction_before_the_next_turn() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let summarizer =
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]);
-    // Leave room for the rearmed native reminder while preserving the most
-    // recent complete tool pair; the unchanged 210-token history still
-    // crosses this window's proactive threshold.
     let estimator = weighted(100, 10, 0);
     let runtime = runtime_with(230, 0, 5, estimator.clone(), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -1089,8 +1010,6 @@ async fn proactive_compaction_before_the_next_turn() {
         },
     );
 
-    // The second request receives the compiled projection, not a mutated
-    // history: summary + retained suffix.
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -1161,8 +1080,6 @@ async fn proactive_compaction_before_the_next_turn() {
         Some(MessageBlock::Tool(tool)) if tool.id.as_str() == "attempt-1-tool-1-0"
     ));
 
-    // The Ledger retains every original fact and the post-compaction reminder.
-    // Summaries remain derived checkpoint content.
     assert_eq!(
         result
             .messages()
@@ -1179,7 +1096,6 @@ async fn proactive_compaction_before_the_next_turn() {
     );
     assert_eq!(result.messages()[0].clone(), user("msg-user-1", "hi"));
 
-    // The Conversation Surface replaced exactly the compacted span.
     assert_eq!(
         result
             .active_ids()
@@ -1194,11 +1110,9 @@ async fn proactive_compaction_before_the_next_turn() {
         ],
         "the summary replaced exactly the selected span at its position"
     );
-    // Exactly one Surface replacement was applied.
     assert_eq!(result.conversation.surface().compaction_generation(), 1);
 }
 
-/// Below the threshold, the loop never compacts and preserves M3 behavior.
 #[tokio::test]
 async fn below_threshold_runs_without_compaction() {
     let scripted = scripted_call();
@@ -1254,17 +1168,6 @@ async fn below_threshold_runs_without_compaction() {
     assert_no_compaction_committed(&result);
 }
 
-// ---------------------------------------------------------------------------
-// Overflow compact-and-retry
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Overflow compact-and-retry
-// ---------------------------------------------------------------------------
-
-/// A context overflow compacts once and retries with the smaller projection
-/// and a cleared continuation; the retry succeeds and the attempt emits
-/// exactly one terminal event.
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn overflow_compact_and_retry_succeeds() {
@@ -1397,8 +1300,6 @@ async fn overflow_compact_and_retry_succeeds() {
         },
     );
 
-    // The retry request uses the smaller projection with the canonical
-    // runtime summary and no continuation.
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
     assert!(matches!(
@@ -1425,7 +1326,6 @@ async fn overflow_compact_and_retry_succeeds() {
         .as_str()
         .to_owned();
     assert_eq!(requests[1].continuation, None);
-    // History keeps the failed partial and the retry's permission reminder and answer.
     assert_eq!(
         result
             .messages()
@@ -1441,15 +1341,6 @@ async fn overflow_compact_and_retry_succeeds() {
     );
 }
 
-/// An overflow retry reuses one admitted Context Assembly generation. The
-/// contributor, native context sampling, and ordering are never rerun. The
-/// retry uses the new Surface activation and admits its native permission reminder.
-/// Issue #12 (M9b): the overflow retry reaches the same start gate. The
-/// compaction commits as its own independent durable fact; cancelling
-/// immediately before the retry's start arbitration is again
-/// cancellation-before-start — the retry never starts, no second
-/// `ModelRequestStarted`, no second provider request — while the committed
-/// compaction remains.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_before_overflow_retry_start_stops_the_retry() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -1487,13 +1378,10 @@ async fn cancellation_before_overflow_retry_start_stops_the_retry() {
     execution.install_start_boundary_pause(pause);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // Request #1 reaches its start arbitration: let it start; it ends
-        // with the overflow. Compaction then commits independently.
         tokio::time::timeout(std::time::Duration::from_secs(10), pre_start.await_park(1))
             .await
             .expect("first start boundary must be reached");
         pre_start.release();
-        // The retry reaches the same gate: cancel before its start.
         tokio::time::timeout(std::time::Duration::from_secs(10), pre_start.await_park(2))
             .await
             .expect("retry start boundary must be reached");
@@ -1553,12 +1441,6 @@ async fn cancellation_before_overflow_retry_start_stops_the_retry() {
     );
 }
 
-/// Issue #12 (M9b), Finding 1: when the staged request-scoped context
-/// exceeds admission during model-turn preparation, the compaction
-/// that makes room for it commits as its own independent durable fact. A
-/// cancellation that then wins the start arbitration keeps the committed
-/// compaction and discards the staged context without a trace: no provider
-/// request, no `ModelRequestStarted`, no canonical request-scoped context.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_context() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -1588,8 +1470,6 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let summarizer =
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]);
-    // Original plus extension context costs 320 tokens, exceeding the 309-token
-    // hard limit; minimum Summary + extensions + canonical reminder costs 306.
     let estimator = Arc::new(ScriptedEstimator::new(100, 10, 0).with_override("msg-user-1", 120));
     let runtime = runtime_with_assembly(310, 0, 5, estimator, summarizer, assembly);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -1609,10 +1489,6 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
     execution.install_start_boundary_pause(pause);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // The staged context exceeds the hard limit, so the preparation
-        // compaction commits before the start arbitration; the execution
-        // then parks at the gate. Cancel there: the compaction stays, the
-        // staged context is discarded.
         tokio::time::timeout(std::time::Duration::from_secs(10), pre_start.await_park(1))
             .await
             .expect("the start boundary must be reached");
@@ -1651,8 +1527,6 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
         ),
         "the committed compaction summary remains canonical"
     );
-    // Only the original inbound and the compaction summary are canonical:
-    // the staged request-scoped context never became canonical.
     assert_eq!(
         result
             .messages()
@@ -1837,10 +1711,6 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
     }
 }
 
-/// `ContextWindowExceeded` is a rejected provider request, so it does not
-/// prove that the fresh inbound turn was observed. Overflow compaction must
-/// therefore retain the pending inbound while reusing the already-admitted
-/// dynamic context generation.
 #[tokio::test]
 async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation() {
     let planner = engine(500, 0, 5, weighted(100, 10, 0));
@@ -1915,8 +1785,6 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
             }),
         )
         .expect("register overflow contributor");
-    // The corrected complete candidate includes the real permission reminder;
-    // retain its fresh/context generation within the 3/4 overflow allowance.
     let runtime = runtime_with_assembly(
         550,
         0,
@@ -2044,8 +1912,6 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
     }
 }
 
-/// A second overflow after the retry settles the attempt with the second
-/// overflow; no second compaction and no third request occur.
 #[tokio::test]
 async fn overflow_retry_exhausted_after_one_retry() {
     let model = fake_model(vec![
@@ -2120,7 +1986,6 @@ async fn overflow_retry_exhausted_after_one_retry() {
     ));
 }
 
-/// The failed partial is retained in history and excluded from retry input.
 #[tokio::test]
 async fn overflow_retry_keeps_failed_partial_out_of_model_input() {
     let model = fake_model(vec![
@@ -2193,8 +2058,6 @@ async fn overflow_retry_keeps_failed_partial_out_of_model_input() {
     assert!(!retry.contains("PROVISIONAL"));
 }
 
-/// The failed overflow request retains its tool proposal on the aborted reply.
-/// It is excluded from the retry's input and never executes.
 #[tokio::test]
 async fn overflow_retry_keeps_failed_tool_proposal_out_of_execution() {
     let scripted = scripted_call();
@@ -2283,14 +2146,10 @@ async fn overflow_retry_keeps_failed_tool_proposal_out_of_execution() {
     assert!(!support::audit::reconstructed_request_text(&model).contains(scripted.id));
 }
 
-/// The overflow retry budget is genuinely per model turn: both turns are
-/// entitled to their own single retry, and the budget never persists across
-/// turns.
 #[tokio::test]
 async fn overflow_retry_budget_is_per_model_turn() {
     let scripted = scripted_call();
     let model = fake_model(vec![
-        // Turn 1: overflow, then its own retry → ToolCalls.
         vec![FakeStep::Emit(started()), FakeStep::Emit(overflow_event())],
         vec![
             FakeStep::Emit(started()),
@@ -2299,7 +2158,6 @@ async fn overflow_retry_budget_is_per_model_turn() {
             FakeStep::Emit(tool_call_events(0, &scripted)[2].clone()),
             FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
         ],
-        // Turn 2: overflow, then its own retry → Stop.
         vec![FakeStep::Emit(started()), FakeStep::Emit(overflow_event())],
         vec![
             FakeStep::Emit(started()),
@@ -2357,8 +2215,6 @@ async fn overflow_retry_budget_is_per_model_turn() {
             finish_reason: ModelFinishReason::Stop,
         },
     );
-    // The committed Message Ledger holds both turns, each with the retry
-    // identity of its own turn, plus each retry's canonical permission reminder.
     assert_eq!(
         result
             .messages()
@@ -2378,9 +2234,6 @@ async fn overflow_retry_budget_is_per_model_turn() {
     assert_eq!(result.conversation.surface().compaction_generation(), 2);
 }
 
-/// An invalid (empty or whitespace-only) summary from a custom/fake
-/// summarizer fails the compaction: no canonical summary is committed, no
-/// Surface rewrite happens, and no overflow retry follows.
 #[tokio::test]
 async fn invalid_summary_fails_without_commit_or_retry() {
     for bad_summary in ["", "   "] {
@@ -2450,8 +2303,6 @@ async fn invalid_summary_fails_without_commit_or_retry() {
     }
 }
 
-/// A compaction failure after an overflow preserves the original normalized
-/// overflow as the final model failure.
 #[tokio::test]
 async fn compaction_failure_after_overflow_preserves_the_overflow() {
     let model = fake_model(vec![vec![
@@ -2530,13 +2381,6 @@ async fn compaction_failure_after_overflow_preserves_the_overflow() {
     assert_no_compaction_committed(&result);
 }
 
-// ---------------------------------------------------------------------------
-// Context failure classification (preparation vs compaction)
-// ---------------------------------------------------------------------------
-
-/// A logical step's proactive compaction and later overflow recovery share
-/// one deadline. Refusing recovery after that deadline preserves the provider
-/// failure and reports the compaction diagnostic without another Summary call.
 #[tokio::test]
 async fn expired_proactive_compaction_budget_preserves_later_overflow() {
     let clock = Arc::new(crate::runtime::monotonic::ManualMonotonicClock::new());
@@ -2598,8 +2442,6 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
             &cancellation,
             policy,
             runtime_with_assembly(
-                // Protected fresh/status/extension/reminder costs 360;
-                // the 46-token minimum Summary must also fit.
                 410,
                 0,
                 0,
@@ -2658,14 +2500,6 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Overflow replanning at the attempt boundary
-// ---------------------------------------------------------------------------
-
-/// A summary request that cannot fit its actual model input is rejected
-/// before summary generation or retry state changes. The overflowing primary
-/// request remains the only provider request, and the conversation stays
-/// unchanged.
 #[tokio::test]
 async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
     let model = fake_model(vec![vec![
@@ -2730,15 +2564,6 @@ async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
     assert_no_compaction_committed(&result);
 }
 
-/// A summary request the summary model itself rejects as too large is not a
-/// dead end.
-///
-/// The selected span was *estimated* to fit the summary model's own request
-/// budget, and the provider proved that estimate wrong. Abandoning the
-/// compaction here is what makes a context overflow unrecoverable: the
-/// attempt would report the original overflow again with nothing compacted.
-/// Instead the pipeline repartitions the unprocessed source using the rejected
-/// request's own estimate and accepts each remaining range exactly once.
 #[tokio::test]
 async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
     let model = fake_model(vec![
@@ -2827,14 +2652,6 @@ async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Context failure classification at the Agent Loop boundary
-// ---------------------------------------------------------------------------
-
-/// A failing Agent Status module is optional context enrichment: it is
-/// quarantined for this attempt, the normal context path continues, and the
-/// provider still receives exactly one request. The failed module emits no
-/// model-visible status and no structured status observation.
 #[tokio::test]
 async fn failing_status_module_is_quarantined_not_preparation_failure() {
     let model = fake_model(vec![vec![
@@ -2938,7 +2755,6 @@ async fn failing_status_module_is_quarantined_not_preparation_failure() {
     );
 }
 
-/// An optional compaction failure leaves the old admitted request runnable.
 #[tokio::test]
 async fn proactive_compaction_failure_continues_with_the_frozen_request() {
     let model = fake_model(vec![vec![
@@ -2968,8 +2784,6 @@ async fn proactive_compaction_failure_continues_with_the_frozen_request() {
             &cancellation,
             crate::scripted_suites::support::default_execution_policy(),
             ContextRuntime::with_scripted_summarizer(
-                // The unchanged 300-token request fits the 329-token hard limit
-                // and crosses proactive pressure; failure remains optional.
                 engine(330, 0, 0, weighted(100, 10, 0)),
                 summarizer.clone(),
                 None,
@@ -3018,9 +2832,6 @@ async fn proactive_compaction_failure_continues_with_the_frozen_request() {
     assert_no_compaction_committed(&result);
 }
 
-/// A no-progress compaction (summary not smaller than the replaced
-/// context) fails explicitly: no canonical summary, no Surface rewrite, no
-/// retry, no loop, one terminal event.
 #[tokio::test]
 async fn no_progress_compaction_fails_without_retry() {
     let model = fake_model(vec![vec![
@@ -3030,7 +2841,6 @@ async fn no_progress_compaction_fails_without_retry() {
     ]]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    // 400 bytes estimate 101 tokens >= the 100-token replaced context.
     let summarizer = FakeContextSummarizer::new(vec![
         FakeSummaryStep::Return("x".repeat(400)),
         FakeSummaryStep::Return("x".repeat(400)),
@@ -3086,14 +2896,6 @@ async fn no_progress_compaction_fails_without_retry() {
     assert_no_compaction_committed(&result);
 }
 
-// ---------------------------------------------------------------------------
-// Cancellation
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Cancellation at the Agent Loop/context boundary
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason() {
     use crate::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
@@ -3127,8 +2929,6 @@ async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason
         let model = fake_model(Vec::new());
         let summarizer = FakeContextSummarizer::new(Vec::new());
         let context = runtime_with(50, 0, 0, weighted(100, 10, 0), summarizer.clone());
-        // The first monotonic read on this proactive path constructs the
-        // budget after the initial cancellation check and before check_start.
         let mut policy = crate::scripted_suites::support::default_execution_policy();
         policy.monotonic_clock = clock.clone();
         let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -3180,7 +2980,7 @@ async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One native admission gate covers trigger, cancellation reason and each Busy source.
+#[allow(clippy::too_many_lines)]
 async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
     #[derive(Clone, Copy)]
     enum Pressure {
@@ -3278,9 +3078,6 @@ async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
                     gate.release();
                 };
                 if matches!(pressure, Pressure::Lifecycle) {
-                    // This is the very same lifecycle used by the executor,
-                    // held independently of its cancellation gate. No Store
-                    // connection/SQL lease is held across terminal writes.
                     lifecycle
                         .with_running_commit(|| {
                             resume();
@@ -3351,8 +3148,6 @@ async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
     }
 }
 
-/// Cancellation before proactive compaction begins: no `CompactionStarted`,
-/// no summary, no canonical commit, no Surface rewrite, no retry.
 #[tokio::test]
 async fn cancel_before_proactive_compaction() {
     let scripted = scripted_call();
@@ -3369,9 +3164,6 @@ async fn cancel_before_proactive_compaction() {
     tool.register(&mut tools);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("s".to_owned())]);
-    // Window 200: turn 1 fits (100 tokens), but after turn 1 the history
-    // (210 tokens) would require proactive compaction at turn 2 — which
-    // never starts because cancellation settles the attempt first.
     let runtime = runtime_with(200, 0, 5, weighted(100, 10, 0), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(tools, &tool_runtime).await;
@@ -3385,9 +3177,6 @@ async fn cancel_before_proactive_compaction() {
         rustx::agent::AttemptLifecycle::inert(),
     )
     .expect("conversation identity matches the tool runtime");
-    // Wait until the model stream was fully consumed, then cancel while the
-    // tool is parked: the loop settles cancelled before any later turn could
-    // compact.
     let controller_cancellation = cancellation.clone();
     let mut emitted = model.emitted();
     let controller = tokio::spawn(async move {
@@ -3419,10 +3208,6 @@ async fn cancel_before_proactive_compaction() {
     assert_no_compaction_committed(&result);
 }
 
-/// Cancellation while the summary is parked (after summary generation
-/// began, before the semantic commit): the pending summary future is
-/// dropped, no completion, no failure, no retry, and neither a
-/// half-committed summary nor a half-applied Surface rewrite exists.
 #[tokio::test]
 async fn cancel_while_summary_generation_is_pending() {
     let model = fake_model(vec![vec![
@@ -3447,7 +3232,6 @@ async fn cancel_while_summary_generation_is_pending() {
         rustx::agent::AttemptLifecycle::inert(),
     )
     .expect("conversation identity matches the tool runtime");
-    // Wait until the summarizer parked, then cancel.
     let mut parked = parked;
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
@@ -3494,16 +3278,6 @@ async fn cancel_while_summary_generation_is_pending() {
     assert_no_compaction_committed(&result);
 }
 
-// ---------------------------------------------------------------------------
-// Continuation policy
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Continuation policy across a committed rewrite
-// ---------------------------------------------------------------------------
-
-/// Without compaction the pending continuation is preserved exactly, for
-/// every opaque provider shape.
 #[tokio::test]
 async fn continuation_is_preserved_without_compaction() {
     for state in [anthropic_state(), stored_state(), stateless_state()] {
@@ -3531,8 +3305,6 @@ async fn continuation_is_preserved_without_compaction() {
     }
 }
 
-/// Successful compaction invalidates the continuation for every opaque
-/// provider shape, and the continuation-owning turn is retired completely.
 #[tokio::test]
 async fn continuation_is_invalidated_by_compaction() {
     for state in [anthropic_state(), stored_state(), stateless_state()] {
@@ -3545,8 +3317,6 @@ async fn continuation_is_invalidated_by_compaction() {
             requests[1].continuation, None,
             "a changed projection must never pair with the old opaque continuation"
         );
-        // The continuation-owning turn was fully retired into the summary:
-        // the projected request contains no literal part of it.
         assert!(requests[1].messages.iter().any(|message| matches!(
             message,
             ModelInputMessage::Derived(derived) if derived.transformations.contains(&rustx::model::projected::SemanticTransformation::Summary)
@@ -3561,8 +3331,6 @@ async fn continuation_is_invalidated_by_compaction() {
     }
 }
 
-/// Continuation state is never fabricated: a turn without reported
-/// continuation state propagates `None` into the next request.
 #[tokio::test]
 async fn no_continuation_is_fabricated() {
     let (result, requests) = run_continuation_case(
@@ -3578,17 +3346,6 @@ async fn no_continuation_is_fabricated() {
     assert_eq!(requests[1].continuation, None);
 }
 
-// ---------------------------------------------------------------------------
-// Adapter-backed summarizer
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Summarizer isolation inside an execution
-// ---------------------------------------------------------------------------
-
-/// A model-backed summarizer inside an execution uses its own one-off
-/// request: its usage and continuation never contaminate the attempt's
-/// request state.
 #[tokio::test]
 async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     let model = fake_model(vec![
@@ -3610,9 +3367,6 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     ]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    // One attempt snapshot drives both the loop and the summary: the
-    // production `for_attempt` path derives the engine window and the summary
-    // invocation from exactly the model the attempt was admitted with.
     let snapshot = support::attempt_model_with_window(model.clone(), "fake-model", 100_000, 1_024);
     let runtime = ContextRuntime::for_attempt(
         weighted(100, 10, 0),
@@ -3644,14 +3398,11 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
 
     let requests = model.requests();
     assert_eq!(requests.len(), 3);
-    // The summary request is the canonical one-off: no tools, no
-    // continuation.
     assert_eq!(
         requests[1].tools,
         [] as [crate::tools::types::ModelToolDefinition; 0]
     );
     assert_eq!(requests[1].continuation, None);
-    // The retry request carries the summary projection and no continuation.
     assert_eq!(requests[2].continuation, None);
     assert!(matches!(
         requests[2].messages[0],
@@ -3666,24 +3417,12 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Provider isolation
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Drained inbound batches before projection/compaction (Issue #22)
-// ---------------------------------------------------------------------------
-
-/// A drained batch is appended to canonical history before the next
-/// projection: the `ContextProjection` used by the next request and the
-/// captured `ModelRequest` both contain every drained message.
 #[tokio::test]
 async fn m4_projection_contains_drained_batch_before_request() {
     let (release, parked) = model_release();
     let model = parked_two_turn_model(parked.clone());
     let tools = tool_registry_with_alpha();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    // A window far above the projected input: no compaction may interfere.
     let runtime = runtime_with(
         10_000,
         0,
@@ -3726,7 +3465,6 @@ async fn m4_projection_contains_drained_batch_before_request() {
             .any(|event| matches!(event, RuntimeEvent::CompactionStarted { .. })),
         "no compaction below the threshold"
     );
-    // Canonical history contains the distinct inbound messages.
     let ids: Vec<String> = result.messages().iter().map(block_id).collect();
     assert_eq!(
         ids,
@@ -3739,7 +3477,6 @@ async fn m4_projection_contains_drained_batch_before_request() {
             assistant_message_id(2).to_string(),
         ]
     );
-    // The captured ModelRequest of the next model turn contains A and B.
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
     let request_ids: Vec<String> = requests[1]
@@ -3761,21 +3498,13 @@ async fn m4_projection_contains_drained_batch_before_request() {
     );
 }
 
-/// A drained batch can require compaction before admission while its fresh
-/// inbound messages remain protected as canonical history.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // the full compaction-after-drain contract is asserted verbatim
+#[allow(clippy::too_many_lines)]
 async fn m4_compaction_after_drain_preserves_canonical_inbound() {
     let (release, parked) = model_release();
     let model = parked_two_turn_model(parked.clone());
     let tools = tool_registry_with_alpha();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    // per-message = 100, per-block = 10, window = 410:
-    // before the drain the projection is 100 tokens (below the threshold);
-    // after the drain [u0, agent, A, B, Agent Status] is 410 tokens
-    // (above the 409-token hard limit), so compaction must retain the complete fresh
-    // inbound batch, staged Agent Status, and canonical permission reminder.
-    // Those protected facts cost 360; the 46-token minimum Summary also fits.
     let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("S".to_owned())]);
     let runtime = runtime_with(410, 0, 0, weighted(100, 10, 0), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -3806,7 +3535,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
             finish_reason: ModelFinishReason::Stop,
         },
     );
-    // The drained batch made compaction mandatory: exactly one operation ran.
     assert_eq!(
         result
             .event_history
@@ -3816,13 +3544,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         1,
         "the drained batch must cross the compaction threshold exactly once"
     );
-    // The Message Ledger still contains the original inbound
-    // `UserMessageBlock`s even though the active Surface was rewritten;
-    // the Summary belongs to the checkpoint, not the Message Ledger.
-    // Issue #12 (M9b): the request-scoped Agent Status context commits
-    // inside the durable model-turn start transaction, which is strictly
-    // after the independent compaction commit, so the summary precedes the
-    // status fact in commit order.
     let ids: Vec<String> = result.messages().iter().map(block_id).collect();
     assert_eq!(
         ids,
@@ -3837,10 +3558,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         ],
         "the ledger preserves the drained inbound messages without a Summary message"
     );
-    // The request continues on the compacted projection: the summary stands
-    // for the older model-facing history, while the drained batch — now a
-    // fresh inbound turn that the model has not yet observed — is protected
-    // from compaction and remains literal.
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
     let request_ids: Vec<String> = requests[1]
@@ -3860,8 +3577,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         "the continuation request uses the compacted projection with the \
          unobserved fresh inbound preserved literally"
     );
-    // Exactly one Agent Status snapshot accompanies the fresh inbound turn,
-    // and it is now a canonical Runtime context fact with a core-owned id.
     let status_messages = requests[1]
         .messages
         .iter()
@@ -3895,7 +3610,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         serialized.contains('S'),
         "the summary reaches the projection"
     );
-    // The checkpoint Summary is derived and has no fabricated timestamp.
     assert!(
         matches!(
             committed_summary(&result),
@@ -3908,9 +3622,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         ),
         "a compaction summary never carries a fabricated timestamp"
     );
-    // Agent Status is now an admitted canonical Runtime fact. It therefore
-    // appears in the Ledger exactly once; compaction may project it away only
-    // by replacing a complete active span with the canonical summary.
     let ledger_serialized = serde_json::to_string(result.messages()).expect("serialize");
     assert!(
         ledger_serialized.contains("<system-reminder>"),
@@ -3918,8 +3629,6 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
     );
 }
 
-/// Without compaction, an ordinary inbound drain retains the pending
-/// provider continuation through the M4 projection path.
 #[tokio::test]
 async fn m4_drain_retains_continuation_without_compaction() {
     let state = anthropic_state();
@@ -4305,8 +4014,6 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
     let estimator = rustx::context::ClosureTokenEstimator::new(move |messages, _, _| {
         if matches!(messages, [ModelInputMessage::Derived(_)]) {
             counted.fetch_add(1, Ordering::SeqCst);
-            // Existing scripted estimator seam: cancellation linearizes inside
-            // the first exact query, before the next planning observation.
             controller_cancellation.cancel();
         }
         1000
@@ -4525,8 +4232,6 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
                 owner,
             }));
     }
-    // Independent exhaustive exact-cost oracle for this controlled fixture.
-    // Reset observations afterwards: production capture is measured separately.
     let mut oracle = context.engine.clone();
     oracle.set_image_projection(
         tool_runtime.artifacts().clone(),

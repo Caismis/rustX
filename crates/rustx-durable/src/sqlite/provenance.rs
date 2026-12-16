@@ -105,8 +105,6 @@ pub fn read_turn_header<T: serde::de::DeserializeOwned>(
     ordinal: i64,
     kind: TurnHeaderKind,
 ) -> Result<T, ConversationStoreError> {
-    // SQL checks precede Rust allocation, even when fault injection bypasses
-    // the schema CHECKs. No original payload or member list is selected.
     let sql = match kind {
         TurnHeaderKind::Native => {
             "SELECT CASE WHEN typeof(observation_json)='blob' AND length(observation_json)<=16384 THEN observation_json END,CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END,CASE WHEN typeof(observation_json_witness)='blob' AND length(observation_json_witness)=32 THEN observation_json_witness END FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
@@ -433,9 +431,6 @@ fn verify_members(
         }
     }
     if kind == "turn" {
-        // Forward checks establish canonical identity and digest validity for
-        // every declared member. The ordinal index proves that no persisted
-        // member was omitted, including for a terminal-only Turn.
         let assigned = connection
             .prepare_cached(TURN_MEMBERS)
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?

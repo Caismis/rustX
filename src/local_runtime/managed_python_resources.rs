@@ -120,7 +120,6 @@ enum Generation {
     Invalid,
 }
 
-// An unsupported first request means this Client has no Managed Python collection.
 fn list_bound_scope(
     endpoint: &super::session_runtime_manager::LocalExecutionEndpoint,
     scope: PythonSourceScope,
@@ -219,7 +218,6 @@ fn verify_bound_generation(
     Ok(())
 }
 
-/// Re-captures only workspace packages missing watch coverage, reusing healthy siblings unchanged.
 pub(super) fn recapture_bound_subset(
     endpoint: &std::sync::Arc<super::session_runtime_manager::LocalExecutionEndpoint>,
     retained: &ManagedPythonCatalog,
@@ -277,8 +275,6 @@ fn inspect_bound_package(
     use crate::tools::python::ClientSource;
     let inspection = ClientSource::new(endpoint, scope)?;
     let mut package = read_bound_package(inspection, name, path, deadline, cancellation, true)?;
-    // Retain only the observed digest, permissions and watch coverage. A
-    // later activation must reproduce them before it can prepare this source.
     package.defer_client_source(ClientSource::new(endpoint, scope)?);
     Ok(package)
 }
@@ -331,7 +327,6 @@ pub(crate) fn read_bound_package(
                 watch_directories,
             } => {
                 if inspect {
-                    // The Client discards completed inspections on delivery.
                     owner
                         .started
                         .store(false, std::sync::atomic::Ordering::Release);
@@ -558,8 +553,6 @@ mod tests {
     #[test]
     fn user_discovery_does_not_read_workspace_packages() {
         let dir = tempfile::tempdir().unwrap();
-        // The workspace argument is canonical authority; model the production
-        // binding point instead of passing an aliased temporary root.
         let root = dir.path().canonicalize().unwrap();
         let user = root.join("user");
         std::fs::create_dir_all(user.join("tools/user-package")).unwrap();

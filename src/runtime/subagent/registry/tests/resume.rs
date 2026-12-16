@@ -1,6 +1,3 @@
-//! Agent resume regressions: reservation exclusivity, staged rollback
-//! uncertainty, delivery proof, and activation-exact interruption.
-
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -35,7 +32,6 @@ async fn resumed_cancellation_before_delegate_is_proven_not_delivered() {
             )
             .await
     });
-    // Ownership is durable, but the process driver cannot cross its start gate.
     hook.wait_until_entered();
     let activation = plane
         .registry
@@ -88,7 +84,6 @@ async fn resumed_delegate_without_acceptance_is_delivery_unknown() {
             )
             .await
     });
-    // Reading the actual frame establishes Delegate write before control loss.
     assert!(matches!(child.read_frame().await, ParentFrame::Delegate(_)));
     drop(child);
     assert!(matches!(
@@ -118,7 +113,6 @@ fn staged_rollback_wire_child() {
         else {
             panic!("Hello");
         };
-        // Actual child authority transition, never a manufactured receipt.
         let _owner =
             super::super::super::physical_recovery::ChildPhysicalLease::acquire(&spec).unwrap();
         super::super::super::ipc::write_child_frame(
@@ -146,8 +140,6 @@ fn staged_rollback_wire_child() {
         )
         .await
         .unwrap();
-        // The process owner tears us down after StartupError; the offered
-        // anchor remains intentionally unprovable, so no epilogue claims proof.
         let _ = super::super::super::ipc::read_parent_frame(&mut control).await;
     });
 }
@@ -277,7 +269,6 @@ async fn drain_cancels_reserved_resume_before_preparation() {
         ),
         CancellationSignal::new(),
     ));
-    // One poll reserves the activation; its owner task has not run yet.
     assert!(futures_util::poll!(&mut resume).is_pending());
     plane
         .registry
@@ -325,8 +316,6 @@ async fn stale_resume_cleanup_cannot_clear_a_newer_reservation() {
         let mut state = plane.registry.state.lock().unwrap();
         let agent = state.agents.get_mut(&accepted.child_agent_id).unwrap();
         let reserved = agent.resuming.as_ref().unwrap().activation_id.clone();
-        // Exact cleanup operation of an older completion, ordered after
-        // a newer reservation through the same owner mutex.
         agent.finish_resume(&accepted.subagent_id);
         assert_eq!(agent.resuming.as_ref().unwrap().activation_id, reserved);
     }
@@ -360,9 +349,6 @@ async fn concurrent_resume_reserves_exactly_one_activation_before_preparation() 
         ),
         CancellationSignal::new(),
     ));
-    // On this current-thread executor the first poll commits reservation,
-    // then parks on its spawned preparation. That task cannot run until
-    // this test yields; the losing contender deterministically sees it.
     assert!(futures_util::poll!(&mut winner).is_pending());
     assert!(matches!(
         plane
@@ -560,8 +546,6 @@ async fn agent_resume_preserves_identity_and_wait_captures_only_one_activation()
             .len(),
         1
     );
-    // Resume occurs before the original waiter is polled again. It must
-    // complete from its captured activation even while the next is active.
     let result = futures_util::poll!(&mut waiting);
     assert!(matches!(result, std::task::Poll::Ready(Ok(AgentWaitResult {
         activation_id: Some(ref id), ..

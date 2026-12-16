@@ -59,9 +59,6 @@ mod watch;
 
 const CLIENT_TEARDOWN_BUDGET: Duration = Duration::from_secs(4);
 
-// The document decoder's policy constants and the wire's must be the
-// same values — the decoder crate cannot depend on the protocol crate,
-// so the build proves the identity here where both are visible.
 const _: () = {
     assert!(
         rustx_document_reader::MAX_DOCUMENT_SOURCE_BYTES == MAX_DOCUMENT_SOURCE_BYTES,
@@ -75,7 +72,6 @@ const _: () = {
 
 static STARTUP_PATHS: OnceLock<MachinePaths> = OnceLock::new();
 
-/// The Client's locally configured home, before resolving User-tree aliases.
 pub(crate) fn client_home_directory() -> Option<PathBuf> {
     if let Some(paths) = STARTUP_PATHS.get() {
         return Some(paths.home.clone());
@@ -92,15 +88,11 @@ pub(crate) fn client_home_directory() -> Option<PathBuf> {
         .filter(|home| is_normalized_absolute_path(home))
 }
 
-/// Resolve only locally selected HOME/`rustx` aliases. Published paths use a
-/// physical spelling which the Client's no-follow file tools can open.
 fn resolve_user_root(home: &Path) -> io::Result<PathBuf> {
     let configured = home.join("rustx");
     for prefix in configured.ancestors() {
         match fs::symlink_metadata(prefix) {
             Ok(_) => {
-                // A dangling link is an existing entry. Canonicalization must
-                // succeed before any missing descendants can be appended.
                 let mut physical = prefix.canonicalize()?;
                 if !physical.is_dir() {
                     return Err(io::ErrorKind::NotADirectory.into());
@@ -120,7 +112,6 @@ fn resolve_user_root(home: &Path) -> io::Result<PathBuf> {
     Err(io::ErrorKind::NotFound.into())
 }
 
-/// Official User tree in this Client's filesystem namespace.
 pub(crate) fn client_user_root() -> Option<PathBuf> {
     if let Some(paths) = STARTUP_PATHS.get() {
         return Some(paths.user_root.clone());
@@ -208,10 +199,6 @@ fn run(
         version: u16,
     }
 
-    // The credential endpoint and the socket endpoint must both live under
-    // owner-only directories, or either could have been planted — and each
-    // check runs against the pinned no-follow parent descriptor, never a
-    // re-resolved pathname.
     let binding_parent = require_private_parent(binding_file)?;
     let mut file = open_private_file(&binding_parent, file_name(binding_file)?)?;
     let wire: Box<serde_json::value::RawValue> = read_record(&mut file).map_err(|_| invalid())?;
@@ -220,7 +207,6 @@ fn run(
         return Err(String::from("unsupported protocol version"));
     }
     let bootstrap: Bootstrap = serde_json::from_str(wire.get()).map_err(|_| invalid())?;
-    // The file is exactly one record; trailing bytes are a corruption.
     match file.read(&mut [0u8; 1]) {
         Ok(0) => {}
         _ => return Err(invalid()),
@@ -285,8 +271,6 @@ fn run(
         instance: bootstrap.instance,
         generation: bootstrap.generation,
         paths,
-        // Independently known, fixed, actually implemented capabilities —
-        // never read from the file.
         capabilities: BTreeSet::from([
             Capability::Connection,
             Capability::BrowseDirectories,
@@ -444,7 +428,7 @@ fn serve_machine(
     )
 }
 
-#[allow(clippy::too_many_lines)] // Pair ownership, authenticated recovery and terminal receipts.
+#[allow(clippy::too_many_lines)]
 fn serve_machine_with_cleanup(
     mut pair: Pair,
     mut machine: machine::Machine,
@@ -507,7 +491,6 @@ fn serve_machine_with_cleanup(
                 if !machine.reset_lane(cutoff) {
                     break Err(String::from("unresolved execution context lane cleanup"));
                 }
-                // Discard private transfers while preserving published catalog leases.
                 let reset = Arc::new(skills::SkillCleanup::default());
                 if !reset.reset_by(skills.clone(), &revocation.skill_worker, cutoff) {
                     failed_reset = Some(reset);
@@ -523,16 +506,11 @@ fn serve_machine_with_cleanup(
         drop(stop);
         result
     });
-    // Skill teardown and independent outputs must all be attempted before
-    // reporting any failure. Scratch still depends on physical process settlement.
     let contexts_settled = machine.shutdown();
     let skills_settled = if let Some(reset) = failed_reset {
-        // This reset owns the registry until it settles. A terminal close
-        // would duplicate its work or block on the same outstanding I/O.
         reset.abandon_unowned(skills);
         false
     } else if revocation.settled() {
-        // A confirmed receipt already proved Skill settlement within its turn.
         true
     } else {
         let cutoff = if revocation.started() {
@@ -540,16 +518,12 @@ fn serve_machine_with_cleanup(
                 .or(exit_cutoff)
                 .unwrap_or_else(|| Instant::now() + CLIENT_TEARDOWN_BUDGET)
         } else {
-            // A successful ordinary reset can outlive re-pair's retention
-            // window. Terminal cleanup gets the existing teardown budget.
             Instant::now() + CLIENT_TEARDOWN_BUDGET
         };
         let settled = revocation
             .skills
             .close_by(skills.clone(), &revocation.skill_worker, cutoff);
         if !settled {
-            // Data and control owners are joined. If no worker owns the
-            // registry, leave its verified private stage for next-bind recovery.
             revocation.skills.abandon_unowned(skills);
         }
         settled
@@ -565,7 +539,6 @@ fn serve_machine_with_cleanup(
     }
 }
 
-/// The validated connection target derived from the bootstrap endpoint.
 enum Endpoint {
     /// Owner-only Unix socket for the local sibling composition.
     Unix {
@@ -576,8 +549,6 @@ enum Endpoint {
     WebSocket(ExecutionUrl, Option<Vec<u8>>),
 }
 
-/// Connects one lane to the validated endpoint — the same transport and
-/// peer-owner proof for the data and control lanes alike.
 fn connect_endpoint(
     endpoint: &Endpoint,
     deadline: std::time::Instant,
@@ -595,9 +566,6 @@ fn connect_endpoint(
             });
             let stream = match stream {
                 Ok(stream) => stream.into_std()?,
-                // A real local listener retains its exclusive socket for
-                // the binding's lifetime. Its disappearance or refusal
-                // means there is no local reattachment rendezvous.
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -611,8 +579,6 @@ fn connect_endpoint(
                 Err(error) => return Err(error.into()),
             };
             stream.set_nonblocking(false)?;
-            // The credential is sent only to a peer owned by this same
-            // euid; a socket planted by another user never sees it.
             require_peer_owner(&stream).map_err(PairFailure::Authentication)?;
             Ok(RecordChannel::unix(stream))
         }
@@ -627,11 +593,6 @@ fn connect_endpoint(
     }
 }
 
-/// Pairs the mandatory control lane: a second physical connection to the
-/// same endpoint carries `ControlHello` with the `challenge` the Server
-/// issued to the data half — the proof both lanes belong to one Client.
-/// A committed pair replies with the same `Admission`; anything else
-/// fails closed.
 fn pair_control(
     endpoint: &Endpoint,
     deadline: std::time::Instant,
@@ -660,16 +621,11 @@ fn pair_control(
     Ok(channel)
 }
 
-/// The joined control-lane worker; `stop` requests teardown and joins
-/// it, so `run` never exits with a lane still live.
 struct ClientControlWorker {
-    /// The arbitration the worker shares with `serve` — `stop_worker`
-    /// ends its loop.
     arbitration: std::sync::Arc<mutation::Arbitration>,
     join: std::thread::JoinHandle<ControlEnd>,
 }
 
-/// One admitted instance's terminal cut survives authenticated re-pairing.
 #[derive(Default)]
 struct ClientRevocation {
     state: AtomicU8,
@@ -722,21 +678,9 @@ impl Drop for LaneFence {
         self.skill_lane.disconnect(&self.arbitration);
         self.contexts.fence_lane();
         self.data_shutdown.shutdown();
-        // The counted process owner records settlement asynchronously;
-        // recovery verifies it without blocking this disconnect fence.
     }
 }
 
-/// Spawns the control-lane worker: the single-owner turn loop on the
-/// paired channel. The Client paces the lane — each `ControlPoll`
-/// carries a fresh health nonce and the receipt for the previously
-/// delivered request; the Server's `ControlTurn` must echo both before
-/// its optional request is honored. `Health` echoes the Server's nonce,
-/// `CancelMutation` arbitrates against the per-ticket cells, and
-/// `Revoke` fences every local commit and acknowledges `Revoked` on one
-/// final poll. When no request is outstanding the worker paces the next
-/// poll by a bounded period — the lane never busy-spins, and every
-/// frame runs under an absolute deadline.
 fn settle_revocation(
     arbitration: &mutation::Arbitration,
     contexts: &machine::Contexts,
@@ -845,8 +789,6 @@ fn client_control_worker(
                     Ok(turn) => turn,
                     Err(error) => return control_io_end(&error),
                 };
-                // The turn must answer this exact poll — sequence and
-                // the fresh nonce both echo — before its request counts.
                 if turn.sequence != poll.sequence || turn.health != poll.health {
                     contexts.stop();
                     return ControlEnd::Invalid;
@@ -860,8 +802,6 @@ fn client_control_worker(
                 }
                 sequence = sequence.saturating_add(1);
                 let Some(request) = turn.request else {
-                    // Idle lane: pace the next poll — the worker wake
-                    // covers the stop flag and keeps the cadence bounded.
                     if worker_arbitration.wait_worker(CONTROL_POLL_INTERVAL) {
                         return ControlEnd::Detached;
                     }
@@ -913,16 +853,12 @@ fn client_control_worker(
                     }
                 };
                 receipt = Some(reply);
-                // A delivered request earns its receipt promptly — the
-                // very next poll, not the idle cadence.
             }
         })
         .expect("the bounded control worker spawns");
     ClientControlWorker { arbitration, join }
 }
 
-/// A fresh health nonce for one poll — OS randomness, never a counter
-/// the peer could predict and replay.
 fn control_io_end(error: &io::Error) -> ControlEnd {
     if recoverable_lane_loss(error) {
         ControlEnd::Detached
@@ -937,8 +873,6 @@ fn fresh_nonce() -> Option<DecimalU64> {
     Some(DecimalU64::new(u64::from_le_bytes(bytes)))
 }
 
-/// The peer's euid must equal this process's euid — the socket's other end
-/// is the Server's own accept, not a planted endpoint.
 #[cfg(target_os = "linux")]
 fn require_peer_owner(stream: &UnixStream) -> Result<(), String> {
     let credentials =
@@ -963,8 +897,6 @@ fn require_peer_owner(stream: &UnixStream) -> Result<(), String> {
     Err("peer ownership verification is unavailable".into())
 }
 
-/// The final component of a private path — the only piece the pinned
-/// parent descriptor ever opens.
 fn file_name(path: &Path) -> Result<&OsStr, String> {
     path.file_name().ok_or_else(invalid)
 }
@@ -997,10 +929,6 @@ fn open_private_file(dir: &fs::File, name: &OsStr) -> Result<fs::File, String> {
     Ok(file)
 }
 
-/// Pins the path's parent directory: the whole component chain is
-/// walked no-follow from `/` by [`rustx_execution_transport::open_dir_nofollow`], then the
-/// descriptor itself is proven a directory owned by this euid at
-/// `0700` — never a re-resolved pathname.
 fn require_private_parent(path: &Path) -> Result<fs::File, String> {
     let parent = path.parent().ok_or_else(invalid)?;
     let dir = rustx_execution_transport::open_dir_nofollow(parent).map_err(|_| invalid())?;
@@ -1025,9 +953,6 @@ fn require_socket(dir: &fs::File, name: &OsStr) -> Result<(), String> {
     .ok_or_else(|| String::from("untrusted endpoint"))
 }
 
-/// The admission must echo the exact reservation the Hello claimed —
-/// every identity field plus the workspace — or the peer is not the
-/// Server that owns this binding.
 fn verify_admission(hello: &Hello, admission: &MachineAdmission) -> Result<(), String> {
     (admission.version == hello.version
         && admission.environment == hello.environment
@@ -1043,7 +968,7 @@ struct DataState {
     changes: changes::Changes,
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One typed Session dispatch.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn dispatch_session(
     context_id: &ContextId,
     request: ClientRequest,
@@ -1450,9 +1375,6 @@ fn dispatch_session(
     Ok(reply)
 }
 
-/// Select the retained workspace root for relative requests, or `/` for an
-/// external absolute Client path. Both traversals use the same no-follow,
-/// component-wise filesystem primitives.
 fn with_file_target(
     workspace: &PackageDirectory,
     path: &Path,
@@ -1494,11 +1416,6 @@ fn with_file_target(
     }
 }
 
-/// Performs the one physical operation: `relative_path` must pass the
-/// shared lexical gate and name a file — never the empty root —
-/// `max_bytes` within `1..=`[`MAX_RAW_CHUNK_BYTES`], and the bytes
-/// verified under the file's revision. Errors cross the wire as
-/// stable [`ReadError`] codes only — never raw paths.
 fn read_range(
     root: &PackageDirectory,
     relative_path: &Path,
@@ -1547,8 +1464,6 @@ fn capture_range(
 fn range_reply(chunk: io::Result<rustx_confined_fs::FileChunk>, offset: DecimalU64) -> ClientReply {
     match chunk {
         Ok(chunk) => {
-            // The wire file type is implicitly regular: the same stamp that
-            // verified the read projects it — never a fresh stat.
             if !chunk.metadata.is_file {
                 return ClientReply::Error {
                     kind: ReadError::Denied,
@@ -1572,8 +1487,6 @@ fn range_reply(chunk: io::Result<rustx_confined_fs::FileChunk>, offset: DecimalU
     }
 }
 
-/// The wire mirror of the scanner's page-end reason — one projection for
-/// every logical-text reply.
 fn line_end(end: rustx_confined_fs::PageEnd) -> LineEnd {
     match end {
         rustx_confined_fs::PageEnd::Complete => LineEnd::Complete,
@@ -1587,17 +1500,6 @@ fn line_end(end: rustx_confined_fs::PageEnd) -> LineEnd {
     }
 }
 
-/// `ReadDocument`: one bounded logical-text page of a whitelisted
-/// structured document under the workspace — the same classification,
-/// acquisition bound, and parser policy the native Read tool runs, served
-/// through `rustx-document-reader`. The document is opened no-follow,
-/// stamped before acquisition, read through the shared bounded read under
-/// the stamped-size cap, decoded, and proven unchanged after (the
-/// retained descriptor plus a freshly opened path) — a mid-decode change
-/// is a conflict, never unverified text. `logical_bytes` counts the
-/// decoded Markdown, independent of the compressed source's byte length.
-/// Errors cross as stable [`ReadError`] codes only — never raw paths,
-/// parser messages, or payload.
 fn read_document(
     root: &PackageDirectory,
     relative_path: &Path,
@@ -1605,9 +1507,6 @@ fn read_document(
     limit: Option<DecimalU64>,
     expected_revision: Option<&str>,
 ) -> ClientReply {
-    // A document page names one file leaf — never the empty root — and
-    // the scanner's contract rejects a zero offset or a zero requested
-    // limit, all before any filesystem access.
     let Ok(relative) = relative_entry(relative_path) else {
         return ClientReply::Error {
             kind: ReadError::Invalid,
@@ -1621,8 +1520,6 @@ fn read_document(
             kind: ReadError::Invalid,
         };
     }
-    // The rustX whitelist picks the decoder by extension — a text source
-    // has no document decode, and there is no content sniffing.
     let rustx_execution_protocol::SourceKind::Document(format) =
         rustx_execution_protocol::classify_source(relative)
     else {
@@ -1651,9 +1548,6 @@ fn read_document(
             };
         }
     };
-    // The retained descriptor and a freshly opened path must still name
-    // the document that was decoded: an unstable or corrupt source never
-    // leaks a page.
     let unchanged = rustx_confined_fs::FileMetadata::of(&file).is_ok_and(|after| after == before)
         && root
             .file(relative)
@@ -1674,14 +1568,6 @@ fn read_document(
     }
 }
 
-/// Opens the document under the retained no-follow descriptor, enforces
-/// the caller's expected revision and the stamped-size source cap before
-/// a single parser step runs, and returns the decoded Markdown with the
-/// descriptor and the stamp the source must still match after decoding.
-/// The acquisition is bounded twice: the stamped-size `take` keeps an
-/// appended tail out of the decode, and the shared read keeps its own
-/// limit+1 ceiling; the observed byte count must equal the stamp — a
-/// shrink mid-read is a conflict, never a partial document.
 fn document_source(
     root: &PackageDirectory,
     relative: &Path,
@@ -1693,9 +1579,6 @@ fn document_source(
     if expected_revision.is_some_and(|expected| expected != before.revision) {
         return Err(ReadError::Conflict);
     }
-    // The source bound is a hard pre-decode cap on the stamped size: an
-    // oversized document is refused before a single byte is read or a
-    // single parser step runs.
     if before.size > MAX_DOCUMENT_SOURCE_BYTES as u64 {
         return Err(ReadError::DocumentTooLarge);
     }
@@ -1718,10 +1601,6 @@ fn document_source(
     Ok((file, before, text))
 }
 
-/// The shared physical-error projection: stable wire codes only, never a
-/// raw path or payload. A symlink loop mid-path is a denial — the
-/// traversal never follows one — and a component that is not a directory
-/// makes the addressed entry absent.
 fn read_error(error: &std::io::Error) -> ReadError {
     if error.raw_os_error() == Some(nix::libc::ELOOP) {
         return ReadError::Denied;
@@ -1735,13 +1614,6 @@ fn read_error(error: &std::io::Error) -> ReadError {
     }
 }
 
-/// The lexical gate every physical request shares: normal components
-/// only, never absolute. The raw spelling is checked, not `components()`
-/// — an interior `.` or `..` segment that `components()` normalizes away
-/// and a NUL byte are refused exactly like a leading `.`; every other
-/// byte, control characters included, is ordinary literal name data on
-/// both DTO sides. An empty path — legal for the query operations —
-/// names the workspace root itself.
 fn relative_entry(relative_path: &Path) -> Result<&Path, ReadError> {
     let raw = relative_path.as_os_str().as_bytes();
     if relative_path.is_absolute()
@@ -1755,8 +1627,6 @@ fn relative_entry(relative_path: &Path) -> Result<&Path, ReadError> {
     Ok(relative_path)
 }
 
-/// Projects one verified `rustx-confined-fs` stamp onto the wire — the
-/// same `FileMetadata` the physical check produced, never a fresh stat.
 fn stamp(metadata: &rustx_confined_fs::FileMetadata) -> EntryStamp {
     EntryStamp {
         kind: if metadata.is_file {
@@ -1778,10 +1648,6 @@ fn stamp(metadata: &rustx_confined_fs::FileMetadata) -> EntryStamp {
     }
 }
 
-/// `GetMetadata`: `relative_path` names one entry — or the workspace root
-/// itself when empty. Intermediate components resolve no-follow; a
-/// symlinked leaf reports `symlink` and is never followed. Errors cross
-/// as stable [`ReadError`] codes only.
 fn get_metadata(root: &PackageDirectory, relative_path: &Path) -> ClientReply {
     let Ok(relative) = relative_entry(relative_path) else {
         return ClientReply::Error {
@@ -1893,8 +1759,6 @@ fn read_directory(
             };
         }
     };
-    // Even a final page must have a representable end. A continuation
-    // additionally promises room for at least one more name.
     let end = offset
         .checked_add(page.entries.len() + skipped)
         .and_then(|end| u32::try_from(end).ok());
@@ -1962,8 +1826,6 @@ fn resource_page(
     })
 }
 
-/// Handshake-phase failures are static, redacted messages; only the
-/// deadline kind earns its own wording.
 fn handshake_error(error: &std::io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::TimedOut => String::from("handshake timed out"),

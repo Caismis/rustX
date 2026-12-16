@@ -1,6 +1,3 @@
-//! Deterministic no-follow traversal with one bounded name window per active
-//! directory. Refill after the previous window, checking revisions on both sides.
-
 use std::borrow::Cow;
 use std::collections::BinaryHeap;
 use std::ffi::{OsStr, OsString};
@@ -28,7 +25,6 @@ pub(super) struct Filter {
     basename: bool,
     negated: bool,
     insensitive: bool,
-    // Literal leading components and known depth let us skip unrelated subtrees.
     prefix: Vec<String>,
     last_depth: Option<usize>,
     operation: Operation,
@@ -215,8 +211,6 @@ impl Directory {
     }
 }
 
-/// Only selected entries reach the visitor. Directory and symlink names are
-/// results for find and ls, but never inputs to the grep reader.
 pub(super) fn walk(
     root: &PackageDirectory,
     relative: &Path,

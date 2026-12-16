@@ -55,11 +55,6 @@ fn acceptance_and_adoption_share_durable_identity() {
     assert_eq!(store.load_head().unwrap().active_message_ids.len(), 1);
 }
 
-/// The Session lifecycle classification fact: durable acceptance is a
-/// monotonic watermark. Adoption moves the accepted work from Pending
-/// Inbound into the canonical Ledger and Surface, but never rewinds the
-/// acceptance itself — once a conversation has accepted user work, it
-/// has accepted user work forever.
 #[test]
 fn acceptance_watermark_is_monotonic_across_adoption() {
     let store = store();
@@ -86,11 +81,6 @@ fn acceptance_watermark_is_monotonic_across_adoption() {
     );
 }
 
-/// Seeding a lineage writes canonical and Surface history directly; it
-/// is not an inbound acceptance and must not raise the watermark. This
-/// is what keeps a lineage cut at an empty boundary honest: usage
-/// classification for those destinations is the catalog's provenance
-/// decision, never a store artifact.
 #[test]
 fn lineage_seeding_is_not_an_acceptance() {
     let store = store();
@@ -269,7 +259,6 @@ fn goal_resume_retains_the_blocker_and_no_ops_publish_nothing() {
     );
 }
 
-/// T14/T20: `GoalRound` accounting, pending head and J frontier are one source receipt.
 #[test]
 fn t14_t20_goal_receipt_owns_pending_and_journal_atomically() {
     let store = store();
@@ -380,7 +369,6 @@ fn reopened_chat_and_model_input_share_the_adoption_order() {
         store.load_transcript_page(None, 8).unwrap().entries.len(),
         1
     );
-    // Reopening before the claim must preserve the steering and queue lanes.
     drop(store);
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store.adopt_pending_batch(steer.sequence, None).unwrap();

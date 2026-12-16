@@ -13,7 +13,6 @@ pub(super) fn reference<'a>(root: &'a Value, schema: &Value) -> Option<&'a Value
     if !pointer.contains('%') {
         return root.pointer(pointer);
     }
-    // A URI fragment is percent-decoded before JSON Pointer unescaping.
     let mut bytes = Vec::new();
     let mut chars = pointer.bytes();
     while let Some(byte) = chars.next() {

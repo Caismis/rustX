@@ -57,23 +57,18 @@ use std::collections::BTreeMap;
 
 use rustx_process_supervisor::identity::ProcessUnitId;
 
-/// The exact anchors one child currently has retained in this parent.
 #[derive(Debug, Default)]
 pub(crate) struct RetainedProcessUnits {
     units: BTreeMap<ProcessUnitId, i32>,
 }
 
-/// Why an offered anchor was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AnchorRefusal {
-    /// The child offered the same unit identity twice.
     DuplicateUnit,
-    /// The offered process-group id is not a legal group identity.
     InvalidPgid,
 }
 
 impl AnchorRefusal {
-    /// The bounded reason sent back to the child.
     pub(crate) const fn reason(self) -> &'static str {
         match self {
             Self::DuplicateUnit => "a nested process unit of that identity is already retained",
@@ -83,16 +78,6 @@ impl AnchorRefusal {
 }
 
 impl RetainedProcessUnits {
-    /// Retains one offered anchor.
-    ///
-    /// Retention is the parent's linearization point: it happens strictly
-    /// before the acknowledgement is written, so an acknowledged unit is
-    /// always already retained.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a duplicate identity or an illegal process-group id. A
-    /// refused offer leaves the set unchanged and the unit never starts.
     pub(crate) fn retain(
         &mut self,
         unit_id: ProcessUnitId,
@@ -125,13 +110,11 @@ impl RetainedProcessUnits {
         }
     }
 
-    /// Whether every anchor this child offered has been released.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.units.is_empty()
     }
 
-    /// The retained anchors in deterministic identity order.
     #[cfg(test)]
     pub(crate) fn retained(&self) -> Vec<(ProcessUnitId, i32)> {
         self.units
@@ -140,14 +123,11 @@ impl RetainedProcessUnits {
             .collect()
     }
 
-    /// The number of currently retained anchors.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.units.len()
     }
 
-    /// Takes the retained set, leaving it empty. Used at the one settlement
-    /// boundary so containment consumes the anchors it settles.
     pub(crate) fn take(&mut self) -> Vec<(ProcessUnitId, i32)> {
         std::mem::take(&mut self.units)
             .into_iter()
@@ -155,7 +135,6 @@ impl RetainedProcessUnits {
     }
 }
 
-/// The outcome of settling one child's still-retained nested anchors.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NestedUnitSettlement {
     /// Units the parent proved terminal by containment, in identity order.
@@ -166,13 +145,11 @@ pub(crate) struct NestedUnitSettlement {
 }
 
 impl NestedUnitSettlement {
-    /// Whether every settled unit reached a proven-terminal state.
     #[cfg(test)]
     pub(crate) fn is_proven(&self) -> bool {
         self.unproven.is_empty()
     }
 
-    /// The bounded diagnostic of an unproven settlement, if any.
     pub(crate) fn unproven_diagnostic(&self) -> Option<String> {
         if self.unproven.is_empty() {
             return None;
@@ -212,8 +189,6 @@ pub(crate) async fn contain_retained(retained: Vec<(ProcessUnitId, i32)>) -> Nes
 #[cfg(unix)]
 async fn contain_one(pgid: i32) -> Result<(), String> {
     use rustx_process_supervisor::supervised_unit::{EmergencyContainment, contain_adopted_group};
-    // The containment primitive blocks on kernel waits, so it runs on the
-    // blocking pool.
     match tokio::task::spawn_blocking(move || contain_adopted_group(pgid)).await {
         Ok(Ok(EmergencyContainment::TerminalProven)) => Ok(()),
         Ok(Ok(EmergencyContainment::AnchorUnavailable)) => Err(
@@ -240,8 +215,6 @@ mod tests {
         ProcessUnitId::new(name)
     }
 
-    /// Retention is by exact typed identity, and a duplicate identity is
-    /// refused rather than silently replacing a retained anchor.
     #[test]
     fn a_duplicate_unit_identity_is_refused() {
         let mut retained = RetainedProcessUnits::default();
@@ -269,8 +242,6 @@ mod tests {
         assert!(retained.is_empty());
     }
 
-    /// Releasing one unit removes exactly that anchor and leaves every
-    /// other retained anchor untouched.
     #[test]
     fn releasing_one_unit_removes_only_that_anchor() {
         let mut retained = RetainedProcessUnits::default();
@@ -293,8 +264,6 @@ mod tests {
         assert_eq!(retained.retained(), vec![(unit("a"), 11)]);
     }
 
-    /// Taking the set is the settlement boundary: it consumes exactly what
-    /// was retained.
     #[test]
     fn taking_the_set_consumes_it_once() {
         let mut retained = RetainedProcessUnits::default();
@@ -307,8 +276,6 @@ mod tests {
         );
     }
 
-    /// An unproven settlement renders one bounded diagnostic naming every
-    /// unit it could not prove.
     #[test]
     fn an_unproven_settlement_is_reported_explicitly() {
         let settlement = NestedUnitSettlement {

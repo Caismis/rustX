@@ -1,6 +1,3 @@
-//! Live catalog publication from the exact connections the adopted generation owns.
-//! Discovery and retry belong to the connection owner; this capture performs no I/O.
-
 use super::{
     CapabilityCoordinator, CapabilityPreparationError, CapabilitySourceState,
     PreparedCapabilityCandidate, ToolSourceId, select_tools,
@@ -9,9 +6,6 @@ use crate::runtime::identity::McpServerId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The exact adopted source/physical-owner cut used by an explicit recovery.
-/// The immutable baseline distinguishes a later sibling catalog from the
-/// fresh owners this recovery has prepared but not yet published.
 #[derive(Clone, Debug)]
 pub(crate) struct RuntimeRefreshAuthority {
     sources: std::collections::BTreeSet<ToolSourceId>,
@@ -82,7 +76,6 @@ impl CapabilityCoordinator {
         *self.catalog_changes().borrow()
     }
 
-    /// An explicit host refresh may retry an unavailable or invalidated source.
     pub(crate) fn needs_mcp_refresh(&self) -> bool {
         let state = self.inner.state.lock().expect("capability state");
         let invalidation = self.inner.mcp_invalidation.lock();
@@ -93,7 +86,6 @@ impl CapabilityCoordinator {
             })
     }
 
-    /// Capture source authority without I/O while the native admission owner is held.
     pub(crate) fn runtime_refresh_authority(&self) -> RuntimeRefreshAuthority {
         let state = self.inner.state.lock().expect("capability state");
         let inputs = self
@@ -105,8 +97,6 @@ impl CapabilityCoordinator {
         RuntimeRefreshAuthority::capture(&state, inputs)
     }
 
-    /// All scoped facts, including a failed-source diagnostic, still belong to
-    /// their exact adopted bindings, authorization and physical owners.
     pub(crate) fn runtime_refresh_is_current(&self, authority: &RuntimeRefreshAuthority) -> bool {
         let state = self.inner.state.lock().expect("capability state");
         let inputs = self
@@ -120,9 +110,6 @@ impl CapabilityCoordinator {
             .all(|source| authority.source_is_current(source, &state, &inputs))
     }
 
-    /// A native runtime-only publication can replace an older physical owner
-    /// while retaining a newer explicit failure. Preserve that failure's source
-    /// scope while anchoring it to the exact resulting adopted owner cut.
     pub(crate) fn reanchor_runtime_refresh_authority(
         &self,
         authority: &RuntimeRefreshAuthority,
@@ -132,9 +119,6 @@ impl CapabilityCoordinator {
         current
     }
 
-    /// Explicit runtime recovery freezes the already-admitted source and Skill
-    /// inputs. Both successful and failed completion carry that same authority;
-    /// a completion cannot install declarations or diagnostics under new intent.
     pub(crate) async fn prepare_runtime_refresh(
         &self,
     ) -> (
@@ -197,11 +181,7 @@ impl CapabilityCoordinator {
         (authority, result)
     }
 
-    /// Rebase runtime facts at the native admission cut without repeating I/O.
-    /// Non-MCP resources always come from the current adopted generation.
-    /// Fresh physical owners overlay only their still-exact source authority;
-    /// sibling catalog progress and unrelated authored adoption remain intact.
-    #[allow(clippy::too_many_lines)] // One source-authority merge and selection at the native cut.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn rebase_runtime_refresh(
         &self,
         authority: &RuntimeRefreshAuthority,
@@ -223,9 +203,6 @@ impl CapabilityCoordinator {
         if eligible.is_empty() && !authority.sources.is_empty() {
             return Ok(false);
         }
-        // The ordinary catalog omits profile-composed dispatchers. Preserve
-        // the adopted base as well, so runtime facts cannot erase Agent
-        // controls when no Workflow admission happens to recompose them.
         let mut registrations = inputs.base_tool_registry.registrations();
         for registration in state.snapshot.available_tools().registrations() {
             if let Some(existing) = registrations
@@ -375,9 +352,6 @@ impl CapabilityCoordinator {
         Ok(true)
     }
 
-    /// Capture successful live observations only from adopted connection owners.
-    /// A candidate for a different authored source cannot contribute declarations.
-    /// Failed discovery leaves the complete last-good generation authoritative.
     #[allow(
         clippy::too_many_lines,
         reason = "one atomic capture of tool and resource facts under the publication lock"
@@ -534,11 +508,6 @@ fn live_mcp_catalogs(state: &super::CoordinatorState) -> LiveCatalogs {
         .collect()
 }
 
-/// Every model-facing name a generation already owns.
-///
-/// Published plugin aliases are included: a refresh re-derives one source's
-/// aliases and must never hand a fresh tool a name another source already
-/// publishes.
 fn reserved_model_names(
     base: &[crate::tools::executor::ToolRegistration],
     extensions: &[crate::tools::executor::ToolRegistration],
@@ -574,7 +543,6 @@ fn reserved_model_names(
     reserved
 }
 
-/// The previously published registrations of one source, for alias stability.
 fn source_definitions_registrations(
     snapshot: &super::CapabilitySnapshot,
     source: &ToolSourceId,
@@ -588,8 +556,6 @@ fn source_definitions_registrations(
         .collect()
 }
 
-/// Keeps the published exposed names of a plugin source stable across a live
-/// catalog refresh, and allocates names only for genuinely new raw tools.
 fn live_plugin_aliases(
     previous: &[crate::tools::executor::ToolRegistration],
     server_id: &McpServerId,
@@ -624,8 +590,6 @@ fn live_plugin_aliases(
         })
         .collect();
     if !fresh.is_empty() {
-        // A plugin tool is never published under its raw name: an exhausted
-        // allocation fails the refresh instead of leaking an unsafe name.
         let allocated =
             crate::tools::mcp::names::allocate(reserved, &fresh).map_err(|exhausted| {
                 CapabilityPreparationError::Mcp(format!(

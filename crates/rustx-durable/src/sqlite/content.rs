@@ -196,8 +196,6 @@ fn validate_source(
             {
                 return Err(invalid());
             }
-            // Prove the full frozen owner tuple in SQL. A range read must not
-            // materialize an arbitrarily large stored identity or source body.
             let record =
                 super::publication::document::read(connection, stream_id)?.ok_or_else(invalid)?;
             if &record.start.message_id != message_id
@@ -211,8 +209,6 @@ fn validate_source(
                 return Err(invalid());
             }
         }
-        // Retained only by the change fact's own transition; the frontier
-        // check of every read proves it exists.
         Source::ConfigurationInstructions { journal_sequence }
         | Source::ConfigurationCatalog { journal_sequence } => {
             if *journal_sequence > CONTENT_SAFE_INTEGER_MAX {
@@ -482,8 +478,6 @@ pub(crate) fn message_at(
     super::decode(&json, "canonical message")
 }
 
-// Sorting object keys changes no byte lengths in this typed array. Count
-// without allocating a JSON tree when only a descriptor is being captured.
 fn todo_effects_len(
     result: &rustx_types::tools::types::ToolExecutionResult,
 ) -> Result<u64, ConversationStoreError> {

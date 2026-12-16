@@ -96,7 +96,6 @@ impl<T: Clone + IntoIterator> IntoIterator for MetadataFragment<T> {
         self.into_owned().into_iter()
     }
 }
-// The wrapped container exposes iter/iter_mut through Deref/DerefMut.
 #[allow(clippy::into_iter_without_iter)]
 impl<'a, T> IntoIterator for &'a MetadataFragment<T>
 where
@@ -162,8 +161,6 @@ impl MetadataFragment<ContentBinding> {
         if self.content_ref == *reference {
             return self.clone();
         }
-        // One alternate belongs to the original captured binding. A changed
-        // authority gets a fresh owner; it can never overwrite an old cut.
         let resolved = self.0.resolved.get_or_init(|| {
             let mut value = self.0.value.clone();
             value.content_ref = Arc::clone(reference);

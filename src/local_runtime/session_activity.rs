@@ -1,5 +1,3 @@
-//! Session recency follows committed human messages, never focus or metadata edits.
-//! The publisher observes every node of a Session while retaining only a weak catalog.
 use std::sync::Weak;
 
 #[cfg(test)]
@@ -57,8 +55,6 @@ pub(crate) fn arm_activity(
     tokio::spawn(async move {
         let mut published = None;
         loop {
-            // A watch retains exactly one native aggregate while Catalog I/O
-            // is blocked; no canonical body or Journal callback is queued.
             let metadata = observations.borrow_and_update().clone();
             if let Some(time) = metadata.human_activity_at
                 && published.is_none_or(|previous| previous < time)

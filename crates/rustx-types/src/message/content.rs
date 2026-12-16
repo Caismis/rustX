@@ -49,7 +49,6 @@ mod tests {
     use super::{FileReference, ImageReference, TextBlock};
     use rustx_identity::ArtifactId;
 
-    /// Shared content blocks round-trip with runtime-owned artifact ids.
     #[test]
     fn shared_content_round_trip() {
         let text = TextBlock {

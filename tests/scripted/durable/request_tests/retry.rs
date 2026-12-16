@@ -1,5 +1,3 @@
-//! Request snapshot and model-turn start regressions: retry.
-
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -363,8 +361,6 @@ fn retry_capture_ignores_optional_display_holes_and_other_attempt_steering() {
         )
         .unwrap();
     assert_eq!(captured.as_deref(), Some(original.id().as_str()));
-    // This C-header hole belongs to the selected retry identity, not the
-    // RequestStarted event's independent finite observation witness.
     let sequence = committed.started.sequence;
     assert!(
         matches!(store.observation_request_retry_at(sequence, sequence),

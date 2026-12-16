@@ -1,5 +1,3 @@
-//! Bounded prospective diagnostics. This module owns no runtime or executor.
-
 mod profiles;
 pub(super) use profiles::ProfileMetadata;
 
@@ -25,7 +23,6 @@ pub enum Validity {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {
-    // CFG-04 has no provider verification operation and cannot establish ready.
     Unresolved,
 }
 
@@ -287,9 +284,6 @@ impl Report {
     }
 
     fn value_without_paths(&self) -> Value {
-        // Native path identity is OS-native; JSON report projections are
-        // textual. Preserve the native outcome and causal diagnostics when
-        // a path cannot be represented, without rewriting any path.
         let mut diagnostics = self.diagnostics.clone();
         for diagnostic in &mut diagnostics {
             diagnostic.file = None;
@@ -325,8 +319,6 @@ impl Report {
 
     fn bounded_value(&self, header_bytes: usize) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or_else(|_| self.value_without_paths());
-        // One structured value for both renderers. Reserve the human header and
-        // the command's trailing newline, and measure escaped, pretty JSON.
         let fits = |value: &Value| {
             serde_json::to_vec_pretty(value)
                 .expect("report serializes")
@@ -357,9 +349,6 @@ impl Report {
             return value;
         }
 
-        // Classification is supplied by the authoritative owner, not inferred
-        // from error prose. Prioritize the first cause, then retain a prefix of
-        // the remaining diagnostics in their original order.
         let causal = self
             .diagnostics
             .iter()
@@ -376,7 +365,7 @@ impl Report {
         let Value::Array(mut original) = value["diagnostics"].take() else {
             unreachable!("diagnostics array")
         };
-        original.pop(); // The omission warning is reserved below, not truncated.
+        original.pop();
         value["diagnostics"] = json!([projection_warning, Diagnostic {
             classification: "warning", category: "diagnostics_truncated", file: None, path: "diagnostics".into(),
             reason: "diagnostic count or text was truncated to preserve the first causal diagnostic within the output bound".into(),
@@ -457,7 +446,7 @@ pub(super) fn inspect(
     }
 }
 
-#[allow(clippy::too_many_lines)] // One redacted projection, no alternate resolution.
+#[allow(clippy::too_many_lines)]
 fn project(operation: &'static str, launch: &ProspectiveSessionConfig) -> Report {
     let mut report = Report::new(operation);
     report.capabilities = Some(launch.inspection.clone());
@@ -488,8 +477,6 @@ fn project(operation: &'static str, launch: &ProspectiveSessionConfig) -> Report
         column: None,
     });
 
-    // Source lifecycle decisions are already frozen in the candidate. Human
-    // descriptions render those facts, never evaluate source configuration.
     for (name, state) in &launch.inspection.sources {
         let path = format!("tools.sources.{name}");
         report.diagnostics.push(Diagnostic {

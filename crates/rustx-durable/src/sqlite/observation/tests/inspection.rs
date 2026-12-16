@@ -1,5 +1,3 @@
-//! Bounded observation regressions: inspection.
-
 use crate::model::snapshot::RequestSnapshot;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
@@ -13,7 +11,6 @@ use rustx_types::message::types::{AssistantMessageBlock, ToolMessageBlock};
 use rustx_types::runtime::identity::{ConversationId, MessageId, ToolCallId, ToolId};
 use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 
-// These tests use native writes; public observation is denied original J/C/R columns.
 pub fn inspection_request(
     store: &SqliteConversationStore,
     retry: u32,
@@ -84,7 +81,6 @@ pub fn inspection_assistant(
         aborted: false,
         id: request.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
-            // Identical wire call and ToolId across actual retry generations.
             id: ToolCallId::new("reused-call"),
             tool_id: ToolId::new("same-original-tool"),
             name: "same wire name".into(),
@@ -113,8 +109,6 @@ pub fn inspection_assistant(
         },
     )
 }
-// Complete the original physical C batch before a later actual request. C
-// result content is independent of ToolExecution terminal Journal settlement.
 pub fn inspection_result(store: &SqliteConversationStore, request: &RequestSnapshot) {
     store
         .append_canonical(&MessageBlock::Tool(ToolMessageBlock {
@@ -149,8 +143,6 @@ fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog() {
     store.initialize(&[]).unwrap();
     let (first, first_start) = inspection_request(&store, 0, &"original🙂schema".repeat(70_000));
     let before = store.observation_read_cut().unwrap();
-    // The later same-step request is already present when the first response
-    // commits: recency would choose the wrong catalog, exact native identity cannot.
     let (second, second_start) = inspection_request(&store, 1, "SECOND_ORIGINAL_SCHEMA");
     let (first_message, _, first_occurrence) = inspection_assistant(&store, &first);
     let first_cut = store.observation_read_cut().unwrap();
@@ -265,7 +257,6 @@ fn t10_t12_t19_trace_definition_missing_and_ambiguous_catalogs_never_become_abse
     let store = store();
     store.initialize(&[]).unwrap();
     let _ = inspection_request(&store, 0, "original");
-    // A new real request with no matching catalog member is genuine absence.
     let mut request = progress_request_snapshot(
         "inspection-original-owner",
         "1",

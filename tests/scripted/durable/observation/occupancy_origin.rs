@@ -1,5 +1,3 @@
-//! Bounded observation regressions: occupancy origin.
-
 use crate::durable::LineageSeed;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;

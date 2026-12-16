@@ -17,16 +17,6 @@ use crate::{ConversationStoreError, TranscriptCommitReceipt};
 /// an impossible combination out of durable state.
 #[allow(clippy::missing_errors_doc)]
 pub trait PublicationStore: Send + Sync + 'static {
-    // ---------------------------------------------------------------------
-    // The durable publication plane (Issue #108, FND-03).
-    //
-    // Publication durability is a plane of its own, separate from provider
-    // outcome (P) and canonical conversation acceptance (C). The store is the
-    // authority for the ordering `C => U => P` and for the rule that a stream
-    // settles exactly once; the Agent Loop may not be the only thing keeping
-    // an impossible combination out of durable state.
-    // ---------------------------------------------------------------------
-
     /// Opens one publication stream, pinning it to the exact attempt, turn,
     /// request, and provisional message identity that started it.
     ///
@@ -38,16 +28,6 @@ pub trait PublicationStore: Send + Sync + 'static {
         &self,
         start: &PublicationStreamStart,
     ) -> Result<(), ConversationStoreError>;
-
-    // ---------------------------------------------------------------------
-    // The durable publication plane (Issue #108, FND-03).
-    //
-    // Publication durability is a plane of its own, separate from provider
-    // outcome (P) and canonical conversation acceptance (C). The store is the
-    // authority for the ordering `C => U => P` and for the rule that a stream
-    // settles exactly once; the Agent Loop may not be the only thing keeping
-    // an impossible combination out of durable state.
-    // ---------------------------------------------------------------------
 
     /// Publishes readable live frames in memory. The flag marks the first frame
     /// held since the last durable write, which starts the persistence deadline.

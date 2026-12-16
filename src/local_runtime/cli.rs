@@ -254,8 +254,6 @@ pub fn parse_command(
     arguments: impl IntoIterator<Item = impl Into<OsString> + Clone>,
 ) -> Result<Command, ArgumentError> {
     let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
-    // A bare invocation is a help request, never an implicit service. A
-    // subcommand missing its own subcommand stays a usage error.
     let bare = arguments.is_empty();
     let parsed =
         match Cli::try_parse_from(std::iter::once(OsString::from("rustx")).chain(arguments)) {
@@ -306,8 +304,6 @@ pub fn parse_command(
     })
 }
 
-// Model selection text policy, applied only when converting exact CLI strings
-// into LaunchRequest. Paths, Init and App Server never use it.
 fn launch_text(value: &str) -> Result<String, ArgumentError> {
     let value = value.trim();
     if value.is_empty() {

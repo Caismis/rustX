@@ -1,21 +1,4 @@
-//! Deterministic regressions for the foreground tool-progress cardinality
-//! bound.
-//!
-//! One active foreground tool invocation retains only a finite number of
-//! progress observations before structural settlement: each observation is
-//! payload-bounded by the canonical shared normalization
-//! (`bound_tool_progress` / `MAX_PROGRESS_MESSAGE_BYTES`) and the retained
-//! count is bounded by `MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL`. Once the
-//! bound is reached, the first `MAX - 1` observations are pinned and the
-//! final slot tracks the newest observation, so the retained state always
-//! ends with the most recent executor progress. Only retained observations
-//! become durable `ToolExecutionProgress` Event Journal facts at batch
-//! commit; coalesced observations never cross the durable commit point.
-//!
-//! All synchronization is explicit (watch channels and controller tasks);
-//! no wall-clock sleep proves any concurrency invariant.
-
-#![allow(clippy::similar_names)] // scripted fixture names are intentionally similar
+#![allow(clippy::similar_names)]
 
 use super::super::{common, support};
 use support::context_runtime as runtime;
@@ -70,8 +53,6 @@ async fn run_with_runtime(
     common::durable_agent_result(result, store.as_ref())
 }
 
-/// Failure-only original J probes: one frontier, at most three facts per kind
-/// and one final progress fact per call. No full-history/snapshot materialization.
 fn diagnose_parallel_progress(store: &dyn rustx::durable::ConversationStore) {
     use rustx::durable::presentation::{FactQuery, FactScope};
     let through = store.presentation_frontier().expect("diagnostic native J");
@@ -132,7 +113,6 @@ fn diagnose_parallel_progress(store: &dyn rustx::durable::ConversationStore) {
     }
 }
 
-/// A tool-call turn scripted from calls; the following turn is a Stop.
 fn tool_turn_then_stop(calls: &[&ScriptedCall]) -> Vec<Vec<FakeStep>> {
     let mut first = vec![FakeStep::Emit(ModelEvent::Started)];
     for (block, call) in calls.iter().enumerate() {
@@ -170,8 +150,6 @@ fn scripted(id: &str, tool_id: &str, name: &str, arguments: serde_json::Value) -
     }
 }
 
-/// A foreground-only fake tool emitting `progress` numbered progress
-/// observations per call, for progress-bound tests.
 fn progress_tool(name: &str, tool_id: &str) -> FakeTool {
     FakeTool::new(
         common::tool_policies(name, tool_id, ToolExecutionPolicy::ForegroundOnly),
@@ -179,8 +157,6 @@ fn progress_tool(name: &str, tool_id: &str) -> FakeTool {
     )
 }
 
-/// The durable `ToolExecutionProgress` messages of one call, in journal
-/// order.
 fn durable_progress_messages(result: &common::DurableExecutionAudit, call_id: &str) -> Vec<String> {
     result
         .event_history
@@ -198,8 +174,6 @@ fn durable_progress_messages(result: &common::DurableExecutionAudit, call_id: &s
         .collect()
 }
 
-/// The durable tool lifecycle event sequence of one attempt, reduced to
-/// progress markers carrying their call identity.
 fn lifecycle_sequence(result: &common::DurableExecutionAudit) -> Vec<String> {
     result
         .event_history
@@ -219,7 +193,6 @@ fn lifecycle_sequence(result: &common::DurableExecutionAudit) -> Vec<String> {
         .collect()
 }
 
-/// Tool messages committed to canonical history in order.
 fn tool_messages(result: &common::DurableExecutionAudit) -> Vec<&ToolMessageBlock> {
     result
         .messages()
@@ -231,10 +204,6 @@ fn tool_messages(result: &common::DurableExecutionAudit) -> Vec<&ToolMessageBloc
         .collect()
 }
 
-/// Exact bound: a call reporting exactly `MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL`
-/// observations commits every one of them as durable progress facts, in
-/// observation order, before its completion event. The canonical tool result
-/// is unchanged.
 #[tokio::test]
 async fn foreground_progress_at_the_exact_bound_is_committed_verbatim() {
     let call = scripted("call-1", "tool-alpha", "alpha", serde_json::json!({}));
@@ -283,10 +252,6 @@ async fn foreground_progress_at_the_exact_bound_is_committed_verbatim() {
     );
 }
 
-/// One over the bound: the durable journal retains exactly the bound —
-/// the first `MAX - 1` observations pinned, the final slot tracking the
-/// newest observation. The coalesced middle observation never becomes a
-/// durable fact.
 #[tokio::test]
 async fn foreground_progress_one_over_the_bound_keeps_first_prefix_plus_latest() {
     let call = scripted("call-1", "tool-alpha", "alpha", serde_json::json!({}));
@@ -319,9 +284,6 @@ async fn foreground_progress_one_over_the_bound_keeps_first_prefix_plus_latest()
     );
 }
 
-/// Flood: a misbehaving executor reporting ten times the bound still
-/// commits exactly the bounded retained prefix-plus-latest progress facts,
-/// the batch settles normally, and the lifecycle order is unchanged.
 #[tokio::test]
 async fn foreground_progress_flood_is_bounded_and_still_settles() {
     const FLOOD: usize = MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL * 10;
@@ -374,9 +336,6 @@ async fn foreground_progress_flood_is_bounded_and_still_settles() {
     );
 }
 
-/// Parallel calls: the bound is per call. Two parallel calls each flood
-/// progress and complete in reversed physical order; the durable journal
-/// groups each call's bounded progress with its completion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_calls_bound_progress_per_call_and_keep_canonical_order() {
     const FLOOD: usize = MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL * 2;
@@ -403,8 +362,6 @@ async fn parallel_calls_bound_progress_per_call_and_keep_canonical_order() {
     tool_b.register(&mut tools);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
 
-    // Both calls start concurrently and flood progress; B completes
-    // physically first, then A.
     let controller = tokio::spawn(async move {
         await_started(&mut started_a, "A started").await;
         await_started(&mut started_b, "B started").await;
@@ -419,13 +376,8 @@ async fn parallel_calls_bound_progress_per_call_and_keep_canonical_order() {
     let guarded_started = std::time::Instant::now();
     let mut fixture_setup_elapsed = None;
     let mut execution_started = None;
-    // A hang guard, not a latency bound: two durable request starts and
-    // hundreds of journaled progress events can take tens of seconds in a
-    // debug build while the whole suite shares the CPU and disk.
     let result = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let setup_started = std::time::Instant::now();
-        // Construction remains inside the original guard. Retaining this
-        // owner only permits bounded original-J diagnostics after cancellation.
         let tool_runtime = retained_runtime.insert(common::tool_runtime(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         ));

@@ -1,6 +1,3 @@
-//! Session catalog requests: listing, reads, lineage commits, node
-//! selection, deletion and export. The catalog owner commits; this family
-//! only maps its outcomes onto the wire.
 use super::{AppServerConnection, release_route};
 use crate::app_server::host::ServerOperation;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
@@ -8,9 +5,7 @@ use crate::app_server::rpc_error::{domain, manager_error, rpc_error, session_err
 use crate::local_runtime::session_controller::SessionController;
 
 impl AppServerConnection {
-    /// Serve one admitted catalog request. Server-owned commits keep the
-    /// request's host admission until they settle, even if the caller leaves.
-    #[allow(clippy::too_many_lines)] // One arm per catalog method.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn catalog(
         &self,
         method: Method,
@@ -152,7 +147,6 @@ impl AppServerConnection {
                 let routes = self.routes.clone();
                 let changed = self.changed.clone();
                 let (sender, receiver) = tokio::sync::oneshot::channel();
-                // Cleanup is server-owned even if the initiating caller goes away.
                 tokio::spawn(async move {
                     let _request = request_owner;
                     let result = async {
@@ -160,18 +154,11 @@ impl AppServerConnection {
                             .unload_incarnation(&target.conversation_id, target.runtime_incarnation)
                             .await
                             .map_err(manager_error)?;
-                        // Explicit selection is a catalog commit, unlike a cold
-                        // attachment/read. Publish ownership retirement before
-                        // admitting the successor runtime; failed composition
-                        // leaves the committed node selected, never resurrects A.
                         let session = manager
                             .session_controller()
                             .set_current_node(&target.session_id, &node_id)
                             .await
                             .map_err(session_error)?;
-                        // Node selection is committed. The successor attaches
-                        // independently; observation admission must not turn a
-                        // confirmed catalog mutation into an ambiguous failure.
                         Ok(MethodResult::Session { session })
                     }
                     .await;
@@ -408,7 +395,6 @@ impl AppServerConnection {
                     .await
                     .map_err(|_| domain(ErrorData::OperationFailed))?
             }
-            // `Family::of` routes only catalog requests here.
             _ => Err(domain(ErrorData::OperationFailed)),
         }
     }

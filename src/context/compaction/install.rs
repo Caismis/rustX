@@ -1,5 +1,3 @@
-//! Current-authority admission of an independently generated Summary.
-
 use std::cmp::Ordering;
 
 use super::{
@@ -11,7 +9,6 @@ use super::{
 use crate::context::resources::{CompactionResources, ResourceLimits};
 use crate::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 
-/// Inputs owned by the current safe-boundary or idle-maintenance caller.
 pub(crate) struct CurrentInstallation<'a> {
     pub context: &'a ContextRuntime,
     /// The exact current request semantics, including fixed prompt and tools.
@@ -46,8 +43,6 @@ pub(crate) struct PreparedInstallation {
     occupancy: super::super::occupancy::ContextOccupancy,
 }
 
-/// Validate without a commit grant so a foreground owner can decide whether
-/// a competing ready result is useful before cancelling its own generator.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn preview_generated(
     generated: &GeneratedCompaction,
@@ -246,7 +241,6 @@ pub(crate) fn preview_generated(
     )))
 }
 
-/// Revalidate under fresh authority and commit through the native atomic path.
 pub(crate) fn activate_generated(
     generated: &GeneratedCompaction,
     conversation: &mut ConversationState,

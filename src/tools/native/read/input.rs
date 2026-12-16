@@ -1,5 +1,3 @@
-//! The typed model-facing input contract of the native Read tool.
-
 use schemars::JsonSchema;
 use serde::Deserialize;
 

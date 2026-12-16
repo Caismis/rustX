@@ -1,11 +1,8 @@
-//! Authenticated `ProductRoot` schedules and exact-node Workflow recovery.
 use super::AppServerConnection;
 use crate::app_server::host::ServerOperation;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{domain, manager_error};
 
-// Bound both the number of native records fetched and the serialized response.
-// A catalog cursor always resumes at the first omitted definition.
 const MAX_SCHEDULES: u32 = 100;
 
 fn page_limit(limit: u32) -> Result<u32, RpcError> {
@@ -42,7 +39,7 @@ fn bound_schedules(
 }
 
 impl AppServerConnection {
-    #[allow(clippy::too_many_lines)] // Exhaustive routing retains each operation owner through its native result.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn schedule(
         &self,
         method: Method,
@@ -148,8 +145,6 @@ impl AppServerConnection {
             | Method::WorkflowScheduledReconcile { .. }) => {
                 let manager = self.host.manager().clone();
                 let (sender, receiver) = tokio::sync::oneshot::channel();
-                // Retain host admission through native settlement even if this
-                // connection or its response waiter disappears after acceptance.
                 tokio::spawn(async move {
                     let _request = request_owner;
                     let result = match method {

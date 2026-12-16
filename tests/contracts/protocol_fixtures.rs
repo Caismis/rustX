@@ -1,7 +1,3 @@
-//! M1 contract tests: deserialize representative JSON fixtures, assert typed
-//! semantic values, re-serialize, and verify round-trip equality with
-//! deterministic serialization. These tests require no network access.
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -18,7 +14,6 @@ use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Reads a fixture file from the M1 fixture directory.
 fn read_fixture(name: &str) -> String {
     let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", "m1", name]
         .iter()
@@ -28,7 +23,6 @@ fn read_fixture(name: &str) -> String {
     })
 }
 
-/// Round-trips a value through JSON, checking deterministic serialization.
 fn round_trip<T>(value: &T) -> T
 where
     T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
@@ -41,7 +35,6 @@ where
     decoded
 }
 
-/// Fixture A: human inbound input is a `UserMessageBlock` with human source.
 #[test]
 fn human_input_round_trip() {
     let block: MessageBlock =
@@ -58,8 +51,6 @@ fn human_input_round_trip() {
     let _ = round_trip(&block);
 }
 
-/// Fixture B: an inbound message from another agent remains a
-/// `UserMessageBlock` with agent provenance — never an `AssistantMessageBlock`.
 #[test]
 fn agent_to_agent_inbound_remains_user() {
     let block: MessageBlock = serde_json::from_str(&read_fixture("b_agent_to_agent_inbound.json"))
@@ -127,8 +118,6 @@ fn assistant_generation_round_trip() {
     let _ = round_trip(&block);
 }
 
-/// Fixture D: tool result with status, content, duration, exit code,
-/// artifact reference, and truncation metadata.
 #[test]
 fn tool_result_round_trip() {
     let block: MessageBlock =
@@ -157,8 +146,6 @@ fn tool_result_round_trip() {
     let _ = round_trip(&block);
 }
 
-/// Fixture D-outcome-unknown: a tool execution whose outcome could not be
-/// established stays a distinct status and round-trips.
 #[test]
 fn tool_outcome_unknown_round_trip() {
     let block: MessageBlock =
@@ -177,7 +164,6 @@ fn tool_outcome_unknown_round_trip() {
     let _ = round_trip(&block);
 }
 
-/// Fixture E: a representative runtime manifest.
 #[test]
 fn manifest_round_trip() {
     let manifest: RuntimeManifest =
@@ -228,7 +214,6 @@ fn openai_stateless_continuation_round_trip() {
     let _ = round_trip(&state);
 }
 
-/// Fixtures F: runtime event envelopes.
 #[test]
 fn attempt_started_envelope_round_trip() {
     let envelope: RuntimeEventEnvelope =
@@ -253,8 +238,6 @@ fn attempt_started_envelope_round_trip() {
     let _ = round_trip(&envelope);
 }
 
-/// A streaming text increment is a publication frame, never a conversation
-/// message and — since Issue #108 — never an Event Journal fact either.
 #[test]
 fn publication_text_frame_round_trip() {
     let frame: PublicationFrame =
@@ -283,8 +266,6 @@ fn publication_text_frame_round_trip() {
     let _ = round_trip(&frame);
 }
 
-/// A refusal increment preserves refusal semantics in the publication plane,
-/// never flattening it into text.
 #[test]
 fn publication_refusal_frame_round_trip() {
     let frame: PublicationFrame =
@@ -305,8 +286,6 @@ fn publication_refusal_frame_round_trip() {
     let _ = round_trip(&frame);
 }
 
-/// Tool execution completion is an event that stays attributable to its
-/// originating tool call and carries the normalized result.
 #[test]
 fn tool_execution_completed_envelope_round_trip() {
     let envelope: RuntimeEventEnvelope =
@@ -327,8 +306,6 @@ fn tool_execution_completed_envelope_round_trip() {
     let _ = round_trip(&envelope);
 }
 
-/// A committed Assistant message is an execution fact referencing the message by
-/// identity; the event never embeds message content.
 #[test]
 fn assistant_message_committed_envelope_round_trip() {
     let envelope: RuntimeEventEnvelope =
@@ -346,8 +323,6 @@ fn assistant_message_committed_envelope_round_trip() {
     let _ = round_trip(&envelope);
 }
 
-/// A completed attempt carries its finish reason directly; no outcome
-/// payload exists on the terminal event.
 #[test]
 fn attempt_completed_envelope_round_trip() {
     let envelope: RuntimeEventEnvelope =
@@ -373,8 +348,6 @@ fn attempt_completed_envelope_round_trip() {
     let _ = round_trip(&envelope);
 }
 
-/// Programmatic variants not covered by fixtures also round-trip: a
-/// cancelled attempt and an outcome-unknown tool result inside an envelope.
 #[test]
 fn additional_event_variants_round_trip() {
     use rustx::runtime::identity::{AttemptId, ConversationId, EventId};
@@ -465,9 +438,6 @@ fn additional_event_variants_round_trip() {
     assert_eq!(decoded, compaction);
 }
 
-/// A `ToolMessageBlock` composes `ToolExecutionResult` as the single source
-/// of truth, while the committed-message event references the message by
-/// identity only.
 #[test]
 fn tool_message_composes_execution_result() {
     let block: MessageBlock =
@@ -492,8 +462,6 @@ fn tool_message_composes_execution_result() {
     assert_eq!(decoded, committed);
 }
 
-/// A `UserMessageBlock` with a fixed persisted UTC timestamp round-trips
-/// through the canonical encoding.
 #[test]
 fn user_message_timestamp_round_trips() {
     let timestamp = chrono::DateTime::parse_from_rfc3339("2026-08-07T12:00:00Z")
@@ -520,9 +488,6 @@ fn user_message_timestamp_round_trips() {
     assert_eq!(decoded, block, "the timestamp survives the round trip");
 }
 
-/// A `UserMessageBlock` without a timestamp remains compatible with the
-/// existing canonical encoding: the field is absent while `None` and
-/// defaults to `None` on deserialization.
 #[test]
 fn user_message_without_timestamp_stays_compatible() {
     let block = MessageBlock::User(UserMessageBlock {
@@ -544,7 +509,6 @@ fn user_message_without_timestamp_stays_compatible() {
     );
     let decoded: MessageBlock = serde_json::from_str(&json).expect("deserialize block");
     assert_eq!(decoded, block, "round trip preserves the absent timestamp");
-    // The pre-timestamp canonical encoding remains representable.
     let legacy = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("msg-user-legacy"),
         content: vec![rustx::message::types::UserContentBlock::Text(

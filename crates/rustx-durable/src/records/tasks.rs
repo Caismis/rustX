@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // Walks every helper once, in order.
+    #[allow(clippy::too_many_lines)]
     fn due_order_ranges_and_counts_follow_the_indexed_columns() {
         let conversation = ConversationId::generate();
         let store = SqliteConversationStore::in_memory(conversation.clone()).expect("store");

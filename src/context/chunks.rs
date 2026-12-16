@@ -110,9 +110,6 @@ pub struct SummaryCarryover {
     pub generation: Option<SummaryGenerationRef>,
 }
 
-/// Native evidence that one bound frozen rendering was consumed completely.
-/// Construction belongs to the validated cursor; serialized metadata cannot
-/// recreate this capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompletedSourceCoverage {
     source_count: u32,
@@ -142,7 +139,6 @@ struct Source {
     len: usize,
     role: AuxiliarySourceRole,
     identity: SummarySource,
-    /// No `ToolCall` from the captured prefix remains without its result.
     group_end: bool,
 }
 
@@ -182,7 +178,6 @@ struct Endpoint {
     end: usize,
 }
 
-/// Captured one-time renderings and the first unaccepted position.
 pub(crate) struct ChunkPlan {
     sources: SourceIndex,
     bodies: Mutex<tempfile::SpooledTempFile>,
@@ -193,7 +188,6 @@ pub(crate) struct ChunkPlan {
     capture_digest: Option<String>,
 }
 
-/// Maximum exact searches for an estimator without a monotonicity contract.
 const MAX_EXACT_SPLIT_CANDIDATES: usize = 256;
 
 fn failure(kind: ContextErrorKind, message: &str) -> ContextError {
@@ -223,7 +217,6 @@ impl ChunkPlan {
         }
     }
 
-    /// Render once, spilling the ordered bodies after one in-memory page.
     #[cfg(test)]
     pub(crate) fn new(
         input: &SelectedModelInput,
@@ -329,8 +322,6 @@ impl ChunkPlan {
         })
     }
 
-    /// Bind the exact original source identity and cut to its frozen native
-    /// media rendering before any fragment can be accepted.
     #[cfg(test)]
     pub(crate) fn new_captured(
         original: &SelectedModelInput,
@@ -403,8 +394,6 @@ impl ChunkPlan {
         })
     }
 
-    /// A finite upper bound on accepted chunks, derived from captured source
-    /// bytes (or one unit per empty occurrence).
     #[must_use]
     pub(crate) fn planned_bound(&self) -> usize {
         self.bound
@@ -492,8 +481,6 @@ impl ChunkPlan {
         };
 
         if monotone {
-            // Probe by occurrence count. The first complete tool group may
-            // itself be much larger than the active request window.
             let mut low = 0;
             let remaining = end_index - self.index;
             let mut high = 1.min(remaining);
@@ -523,7 +510,6 @@ impl ChunkPlan {
                 return request(endpoint(last)?);
             }
 
-            // Include the last complete scalar when the window ends inside a source.
             let source = self.window(&first, self.offset, limits.page_bytes)?;
             let mut low = 0;
             let mut high = source.len();
@@ -557,9 +543,6 @@ impl ChunkPlan {
                     }
                 }
             }
-            // Scan every possible interior endpoint in descending order. When
-            // the budget runs out, no claim about unchecked larger prefixes is
-            // justified, even if a smaller sampled candidate would have fit.
             let end_index = (end_index + 1).min(self.sources.len());
             for index in (self.index..end_index).rev() {
                 let start = if index == self.index { self.offset } else { 0 };
@@ -636,7 +619,6 @@ impl ChunkPlan {
         })
     }
 
-    /// Advances only after the exact contiguous source slices were accepted.
     pub(crate) fn accept(&mut self, request: &SummaryRequest) -> Result<(), ContextError> {
         let invalid = || {
             failure(
@@ -738,7 +720,7 @@ mod tests {
         input
     }
 
-    #[allow(clippy::unnecessary_wraps)] // Match the fallible estimator seam exercised by the planner.
+    #[allow(clippy::unnecessary_wraps)]
     fn cost(request: &SummaryRequest) -> Result<u64, ContextError> {
         Ok(request.fragment.as_ref().unwrap().text.len() as u64)
     }

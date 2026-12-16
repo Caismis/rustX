@@ -10,7 +10,6 @@ fn rule(start: &str, parts: &str) -> RRule {
     RRule::parse(&format!("DTSTART{start}\nRRULE:{parts}")).unwrap()
 }
 
-/// Check both sides of every boundary, including exhaustion after the last.
 fn sequence(rule: &RRule, expected: &[&str]) {
     let mut previous = None;
     let mut after = at("0001-01-01T00:00:00Z");
@@ -293,7 +292,6 @@ fn reverse_search_keeps_positions_relative_to_the_month_across_a_gap() {
         ";TZID=America/New_York:20260101T020000",
         "FREQ=MONTHLY;BYDAY=SU;BYHOUR=2,3;BYSETPOS=3",
     );
-    // The third wall time is 02:00 on the second Sunday, missing in March.
     let after_gap = at("2026-03-08T07:30:00Z");
     assert_eq!(
         sundays.latest_at_or_before(after_gap).unwrap(),

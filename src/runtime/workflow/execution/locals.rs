@@ -1,5 +1,3 @@
-//! A scope snapshot shares both the payload and its lease. Replacing a Loop
-//! variable cannot retire the old version while a sibling still reads it.
 use super::{
     BTreeMap, MAX_VALUE_BYTES, RunBudgets, Value, WorkflowBlockProgram, WorkflowRun,
     WorkflowRunError,
@@ -36,7 +34,6 @@ pub(super) fn capacity() -> WorkflowRunError {
     WorkflowRunError::LimitExceeded(super::super::WorkflowLimit::RetainedData)
 }
 
-/// Accounting follows the actual lifetime of private state and exported values.
 #[derive(Debug)]
 pub(super) struct LocalReservation {
     budgets: Arc<std::sync::Mutex<RunBudgets>>,
@@ -109,9 +106,6 @@ impl Drop for LocalReservation {
     }
 }
 
-/// Every consumer counts once, including a container reading an outer binding
-/// from any number of rounds. Edges resolve skipped consumers just like completed
-/// ones. A body's exit expression is a final, implicit consumer.
 pub(super) struct Liveness<'a> {
     block: &'a WorkflowBlockProgram,
     remaining: BTreeMap<&'a str, usize>,

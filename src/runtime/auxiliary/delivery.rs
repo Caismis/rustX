@@ -13,8 +13,6 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const RESULT_RECORD_BYTES_MAX: usize = 65_536;
-// Reserve envelope and result metadata, then budget worst-case JSON escapes.
-// A page owns every scalar whose first byte falls in its grid cell.
 const ENVELOPE_BYTES: usize = 4096;
 const PAGE_BYTES: usize = (RESULT_RECORD_BYTES_MAX - 2 * ENVELOPE_BYTES) / 6 - 3;
 pub const CONVERSATION_RESULT_SLOTS: usize = 16;
@@ -112,8 +110,6 @@ struct Budgets {
 }
 impl Budgets {
     fn reserve(process: &Capacity, conversation: &Capacity) -> Result<Self, &'static str> {
-        // No waiting while a preceding resource is retained. Drop unwinds in
-        // reverse order on every partial refusal.
         let process = process.reserve()?;
         let conversation = conversation.reserve()?;
         Ok(Self {
@@ -187,13 +183,11 @@ impl Retained {
 }
 
 fn read_page(body: &Body, index: u32) -> std::io::Result<String> {
-    // The page index has already been checked against this body's page count.
     let start = index as usize * PAGE_BYTES;
     let mut bytes = vec![0; (body.bytes - start).min(PAGE_BYTES + 3)];
     let mut file = body.file.lock().expect("auxiliary body");
     file.seek(SeekFrom::Start(start as u64))?;
     file.read_exact(&mut bytes)?;
-    // Up to three continuation bytes overlap the adjacent physical read.
     let boundary = |mut at: usize| {
         while bytes.get(at).is_some_and(|byte| byte & 0xc0 == 0x80) {
             at += 1;
@@ -307,8 +301,6 @@ impl DeliveryOwner {
         let mut budgets = Budgets::reserve(process_copies(), &self.0.copies)?;
         let retained = result.clone();
         drop(entries);
-        // No disk IO under the registry lock. The copy permit bounds reads
-        // already admitted when discard or TTL drops the retained owner.
         let result = retained.page(page)?;
         budgets.shrink(encoded_len(&result)?);
         Ok(Some(ResultCopy {
@@ -317,8 +309,6 @@ impl DeliveryOwner {
         }))
     }
     pub(crate) fn discard(&self, call: &AuxiliaryCallId) -> bool {
-        // Removing a pending entry prevents later result retention without
-        // cancelling the independently owned execution.
         let mut entries = self.0.entries.lock().expect("auxiliary results");
         let removed = entries.remove(call).is_some();
         if removed {
@@ -532,8 +522,6 @@ mod tests {
         let call = AuxiliaryCallId::generate();
         owner.reserve().unwrap().install(call.clone()).unwrap();
         let mut answer = result(call.clone());
-        // The final scalar straddles the last grid boundary. There must be
-        // no extra empty page and no duplicated continuation bytes.
         let body = "\0".repeat(PAGE_BYTES - 1) + "🦀" + &"界".repeat(PAGE_BYTES * 3 - 2) + "🦀";
         answer.value = ConsumerResult::Btw { text: body.clone() };
         owner.complete(answer).unwrap();

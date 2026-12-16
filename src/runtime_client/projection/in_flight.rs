@@ -1,4 +1,3 @@
-//! In-flight Assistant blocks and foreground Tool slots, with their inline bounds.
 use super::SharedSnapshot;
 use super::shared_attempt;
 use super::{
@@ -127,7 +126,6 @@ pub(super) fn bounded_outcome(outcome: &RuntimeClientOutcome) -> RuntimeClientOu
         other => other.clone(),
     }
 }
-/// The block index of one in-flight block.
 pub(super) fn block_index_of(block: &InFlightBlock) -> ContentBlockIndex {
     match block {
         InFlightBlock::Text { block_index, .. }
@@ -136,7 +134,6 @@ pub(super) fn block_index_of(block: &InFlightBlock) -> ContentBlockIndex {
         | InFlightBlock::ToolCall { block_index, .. } => *block_index,
     }
 }
-/// Appends one block in its native publication creation order.
 pub(super) fn push_in_flight_block(
     in_flight: &mut Option<shared_attempt::SharedInFlight>,
     block: InFlightBlock,
@@ -156,7 +153,6 @@ pub(super) fn push_in_flight_block(
         message.blocks.push(block);
     }
 }
-/// The mutable foreground slot of one logical call.
 pub(super) fn foreground_slot_for_event<'a>(
     slots: &'a mut [ForegroundToolExecution],
     call_id: &ToolCallId,
@@ -186,8 +182,6 @@ pub(super) fn update_stored_tool_slots(
     occurrence: &crate::observation::tool::RuntimeClientToolOccurrence,
     mut update: impl FnMut(&mut crate::observation::tool::ForegroundToolExecution),
 ) {
-    // Detach only rows containing this occurrence; historical heads keep all
-    // other immutable rows and persistent vector nodes.
     let matching: Vec<_> = snapshot
         .message_descriptors
         .iter()
@@ -256,7 +250,6 @@ pub(super) fn deferred_live_block(block: &InFlightBlock) -> InFlightBlock {
         },
     }
 }
-/// The arguments string of one foreground state.
 pub(super) fn arguments_of(state: &ForegroundToolState) -> String {
     match state {
         ForegroundToolState::Assembled { arguments }
@@ -274,7 +267,6 @@ pub(super) fn inline_block_bytes(block: &InFlightBlock, field: &str) -> u64 {
     };
     value.len() as u64
 }
-/// A complete canonical view refines C independently of the installed J state.
 pub(super) fn retain_tool_execution(
     source: &mut ForegroundToolExecution,
     current: &ForegroundToolExecution,

@@ -1,5 +1,3 @@
-//! Finite Job controls, synchronized with explicit executor gates.
-
 use rustx::durable::{InboxStore, JournalStore};
 use std::sync::Arc;
 
@@ -252,8 +250,6 @@ async fn unknown_job_wait_returns_without_subscribing_forever() {
     ));
 }
 
-/// The executor acknowledges cancellation only after the explicit settlement
-/// gate. Merely emitting a cancellation signal cannot satisfy `job_kill`.
 #[tokio::test]
 async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification() {
     let fixture = job_fixture();
@@ -292,7 +288,6 @@ async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification()
             rustx::tools::background::BackgroundLifecycle::Cancelling
         );
     }
-    // The first waiter was dropped while the executor still owned settlement.
     assert!(
         fixture
             .runtime
@@ -358,8 +353,6 @@ async fn abandoned_publication_fails_job_output_and_kill_with_typed_failure() {
     tokio::pin!(wait, cancel);
     assert!(futures_util::poll!(&mut wait).is_pending());
     assert!(futures_util::poll!(&mut cancel).is_pending());
-    // Both captured this Job while its executor was held. Fault only the two
-    // real terminal publication attempts, then release physical settlement.
     fixture.store.arm_fail_accept_times(2);
     release.send_replace(true);
     let results = tokio::time::timeout(std::time::Duration::from_secs(5), async {

@@ -33,7 +33,6 @@ pub enum ModelFinishReason {
 mod tests {
     use super::ModelFinishReason;
 
-    /// Finish reasons serialize with stable discriminators.
     #[test]
     fn finish_reason_discriminators_are_stable() {
         let cases = [
@@ -52,7 +51,6 @@ mod tests {
         }
     }
 
-    /// Unknown provider reasons survive round-trip with their original text.
     #[test]
     fn unknown_finish_reason_is_preserved() {
         let reason = ModelFinishReason::Other {

@@ -1,6 +1,3 @@
-//! Restricted live authority shared by every semantic Call of one business owner.
-//! Cloning never renews the absolute deadline or physical request allowance.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -38,8 +35,6 @@ impl std::fmt::Debug for RecoveryObserver {
 struct Limits {
     deadline_millis: u64,
     starts: usize,
-    // None for independent calls. Planned compaction has a single admission,
-    // and recovery actions expand its physical allowance one slot at a time.
     planned: Option<PlannedWork>,
 }
 
@@ -70,8 +65,6 @@ impl AuxiliaryAuthority {
         Self::planned(clock, PlannedTiming::Blocking)
     }
 
-    /// Independent generation keeps the existing Auxiliary scope deadline;
-    /// its source plan does not add or derive another operation timer.
     pub(crate) fn new_asynchronous(clock: Arc<dyn MonotonicClock>) -> Self {
         Self::planned(clock, PlannedTiming::AuxiliaryScope)
     }
@@ -86,7 +79,6 @@ impl AuxiliaryAuthority {
             .is_some_and(|work| work.timing == PlannedTiming::AuxiliaryScope)
     }
 
-    /// Only foreground planned Compaction may use protected capacity.
     pub(crate) fn uses_protected_capacity(&self) -> bool {
         self.0
             .limits
@@ -126,7 +118,6 @@ impl AuxiliaryAuthority {
         }))
     }
 
-    /// Registers the sole process-local observer of admitted asynchronous recovery charges.
     pub(crate) fn on_recovery(&self, observer: Arc<AuthorityCallback>) -> Result<(), ContextError> {
         let asynchronous = self
             .0
@@ -153,7 +144,6 @@ impl AuxiliaryAuthority {
             })
     }
 
-    /// Registers the sole asynchronous business eligibility check for physical dispatch.
     pub(crate) fn on_dispatch_check(
         &self,
         check: Arc<AuthorityCallback>,
@@ -175,7 +165,6 @@ impl AuxiliaryAuthority {
             })
     }
 
-    /// An asynchronous Summary cannot start without its native owner fence.
     pub(super) fn dispatch_check(&self) -> Result<Option<Arc<AuthorityCallback>>, ContextError> {
         if let Some(check) = self.0.dispatch_check.get() {
             return Ok(Some(check.0.clone()));
@@ -189,7 +178,6 @@ impl AuxiliaryAuthority {
         Ok(None)
     }
 
-    /// Admit one finite compaction plan. Re-entry can only reuse, not expand it.
     pub(crate) fn admit_work(&self, bound: usize) -> Result<(), ContextError> {
         use crate::context::compaction_budget::{
             COMPACTION_MAX_DEADLINE_MILLIS, COMPACTION_PER_START_MILLIS, COMPACTION_RECOVERY_LIMIT,
@@ -238,7 +226,6 @@ impl AuxiliaryAuthority {
         Ok(())
     }
 
-    /// Charge one exceptional recovery; independent calls retain their own retry policy.
     pub(crate) fn charge_recovery(
         &self,
         cancellation: &CancellationSignal,
@@ -316,9 +303,6 @@ impl AuxiliaryAuthority {
         Ok(())
     }
 
-    /// Allow preparatory Call reservation before a compaction plan exists.
-    /// This never grants a physical start; `reserve_start` still enforces
-    /// the admitted limit at the durable start boundary.
     pub(crate) fn can_reserve_call(&self) -> bool {
         let limits = self.0.limits.lock().expect("auxiliary limits lock");
         if limits
@@ -463,8 +447,6 @@ impl AuxiliaryAuthority {
     }
 }
 
-/// Observed subtotal only. Missing reports/fields remain absent and remote
-/// inference uncertainty is independent of local completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObservedAuxiliaryUsage {
     pub input_tokens: Option<u64>,

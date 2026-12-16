@@ -103,16 +103,12 @@ fn publish_objects(
         }
         Ok(new)
     };
-    // Budget the whole attempt before publishing any object or replacing the
-    // private index. Existing observations keep all objects they refer to.
     let new = publish().map_err(|error| error.to_string())?;
     for (relative, bytes) in new {
         let destination = retained.join(&relative);
         fs::create_dir_all(destination.parent().ok_or("invalid Git object path")?)
             .and_then(|()| fs::hard_link(stage.join(&relative), &destination))
             .map_err(|error| error.to_string())?;
-        // Hard links count once. An I/O error on a later object can leave
-        // earlier links installed; those remain counted under the same gate.
         usage.admit(bytes, 1, byte_limit, count_limit)?;
     }
     Ok(())
@@ -204,7 +200,6 @@ impl Repository {
         if !may_have_repository(cwd) {
             return Ok(None);
         }
-        // Read-only discovery/config parsing never executes repository programs.
         let command = format!(
             "{} && printf '\\0' && exec {}",
             invocation(&[
@@ -302,8 +297,6 @@ impl Repository {
     /// later snapshots reuse only entries prepared by our private Git config.
     async fn normalize_imported_index(&self, lease: Arc<SnapshotLease>) -> Result<(), String> {
         use std::io::{BufRead as _, Write as _};
-        // Stream the inventory through private scratch rather than imposing a
-        // new repository-size limit or retaining every pathname in memory.
         let inventory = Arc::new(
             tempfile::NamedTempFile::new_in(self.scratch.path())
                 .map_err(|error| error.to_string())?,
@@ -532,8 +525,6 @@ impl Repository {
         path: &str,
         cancellation: &ProcessSignal,
     ) -> Result<Option<Vec<u8>>, String> {
-        // Diff endpoints are repository-relative. A rename crossing the Workspace
-        // edge is an addition/deletion, and comparisons may never read its far side.
         let path = Path::new(path);
         if !self.root.join(path).starts_with(&self.workspace)
             || crate::relative_entry(path).is_err()
@@ -620,7 +611,6 @@ impl Repository {
         if candidates.is_empty() {
             return Ok(uncovered);
         }
-        // Feed arbitrary filenames without shell interpretation or argv limits.
         let input = tempfile::NamedTempFile::new_in(self.scratch.path())
             .map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
@@ -652,8 +642,6 @@ impl Repository {
     }
 }
 
-/// Copy only data and allowlisted configuration, never filter/diff commands or
-/// includes. This keeps observation from executing user programs (including LFS).
 fn seed(
     source: &Path,
     destination: &Path,
@@ -706,8 +694,6 @@ fn seed(
         {
             copy_if_present(path, &destination.join(name))?;
         }
-        // Split indices refer to sharedindex files beside the index. Copying
-        // them first lets core.splitIndex=false expand only the private copy.
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
             if entry

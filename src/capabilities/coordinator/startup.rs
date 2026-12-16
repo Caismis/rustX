@@ -1,5 +1,3 @@
-//! One bounded live MCP preparation batch. A source reaches a terminal live
-//! result before composition can publish any of its declarations.
 #[cfg(all(test, feature = "mcp-fixture"))]
 mod http_tests;
 
@@ -67,8 +65,6 @@ pub(super) struct InitialMcpPreparation {
 pub(super) const MCP_PREPARATION_TIMEOUT: &str =
     "MCP live preparation exceeded the first-submission wait deadline";
 
-/// Expiry cancels ownership, not the owning future. In-flight sources retain
-/// their concurrency permits until physical settlement; queued work cannot start.
 pub(super) async fn settle_by_deadline<F: Future>(
     preparation: F,
     deadline: &McpStartupDeadline,
@@ -85,8 +81,6 @@ pub(super) async fn settle_by_deadline<F: Future>(
     }
 }
 
-/// A source that answers after its terminal deadline cannot become a live
-/// candidate. Successful siblings captured before the deadline remain usable.
 pub(super) async fn finish_source_before_deadline(
     outcome: McpPreparationOutcome,
     deadline: &McpStartupDeadline,
@@ -106,8 +100,6 @@ pub(super) async fn finish_source_before_deadline(
 
 impl CapabilityCoordinator {
     pub(crate) fn preparation_lifecycle(&self) -> Option<ConversationLifecycle> {
-        // The physical owner receives the runtime's lifecycle at claim. There
-        // is no second lookup with the opposite state/lifecycle lock order.
         self.inner
             .preparation_lifecycle
             .lock()
@@ -115,8 +107,6 @@ impl CapabilityCoordinator {
             .clone()
     }
 
-    /// Initial composition shares this inactive lifecycle with the runtime that
-    /// activates it. The finite selected closure completes live discovery first.
     pub(crate) async fn prepare_startup_candidate(
         &self,
         discovered: crate::skills::SkillDiscoveryOutcome,
@@ -166,7 +156,6 @@ impl CapabilityCoordinator {
         self.inner.mcp_retirements.settle_all().await
     }
 
-    /// Settle a rejected candidate's owners without cancelling the Conversation.
     pub(crate) async fn settle_rejected_startup(&self) -> Result<(), CapabilityPreparationError> {
         if let Some(lifecycle) = self.preparation_lifecycle() {
             lifecycle.wait_for_no_admissions().await;

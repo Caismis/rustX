@@ -40,7 +40,6 @@ pub(super) fn decode<E: 'static>(
                         return Some((Err(SseError::Transport(error)), (body, decoder)));
                     }
                     None => {
-                        // EOF discards an unterminated line, but invalid UTF-8 is still an error.
                         let line = std::mem::take(&mut decoder.line);
                         return std::str::from_utf8(&line)
                             .err()

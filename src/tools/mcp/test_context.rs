@@ -1,6 +1,3 @@
-//! Shared tool-runtime and execution-context fixtures for the adapter's
-//! in-module unit tests.
-
 use crate::runtime::identity::{ConversationId, ToolExecutionId};
 use crate::runtime::types::CancellationReason;
 use crate::runtime::{CancellationSignal, ExecutionCancellation};

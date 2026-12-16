@@ -1,5 +1,3 @@
-//! Workflow graph, reference, schema, and node compiler.
-
 use rustx_workflow::compile_error::WorkflowCompileError;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -21,8 +19,7 @@ use super::{
     valid_local_key, validate_predicate, value_schema,
 };
 
-/// A compile-time graph/type/reference rejection.
-#[allow(clippy::too_many_lines)] // one bounded graph-to-program validation pipeline
+#[allow(clippy::too_many_lines)]
 fn compile_program(
     id: WorkflowId,
     source_revision: Option<String>,
@@ -71,8 +68,6 @@ fn compile_program(
     let digest = super::snapshot::program_digest(&definition, policy);
     let (block, _) = compile_block(definition.block, Vec::new(), policy, None)
         .map_err(|error| error.at("block"))?;
-    // Freeze the run's working set. Actual occupancy follows the selected
-    // control-flow edges and live values, never a sum of possible paths.
     let retained_bound = MAX_LOCAL_BYTES;
     let (execution_bound, agent_bound, model_call_bound) =
         execution::static_execution_bound(&block, policy.run);
@@ -105,7 +100,6 @@ fn compile_program(
     })
 }
 
-/// Check the entire static graph before cloning, lowering, or building proofs.
 pub(super) fn validate_graph_capacity(
     root: &WorkflowBlock,
     policy: WorkflowCompilePolicy,
@@ -154,17 +148,12 @@ fn collect_tool_selectors(
     selectors
 }
 
-/// What a Loop or Iteration body sees around it.
 struct Container {
-    /// The variables in scope at the container, plus its own.
     base: SchemaMap,
     owner: String,
-    /// A Loop's variables by label; `None` in an Iteration.
     loop_variables: Option<BTreeMap<String, WorkflowVarType>>,
 }
 
-/// A body and the variables available whenever a round completes,
-/// for the Loop's break condition and the Iteration's output.
 fn compile_body(
     body: &WorkflowBlock,
     path: &[String],
@@ -195,7 +184,6 @@ fn compile_block(
         || SchemaMap::from_schema(&definition.input),
         |container| container.base.clone(),
     );
-    // As Dify's node IDs, a body's IDs never hide a variable around it.
     if let Some(shadowed) = definition.nodes.keys().find(|id| base.0.contains_key(*id)) {
         return Err(WorkflowCompileError::InvalidField(format!(
             "node id {shadowed:?} is already used around this body"
@@ -289,7 +277,6 @@ fn compile_block(
         } else {
             scopes.scope(&node_id, &available_after, &base)
         };
-        // Control flow sorts outgoing edges by port, then destination.
         let connected = |port: &WorkflowPort| {
             outgoing[&node_id]
                 .binary_search_by(|edge| edge.port.cmp(port))
@@ -662,7 +649,6 @@ fn compile_block(
                 }
                 let ports = cases.iter().map(|case| WorkflowPort::case(&case.id))
                     .chain(std::iter::once(WorkflowPort::False));
-                // A body's path may end at any port, as Dify's.
                 if container.is_none() && ports.into_iter().any(|port| !connected(&port)) {
                     return Err(WorkflowCompileError::InvalidBranch(format!(
                         "Branch {node_id:?} requires a successor for every case and ELSE"
@@ -690,8 +676,6 @@ fn compile_block(
         }) })().map_err(|e: WorkflowCompileError| e.at(format!("nodes.{node_id}")))?;
         let edges = &outgoing[&node_id];
         match &compiled {
-            // Return and Branch ports were validated above. A body's path
-            // may end at any node.
             WorkflowNodeProgram::Return { .. }
             | WorkflowNodeProgram::Branch { .. }
             | WorkflowNodeProgram::Review { .. } => {}
@@ -718,8 +702,6 @@ fn compile_block(
             "every workflow must contain a reachable Return node".to_owned(),
         ));
     }
-    // A finite DAG whose only zero-outdegree nodes are Returns necessarily
-    // terminates on every path. Do not enumerate exponentially many paths.
     let declarations = SchemaMap(
         available_after
             .iter()
@@ -749,7 +731,6 @@ pub(super) struct ControlFlow {
     pub(super) topological: Vec<String>,
 }
 
-/// Shared finite control-flow proof for compilation and partial authoring.
 #[allow(clippy::too_many_lines)]
 pub(super) fn control_flow(
     definition: &WorkflowBlock,
@@ -928,8 +909,6 @@ pub(super) fn control_flow(
             }
         };
         let successors = outgoing.get_mut(&edge.from).expect("node exists");
-        // Validate in authored order before sorting the immutable runtime edges.
-        // The later identical connection owns the duplicate-edge diagnostic.
         if !seen.insert((&edge.from, &edge.port, &edge.to)) {
             return Err(WorkflowCompileError::InvalidBranch(format!(
                 "node {:?} already has this {port:?} connection",
@@ -946,7 +925,6 @@ pub(super) fn control_flow(
     for edges in outgoing.values_mut() {
         edges.sort_by(|left, right| left.port.cmp(&right.port).then(left.to.cmp(&right.to)));
     }
-    // A fail branch is a path of its own, so it must lead somewhere.
     for (id, node) in &definition.nodes {
         if matches!(
             node,
@@ -1059,7 +1037,6 @@ impl WorkflowProgram {
     }
 }
 
-/// Native language shape only; the selected Tool's complete contract is separate.
 pub(super) fn validate_tool_arguments_root(schema: &Value) -> Result<(), WorkflowCompileError> {
     if schema_type(schema) != Some("object") {
         return Err(WorkflowCompileError::InvalidField(
@@ -1085,14 +1062,6 @@ pub(super) fn validate_root_schema(
     Ok(())
 }
 
-/// The deliberately closed JSON Schema vocabulary accepted by Workflow v1.
-///
-/// This is not the general JSON Schema language. The compiler's compatibility
-/// proof is sound because every value-constraining keyword it admits is handled
-/// recursively by [`schemas_compatible`]. A new keyword must be added here and
-/// to that proof together, otherwise it is rejected as an unsupported schema.
-/// `description` and `default` are annotations; a property's `default` is
-/// filled in at block entry (see [`apply_schema_defaults`]).
 const WORKFLOW_SCHEMA_KEYWORDS: &[&str] = &[
     super::content::MARKER,
     "additionalProperties",
@@ -1111,7 +1080,7 @@ const WORKFLOW_SCHEMA_TYPES: &[&str] = &[
     "array", "boolean", "integer", "null", "number", "object", "string",
 ];
 
-#[allow(clippy::too_many_lines)] // one recursive closed-vocabulary schema validator
+#[allow(clippy::too_many_lines)]
 pub(super) fn validate_workflow_schema(
     schema: &Value,
     path: &str,
@@ -1179,9 +1148,6 @@ fn validate_workflow_schema_at(
             "workflow schema {path:?} has unsupported type {kind:?}"
         )));
     }
-    // The current validator's numeric const path compares through f64.
-    // Do not use that approximation as a static finite-value proof. Ordinary
-    // integer/number schemas and numeric data remain supported.
     if matches!(kind, "integer" | "number")
         && (object.contains_key("const") || object.contains_key("enum"))
     {
@@ -1418,9 +1384,6 @@ fn validate_agent(
     Ok(())
 }
 
-/// Ports a Branch case or an Agent route cannot be named after.
-/// As Dify's End: each output variable a unique field read from a variable.
-/// The value is the object those fields make, and its schema.
 fn return_output(
     outputs: &[WorkflowReturnOutput],
     available: &SchemaMap,
@@ -1449,8 +1412,6 @@ fn return_output(
     ))
 }
 
-/// The workflow's output: every Return's fields, required when every Return
-/// has it. A field two Returns share must have one type.
 fn merge_return_schemas(returned: &[Value]) -> Result<Value, WorkflowCompileError> {
     let Some((first, rest)) = returned.split_first() else {
         return Ok(empty_object_schema());
@@ -1459,7 +1420,6 @@ fn merge_return_schemas(returned: &[Value]) -> Result<Value, WorkflowCompileErro
     for schema in rest {
         for (key, property) in schema["properties"].as_object().into_iter().flatten() {
             let properties = merged["properties"].as_object_mut().expect("object schema");
-            // The wider of the two, when one admits every value of the other.
             match properties.get(key) {
                 Some(existing) if schemas_compatible(property, existing) => {}
                 Some(existing) if !schemas_compatible(existing, property) => {
@@ -1566,8 +1526,6 @@ pub(super) fn is_reserved_port(id: &str) -> bool {
     matches!(id, "false" | "next" | "fail")
 }
 
-/// Check one prompt's parts, fixed text or references, against its bounds and
-/// the available scope. Returns whether it has no text and no variable.
 pub(super) fn validate_prompt(
     parts: &[WorkflowValue],
     available: &SchemaMap,
@@ -1667,8 +1625,6 @@ fn validate_retry(
     Ok(())
 }
 
-// A configured fallback is a possible commit. Reject an unusable one before
-// any attempt can create an external effect.
 fn validate_default(schema: &Value, value: &Value, node: &str) -> Result<(), WorkflowCompileError> {
     expressions::bounded_value_bytes(value).map_err(|error| {
         WorkflowCompileError::InvalidField(format!("{node} default value: {error}"))
@@ -1716,7 +1672,6 @@ fn validate_model_failure(
     }
 }
 
-/// Shared output-contract proof, independent of unfinished messages.
 pub(super) fn validate_model_output(
     output: &WorkflowModelOutput,
     node: &str,
@@ -1740,9 +1695,6 @@ pub(super) fn validate_model_output(
     Ok(())
 }
 
-/// Structural policy validity is independent of model resources or credentials.
-/// Protocol-specific ownership, Profile defaults and output maxima are checked
-/// by the existing model resolver against the invoking Attempt's registry.
 pub(super) fn validate_model_policy(
     policy: &crate::model::session::DirectModelPolicy,
 ) -> Result<(), WorkflowCompileError> {
@@ -1814,8 +1766,6 @@ fn topological_order(
         }
     }
     if order.len() != outgoing.len() {
-        // BTreeMap order selects the lexicographically smallest Kahn residual,
-        // independent of authored edge order. It may be downstream of a cycle.
         let node = counts
             .iter()
             .find_map(|(node, count)| (*count > 0).then_some(node.clone()))
@@ -1844,7 +1794,6 @@ fn reachable_nodes(
 pub(super) struct SchemaMap(pub(super) BTreeMap<String, Value>);
 
 impl SchemaMap {
-    /// A block's entry environment: `args` after defaults are filled in.
     pub(super) fn from_schema(schema: &Value) -> Self {
         Self(BTreeMap::from([(
             "args".into(),
@@ -1854,9 +1803,6 @@ impl SchemaMap {
 
     pub(super) fn with_prefix(&self, prefix: &str, schema: &Value) -> Self {
         let mut result = self.clone();
-        // Keep the complete frozen producer schema. Reducing it to required
-        // fields would erase constraints such as enum/const and make a later
-        // binding appear compatible merely because both values are objects.
         result.0.insert(prefix.to_owned(), schema.clone());
         result
     }
@@ -1876,8 +1822,6 @@ fn schema_required(schema: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The schema of a block input after [`apply_schema_defaults`]: every
-/// property with a `default` is present, so it is required.
 fn schema_with_defaults_required(schema: &Value) -> Value {
     let Some(object) = schema.as_object() else {
         return schema.clone();
@@ -1952,9 +1896,6 @@ pub(super) fn schemas_compatible(actual: &Value, expected: &Value) -> bool {
     .unwrap_or_else(|error| match error {})
 }
 
-/// Derived contracts use a pure union for values such as List's nullable
-/// first/last record. User-written schemas still use the closed vocabulary
-/// admitted by `validate_workflow_schema`; union siblings are not discarded.
 fn schema_alternatives(schema: &Value) -> Option<&[Value]> {
     let object = schema.as_object()?;
     if object.len() != 1 {
@@ -1966,8 +1907,6 @@ fn schema_alternatives(schema: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
-/// Every recursive proof and finite-value validation is admitted before work.
-/// Compilation supplies an unlimited policy; authoring uses its request budget.
 #[allow(clippy::too_many_lines)]
 pub(super) fn schemas_compatible_with<E>(
     actual: &Value,
@@ -2055,8 +1994,6 @@ pub(super) fn schemas_compatible_with<E>(
                 return Ok(false);
             }
         }
-        // Required members recurse here exactly once, together with optional
-        // declared members; a required-property chain must not grow as 2^depth.
         for (key, expected_property) in expected_properties {
             match actual_properties.get(key) {
                 Some(actual_property) => {

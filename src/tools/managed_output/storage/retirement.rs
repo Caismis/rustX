@@ -148,8 +148,6 @@ impl Arena {
                 if arena.open(product, source_parent).is_ok() {
                     return Ok(arena);
                 }
-                // An externally lost arena is never repaired. Pending worksets
-                // retain their own binding; future retirements get a fresh one.
             }
             Err(nix::errno::Errno::ENOENT) => {}
             Err(e) => return Err(e.into()),
@@ -232,7 +230,7 @@ fn missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Keep durable retirement transitions in one ordered transaction.
+#[allow(clippy::too_many_lines)]
 pub(super) fn cleanup(
     product: &Path,
     owner: &Path,
@@ -249,8 +247,6 @@ pub(super) fn cleanup(
     let _lock = lock(owner)?;
     let mut ownership = read(owner, conversation)?;
     if !ownership.namespaces.is_empty() {
-        // A previous persist may have become visible before its directory sync
-        // failed. Reconfirm recovered authority before any destructive effect.
         write_with_sync(&ownership, true)?;
     }
     for index in 0..ownership.namespaces.len() {
@@ -278,8 +274,6 @@ pub(super) fn cleanup(
             None if prepared.confirmed => continue,
             None => {
                 if missing(binding.open(owner, conversation))?.is_none() {
-                    // Both known locations are gone. A foreign replacement or
-                    // missing marker at either existing location still fails.
                     if let Some(parent) = missing(directory(source_parent))? {
                         parent.sync_all()?;
                     }
@@ -309,8 +303,6 @@ pub(super) fn cleanup(
                 None => move_namespace(&binding, &ownership, &arena, &slot, hook)?,
             };
             let Some(moved) = moved else {
-                // Neither source nor reserved slot exists: settle any earlier
-                // interrupted rename before confirming absence.
                 directory(source_parent)?.sync_all()?;
                 arena.sync_all()?;
                 ownership.namespaces[index]
@@ -321,7 +313,6 @@ pub(super) fn cleanup(
                 write_with_sync(&ownership, true)?;
                 continue;
             };
-            // This also covers restart after rename but before either sync.
             directory(source_parent)?.sync_all()?;
             arena.sync_all()?;
             ownership.namespaces[index]
@@ -337,9 +328,6 @@ pub(super) fn cleanup(
     Ok(())
 }
 
-/// A reserved slot may contain any directory entry captured at the public name.
-/// Live cleanup and restart recovery must return every unverified entry, even
-/// when opening it as a directory or reading its marker fails.
 fn inspect_unconfirmed_slot(
     binding: &Binding,
     ownership: &Ownership,
@@ -388,8 +376,6 @@ fn restore_unconfirmed_entry(
             binding.root.display(),
         ),
     };
-    // A successful reverse move restores location, not ownership authority.
-    // Keep the reserved intent and report pending until cleanup can revalidate.
     io::Error::other(format!(
         "unconfirmed temporary output entry failed validation: {validation}; {recovery}; cleanup remains pending",
     ))
@@ -430,14 +416,10 @@ fn remove_slot(
     hook: &mut dyn FnMut(Point, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let Some(dir) = missing(directory_at(arena, OsStr::new(slot)))? else {
-        // A preceding attempt may have unlinked the slot and then failed
-        // its final durability barrier. Retry that barrier before success.
         arena.sync_all()?;
         return Ok(());
     };
     private_directory(&dir, binding.device, binding.inode)?;
-    // Only the durable confirmed state and the still-proven private arena
-    // allow this exact reserved slot to be markerless during recovery.
     if let Some(proof) = missing(marker::<Marker>(&dir))?
         && proof != binding.marker(owner, conversation)
     {

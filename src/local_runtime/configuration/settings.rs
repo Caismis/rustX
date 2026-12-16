@@ -248,7 +248,7 @@ pub struct EffectiveConfiguration {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "unit", rename_all = "snake_case", deny_unknown_fields)]
-#[allow(clippy::large_enum_variant)] // A bounded authored model owns its policies together at this mutation boundary.
+#[allow(clippy::large_enum_variant)]
 pub enum ConfigMutation {
     Provider {
         id: String,
@@ -334,7 +334,7 @@ pub enum ConfigMutation {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[allow(clippy::large_enum_variant)] // Finite wire command; parsed and consumed once per CAS operation.
+#[allow(clippy::large_enum_variant)]
 #[schemars(rename = "SourceMutation")]
 pub enum SourceMutation<D = Box<crate::workflow_file::WorkflowFileDocument>> {
     /// Replace the User's global AGENTS.md without changing rustx.toml.
@@ -431,8 +431,6 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
         .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
 }
 
-/// A source pathname that cannot be admitted is `Invalid` when the target is
-/// redirected, exactly as at entry; otherwise `Io`.
 fn refused(target: &SourceTarget) -> SettingsError {
     target
         .validate()
@@ -440,13 +438,10 @@ fn refused(target: &SourceTarget) -> SettingsError {
         .unwrap_or_else(|| SettingsError::Io(std::io::Error::other("source directory refused")))
 }
 
-/// Admit one `rustx.toml` of a capture round ([`AdmittedSource`]).
 fn admit(path: &Path, target: &SourceTarget) -> Result<AdmittedSource, SettingsError> {
     AdmittedSource::admit(path).map_err(|_| refused(target))
 }
 
-/// A capture round's reread of `document` ([`AdmittedSource::reread`]): a
-/// pathname that no longer names the admitted directory is `Invalid`.
 fn reread(
     document: &AdmittedSource,
     target: &SourceTarget,
@@ -463,9 +458,6 @@ fn revision(bytes: Option<&[u8]>) -> String {
     super::super::settings::revision(bytes)
 }
 
-/// Workflow ids authored in one admitted document. Absence is an empty
-/// selection. An unreadable document is `Io`; a document that does not parse
-/// is `Invalid`.
 fn raw_workflow_selection(
     document: &super::super::settings::AdmittedSource,
     workspace: bool,
@@ -483,12 +475,8 @@ fn raw_workflow_selection(
         .and_then(|agent| agent.workflows)
         .unwrap_or_default())
 }
-/// The prospective composition's native semantics, as Session resolution and
-/// automatic repair decide them; safe text only.
 fn source_resolution_diagnostic(document: &RuntimeLayer) -> Option<String> {
     match super::semantics::composition_semantics(document) {
-        // A saved Provider without a Model is valid configuration in progress.
-        // Session creation owns model readiness; source editors must stay usable.
         Ok(_) => None,
         Err(failure) => Some(failure.summary()),
     }
@@ -500,8 +488,6 @@ pub(in crate::local_runtime) fn view(
 ) -> SourceView<SourceDocumentView> {
     let (authored, diagnostic) =
         match super::super::authoring::parse_runtime_layer(bytes.unwrap_or(b"")) {
-            // A document violating its source contract is not editable either:
-            // ordinary writes refuse it and manual repair accepts it.
             Ok(document) => {
                 match super::capture::source_restrictions(&path, &document, workspace).and_then(
                     |()| {
@@ -519,9 +505,6 @@ pub(in crate::local_runtime) fn view(
                     ),
                 }
             }
-            // A duration or request_params failure names only its field path, category
-            // and locations, so it can say why the source cannot be edited.
-            // Other parser messages may quote authored text.
             Err(super::super::authoring::RuntimeLayerParseFailure::ObsoleteTools) => (
                 None,
                 Some(super::super::authoring::OBSOLETE_TOOLS_DIAGNOSTIC.into()),
@@ -672,7 +655,6 @@ pub(in crate::local_runtime) fn repair_candidate(
     document: &str,
     workspace: bool,
 ) -> Result<Vec<u8>, SettingsError> {
-    // Manual repair only replaces a source that fails its own source contract.
     if super::capture::parse_layer(path, original.unwrap_or_default(), workspace)
         .is_ok_and(|layer| super::semantics::source_semantics(&layer).is_ok())
     {
@@ -692,8 +674,6 @@ pub(in crate::local_runtime) fn mcp_candidate(
         crate::toml_authoring::parse(original.unwrap_or(b""))
             .map_err(|_| SettingsError::Invalid)?;
     if let Some(mut authored) = authored {
-        // Ordinary configuration authoring has no credential-write authority.
-        // Existing literals can only be retained from this exact CAS source.
         if !authored.definition.env.is_empty() || !authored.definition.headers.is_empty() {
             return Err(SettingsError::Invalid);
         }
@@ -736,7 +716,6 @@ fn identity_unit<K: Ord, V>(map: &mut Option<BTreeMap<K, V>>, key: K, value: Opt
         map.remove(&key);
     }
 }
-/// `None` for `exact` denotes `all`, which cannot represent one exclusion.
 fn edit_member(
     exact: Option<&[String]>,
     name: String,
@@ -764,8 +743,7 @@ fn edit_member(
     Ok(Some(names))
 }
 
-/// Returns whether the document needs to be written.
-#[allow(clippy::too_many_lines)] // Exhaustive semantic-unit writer, with no recursive merge.
+#[allow(clippy::too_many_lines)]
 pub(in crate::local_runtime) fn apply(
     document: &mut RuntimeLayer,
     mutation: ConfigMutation,
@@ -790,8 +768,6 @@ pub(in crate::local_runtime) fn apply(
                                 .map_err(|_| SettingsError::Invalid)?
                         }
                         CredentialEdit::Literal { value } => {
-                            // The authored string syntax reserves a leading `$` for
-                            // environment references. Never reinterpret a literal edit.
                             if value.is_empty() || value.starts_with('$') {
                                 return Err(SettingsError::Invalid);
                             }
@@ -990,7 +966,6 @@ pub(in crate::local_runtime) fn apply(
     }
     Ok(true)
 }
-/// Private serialization is the only place authored literal credentials are emitted.
 pub(in crate::local_runtime) fn encode(
     mut document: RuntimeLayer,
 ) -> Result<Vec<u8>, SettingsError> {
@@ -1006,12 +981,7 @@ pub(in crate::local_runtime) fn encode(
         base_url: String,
         api_key: String,
     }
-    // Every managed configuration candidate, including manual source repair,
-    // satisfies the same source-intrinsic constraints used for source health.
-    // References and defaults supplied by another scope are not required here.
     super::semantics::source_semantics(&document).map_err(|_| SettingsError::Invalid)?;
-    // Encoding stays inside native authority, so the authored environment keeps
-    // its literal values here; only the wire projection redacts them.
     let hooks = document.hooks.take();
     let grants = document.hook_grants.take();
     let mut document = document.project(
@@ -1035,7 +1005,7 @@ pub(in crate::local_runtime) fn encode(
         .map_err(|_| SettingsError::Invalid)
 }
 impl UserConfigManager {
-    #[allow(clippy::too_many_lines)] // Finite inert resource-family projections; no preparation or scheduling.
+    #[allow(clippy::too_many_lines)]
     fn authoring_inventory(
         &self,
         target: &SourceTarget,
@@ -1072,9 +1042,6 @@ impl UserConfigManager {
                         .any(|id| id.as_str() == definition.name)
                 }),
         );
-        // A failed MCP document belongs to the document; a failed definition
-        // belongs to exactly its own identity, never to its siblings in the
-        // same document.
         inventory.resource_diagnostics.extend(
             mcp.invalid_scopes
                 .iter()
@@ -1292,20 +1259,6 @@ impl UserConfigManager {
             .map(|(settings, _)| settings)
     }
 
-    /// Capture source facts and their native identity in the same revision fence.
-    /// Presentation, redaction, and protocol fields never participate in identity.
-    ///
-    /// Read-only: capture creates, locks into existence and writes nothing.
-    /// It excludes rustX writers through the documents' persistent writer
-    /// locks held shared, but only through locks that already exist. A
-    /// document without one has never had a rustX writer, and the capture is
-    /// accepted only if it still has none afterwards, so no rustX writer ran
-    /// during it either: each lock that appears — lock inodes are never
-    /// unlinked — sends the capture round once more, now holding that lock,
-    /// so there are at most one more rounds than documents. Within a round,
-    /// every document and resource revision is reread after the facts are
-    /// derived; a change by a writer outside rustX, which no advisory lock
-    /// excludes, is an explicit conflict.
     pub(crate) fn capture_source_settings(
         &self,
         target: &SourceTarget,
@@ -1315,8 +1268,6 @@ impl UserConfigManager {
         })
     }
 
-    /// Raw Workflow selections of the admitted User and Workspace documents.
-    /// These are not the merged list: each scope enables only files it owns.
     pub(super) fn scoped_workflow_selections(
         &self,
         workspace: &SourceTarget,
@@ -1338,8 +1289,6 @@ impl UserConfigManager {
         })
     }
 
-    /// Registered Model choices depend only on authored configuration documents.
-    /// Keep their source fence without scanning unrelated package assets.
     pub(in crate::local_runtime) fn capture_authored_settings(
         &self,
         target: &SourceTarget,
@@ -1450,8 +1399,6 @@ impl UserConfigManager {
         })
     }
 
-    /// Read only the authored hook declarations and the User grant catalog.
-    /// Bound Workspace bytes are obtained from the selected Session Client.
     pub(crate) fn hook_catalog(
         &self,
         target: &SourceTarget,
@@ -1552,8 +1499,6 @@ impl UserConfigManager {
         for _ in 0..=distinct {
             #[cfg(test)]
             self.test_hooks.reach("before_documents");
-            // Each round admits every document's physical directory once;
-            // its lock, bytes and lock appearance are all relative to it.
             let user = admit(&user, target)?;
             let workspace = workspace
                 .as_ref()
@@ -1575,8 +1520,6 @@ impl UserConfigManager {
                 }
             }
             let captured = capture(&user, workspace.as_ref()).map_err(|error| {
-                // Whatever failed, a round whose pathname no longer names
-                // an admitted directory is refused as redirected.
                 if user.redirected() || workspace.as_ref().is_some_and(AdmittedSource::redirected) {
                     SettingsError::Invalid
                 } else {
@@ -1587,7 +1530,6 @@ impl UserConfigManager {
             for document in unlocked {
                 match document.lock_exists().map_err(|_| refused(target)) {
                     Ok(exists) => appeared |= exists,
-                    // A round that failed reports its own failure.
                     Err(error) => return captured.and(Err(error)),
                 }
             }
@@ -1595,14 +1537,12 @@ impl UserConfigManager {
                 return captured;
             }
         }
-        // Only an actor outside rustX unlinking writer locks gets here.
         Err(SettingsError::Io(std::io::Error::other(
             "writer lock unlinked externally",
         )))
     }
 
-    /// One capture round, revision-fenced by rereading every input.
-    #[allow(clippy::too_many_lines)] // One revision-fenced source capture.
+    #[allow(clippy::too_many_lines)]
     fn capture_round(
         &self,
         target: &SourceTarget,
@@ -1637,9 +1577,6 @@ impl UserConfigManager {
                 (root.clone(), revision)
             })
             .collect();
-        // Documents (including absent/malformed bytes) and authored resource
-        // trees are the inputs of this source transaction. Bound process roots
-        // and derived/presentation fields are not mutable source inputs.
         let mut manifest = resource_revisions.clone();
         let plugin_catalogs = self.inspect_plugin_catalogs(target.workspace(), None);
         let plugin_revisions = plugin_catalogs.revisions();
@@ -1832,7 +1769,7 @@ impl UserConfigManager {
     /// Commit one typed semantic-unit edit under the source revision fence.
     /// # Errors
     /// Reports stale revisions, invalid edits, I/O failure, or uncertain committed state.
-    #[allow(clippy::too_many_lines)] // One revision-fenced source commit transaction.
+    #[allow(clippy::too_many_lines)]
     pub fn write_source_settings(
         &self,
         target: &SourceTarget,
@@ -1895,9 +1832,6 @@ impl UserConfigManager {
                 return self.transfer_resource(target, *from, *operation, resource, expected);
             }
         };
-        // The physical source of this transaction, created when missing and
-        // confirmed durable by `publish_locked`. A target redirected since
-        // entry is invalid, as at entry.
         let source = SourceDirectory::create(&path).map_err(|error| {
             super::super::settings::report_io_failure("admit_writer_directory", &error);
             target.validate().err().unwrap_or(SettingsError::Io(error))
@@ -1952,8 +1886,6 @@ impl UserConfigManager {
                     {
                         return Err(SettingsError::Invalid);
                     }
-                    // Ordinary editing requires a source satisfying its own
-                    // source contract; anything else is manual repair's.
                     let mut document = super::capture::parse_layer(
                         &path,
                         original.as_deref().unwrap_or(b""),
@@ -2005,7 +1937,6 @@ impl UserConfigManager {
             publication?;
         }
         if authors_config {
-            // A committed edit may have resolved an unresolved repair.
             self.refresh_repair_observation(target);
         }
         #[cfg(test)]
@@ -2076,8 +2007,6 @@ impl UserConfigManager {
         present: bool,
     ) -> Result<(), SettingsError> {
         let verify = || {
-            // Durable reachability of the admitted directory, confirmed by
-            // this transaction, and proof that the pathname still names it.
             source.confirm().map_err(|error| {
                 if source.holds() {
                     SettingsError::Io(error)
@@ -2123,8 +2052,6 @@ impl UserConfigManager {
             #[cfg(test)]
             self.test_hooks.reach("before_publication");
             verify()?;
-            // Injected replacement failures: refused before the rename, or
-            // reported after it already happened.
             #[cfg(test)]
             if self.test_hooks.fault("replace_refused") {
                 return Err(Self::classify_failed_replacement(source, name, expected));
@@ -2157,9 +2084,6 @@ impl UserConfigManager {
         }
     }
 
-    /// A replacement that reported failure is unchanged only while the
-    /// admitted document still has exactly the expected bytes; otherwise its
-    /// outcome is unknown.
     fn classify_failed_replacement(
         source: &SourceDirectory,
         name: &std::ffi::OsStr,
@@ -2346,7 +2270,6 @@ headers = { Authorization = "private-original" }
             assert!(matches!(error, SettingsError::Invalid));
             assert!(!format!("{error:?}").contains("private"));
         }
-        // Retention never copies a credential out of another source.
         assert!(matches!(
             mcp_candidate(None, id, Some(retained)),
             Err(SettingsError::Invalid)

@@ -1,5 +1,3 @@
-//! Hosted receive state belongs to the pending callback and its subscription.
-
 use super::super::host_upload::MAX_DESCRIPTORS;
 use super::{CallbackReply, Callbacks, Pending, State, Validity};
 use crate::app_server::{
@@ -28,8 +26,6 @@ pub(super) const MAX_ACTIVE: usize = 32;
 const MAX_PER_HOST: usize = 4;
 const MAX_PER_CONVERSATION: usize = 8;
 const MAX_PER_SESSION: usize = 8;
-// Retain an inexpensive tombstone per recipient until its subscription or
-// callback ends. Cycling UploadIds cannot reopen any of these slots.
 const MAX_SLOTS_PER_REQUEST: usize = 8;
 const TOTAL_BUDGET: Duration = Duration::from_secs(60);
 const IDLE_BUDGET: Duration = Duration::from_secs(10);
@@ -58,9 +54,6 @@ enum Preview {
     },
 }
 
-/// Only the verified winning candidate is published. The temporary stream
-/// holds raw accepted bytes (no separators or duplicate chunks). Descriptors
-/// provide exact item boundaries, including leading and trailing empty items.
 struct Original {
     lengths: Spool,
     body: Spool,
@@ -121,8 +114,6 @@ impl Original {
                         .expect("bounded Hosted chunk");
                     file.read_exact(&mut buffer[..size])?;
                     let fragment = decoder.push(&buffer[..size]);
-                    // Escape only a page. Omit its surrounding JSON quotes so
-                    // adjacent fragments remain a single inputText value.
                     let quoted = serde_json::to_string(&fragment).map_err(std::io::Error::other)?;
                     writer.write_all(&quoted.as_bytes()[1..quoted.len() - 1])?;
                     remaining -= size as u64;
@@ -227,9 +218,6 @@ pub(super) async fn complete_message(
         crate::app_server::protocol::HostToolContent::Text { text } => text,
     });
     let (preview, locator) = if combined {
-        // The complete message is already bounded by the callback wire limit.
-        // Queue its normalized bytes together so many small items cannot
-        // exhaust the Save window before the asynchronous writer is polled.
         let mut normalized = String::with_capacity(normalized_total);
         for (index, item) in items.enumerate() {
             if index > 0 {
@@ -371,8 +359,6 @@ impl Callbacks {
                     .advance(method, &decoded, now)
             }
         }?;
-        // Native lifecycle and cancellation are rechecked through the same
-        // claim path used by ordinary JSON-RPC responses.
         if let Some(completed) = step.completed
             && !self.respond_for(
                 client,
@@ -508,8 +494,6 @@ impl Receiving {
             return Err(HostUploadRefusal::Expired);
         }
         let address = &begin.candidate;
-        // The caller has matched all broker-side identity fields. Only
-        // UploadId is selected at Begin by the authenticated Host.
         let mut slot = HostUploadSlot::new(HostUploadExpected {
             callback_incarnation: address.callback_incarnation.clone(),
             connection_incarnation: address.connection_incarnation.clone(),
@@ -615,8 +599,6 @@ impl Candidate {
                 if let Some(original) = &mut receiving.original {
                     original.descriptors(&page.items);
                 }
-                // Flush empty items through the page boundary so even an
-                // all-empty upload emits at most one page of separators at once.
                 receiving.separate_items(page.offset as usize);
                 receiving.idle_deadline = now + IDLE_BUDGET;
                 Ok(Step::ACCEPTED)

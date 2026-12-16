@@ -1,5 +1,3 @@
-//! Shared deterministic helpers of the native tool implementations.
-
 use std::path::{Path, PathBuf};
 
 use crate::runtime::types::CancellationReason;
@@ -126,8 +124,6 @@ pub async fn bind_invocation_mutation_target(
     tool_output
         .ensure_model_mutation_allowed(&interpreted)
         .map_err(|error| error.to_string())?;
-    // No admitted Client means no mutation claim exists at all — the
-    // failure short-circuits here, never a target bound on nothing.
     let Some(scope) = workspace.execution_scope().cloned() else {
         return Err(format!(
             "{} {requested}: Session execution unavailable: no admitted Execution Client",
@@ -169,9 +165,6 @@ pub async fn bind_invocation_mutation_target(
                 .map_err(|error| format!("cannot persist {requested}: {error}"))
         }
         "edit" => {
-            // Strict shape: every element must carry both texts — a
-            // partial or malformed array prepares nothing and the tool's
-            // parser produces the canonical rejection.
             let Some(edits) = arguments.get("edits").and_then(serde_json::Value::as_array) else {
                 return Ok(None);
             };
@@ -205,7 +198,6 @@ pub async fn bind_invocation_mutation_target(
     )))
 }
 
-/// The historical `cannot persist`/`cannot read` opener each tool uses.
 fn verb(tool_name: &str) -> &'static str {
     if tool_name == "edit" {
         "cannot read"
@@ -214,10 +206,6 @@ fn verb(tool_name: &str) -> &'static str {
     }
 }
 
-/// Renders one edit prepare failure with the tool's historical
-/// diagnostics: a `RefusedEdit`-downcastable error renders through the
-/// edit kernel's exact wording — denied edits never expose source
-/// content — and every other failure keeps the `cannot read` prefix.
 fn edit_prepare_error(error: &std::io::Error, requested: &str, total: usize) -> String {
     if let Some(refused) = error
         .get_ref()

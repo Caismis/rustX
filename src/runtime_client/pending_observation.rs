@@ -1,5 +1,3 @@
-//! Native pending-body range composition. Root routing adds only finite source
-//! metadata; the original request bytes stay in the originating coordinator.
 use super::checkpoint::CheckpointValueChunk;
 use super::types::RuntimeClientError;
 use crate::observation::cut::CheckpointReadCut;

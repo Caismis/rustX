@@ -1,4 +1,3 @@
-// Genuine pre-activation checkpoint evidence and immutable capability reads.
 use super::*;
 
 fn read_profile(
@@ -45,8 +44,6 @@ async fn t08_t14_t20_initial_checkpoint_pages_survive_activation() {
         .unwrap();
     assert!(before.total > 0);
 
-    // The activation's own frozen profile is one row even when the profile
-    // has many fields or its route evidence has to be read in chunks.
     let profile_domain = "resources.inspection.main";
     let inspection = inner
         .checkpoint_page(&initial.read_cut, "resources.inspection", 0, 1)

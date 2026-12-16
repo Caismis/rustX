@@ -26,8 +26,6 @@ fn add_count(total: &mut u64, part: u64) -> Result<(), ConversationStoreError> {
         .ok_or_else(|| storage("native statistics count exceeds representation"))?;
     Ok(())
 }
-// A checkpoint occupies an ordinary Journal row. The existing wire index
-// locates the exact checkpoint, and at most one interval is replayed.
 pub(super) const CHECKPOINT_INTERVAL: u64 = 64;
 pub(super) const STATISTICS_AT_CUT_SQL: &str = "SELECT record->'$.statistics',event_json,event_json_digest FROM conversation_entries WHERE wire_sequence=?1";
 pub(super) const STATISTICS_TAIL_SQL: &str = "SELECT wire_sequence,event_json,event_json_digest
@@ -277,7 +275,6 @@ fn tool_settlement(
     attempt: &rustx_types::runtime::identity::AttemptId,
     tool_call_id: &rustx_types::runtime::identity::ToolCallId,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    // One exact indexed native lifecycle predecessor; no active Tool mirror.
     let mut predecessor = None;
     for kind in [
         "tool_execution_started",

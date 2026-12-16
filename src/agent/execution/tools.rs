@@ -1,8 +1,3 @@
-//! Tool execution of one committed Assistant tool-call batch: preflight,
-//! pre-tool decisions, deterministic sequential/parallel scheduling,
-//! foreground and background dispatch, ordered structural settlement, and
-//! the tool-result observation pass.
-
 use super::AgentExecution;
 use super::terminal::{CanonicalCommitError, Terminal};
 use crate::agent::lifecycle::{ObservedToolInvocation, PreToolView, ToolResultObservation};
@@ -33,30 +28,8 @@ use crate::tools::types::{
 use futures_util::StreamExt;
 use std::sync::Arc;
 
-/// The attempt-local `PostToolBatch` status opportunity together with the
-/// durable transcript position frozen when it was established.
-///
-/// The eligibility marker and its placement fact are one value because one
-/// event establishes both — the canonical `ToolResult` batch commit — and
-/// they must never be able to drift apart. [`PostToolBatchOpportunity`]
-/// stays the pure eligibility marker the status modules see; the cursor
-/// beside it is an ordering fact, not a presentation instruction, and no
-/// layer below the Runtime Client interprets it.
-///
-/// Freezing here rather than at observation time is the whole point. A
-/// composed status is semantically determined at the primary-step
-/// preparation that consumed this opportunity, but it is not *observed*
-/// until the durable model-turn-start commit has landed. Inbound acceptance
-/// is an independent durable boundary and may legally commit in that window;
-/// a placement derived afterwards from "the newest durable position" would
-/// follow that unrelated inbound turn instead of the tool batch that caused
-/// the composition.
 pub(super) struct PendingPostToolBatch {
-    /// The eligibility marker consumed by the next primary-step preparation.
     pub(super) opportunity: PostToolBatchOpportunity,
-    /// The durable position of the canonical `ToolResult` batch that
-    /// established the marker; `None` when that batch committed no visible
-    /// transcript item.
     pub(super) transcript_anchor: Option<TranscriptCursor>,
 }
 
@@ -66,27 +39,13 @@ struct CallOutcome {
     control_failure: Option<String>,
 }
 
-/// One result slot of a committed tool-call batch, preallocated in model
-/// call order so completion timing can never influence message identities or
-/// canonical ordering.
 pub(super) struct CallSlot {
     call: ToolCall,
-    /// The canonical registry-resolved tool identity of the call. Both
-    /// preflight outcomes carry it, so a rejected slot is identified by the
-    /// registry's resolution rather than by the raw model-issued value.
     tool_id: ToolId,
-    /// The canonical registry-resolved typed origin of the tool; `None` for
-    /// an undeclared call, which names no capability.
     origin: Option<ToolOrigin>,
     prepared: Option<PreparedInvocation>,
     result: Option<ToolExecutionResult>,
-    /// The authoritative per-call executor-start frontier. Once true, this
-    /// call can never receive a `BeforeStart` cancellation result.
     executor_started: bool,
-    /// The retained execution facts of the call (bounded progress
-    /// observations, then the deadline intent and cancellation/settlement
-    /// control-plane facts when a non-physical winner drove a settlement
-    /// phase), committed ahead of the call's terminal completion event.
     completion_facts: Vec<RuntimeEvent>,
     completion_committed: bool,
 }
@@ -105,27 +64,17 @@ impl CallSlot {
     }
 }
 
-/// Observation-only metadata for one call in an already settled batch.
-/// The result body is borrowed from the committed Ledger during observation.
 pub(super) struct SettledCall {
     message_id: MessageId,
     origin: Option<ToolOrigin>,
     invocation: Option<ObservedToolInvocation>,
 }
 
-/// One deterministic scheduling phase of a tool-call batch.
 enum Group {
-    /// The slot is already settled (validation rejection); no barrier.
     Trivial,
-    /// Adjacent prepared invocations authorize and may execute concurrently.
-    /// Todo participates here; the Todo owner serializes provisional list work.
     Concurrent,
 }
 
-/// Issue #544: tool-level Sequential/Parallel authoring is removed. Prepared
-/// slots authorize and may start concurrently. Todo list mutations stay ordered
-/// by the Todo owner/batch writer; they must not split the whole tool batch
-/// into global serial stages that block unrelated Read/MCP work.
 fn group_at(slots: &[CallSlot], index: usize) -> Group {
     if slots[index].prepared.is_none() {
         Group::Trivial
@@ -134,24 +83,16 @@ fn group_at(slots: &[CallSlot], index: usize) -> Group {
     }
 }
 
-/// End of the concurrent group beginning at `index`.
-///
-/// Already-settled preflight rejections may sit between prepared siblings and
-/// must not split the group. Todo slots participate in the same concurrent
-/// group; their owner serializes provisional list mutations.
 fn concurrent_group_end(slots: &[CallSlot], index: usize) -> usize {
     debug_assert!(index < slots.len());
     debug_assert!(slots[index].prepared.is_some());
     let mut end = index + 1;
     while end < slots.len() {
-        // Extend through prepared siblings (including todo) and settled
-        // preflight rejections alike.
         end += 1;
     }
     end
 }
 
-/// A failed tool result.
 fn failed_result(error: &str) -> ToolExecutionResult {
     ToolExecutionResult {
         todo_effects: Vec::new(),
@@ -169,12 +110,10 @@ fn failed_result(error: &str) -> ToolExecutionResult {
     }
 }
 
-/// A cancelled tool result carrying the attempt cancellation reason.
 fn cancelled_result(reason: CancellationReason) -> ToolExecutionResult {
     cancelled_result_with_phase(reason, ToolCancellationPhase::BeforeStart)
 }
 
-/// A cancelled result for a call that already crossed the executor-start frontier.
 fn cancelled_after_start(reason: CancellationReason) -> ToolExecutionResult {
     cancelled_result_with_phase(reason, ToolCancellationPhase::DuringExecution)
 }
@@ -220,7 +159,6 @@ struct ForegroundProgressBuffer {
 }
 
 impl ForegroundProgressBuffer {
-    /// An empty bounded buffer for one foreground invocation.
     fn new(call_id: ToolCallId, tool_id: ToolId) -> Self {
         Self {
             call_id,
@@ -229,13 +167,10 @@ impl ForegroundProgressBuffer {
         }
     }
 
-    /// Drains the retained progress events in observation order, newest
-    /// last. Called exactly once, when the invocation structurally settles.
     pub(super) fn take(&self) -> Vec<RuntimeEvent> {
         std::mem::take(&mut *self.events.lock().expect("progress buffer lock"))
     }
 
-    /// The number of retained observations; test-only invariant probe.
     #[cfg(test)]
     fn retained_len(&self) -> usize {
         self.events.lock().expect("progress buffer lock").len()
@@ -255,10 +190,6 @@ impl ProgressReporter for ForegroundProgressBuffer {
         if events.len() < crate::tools::limits::MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL {
             events.push(event);
         } else {
-            // At capacity the earliest observations are pinned and the final
-            // slot tracks the newest observation: first
-            // `MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL - 1` progress events,
-            // then the latest progress event.
             *events
                 .last_mut()
                 .expect("the foreground progress bound is positive") = event;
@@ -282,22 +213,14 @@ impl ProgressReporter for ForegroundProgressBuffer {
 /// is a plain [`ProgressReporter`], so no executor or
 /// `ToolExecutionContext` signature changes.
 struct ForegroundProgressFanout<'a> {
-    /// The durable buffer of the invocation.
     buffer: &'a ForegroundProgressBuffer,
-    /// The attempt's live observation seam, when installed.
     observer: Option<&'a dyn AgentExecutionObserver>,
-    /// The owning attempt.
     attempt_id: &'a AttemptId,
 }
 
 impl ProgressReporter for ForegroundProgressFanout<'_> {
     fn report(&self, progress: ToolProgress) {
-        // Normalized once: the buffer's own normalization is idempotent, so
-        // both consumers observe the same bounded value and the durable
-        // path is byte-identical to the un-fanned-out one.
         let bounded = crate::tools::limits::bound_tool_progress(progress);
-        // The shared native driver already stamped genuine liveness before
-        // this caller-specific observation can delay it.
         self.buffer.report(bounded.clone());
         if let Some(observer) = self.observer {
             observer.observe_tool_progress(
@@ -388,8 +311,6 @@ impl AgentExecution<'_> {
         let mut receipts = Vec::new();
         if let Some(plan) = &pre {
             for row in self.store.read_hook_runs(&plan.key)? {
-                // Only admitted calls can rejoin this batch. Their pre-tool
-                // decisions already own fences. Never claim the handlers again.
                 if let (
                     HookRunState::ResultRecorded,
                     Some(fence),
@@ -462,17 +383,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Preflights every model-issued tool call of the turn.
-    ///
-    /// An impossible canonical identity mismatch is a runtime/model-stream
-    /// contract failure. Every other defect is a normal result slot: a
-    /// business schema violation or unusable argument text is
-    /// [`PreflightOutcome::Rejected`] and an undeclared name is
-    /// [`PreflightOutcome::Undeclared`].
-    ///
-    /// A turn the provider cut off at its output limit executes nothing: any
-    /// of its calls may carry a truncated prefix that still parses, so every
-    /// call settles as a failed result asking the model to re-issue it.
     pub(super) fn preflight_tool_calls(
         &self,
         calls: &[ToolCall],
@@ -483,8 +393,6 @@ impl AgentExecution<'_> {
         if calls.is_empty() {
             return Ok(outcomes);
         }
-        // A resumed batch has no process-local request. Require the original
-        // declaration and the exact current binding before dispatching it.
         let resumed;
         let declared = if let Some(input) = &self.logical_step.current_input {
             &input.request.input().tools
@@ -571,7 +479,6 @@ impl AgentExecution<'_> {
         Ok(outcomes)
     }
 
-    /// The immutable `ToolRegistry` handle of the pinned capability snapshot.
     pub(super) fn tool_registry(&self) -> &ToolRegistry {
         self.capability.snapshot().tool_registry()
     }
@@ -728,12 +635,6 @@ impl AgentExecution<'_> {
                 () = changes.before_tools() => {}
             }
         }
-        // `None` is either "this composition has no Todo extension" or "the
-        // list already has an open batch". Both mean the same thing to this
-        // batch: it runs without a Todo writer, so a `todo` call (which a
-        // Todo-free composition cannot even make — the Tool is not
-        // registered) settles as an ordinary rejected result and no list is
-        // touched.
         let batch = self
             .tool_runtime
             .todos()
@@ -781,8 +682,6 @@ impl AgentExecution<'_> {
         Ok(())
     }
 
-    /// Successful scripts are provisional until all earlier sibling writes are
-    /// merged. Their only terminal publication is the canonical transaction.
     fn receive_tool_completion(
         &self,
         slots: &mut [CallSlot],
@@ -825,8 +724,6 @@ impl AgentExecution<'_> {
         let phase_started = std::time::Instant::now();
         let gates = std::sync::Mutex::new(std::mem::take(&mut hooks.receipts));
         assert_eq!(slots.len(), occurrences.len());
-        // One committed snapshot for the whole Assistant batch. Authorized
-        // siblings never read another executor's uncommitted overlay.
         let scripts = if slots.iter().any(|slot| {
             slot.prepared.is_some() && crate::tools::code_mode::is_wrapper_id(&slot.tool_id)
         }) {
@@ -863,14 +760,8 @@ impl AgentExecution<'_> {
                     index += 1;
                 }
                 Group::Concurrent => {
-                    // Authorize siblings independently and start each allowed
-                    // call as soon as its decision is Allow, without waiting
-                    // for unrelated Ask/Review siblings.
                     let end = concurrent_group_end(&slots, index);
                     let mut auth_futures = futures_util::stream::FuturesUnordered::new();
-                    // Per-slot auth cancellation: abort only unfinished Ask /
-                    // Review waiters without cancel_pending_async tearing down
-                    // interactions already owned by started sibling tools.
                     let mut auth_cancels = std::collections::BTreeMap::new();
                     for (slot_index, slot) in slots.iter_mut().enumerate().take(end).skip(index) {
                         if slot.result.is_some() {
@@ -885,11 +776,6 @@ impl AgentExecution<'_> {
                             continue;
                         }
                         let mut facts = ParallelAuthFacts::from_execution(slot_index, self, slot);
-                        // The prepared invocation moves into the slot's
-                        // own future: its remote mutation prepare runs
-                        // concurrently with every sibling's bind and
-                        // authorization rather than serially gating the
-                        // whole group on one wire round-trip each.
                         let mut prepared_opt = slot.prepared.take();
                         let already_started = slot.executor_started;
                         let lifecycle = self.lifecycle.clone();
@@ -928,10 +814,6 @@ impl AgentExecution<'_> {
                                         });
                                         prepared.mutation_target = bound;
                                     }
-                                    // A bind failure short-circuits
-                                    // before permission classification —
-                                    // the slot settles failed and is
-                                    // never authorized.
                                     Err(error) => {
                                         return (
                                             facts.slot_index,
@@ -948,9 +830,6 @@ impl AgentExecution<'_> {
                     }
                     let mut futures = futures_util::stream::FuturesUnordered::new();
                     let mut remaining_auth = auth_futures.len();
-                    // Prefer draining already-started executors before surfacing
-                    // a sibling auth/durable failure: dropping run futures would
-                    // abandon live work without a structurally complete batch.
                     let mut group_error: Option<CanonicalCommitError> = None;
                     while remaining_auth > 0 && group_error.is_none() {
                         tokio::select! {
@@ -978,11 +857,6 @@ impl AgentExecution<'_> {
                                         }
                                         let tool_call_id = slots[slot_index].call.id.clone();
                                         let tool_id = slots[slot_index].tool_id.clone();
-                                        // Shared emission: run futures already
-                                        // hold `&self`, so `&mut self` emit is
-                                        // unavailable while siblings proceed.
-                                        // Mark started only after Started is
-                                        // durable so Completed cannot outrun it.
                                         if !slots[slot_index].executor_started && let Err(message) =
                                             self.emit_shared(RuntimeEvent::ToolExecutionStarted {
                                                 tool_call_id,
@@ -1031,9 +905,6 @@ impl AgentExecution<'_> {
                             }
                         }
                     }
-                    // Abort only unfinished auth waiters, then drain so their
-                    // Ask/Review interactions settle without orphaning and
-                    // without cancelling interactions owned by started tools.
                     if remaining_auth > 0 {
                         let cause = crate::tools::deadline::ToolCancellationCause::Attempt(
                             self.cancellation.reason(),
@@ -1052,11 +923,6 @@ impl AgentExecution<'_> {
                             if slots[slot_index].result.is_some() {
                                 continue;
                             }
-                            // Keep only decisive Deny/TimedOut outcomes from
-                            // aborted waiters. Cancelled placeholders from the
-                            // child_execution abort must stay unset so the
-                            // group-error / attempt-cancellation fill owns the
-                            // canonical ToolMessage text.
                             if let Ok(Authorization::Stopped(result)) = outcome {
                                 let aborted_cancel = matches!(
                                     result.status,
@@ -1111,9 +977,6 @@ impl AgentExecution<'_> {
                         }
                     }
                     if let Some(error) = group_error {
-                        // Batch-wide: an earlier Sequential/Concurrent group may
-                        // already have started even when this group's frontier is
-                        // empty.
                         let batch_started = slots.iter().any(|slot| slot.executor_started);
                         if batch_started {
                             deferred_group_error.get_or_insert(error);
@@ -1124,8 +987,6 @@ impl AgentExecution<'_> {
                     if self.cancellation.interaction_failed() {
                         let batch_started = slots.iter().any(|slot| slot.executor_started);
                         if batch_started {
-                            // Keep the first deferred error (e.g. Durable). A later
-                            // ControlLost must not rewrite attempt-terminal cause.
                             deferred_group_error.get_or_insert(CanonicalCommitError::Interaction(
                                 InteractionFailure::ControlLost,
                             ));
@@ -1136,18 +997,12 @@ impl AgentExecution<'_> {
                         }
                     }
                     index = end;
-                    // A durable/auth failure after a sibling started closes the
-                    // start frontier: later groups must not admit new side
-                    // effects before the deferred error is returned.
                     if deferred_group_error.is_some() {
                         break;
                     }
                 }
             }
         }
-        // Cancellation fill runs before ControlLost Failed placeholders so a
-        // cancelled attempt keeps Cancelled phase invariants on unset slots
-        // (started → DuringExecution, otherwise BeforeStart).
         if self.cancellation.is_cancelled() {
             let reason = self.cancellation.reason();
             for slot in &mut slots {
@@ -1188,10 +1043,6 @@ impl AgentExecution<'_> {
                 }
             }
         }
-        // Denied, cancelled, and pre-commit-failed invocations must not
-        // leave a live ticketed preparation: actively await each bound
-        // target's abort rather than relying on the owner's drop alone.
-        // A committed owner is already consumed and aborts nothing.
         for slot in &mut slots {
             if let Some(bound) = slot
                 .prepared
@@ -1201,12 +1052,8 @@ impl AgentExecution<'_> {
                 bound.abort().await;
             }
         }
-        // Physical completions may arrive out of order. Canonical results
-        // always follow the block order of the assistant's tool calls.
         let observe =
             !self.lifecycle.tool_result_observers().is_empty() && !self.cancellation.is_cancelled();
-        // Merge before freezing post-tool hooks, completion events or model
-        // results. An overflow fails only that script and leaves earlier writes intact.
         let code_mode_store = scripts.and_then(|(position, mut batch)| {
             let mut owner = None;
             for (index, slot) in slots.iter_mut().enumerate() {
@@ -1218,8 +1065,6 @@ impl AgentExecution<'_> {
                     _ => None,
                 });
                 let result = slot.result.as_mut().expect("settled script slot");
-                // A sibling can keep the batch open after this VM returned.
-                // The pending Store delta remains subject to cancellation.
                 let cancellation = cancellation.or_else(|| {
                     self.cancellation.is_cancelled().then(|| {
                         crate::tools::deadline::ToolCancellationCause::Attempt(
@@ -1316,23 +1161,10 @@ impl AgentExecution<'_> {
         self.run_post_hooks(post)
             .await
             .map_err(CanonicalCommitError::Durable)?;
-        // The complete canonical ToolResult batch, not an individual tool
-        // completion, establishes one attempt-local PostToolBatch
-        // opportunity for the next primary step that already exists.
-        //
-        // The batch's own durable position is frozen with the marker, here,
-        // at the commit that allocated it. That is the linearization point at
-        // which "after this tool batch" becomes a determined fact; a status
-        // composed from this opportunity keeps it no matter what else the
-        // conversation durably accepts before the composition is observed.
         self.pending_post_tool_batch = Some(PendingPostToolBatch {
             opportunity: PostToolBatchOpportunity {},
             transcript_anchor: batch_anchor,
         });
-        // FND-06 can kill a real process in the narrow window after the
-        // canonical batch commit and before the next primary-step
-        // preparation. The marker is deliberately process-local; this hook
-        // proves recovery does not synthesize it from durable tool history.
         crate::runtime::process_death::reach("after:post_tool_batch_marker");
 
         if let Some(error) = deferred_group_error {
@@ -1341,43 +1173,6 @@ impl AgentExecution<'_> {
         Ok(settled)
     }
 
-    /// Runs the immutable tool-result observation pass of one structurally
-    /// settled tool batch and stages its bounded deferred context proposals.
-    ///
-    /// Invocation order is the canonical `ToolCall` batch order (never
-    /// physical completion order) and, within one call, the registered
-    /// observers' logical identity order. The staged proposals therefore keep
-    /// the canonical deferred order
-    /// `(ToolCall batch position, producer identity, proposal FIFO)`, with no
-    /// registration-order term.
-    ///
-    /// # The transaction boundary
-    ///
-    /// Every observer return value is validated **before** anything is staged:
-    /// its proposal count against the established
-    /// [`MAX_PROPOSALS_PER_CONTRIBUTOR`] bound, the running total against
-    /// [`MAX_DEFERRED_CONTEXT_PROPOSALS`], and every proposal body against the
-    /// same bounded content contract Context Assembly applies. An oversized
-    /// observation can therefore never be appended to the attempt buffer and
-    /// discovered one step later.
-    ///
-    /// The pass is transactional: any failure — a failing observer, a bound
-    /// violation, invalid content, or observable cancellation — discards every
-    /// proposal of this pass *and* clears the attempt's deferred buffer, so no
-    /// partial deferred state survives. The already-committed Assistant
-    /// tool-call message and its complete canonical `ToolMessage` batch are
-    /// untouched either way; they were committed before this function is
-    /// called.
-    ///
-    /// # Cancellation precedence
-    ///
-    /// The observer receives no cancellation handle; the loop keeps
-    /// cancellation ownership. A bounded observation that is already running
-    /// settles rather than being dropped, but observable cancellation is
-    /// checked before each observer starts and again once it settles, before
-    /// its return value is consumed. Once cancellation is observable, no later
-    /// observer starts and neither an observer's success nor its failure can
-    /// decide the terminal outcome.
     pub(super) async fn run_tool_result_observations(
         &mut self,
         settled: &[SettledCall],
@@ -1392,9 +1187,6 @@ impl AgentExecution<'_> {
                 Ok(())
             }
             Err(terminal) => {
-                // Nothing of this pass was staged, and no earlier pass may
-                // survive a failed or cancelled one: the attempt settles
-                // terminally, and it settles with an empty deferred buffer.
                 self.deferred_context.clear();
                 Err(terminal)
             }
@@ -1432,8 +1224,6 @@ impl AgentExecution<'_> {
             else {
                 unreachable!("observation batch identifies an installed tool result");
             };
-            // An undeclared call names no capability for an observer to
-            // recognize; its failed result is already canonical.
             let Some(origin) = &call.origin else {
                 continue;
             };
@@ -1456,11 +1246,6 @@ impl AgentExecution<'_> {
                     .observer()
                     .observe_tool_result(&observation)
                     .await;
-                // Cancellation that became observable while this bounded
-                // observation was in flight wins here, before the return value
-                // is consumed. This is why an observer that fails during an
-                // already-cancelled attempt cannot convert cancellation into
-                // `ToolResultObservationFailed`.
                 if self.cancellation.is_cancelled() {
                     return Err(self.cancelled_terminal());
                 }
@@ -1471,9 +1256,6 @@ impl AgentExecution<'_> {
                         },
                     },
                 })?;
-                // The transaction boundary. Nothing below has touched the
-                // attempt's deferred buffer yet, and nothing will until the
-                // whole pass validates.
                 if proposals.len() > MAX_PROPOSALS_PER_CONTRIBUTOR {
                     return Err(Self::deferred_rejected(format!(
                         "deferred-context producer {:?} returned {} proposals for call {}, \
@@ -1501,9 +1283,6 @@ impl AgentExecution<'_> {
                         ))
                     })?;
                     staged.push(DeferredContextProposal {
-                        // The producer comes from the binding, never from the
-                        // observer's return value — and it is still only a
-                        // reference until Context Assembly resolves it.
                         producer: registered.producer().clone(),
                         proposal,
                     });
@@ -1548,9 +1327,6 @@ impl AgentExecution<'_> {
                 )
                 .await
             }
-            // A detached execution outlives this batch, so it is handed no
-            // task-list authority: nothing it does can land in the snapshot
-            // this batch is about to commit.
             ToolInvocationMode::Background => CallOutcome {
                 result: self
                     .dispatch_background(&prepared.invocation, environment)
@@ -1562,7 +1338,6 @@ impl AgentExecution<'_> {
         outcome
             .result
             .add_output_guidance(self.guidance_route("read"));
-        // The batch writer owns these effects even when the outer script failed.
         if let Some(writer) = resources.todos {
             writer.finish(&mut outcome.result);
         } else {
@@ -1677,8 +1452,7 @@ impl AgentExecution<'_> {
         Ok(Some(review))
     }
 
-    /// Caller resources and canonical observation surround the native driver.
-    #[allow(clippy::too_many_lines)] // Caller context and canonical fact projection stay together.
+    #[allow(clippy::too_many_lines)]
     async fn run_foreground(
         &self,
         prepared: &PreparedInvocation,
@@ -1755,17 +1529,10 @@ impl AgentExecution<'_> {
                 mailbox: self.tool_runtime.mailbox(),
             }));
         }
-        // The task-list authority of *this* batch, named rather than
-        // ambient: an invocation that is not part of a batch never receives
-        // one, and therefore never writes provisional list state.
         let context = match todos {
             Some(todos) => context.with_todos(todos),
             None => context,
         };
-        // The attempt's *own* immutable generation, named rather than
-        // ambient. A registered executor never reaches runtime-current
-        // resources, so a reload that commits a newer generation mid-attempt
-        // cannot be observed by this invocation.
         let context = match &self.subagent_context {
             Some(subagent) => context.with_subagent_context(subagent.clone()),
             None => context,
@@ -1942,15 +1709,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Dispatches one background invocation through the conversation-owned
-    /// background registry.
-    ///
-    /// The dispatch is two-stage: prepare allocates the deterministic
-    /// execution id and parks the runner behind its commit gate; commit
-    /// performs the final attempt-cancellation checkpoint and produces the
-    /// accepted result exactly when conversation ownership commits. A
-    /// rolled-back dispatch produces a cancelled result slot for the
-    /// originating attempt, never a detached execution.
     async fn dispatch_background(
         &self,
         invocation: &ToolInvocation,
@@ -1993,11 +1751,6 @@ impl AgentExecution<'_> {
                         BackgroundDispatchOutcome::Accepted { result, .. }
                         | BackgroundDispatchOutcome::ForegroundFinished(result),
                     ) => result,
-                    // A rolled-back dispatch (attempt cancellation won at
-                    // the ownership boundary) or a refused commit (the
-                    // owning conversation runtime is not activated) both
-                    // leave no detached execution; the originating attempt
-                    // observes a cancelled result slot.
                     Ok(BackgroundDispatchOutcome::RolledBack)
                     | Err(
                         crate::tools::background::BackgroundDispatchError::ConversationInactive {
@@ -2016,7 +1769,6 @@ impl AgentExecution<'_> {
     }
 }
 
-/// Owned pre-tool facts for one parallel authorization future.
 struct ParallelAuthFacts {
     task: Option<Arc<crate::runtime::permission::PermissionTaskEvidence>>,
     slot_index: usize,
@@ -2033,7 +1785,6 @@ struct ParallelAuthFacts {
     script_capabilities: Option<serde_json::Value>,
     elevation_reason: Option<String>,
     workspace_root: std::path::PathBuf,
-    /// Bound Write/Edit target held from authorize through execute/commit.
     mutation_target: Option<std::path::PathBuf>,
     resource_permission: crate::runtime::permission::ResourcePermissionValue,
 }
@@ -2156,8 +1907,6 @@ async fn authorize_owned(
                 .extend(decision.gates);
             decision.deny
         };
-        // The gate has settled its backend and retained its outcome above. Native
-        // cancellation still owns a call that has not crossed the start frontier.
         if cancellation.is_cancelled() {
             return Ok(Authorization::Stopped(crate::tools::invocation::terminal(
                 cancellation.native_status(ToolCancellationPhase::BeforeStart),

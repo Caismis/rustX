@@ -1,4 +1,3 @@
-//! Checkpoint publication, replay and bounded projection readers share one page root.
 use super::*;
 use crate::local_runtime::session::{LineageSide, lineage_cut};
 use rustx_types::model::projected::CheckpointSourceRef;
@@ -182,8 +181,6 @@ fn large_checkpoint_reopens_with_exact_occurrences_and_a_bounded_trace_prefix() 
     *operation_id = CompactionOperationId::new("wrong-operation");
     assert!(store.projection_trace(&wrong_completion).is_err());
 
-    // Retire the entire reopened selection. Its repeated occurrences belong in
-    // the capture digest, even though they share one canonical provenance ID.
     let CheckpointMessage::Derived(body) = &mut child.items.first_mut().unwrap().message else {
         unreachable!()
     };

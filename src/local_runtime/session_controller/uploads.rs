@@ -1,5 +1,3 @@
-//! Correlated durable Session upload lifecycle and receipt content validation.
-
 use super::super::session::uploads::UploadState;
 use super::{SessionController, SessionError, SessionId, SessionNodeId};
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
@@ -78,7 +76,7 @@ impl SessionController {
     /// Repeated operations, invalid metadata and storage failures are rejected.
     /// # Panics
     /// Only if an internal claimed allocation or test gate invariant is broken.
-    #[allow(clippy::too_many_lines)] // One correlated upload claim, dispatch, and ready commit.
+    #[allow(clippy::too_many_lines)]
     pub async fn upload_correlated(
         &self,
         id: &SessionId,
@@ -184,7 +182,6 @@ impl SessionController {
             .get_mut(&batch)
             .expect("claimed batch")
             .state = UploadState::Ready;
-        // Semantic commit point: synced complete files plus durable ready registry.
         let ready_commit = self
             .catalog
             .lock()

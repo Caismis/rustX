@@ -1,5 +1,3 @@
-//! Launches an owned Client over its reserved Unix endpoint.
-
 use super::super::{RuntimeManagerError, error};
 use super::{ExecutionListener, LocalExecutionEndpoint};
 use rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT;
@@ -56,7 +54,6 @@ impl SiblingClient {
             use std::os::unix::process::ExitStatusExt as _;
             let mut report = supervisor_report(&mut self.reports, &mut self.final_report).await?;
             if matches!(report, SupervisorReport::Ready) {
-                // Startup may have stopped waiting before consuming readiness.
                 self.final_report.clear();
                 report = supervisor_report(&mut self.reports, &mut self.final_report).await?;
             }
@@ -104,8 +101,6 @@ async fn supervisor_report<'a>(
     bytes: &'a mut Vec<u8>,
 ) -> io::Result<SupervisorReport<'a>> {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
-    // Keep the line until its consumer advances past readiness. A final
-    // report may arrive before readiness, and still needs the process wait.
     if !bytes.ends_with(b"\n") {
         let remaining = 512u64.saturating_sub(bytes.len() as u64);
         reader.take(remaining).read_until(b'\n', bytes).await?;
@@ -140,8 +135,6 @@ fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint, ho
         .arg(endpoint.bootstrap_path())
         .current_dir("/")
         .env_clear();
-    // Local deployment contributes its trusted runtime discovery paths.
-    // The Session and model cannot add process environment entries here.
     for key in ["HOME", "PATH", "XDG_DATA_HOME"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -186,8 +179,6 @@ fn spawn(
         .spawn()?;
     let lease = child.stdin.take().expect("piped domain lease");
     let stdout = child.stdout.take().expect("piped domain reports");
-    // The lease stays outside Child so polling wait during authentication
-    // cannot close it. It is the only long-lived Server-owned writer.
     Ok((
         SiblingClient {
             child,
@@ -232,8 +223,6 @@ async fn start_supervisor(
     endpoint
         .reach_startup_hook("after_local_supervisor_ready")
         .await;
-    // The startup owner prevents settlement from removing the domain proof
-    // before the supervisor has reaped, even if retirement wins here.
     if !endpoint.dispatch_open() {
         return Err(RuntimeManagerError::LoadingCancelled);
     }
@@ -268,7 +257,6 @@ async fn start_sibling(
     home: Option<&Path>,
     unconfirmed: &mut Option<Arc<io::Error>>,
 ) -> Result<SiblingClient, RuntimeManagerError> {
-    // Trusted resolution only: the executable shipped beside this Server.
     let sibling = rustx_process_supervisor::invocation::companion_binary("rustx-execution-client");
     if !sibling.is_file() {
         return Err(error(
@@ -294,8 +282,6 @@ async fn start_sibling(
     #[cfg(not(target_os = "linux"))]
     let mut child = spawn(&sibling, &endpoint, home)
         .map_err(|failure| error(format!("local execution: client spawn failed: {failure}")))?;
-    // Launch publishes and syncs the durable domain authority before spawning
-    // the supervisor. Budget namespace setup and both lanes from process spawn.
     let deadline = std::time::Instant::now() + LOCAL_HANDSHAKE_TIMEOUT;
     #[cfg(target_os = "linux")]
     {
@@ -362,7 +348,6 @@ async fn authenticate_sibling(
             Ok(crate::local_runtime::session_runtime_manager::EndpointAdmission::Live) => {
                 return Ok(());
             }
-            // The data half is held while control pairs inside the same budget.
             Ok(crate::local_runtime::session_runtime_manager::EndpointAdmission::Pending) => {}
             Ok(crate::local_runtime::session_runtime_manager::EndpointAdmission::Rejected(
                 reject,
@@ -377,10 +362,6 @@ async fn authenticate_sibling(
     }
 }
 
-/// Runs the blocking authenticated admission off the reactor under the
-/// caller-armed absolute deadline. The same deadline bounds the join, so
-/// a saturated blocking pool cannot delay admission indefinitely; the
-/// in-flight handshake then fails its own armed deadline.
 async fn admit(
     endpoint: Arc<LocalExecutionEndpoint>,
     stream: tokio::net::UnixStream,
@@ -401,7 +382,6 @@ async fn admit(
     }
 }
 
-/// Classify the handshake before its cleanup changes endpoint state.
 fn handshake_failure(endpoint: &LocalExecutionEndpoint, failure: String) -> RuntimeManagerError {
     if endpoint.dispatch_open() {
         error(failure)

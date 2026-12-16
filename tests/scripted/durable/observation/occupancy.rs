@@ -1,4 +1,3 @@
-//! Bounded observation regressions: occupancy.
 use crate::durable::ConversationStoreError;
 
 use crate::durable::ConversationStore;
@@ -14,7 +13,7 @@ use rustx_types::model::finish::ModelFinishReason;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-#[allow(clippy::too_many_lines)] // End-to-end auxiliary exclusion fixture.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace() {
     use crate::durable::model::snapshot::ModelRequestOwner;
@@ -396,8 +395,6 @@ fn output_only_terminals_preserve_primary_inherited_and_compacted_occupancy() {
                 0
             );
         }
-        // A Compaction with no reading still explicitly clears the previous
-        // measurement. Later unmeasured requests cannot resurrect it.
         let candidate = crate::durable::sqlite::test_support::checkpoint_fixture(
             &store,
             "clear-occupancy",
@@ -594,7 +591,6 @@ fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
                 );
             }
 
-            // The partial index refuses a query without its mandatory predicate.
             assert!(
                 store
                     .lock()

@@ -75,12 +75,8 @@ use rustx::tools::types::{
 };
 use rustx::tools::{Workspace, executor::ToolExecutionContext, executor::ToolExecutor};
 
-/// Outer liveness guard for real-child operations. Its expiry is a harness
-/// failure, never a verdict.
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
 
-/// The uv binary through the shared prerequisite: skipped locally without
-/// uv, a hard failure where the toolchain is mandatory.
 fn uv_binary() -> Option<PathBuf> {
     crate::common::provider_emulator::required_uv("the managed FastMCP boundary")
 }
@@ -94,7 +90,6 @@ macro_rules! require_uv {
     };
 }
 
-/// Writes one package folder below `.agents/tools/`.
 fn write_package(workspace_root: &Path, name: &str, files: &[(&str, &str)]) {
     let root = workspace_root.join(".agents/tools").join(name);
     std::fs::create_dir_all(&root).expect("package directory");
@@ -103,7 +98,6 @@ fn write_package(workspace_root: &Path, name: &str, files: &[(&str, &str)]) {
     }
 }
 
-/// Discovers the one named package, asserting it validates.
 fn discover(workspace_root: &Path, name: &str) -> PythonToolPackage {
     let workspace = Workspace::new(workspace_root).expect("workspace");
     let discovered = crate::common::discover_python_packages(&workspace).expect("discover");
@@ -127,21 +121,15 @@ impl rustx::tools::executor::ProgressReporter for NoProgress {
     fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
 }
 
-/// One connected managed server plus the canonical executor boundary the
-/// Agent Loop uses to call its tools.
 struct ConnectedServer {
     runtime: Arc<McpServerRuntime>,
     server_id: McpServerId,
     tools: Vec<CanonicalMcpTool>,
     bundle: rustx::tools::runtime::ConversationToolRuntime,
-    /// The artifact-root owner, declared LAST: fields drop in declaration
-    /// order, so the runtime and bundle drop before the directory goes away.
     _artifacts: tempfile::TempDir,
 }
 
 impl ConnectedServer {
-    /// Connects the prepared package's synthesized binding under the folder's
-    /// server identity and fetches its catalog exactly once.
     async fn connect(
         prepared: &PreparedPythonPackage,
         folder: &str,
@@ -189,8 +177,6 @@ impl ConnectedServer {
             .0
     }
 
-    /// Executes one discovered tool through the canonical executor boundary,
-    /// the same path the Agent Loop uses.
     async fn call(&self, name: &str, arguments: serde_json::Value) -> ToolExecutionResult {
         let definitions = rustx::tools::mcp::definitions(
             &self.server_id,
@@ -236,17 +222,12 @@ impl ConnectedServer {
     }
 }
 
-/// The folded text of one successful tool result. `FastMCP` serves a `str`
-/// return both as a text block and as the structured `{"result": ...}`
-/// value; accept either carrying the same payload.
 fn result_text(result: &ToolExecutionResult) -> String {
     assert!(
         matches!(result.status, ToolExecutionStatus::Success),
         "the call must succeed: {:?}",
         result.status
     );
-    // FastMCP mirrors a `str` result into both a text block and a structured
-    // `{"result": ...}` block; prefer the structured one to avoid double reads.
     for block in &result.content {
         if let ToolResultContent::Json { value } = block {
             return value["result"]
@@ -265,7 +246,6 @@ fn result_text(result: &ToolExecutionResult) -> String {
         .collect()
 }
 
-/// The `calc` package: two tools on one server, one sibling module import.
 const CALC_SERVER: &str = "import common
 from fastmcp import FastMCP
 
@@ -290,10 +270,6 @@ def subtract(a: int, b: int) -> int:
     return a - b
 ";
 
-/// One folder exposing multiple `FastMCP` tools compiles into exactly one
-/// server identity whose whole catalog is callable through the generic MCP
-/// executor path, with canonical MCP provenance — and the sibling-module
-/// import works because the frozen source directory is on `sys.path`.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_folder_serves_multiple_tools_through_one_server_identity() {
@@ -319,7 +295,6 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
         .unwrap()
         .set_len(17 * 1024 * 1024)
         .unwrap();
-    // Discovery: exactly one synthesized server identity for the folder.
     let workspace = Workspace::new(&workspace_root).expect("workspace");
     let discovered = crate::common::discover_python_packages(&workspace).expect("discover");
     assert_eq!(discovered.len(), 1, "one folder is one package");
@@ -330,7 +305,6 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
         .expect("valid package")
         .clone();
 
-    // A post-capture rewrite cannot change the anonymous authorized snapshot.
     std::fs::OpenOptions::new()
         .write(true)
         .open(&asset_path)
@@ -353,7 +327,6 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
     )
     .await;
 
-    // One server, one frozen catalog carrying both tools.
     let mut names = server
         .tools
         .iter()
@@ -383,8 +356,6 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
         );
     }
 
-    // Both tools execute through the canonical ToolExecutor boundary; `add`
-    // additionally proves the sibling-module import (`common.add`).
     let sum = server
         .call("add", serde_json::json!({"a": 40, "b": 2}))
         .await;
@@ -420,8 +391,6 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
     changed_server.close().await;
 }
 
-/// Two package folders prepare two distinct fingerprint-keyed state
-/// directories, and each prepared state serves its own server.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_folders_prepare_distinct_environment_identities() {
@@ -491,10 +460,6 @@ async fn two_folders_prepare_distinct_environment_identities() {
     server.close().await;
 }
 
-/// The `counter` server writes its own PID to a marker file at module
-/// import: one line per process start, the linearization point of the
-/// process-reuse proof. Its probe tools expose the call-phase child
-/// environment.
 fn counter_server(marker: &Path) -> String {
     format!(
         "import os
@@ -525,9 +490,6 @@ def uv_on_path() -> str:
     )
 }
 
-/// One connected runtime is one process for N calls: the server-side PID
-/// marker written once per process start observes exactly one PID across
-/// all calls. No sleeps: the marker lines are the process-start count.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_connected_runtime_reuses_one_process_across_calls() {
@@ -598,9 +560,6 @@ async fn one_connected_runtime_reuses_one_process_across_calls() {
         "N tools/call operations are served by exactly one server process: {pids:?}"
     );
 
-    // The call-phase child environment is the fixed runtime-approved PATH:
-    // the venv's bin directory is never overlaid onto it, and the uv binary
-    // that prepared the environment is unreachable from inside a call.
     let path = server.call("child_path", serde_json::json!({})).await;
     assert_eq!(result_text(&path), "/usr/local/bin:/usr/bin:/bin");
     let uv = uv_binary().expect("checked by require_uv");
@@ -660,8 +619,6 @@ def stderr_log(text: str) -> str:
     let store = PythonToolStore::new(directory.path().join("runtime")).expect("store");
     let package = discover(&workspace_root, "diagnostics");
     let prepared = prepare(&store, &package).await;
-    // The import-time stderr diagnostic precedes the handshake; stderr is a
-    // separate stream that never participates in framing.
     let server = ConnectedServer::connect(
         &prepared,
         "diagnostics",
@@ -673,7 +630,6 @@ def stderr_log(text: str) -> str:
         .call("stderr_log", serde_json::json!({"text": "hello"}))
         .await;
     assert_eq!(result_text(&call), "logged:hello");
-    // The connection survives the diagnostics: framing is intact afterwards.
     let again = server
         .call("stderr_log", serde_json::json!({"text": "again"}))
         .await;
@@ -681,10 +637,6 @@ def stderr_log(text: str) -> str:
     server.close().await;
 }
 
-/// A server that fails at startup (import error, or a missing `mcp`
-/// entrypoint object) is a bounded, diagnosed MCP connect failure recorded
-/// on the package's own synthesized source — never a hang, never fatal to
-/// the capability plane. The diagnosis carries the server's stderr.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
@@ -744,7 +696,6 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
                 },
                 ..Default::default()
             },
-            // Keep this fixture independent of the developer's HOME.
             skill_discovery: rustx::skills::SkillDiscoveryConfig::workspace_root(
                 workspace_root.join(".agents/skills"),
             ),
@@ -755,9 +706,6 @@ async fn a_server_failing_at_startup_is_isolated_and_diagnosed() {
     )
     .expect("coordinator");
 
-    // Both packages prepare (the uv build succeeds — preparation never
-    // validate-launches) and then fail the generic MCP connect. The
-    // liveness guard makes a hang a harness failure, not a verdict.
     let before = coordinator.current_snapshot();
     let failure = tokio::time::timeout(LIVENESS, coordinator.prepare_candidate())
         .await
@@ -983,9 +931,6 @@ for raw in sys.stdin:
     runtime.close().await.expect("close bom runtime");
 }
 
-/// Executes one managed tool through a committed capability snapshot's
-/// canonical registry — the same path an admitted attempt uses — proving
-/// which executable generation the snapshot actually serves.
 async fn call_through_snapshot(
     workspace_root: &Path,
     server_id: &McpServerId,
@@ -1040,13 +985,6 @@ async fn call_through_snapshot(
     .await
 }
 
-/// The freeze invariant end to end through the **coordinator commit path**
-/// (Blocker 2): a source implementation change with an unchanged
-/// FastMCP-derived `tools/list` schema is committed as a new publication
-/// (the effective binding changed — new fingerprint-keyed state, new launch
-/// program), the revision advances, and a future activation executes the
-/// new implementation; the already-admitted old execution keeps the old
-/// generation and the frozen old server keeps serving the old code.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_python_composition_rereads_sources_while_loaded_capture_is_frozen() {
@@ -1100,7 +1038,6 @@ def add(a: int, b: int) -> str:
                     },
                     ..Default::default()
                 },
-                // Keep this fixture independent of the developer's HOME.
                 skill_discovery: rustx::skills::SkillDiscoveryConfig::workspace_root(
                     workspace_root.join(".agents/skills"),
                 ),
@@ -1114,7 +1051,6 @@ def add(a: int, b: int) -> str:
     let coordinator = compose(execution.managed_demand(["python:calc"]).await);
     let server_id = python_server_id("calc");
 
-    // Commit generation v1 and admit an execution against it.
     let candidate_v1 = tokio::time::timeout(LIVENESS, coordinator.prepare_candidate())
         .await
         .expect("prepare v1 must not hang")
@@ -1132,12 +1068,8 @@ def add(a: int, b: int) -> str:
     )
     .await;
     assert_eq!(result_text(&v1_result), "sum:42");
-    // The admitted execution settles before the reload (a reload is refused
-    // while an attempt lease is active).
     drop(old_lease);
 
-    // The workspace edit changes only the implementation: the FastMCP-derived
-    // tool name, description, and input schema are unchanged.
     let server_v2 = server_v1.replace("sum:{a + b}", "changed:{a - b}");
     std::fs::write(
         workspace_root.join(".agents/tools/calc/server.py"),
@@ -1166,7 +1098,6 @@ def add(a: int, b: int) -> str:
         "cold composition starts its own complete publication"
     );
 
-    // A future activation executes the new implementation.
     let future_lease = coordinator.acquire_attempt_lease();
     assert_eq!(future_lease.revision().get(), 1);
     let v2_result = call_through_snapshot(
@@ -1180,8 +1111,6 @@ def add(a: int, b: int) -> str:
     assert_eq!(result_text(&v2_result), "changed:38");
     drop(future_lease);
 
-    // The frozen source copy of generation v1 is byte-identical: filesystem
-    // edits never mutate a prepared state.
     let states = std::fs::read_dir(execution.managed_store().join("packages"))
         .expect("packages")
         .map(|entry| entry.expect("entry").path())
@@ -1198,25 +1127,6 @@ def add(a: int, b: int) -> str:
     );
 }
 
-/// **The MCP 2026-07-28 conformance of the managed protocol peer**
-/// (Issue #241).
-///
-/// The whole point of the rustX-owned `FastMCP` pin is that a prepared
-/// managed package is an *ordinary* generic MCP peer. This drives the real
-/// boundary end to end — real uv materialization of the exact
-/// `MANAGED_FASTMCP_VERSION` build, a real stdio child, the generic
-/// `McpServerRuntime::connect` (`server/discover` first, legacy `initialize`
-/// only as its fallback), and the canonical `ToolExecutor` path — and reads
-/// the negotiated revision back off the **connection**.
-///
-/// The revision is observed, never inferred: `protocol_version()` is the
-/// generic MCP runtime's record of what this concrete connection actually
-/// negotiated (the same accessor the generic `mcp_runtime.rs` suite asserts
-/// on), so the assertion would fail if the child fell back to a legacy
-/// handshake — regardless of which `FastMCP` version is installed. The
-/// installed pin is checked separately, as the frozen manifest claim, so a
-/// failure distinguishes "wrong build" from "modern lifecycle not
-/// negotiated".
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_managed_child_negotiates_the_modern_mcp_revision() {
@@ -1249,9 +1159,6 @@ def greet(name: str) -> str:
     let package = discover(&workspace_root, "modern");
     let prepared = prepare(&store, &package).await;
 
-    // The materialized environment really is the rustX-owned pin: the frozen
-    // manifest records it, and the generated project metadata requested it
-    // exactly (never a range).
     let manifest: serde_json::Value = serde_json::from_slice(
         &std::fs::read(prepared.state_dir.join("manifest.json")).expect("manifest"),
     )
@@ -1279,7 +1186,6 @@ def greet(name: str) -> str:
     )
     .await;
 
-    // The negotiated revision, read off the live generic MCP connection.
     assert_eq!(
         server.runtime.protocol_version(),
         &ProtocolVersion::V_2026_07_28,
@@ -1287,7 +1193,6 @@ def greet(name: str) -> str:
          generic rustX MCP connect, not a legacy handshake"
     );
 
-    // The same real child serves an ordinary `tools/list` catalog...
     assert_eq!(
         server
             .tools
@@ -1308,8 +1213,6 @@ def greet(name: str) -> str:
         "the managed tool keeps canonical generic MCP provenance"
     );
 
-    // ...and an ordinary `tools/call` that becomes the canonical rustX
-    // execution result.
     let result = server
         .call("greet", serde_json::json!({"name": "issue241"}))
         .await;
@@ -1330,8 +1233,6 @@ def greet(name: str) -> str:
     assert!(result.exit_code.is_none() && result.workflow.is_none());
     assert!(result.deliveries.is_empty() && result.managed_output.is_none());
 
-    // The modern serverInfo stamp is absent from the preview. The original
-    // envelope retains it even when all the greeting text fits inline.
     assert_eq!(
         result.truncation,
         Some(TruncationState {
@@ -1361,8 +1262,6 @@ def greet(name: str) -> str:
     );
     assert_eq!(&envelope["structuredContent"], value);
 
-    // The revision is stable across the connection's whole lifetime: the
-    // call did not silently renegotiate a different one.
     assert_eq!(
         server.runtime.protocol_version(),
         &ProtocolVersion::V_2026_07_28,
@@ -1370,16 +1269,6 @@ def greet(name: str) -> str:
     server.close().await;
 }
 
-/// **Dependency-resolution failures stay package-scoped** (Issue #241).
-///
-/// The managed `FastMCP` build carries a dependency baseline (4.0.3 resolves
-/// `pydantic>=2.12.0` through `fastmcp-slim`), so a package that pins against
-/// it cannot be materialized. uv stays the resolution authority — rustX only
-/// has to keep the failure attributable and bounded: the conflicting package
-/// fails its own preparation, its own synthesized source becomes
-/// unavailable, and nothing else does. An unrelated managed package still
-/// prepares, connects, and executes, and an unrelated native capability is
-/// still published by the same committed snapshot.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dependency_conflict_fails_only_its_own_managed_source() {
@@ -1387,10 +1276,6 @@ async fn a_dependency_conflict_fails_only_its_own_managed_source() {
     let directory = tempfile::tempdir().expect("fixture root");
     let workspace_root = directory.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).expect("workspace");
-    // The conflict is derived from the exact selected FastMCP build's own
-    // metadata rather than assumed: `fastmcp==4.0.3` depends on
-    // `fastmcp-slim[client,server]==4.0.3`, which requires
-    // `pydantic[email]>=2.12.0`.
     write_package(
         &workspace_root,
         "conflicting",
@@ -1423,9 +1308,6 @@ def ping() -> str:
         ],
     );
 
-    // One unrelated non-MCP capability, composed exactly like the native
-    // plane is: its survival is the "unrelated capabilities stay available"
-    // half of the isolation contract.
     let base_tool_registry = rustx::tools::executor::ToolRegistry::new()
         .compose([(
             rustx::tools::types::ToolDefinition {
@@ -1478,7 +1360,6 @@ def ping() -> str:
                 },
                 ..Default::default()
             },
-            // Keep this fixture independent of the developer's HOME.
             skill_discovery: rustx::skills::SkillDiscoveryConfig::workspace_root(
                 workspace_root.join(".agents/skills"),
             ),
@@ -1514,8 +1395,6 @@ def ping() -> str:
     assert_eq!(manifest["package"], "healthy");
 }
 
-/// A registry-composition placeholder: the unrelated native capability of
-/// the isolation test is never invoked, only published.
 struct UnusedExecutor;
 
 impl ToolExecutor for UnusedExecutor {

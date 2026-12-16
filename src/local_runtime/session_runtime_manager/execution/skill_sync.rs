@@ -104,8 +104,6 @@ impl FlightPair {
         if let Some(endpoint) = self.endpoint.upgrade()
             && let super::EndpointAuthority::Reserved(reserved) = &endpoint.authority
         {
-            // Exact identity arbitration and seized shutdown handles never
-            // take the endpoint data mutex or touch a replacement pair.
             reserved.binding.disconnect(&self.connection);
         }
     }
@@ -212,8 +210,6 @@ impl SyncFlight {
             {
                 self.resolve_sync();
             }
-            // SyncStarted owns an admitted sync until EndSync is proved.
-            // An unanswered exchange cannot establish no admission.
             _ => {}
         }
         outcome
@@ -226,8 +222,6 @@ impl SyncFlight {
             .sync_unresolved = false;
     }
 
-    // Reserve enough room to finish any legal package. Only a package
-    // boundary may roll a batch. The flight, deadline and leases stay live.
     fn reserve_package(&self, total: &mut u64) {
         let mut state = self.state.lock().expect("User Skill flight state");
         if MAX_SYNC_BYTES - *total < MAX_SKILL_BYTES || state.transfer_remaining < MAX_SKILL_BYTES {
@@ -425,8 +419,6 @@ impl SyncFlights {
                         .then(|| state.pair.clone())
                         .flatten();
                     if owned_cutoff {
-                        // Preserve the physical owner, but unblock Client lane
-                        // reset even when Host I/O still holds the data mutex.
                         state.result.get_or_insert_with(|| Err(error.clone()));
                     }
                     drop(state);
@@ -506,8 +498,6 @@ fn with_marker_refresh<T>(
 
 impl Drop for ProbeFile<'_> {
     fn drop(&mut self) {
-        // Remove only the fresh probe itself, relative to the retained Host
-        // root. Client cleanup never owns the standing User root.
         let _ = rustix::fs::unlinkat(self.root.descriptor(), self.name.as_str(), AtFlags::empty());
     }
 }
@@ -641,9 +631,6 @@ fn open_published_collection_proof(
     Ok(proof)
 }
 
-// An empty, exclusively created intent precedes staging. Recovery owns only
-// that reserved directory and its single private marker, even if the marker
-// write was interrupted. It does not accept unexpected contents or links.
 fn recover_collection_proof_stage(collection: &PackageDirectory) -> io::Result<bool> {
     let intent = match proof_file(collection, Path::new(COLLECTION_PROOF_INTENT)) {
         Ok(intent) => intent,
@@ -849,8 +836,6 @@ fn initialize_collection_proof(
         Mode::from_raw_mode(0o600),
     ) {
         Ok(_) => {
-            // The complete proof is already visible. An interrupted intent
-            // cleanup cannot invalidate it.
             let _ = rustix::fs::unlinkat(
                 collection.descriptor(),
                 COLLECTION_PROOF_INTENT,
@@ -1082,9 +1067,6 @@ impl LocalExecutionEndpoint {
             host_candidate_identities(&collection, host_collection, files, signal, deadline)?;
         for ((matched, before), after) in shared.iter_mut().zip(&host_before).zip(&host_after) {
             *matched &= before == after;
-            // A separate mount inside the collection needs its own positive
-            // cross-kernel proof. Equal numeric device IDs alone are local to
-            // each kernel, so such a candidate must be copied remotely.
             if !root_proof.local_kernel {
                 *matched &= match before {
                     Some(CandidateIdentity::Package(_, identity)) => {
@@ -1279,9 +1261,6 @@ impl LocalExecutionEndpoint {
             .contains_key(home)
     }
 
-    /// Eagerly synchronize every discoverable Host User Skill and return a
-    /// mapping from collection-relative instruction paths to Client paths.
-    /// A matching marker skips the entire package without visiting assets.
     pub(crate) fn sync_user_skills(
         self: &std::sync::Arc<Self>,
         host_home: &Path,
@@ -1470,8 +1449,6 @@ impl LocalExecutionEndpoint {
                 flight,
                 lease.id,
             );
-            // `wait_for_connection` retries WouldBlock, which is only safe
-            // before an exchange. Never replay a partially sent sync.
             result.map_err(|error| {
                 if error.kind() == io::ErrorKind::WouldBlock {
                     io::Error::other(error)
@@ -1506,9 +1483,6 @@ fn authority_id(standing_root: &Path, collection: &Path) -> io::Result<String> {
     hash.update(collection.as_os_str().as_bytes());
     hash.update(metadata.dev().to_be_bytes());
     hash.update(metadata.ino().to_be_bytes());
-    // Machine identity, when present, adds another distinction between
-    // otherwise similar Host installations. The random standing-root ID
-    // remains sufficient for stable reuse when a platform has no machine ID.
     let machine = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -1681,8 +1655,6 @@ fn sync_packages(
         return result;
     }
     if Instant::now() >= deadline {
-        // The readiness caller has already expired. Retire the lane rather
-        // than leaving a begun sync locked without time to acknowledge EndSync.
         flight.disconnect_unresolved();
         return Err(flight_timeout(true).into_error());
     }
@@ -1751,9 +1723,6 @@ fn sync_locked(
         if let Some(digest) = digest {
             hash.update(digest.bytes());
         } else {
-            // No marker digest can establish a reusable cache hit. Keep the
-            // same staged path for repeated captures in this one binding,
-            // while every new Client bind copies it again.
             hash.update(instance.as_str().as_bytes());
             hash.update(marker.revision.revision.as_bytes());
         }
@@ -1832,8 +1801,6 @@ fn sync_locked(
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
-        // A cached version with a different digest can still be leased by
-        // another Session. Find a free key before spending the copy budget.
         let mut versions = [version, fallback]
             .into_iter()
             .chain(std::iter::once_with(|| {
@@ -1934,8 +1901,6 @@ fn marker_source(
     marker: &Path,
     package_dir: bool,
 ) -> io::Result<(PackageDirectory, std::ffi::OsString)> {
-    // A link offered as the package directory is an explicit source choice.
-    // Pin that resolved directory; links *inside* it are never followed.
     if package_dir {
         let root = marker
             .parent()
@@ -1949,7 +1914,6 @@ fn marker_source(
                 .to_owned(),
         ))
     } else {
-        // A root-level Markdown entry names just this one file.
         let file = marker.canonicalize()?;
         let root = file.parent().ok_or(io::ErrorKind::InvalidData)?;
         Ok((
@@ -2202,7 +2166,6 @@ impl<'a> CopyBudget<'a> {
                 entries: batch.entries,
             },
         )?;
-        // One callback per acknowledged record, including metadata-only batches.
         self.flight.transferred(batch.bytes);
         for source in &batch.sources {
             source.verify()?;
@@ -2851,7 +2814,6 @@ mod tests {
                     .unwrap(),
                 content
             );
-            // The inclusive limit still allocates/reads its sentinel byte.
             std::fs::OpenOptions::new()
                 .append(true)
                 .open(&path)
@@ -2999,8 +2961,6 @@ mod tests {
             MAX_SKILL_CHUNK_BYTES
         );
         assert!(buffer.iter().all(|&byte| byte == b'x'));
-        // The next bounded read retains any extra bytes beyond an initially
-        // advertised whole window so copy_file can still detect growth.
         assert_eq!(
             read_skill_chunk(&mut source, &mut buffer, &signal, wire_deadline()).unwrap(),
             37
@@ -3209,8 +3169,6 @@ mod tests {
                             }
                             _ => unreachable!(),
                         }
-                        // Hold the acknowledged Busy retry backoff, or the final
-                        // return after a known refusal/proven EndSync, unresolved.
                         entered.send(()).unwrap();
                         released.recv().unwrap();
                         check_sync_budget(&flight.signal, deadline)?;
@@ -3534,8 +3492,6 @@ mod tests {
                 COLLECTION_PROOF_MARKER_CONTENT
             );
             assert_eq!(std::fs::metadata(&publication).unwrap().len(), 0);
-            // A reopened shared collection can issue the fresh probe used
-            // when its device differs from the already-proved User root.
             let (probe, expected) = new_probe(&directory).unwrap().unwrap();
             let bytes = std::fs::read(stage.join(&probe.name)).unwrap();
             assert_eq!(

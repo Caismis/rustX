@@ -135,7 +135,6 @@ impl UploadProjection {
                 }
             }
             prefix.push_str("</user_uploaded_files>\n\n");
-            // Text block boundaries contribute no caller-unauthored whitespace.
             for content in user_content.iter() {
                 if let UserContentBlock::Text(text) = content {
                     prefix.push_str(&text.text);

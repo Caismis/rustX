@@ -55,8 +55,6 @@ pub struct AuxiliarySubmissionReceipt {
     pub correlation: CorrelationId,
     pub scope: AuxiliaryAttribution,
 }
-/// Native ownership has transferred; a successful public receipt waits only
-/// for confirmed `CallStarted`, independently of the manager operation lease.
 #[derive(Clone)]
 pub(crate) struct AuxiliaryAdmission {
     receipt: AuxiliarySubmissionReceipt,
@@ -121,24 +119,16 @@ struct Active {
 /// the service only executes the frozen work package it receives back.
 pub struct ExternalAuxiliary {
     conversation_id: ConversationId,
-    /// The coordinator boundary: bound once after `RuntimeInner` is
-    /// composed, held weakly so the service never pins the runtime.
     runtime: OnceLock<Weak<crate::runtime::conversation_runtime::RuntimeInner>>,
     store: Arc<dyn ConversationStore>,
     estimator: Arc<dyn crate::context::tokens::TokenEstimator>,
     tool_runtime: ConversationToolRuntime,
-    /// The shared native auxiliary execution owner. This is the one handle:
-    /// attempts, scheduled work and title admission all consume capacity
-    /// through it rather than the runtime owning a second reference.
     executor: AuxiliaryExecutor,
     active: Mutex<BTreeMap<CorrelationId, Active>>,
     generation: std::sync::atomic::AtomicU64,
     delivery: DeliveryOwner,
     streams: crate::runtime::auxiliary::observer::StreamOwner,
 }
-/// The construction inputs every composed `ExternalAuxiliary` needs: all of
-/// them are the same shared handles the runtime itself was built from. The
-/// runtime handle itself arrives through `bind_runtime` after composition.
 pub(crate) struct ExternalAuxiliaryParts {
     pub(crate) conversation_id: ConversationId,
     pub(crate) store: Arc<dyn ConversationStore>,
@@ -162,9 +152,6 @@ impl ExternalAuxiliary {
         })
     }
 
-    /// Bind the runtime handle once `RuntimeInner` is composed. The
-    /// service is constructed before the runtime exists, so the handle
-    /// arrives exactly once — and weakly, so it never pins the runtime.
     pub(crate) fn bind_runtime(
         &self,
         inner: &Arc<crate::runtime::conversation_runtime::RuntimeInner>,
@@ -172,7 +159,6 @@ impl ExternalAuxiliary {
         let _ = self.runtime.set(Weak::clone(&Arc::downgrade(inner)));
     }
 
-    /// The bound runtime, while it still exists.
     fn runtime(
         &self,
     ) -> Result<Arc<crate::runtime::conversation_runtime::RuntimeInner>, ContextError> {
@@ -234,16 +220,12 @@ impl ExternalAuxiliary {
         self.executor.hold_settlement_for_test()
     }
 }
-/// The auxiliary invocation a submission freezes at admission.
 #[derive(Clone, Copy)]
 pub(crate) enum AuxiliaryInvocationKind {
     Classification,
     Btw,
     Title,
 }
-/// The complete ownership bundle produced by one atomic auxiliary admission
-/// (Issue #606): frozen execution snapshots plus capacity and lifecycle
-/// ownership, all acquired inside the one coordinator critical section.
 pub(crate) struct AdmittedAuxiliaryWork {
     pub(crate) invocation: crate::model::ResolvedModelInvocation,
     pub(crate) resources: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
@@ -251,18 +233,9 @@ pub(crate) struct AdmittedAuxiliaryWork {
     pub(crate) resource_revision: u64,
     pub(crate) scope: Arc<AuxiliaryScope>,
     pub(crate) reservation: crate::runtime::auxiliary::executor::AuxiliaryReservation,
-    /// An optional business admission held beyond Call settlement (the title
-    /// publication tail). `None` for submissions whose settlement boundary is
-    /// the Call itself.
     pub(crate) business_admission: Option<LifecycleAdmission>,
 }
 impl ExternalAuxiliary {
-    /// The one atomic auxiliary admission (Issue #606): the coordinator
-    /// owns the critical section — invocation freeze, resources and
-    /// timeout freeze, generic capacity reservation, and the optional
-    /// business admission all commit under the coordinator lock on the
-    /// runtime itself. This service only forwards the request and executes
-    /// the frozen work package it receives back.
     pub(crate) fn admit_auxiliary_work(
         &self,
         kind: AuxiliaryInvocationKind,
@@ -447,9 +420,6 @@ impl AuxiliaryConsumer for Consumer {
     }
 
     fn retired(&self, completed: &Result<ConfirmedExecution, ContextError>) {
-        // A rejected preparation cannot publish its reply while its result,
-        // generation fence or physical admission still belongs to this Call.
-        // Successful receipts remain tied to confirmed CallStarted above.
         let unconfirmed = self.confirmation.borrow().is_none();
         if unconfirmed {
             let error = completed
@@ -484,7 +454,7 @@ impl ExternalAuxiliary {
     ) -> Result<AuxiliaryAdmission, ContextError> {
         self.submit_auxiliary(Input::Btw(submission), permit)
     }
-    #[allow(clippy::too_many_lines)] // Linear reservation/transfer owns the frozen preparation closure.
+    #[allow(clippy::too_many_lines)]
     fn submit_auxiliary(
         self: &Arc<Self>,
         input: Input,
@@ -496,7 +466,6 @@ impl ExternalAuxiliary {
         let mut retries = 0;
         let active = loop {
             let generation = owner.generation.load(std::sync::atomic::Ordering::SeqCst);
-            // Exact durable lookup precedes all mutable model/context preparation.
             if let Some(call) = self
                 .store
                 .load_auxiliary_submission(correlation.as_str())
@@ -539,7 +508,6 @@ impl ExternalAuxiliary {
                 ))
             };
         }
-        // The complete initial reservation is try-only, in resource order.
         let result = owner
             .delivery
             .reserve()
@@ -743,11 +711,8 @@ impl ExternalAuxiliary {
                 title_source: None,
             })
         };
-        // Control mutations lock attachment authority before the active map.
-        // Release lookup ownership before transfer takes that same gate.
         let generation = owner.generation.load(std::sync::atomic::Ordering::SeqCst);
         drop(active);
-        // Result ownership is installed before the native worker can complete.
         let reservation = reservation.with_consumer(consumer);
         permit
             .transfer(|| {
@@ -796,8 +761,6 @@ impl ExternalAuxiliary {
     ) -> AuxiliarySubmissionLookup {
         use crate::runtime::auxiliary::submission::{ScopeEvidence, scope_evidence};
         let evidence = scope_evidence(&self.conversation_id, correlation, scope);
-        // Scope closure is observed BEFORE this read, so successful absence
-        // cannot race a still-eligible original writer.
         let Ok(call) = self.store.load_auxiliary_submission(correlation.as_str()) else {
             return AuxiliarySubmissionLookup::Unresolved;
         };

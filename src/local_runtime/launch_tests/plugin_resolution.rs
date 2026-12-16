@@ -450,9 +450,6 @@ fn plug641_p2_native_and_generated_registration_collision_is_local() {
     }
 }
 
-/// The plugin-qualified Skill identity is applied before merge and snapshot:
-/// package name, `SkillId`, catalog entry, binding and provenance agree, the
-/// parsed frontmatter keeps its raw name, and a child freezes the same name.
 #[test]
 fn plug641_p2_qualified_skill_agrees_in_snapshot_root_and_child() {
     let fixture = Fixture::new();
@@ -544,7 +541,6 @@ Native instructions
         "a plugin marker never declares an automatic native collection"
     );
 
-    // The one-shot child installs the parent's frozen metadata verbatim.
     let frozen: Vec<_> = snapshot
         .catalog_entries()
         .iter()

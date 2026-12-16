@@ -1,7 +1,3 @@
-//! Bounded Catalog reads: list and tree pages, summaries, snapshots, lineage
-//! and file-source lookups, and the persisted display projections they read.
-//! No read here opens a conversation store unless the query requires it.
-
 use super::PersistedSession;
 use super::SESSION_LIST_PAGE_LIMIT;
 use super::SESSION_TREE_PAGE_LIMIT;
@@ -72,10 +68,6 @@ impl SessionCatalog {
                 .then_with(|| a.id.cmp(&b.id))
         });
         for session in ordered {
-            // A row is searched by what it shows. An unnamed Session shows
-            // its first user message, so matching only identity and name
-            // would hide exactly the rows a user has to recognize by their
-            // content.
             let summary = project_summary(session);
             let matches = query.as_ref().is_none_or(|query| {
                 session.id.as_str().to_lowercase().contains(query)
@@ -216,17 +208,9 @@ impl SessionCatalog {
         if let Some(gate) = &self.classification_gate {
             gate.enter();
         }
-        // The decisive read is last and is a single atomic query against a
-        // monotonic watermark: every acceptance committed before this read
-        // is observed, however adoption raced the head read above, and an
-        // acceptance committed only after it legitimately postdates this
-        // classification.
         Ok(!store.has_accepted_inbound().map_err(SessionError::Store)?)
     }
 
-    /// Arms the test-only classification boundary gate, parking the next
-    /// `is_unused` read between its Surface-head observation and its
-    /// acceptance-watermark read.
     #[cfg(test)]
     pub(crate) fn arm_classification_gate(
         &mut self,
@@ -259,7 +243,6 @@ impl SessionCatalog {
         snapshot_of(session)
     }
 
-    /// Returns one bounded page of graph nodes.
     pub(crate) fn node_page(
         &self,
         session_id: &SessionId,
@@ -319,7 +302,6 @@ impl SessionCatalog {
         Ok((node.clone(), session.state.clone()))
     }
 
-    /// Resolve an attached Conversation without consulting the graph's default node.
     pub(crate) fn conversation_lineage(
         &self,
         session_id: &SessionId,
@@ -339,8 +321,6 @@ impl SessionCatalog {
         Ok((node.clone(), session.state.clone()))
     }
 
-    /// Historical file delivery resolution never uses the viewing Session's
-    /// default node. Deleted/unpublished original lineages are unavailable.
     pub(crate) fn file_source(
         &self,
         conversation: &ConversationId,
@@ -375,12 +355,6 @@ impl SessionCatalog {
             })
     }
 
-    /// Whether any Session or node in this catalog names `conversation`.
-    ///
-    /// The catalog is the sole reachability authority for a lineage: a
-    /// destination database that `prepare_*` seeded but whose publication
-    /// never committed exists on disk and is named by nothing, so it is
-    /// neither selectable nor resumable.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "conformance reachability probe")
@@ -419,9 +393,6 @@ fn project_summary(session: &PersistedSession) -> SessionSummary {
         id: session.id.clone(),
         name: session.name.clone(),
         generated_title: session.generated_title.clone(),
-        // The persisted derived projection. A missing value is legitimate
-        // (no ordinary user message yet, or none with renderable text) and
-        // is projected as `None`; repair is explicit, never list-time.
         preview: session.display_preview.clone(),
         updated_at: activity_at(session),
         active_node: session.active_node.clone(),
@@ -450,16 +421,6 @@ fn snapshot_of(session: &PersistedSession) -> Result<SessionSnapshot, SessionErr
     })
 }
 
-/// Derives a prepared lineage's display projection from its **frozen seed**,
-/// never from the source Session's live state or persisted projection.
-///
-/// The semantics match `load_user_message_boundaries_page` exactly: the first
-/// Surface `Append` of an ordinary (`InboundKind::Message`) user message in
-/// the seed's retained operation history is the subject, rendered by
-/// [`preview_of`]. A seed that retains no such append — a fresh lineage, or
-/// a fork whose cut excludes every ordinary user message — yields `None`,
-/// and a first append with no renderable text yields `None` rather than
-/// shifting the subject to a later message.
 pub(super) fn seed_preview(seed: &LineageSeed) -> Option<String> {
     let ledger: BTreeMap<MessageId, &MessageBlock> = seed
         .canonical()
@@ -477,8 +438,6 @@ pub(super) fn seed_preview(seed: &LineageSeed) -> Option<String> {
     None
 }
 
-/// Collapses every run of whitespace — line breaks included — into one space
-/// and trims the ends.
 pub(super) fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

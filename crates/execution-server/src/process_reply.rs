@@ -11,8 +11,6 @@ use rustx_execution_protocol::process::{
     MAX_PROCESS_DATA_BYTES, OperationState, ProcessReply, ProcessRequest, SettledDisposition,
 };
 
-/// Refuses a request the Server must never send. Nothing has crossed the
-/// wire yet, so the caller fails locally and the connection stays healthy.
 pub(super) fn validate_request(request: &ProcessRequest) -> Result<(), &'static str> {
     match request {
         ProcessRequest::OutputPage { max_bytes, .. } => {
@@ -35,7 +33,6 @@ pub(super) fn validate_request(request: &ProcessRequest) -> Result<(), &'static 
     }
 }
 
-/// Accepts `reply` only as an honest answer to `request`.
 pub(super) fn validate(request: &ProcessRequest, reply: &ProcessReply) -> Result<(), &'static str> {
     if reply.key() != request.key() {
         return Err("process reply echoes a foreign key");
@@ -249,9 +246,6 @@ fn echoes(expected: DecimalU64, echoed: DecimalU64) -> Result<(), &'static str> 
     }
 }
 
-/// One output page: canonical bounded bytes that advance the cursor by exactly
-/// their length, starting no later than the cursor in the stream's own offset
-/// space.
 fn output(
     cursor: u64,
     max_bytes: u32,
@@ -413,7 +407,6 @@ mod tests {
             "/tmp/other/e-fedcba9876543210.output",
             "/tmp/rx-0123456789abcdef/../rx-0123456789abcdef/e-fedcba9876543210.output",
             "/tmp/rx-0123456789abcdef/r-fedcba9876543210.txt",
-            // The superseded binding-hash and operation-UUID shape.
             "/tmp/rustx-bash-0000000000000000000000000000000000000000000000000000000000000000-test/01900000000070008000000000000009.output",
         ] {
             assert!(check(invalid).is_err(), "{invalid:?}");
@@ -555,7 +548,6 @@ mod tests {
     fn an_honest_page_advances_the_cursor_by_its_exact_bytes() {
         let key = key();
         let request = page(&key, 3, 16);
-        // "hello" is five raw bytes at stream offset 0; the cursor starts at 3.
         assert_eq!(
             validate(&request, &output_reply(&key, 8, 0, "aGVsbG8=")),
             Ok(())
@@ -566,7 +558,6 @@ mod tests {
     fn a_page_of_two_raw_bytes_for_one_requested_is_refused() {
         let key = key();
         let request = page(&key, 0, 1);
-        // "AAA=" is a canonical encoding of two zero bytes.
         assert_eq!(
             validate(&request, &output_reply(&key, 2, 0, "AAA=")),
             Err("base64 payload exceeds its bound")
@@ -590,13 +581,10 @@ mod tests {
         let key = key();
         let request = page(&key, 4, 16);
         assert!(validate(&request, &output_reply(&key, 4, 0, "")).is_err());
-        // The sequence must advance by exactly the delivered length.
         assert!(validate(&request, &output_reply(&key, 6, 0, "QQ==")).is_err());
-        // A cursor regression or overflow is never a page.
         assert!(validate(&request, &output_reply(&key, 3, 0, "QQ==")).is_err());
         let overflow = page(&key, u64::MAX, 16);
         assert!(validate(&overflow, &output_reply(&key, u64::MAX, 0, "QQ==")).is_err());
-        // The stream offset of a page can never lie beyond the global cursor.
         assert!(validate(&request, &output_reply(&key, 5, 9, "QQ==")).is_err());
     }
 

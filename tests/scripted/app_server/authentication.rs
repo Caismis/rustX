@@ -1,4 +1,3 @@
-//! Real browser/native upgrade admission. The clock controls JWT admission only.
 use super::{Fixture, bounded};
 use crate::app_server::{protocol::*, transport::websocket};
 use base64::Engine;
@@ -47,7 +46,6 @@ async fn native_and_browser_share_validation_and_jwt_expiry_only_affects_new_adm
     bounded(async {
         let f=Fixture::with_session_count(None,1).await;
         f.manager.bind_process_policy(crate::local_runtime::app_server_policy::AppServerPolicy {environment_roots:f.workspaces.to_vec(),..Default::default()});
-        // fs/getMetadata dispatches through Session A's context on the shared Client.
         let session_id=f.sessions[0].id.clone();
         f.manager.bind_existing_session_workspace(&session_id).await.unwrap();
         let secret=b"host-signing-secret-with-at-least-32-bytes";
@@ -85,8 +83,6 @@ async fn native_and_browser_share_validation_and_jwt_expiry_only_affects_new_adm
             let mut ambiguous=endpoint.clone().into_client_request().unwrap(); ambiguous.headers_mut().insert("Authorization",format!("Bearer {token}").parse().unwrap());ambiguous.headers_mut().insert("Sec-WebSocket-Protocol",format!("{}, rustx-token.{}",websocket::SUBPROTOCOL,base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&token)).parse().unwrap()); assert!(tokio_tungstenite::connect_async(ambiguous).await.is_err());
             if index==2 {
                 clock.store(111,Ordering::Release);
-                // Established clients remain trusted after exp; reconnection
-                // is a fresh validation against the advanced clock.
                 for peer in &mut peers {assert!(matches!(rpc(peer,Method::ServerInfo {}).await,MethodResult::ServerInfo {..}));}
                 let mut request=endpoint.into_client_request().unwrap();request.headers_mut().insert("Authorization",format!("Bearer {token}").parse().unwrap());assert!(tokio_tungstenite::connect_async(request).await.is_err());
             }

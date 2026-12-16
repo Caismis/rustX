@@ -1,7 +1,3 @@
-//! End-to-end native `AppServer` and cold History snapshot contracts (Issue #552):
-//! live admission binding, layout-only disk edits preserving older run snapshots,
-//! cut boundaries, cross-conversation refusal, chunk streaming/bounds, cancelled run
-//! persistence, cold session reads without runtime composition, and deletion cleanup.
 #![allow(clippy::too_many_lines, clippy::large_futures)]
 
 use std::sync::Mutex;
@@ -308,7 +304,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         initialize(&connection).await;
         let mut next_id = 100_i64;
 
-        // Run #1 admitted under Revision 1.
         let conv0 = f.id(0).await;
         let resident1 = f.load(0).await.unwrap().unwrap();
         let runtime1 = resident1.inspect_runtime().unwrap();
@@ -370,7 +365,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         assert_eq!(doc1["editor"]["nodes"][0]["title"], "Rev 1 Scheduled");
         assert_eq!(doc1["editor"]["nodes"][0]["position"]["x"], 40.0);
 
-        // Detach connection route & unload session 0, apply layout-only edit on disk (Revision 2), reload & admit Run #2.
         call(
             &connection,
             next_id,
@@ -441,7 +435,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         };
         let _ = wait_scheduled_settled(&f, &runtime2, &start2.id).await;
 
-        // Run #1 still returns Revision 1; Run #2 returns Revision 2; older cut hides Run #2.
         let (hdr1_again, doc1_again) = read_live_snapshot_json(
             &connection,
             &mut next_id,
@@ -473,7 +466,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         assert_ne!(hdr2.snapshot_digest, hdr1.snapshot_digest);
         assert_eq!(doc2["editor"]["nodes"][0]["title"], "Rev 2 Layout Only");
 
-        // Pre-run2 cut hides Run #2 cleanly (header: null); expired cut across surface_revision fails with ReadCutExpired.
         let (before_cut_hdr, _) = read_live_snapshot_json(
             &connection,
             &mut next_id,
@@ -519,7 +511,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         .await;
         assert!(missing_hdr.is_none());
 
-        // Cross-conversation read must fail cleanly and never leak snapshot data.
         let target1 = attach(&connection, &f, 1).await;
         let cross_err = connection
             .handle_request(Request {
@@ -536,7 +527,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         next_id += 1;
         assert!(matches!(cross_err, Response::Failure(_)));
 
-        // Detach live routes & unload session 0 completely so cold session/* history reads do NOT load runtime.
         call(
             &connection,
             next_id,
@@ -603,7 +593,6 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
             "Rev 2 Layout Only"
         );
 
-        // Delete session 0 and verify snapshot cleanup + post-delete refusal.
         let MethodResult::Deletion {
             result: SessionDeletionResult::Preview { preview },
         } = call(
@@ -768,7 +757,6 @@ async fn issue552_cancelled_workflow_preserves_snapshot_and_chunk_bounds_reject_
         assert!(!hdr.has_source_presentation);
         assert_eq!(doc.unwrap()["description"], "Cancellable review workflow");
 
-        // Chunk limit = 0, limit > 65_536, and offset > byte_length fail cleanly.
         for (offset, limit) in [
             (0, 0),
             (0, WORKFLOW_SNAPSHOT_CHUNK_BYTES + 1),
@@ -824,7 +812,6 @@ async fn issue552_resident_layout_only_edit_republishes_without_unload_and_prese
         let clock = Clock::new();
         f.manager.schedule_clock = clock.clone();
 
-        // Keep the loaded resident runtime and attached route live across the edit — NO unload().
         let resident = f.load(0).await.unwrap().unwrap();
         let runtime = resident.inspect_runtime().unwrap();
         let connection = AppServerConnection::new(f.host.clone());
@@ -864,7 +851,6 @@ async fn issue552_resident_layout_only_edit_republishes_without_unload_and_prese
         let doc1 = doc1_opt.expect("resident run 1 snapshot document");
         assert_eq!(doc1["editor"]["nodes"][0]["title"], "Rev 1 Resident");
 
-        // Perform a metadata/layout-only Workflow edit on disk while the session remains loaded.
         std::fs::write(
             f.workspaces[0].join(".agents/workflows/scheduled.yaml"),
             serde_json::to_vec_pretty(&workflow_definition_with_editor(
@@ -886,7 +872,6 @@ async fn issue552_resident_layout_only_edit_republishes_without_unload_and_prese
             .unwrap();
         super::configuration::applied(&f, 0).await;
 
-        // Without unloading or detaching, admit Run #2 on the SAME resident runtime.
         let created2 = schedule_create_workflow(&f, "resident-rev-2").await;
         clock.add(60);
         let ScheduleOperationResult::Admission(ScheduleAdmission::WorkflowAdmitted {
@@ -932,7 +917,6 @@ async fn issue552_resident_layout_only_edit_republishes_without_unload_and_prese
         );
         assert_eq!(doc2["editor"]["nodes"][0]["position"]["x"], 800.0);
 
-        // Run #1 still resolves its original admitted Revision 1 snapshot on the live resident session.
         let (hdr1_after, doc1_after) = read_live_snapshot_json(
             &connection,
             &mut next_id,
@@ -977,7 +961,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         let target0 = attach(&connection, &f, 0).await;
         let target1 = attach(&connection, &f, 1).await;
 
-        // Establish a completed canonical turn on session 0 so we can create an explicit branched node later.
         let MethodResult::Checkpoint {
             checkpoint: seed_anchor,
         } = call(
@@ -1018,7 +1001,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         next_id += 1;
         seed_completion.observed(&connection, &target0).await;
 
-        // Checkpoint before Run 1 (valid earlier cut before advancing surface).
         let MethodResult::Checkpoint {
             checkpoint: cp_before,
         } = call(
@@ -1081,7 +1063,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         };
         next_id += 1;
 
-        // Warm WorkflowDocuments::run_snapshots cache with an authorized live read.
         let (hdr1, _) = read_live_snapshot_json(
             &connection,
             &mut next_id,
@@ -1093,7 +1074,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         .await;
         assert!(hdr1.is_some());
 
-        // Pre-run1 retained cut hides Run 1 cleanly even with warmed cache (no cache leak across cuts).
         let MethodResult::WorkflowRunSnapshotHeader { header: pre_hdr } = call(
             &connection,
             next_id,
@@ -1129,7 +1109,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         assert!(pre_chunk.is_none());
         next_id += 1;
 
-        // Both Header AND Chunk RPCs must reject unauthorized/invalid/cross-conversation/future/stale cuts even with warmed cache.
         let mut future_cut = cp0.read_cut.clone();
         future_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
         let mut future_rev_live = cp0.read_cut.clone();
@@ -1139,16 +1118,13 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         let mut no_source_cut = cp0.read_cut.clone();
         no_source_cut.source_cut = None;
         let live_denials = [
-            // Cross-conversation target (even with None cut).
             (target1.clone(), None, None, start1.run_id.clone()),
-            // Cross-conversation cut on session 0 target.
             (
                 target0.clone(),
                 None,
                 Some(cp1.read_cut.clone()),
                 start1.run_id.clone(),
             ),
-            // Future cut (journal and revision).
             (
                 target0.clone(),
                 None,
@@ -1161,21 +1137,18 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
                 Some(future_rev_live),
                 start1.run_id.clone(),
             ),
-            // Stale expired cut (superseded revision / surface_revision).
             (
                 target0.clone(),
                 None,
                 Some(stale_cut),
                 start1.run_id.clone(),
             ),
-            // Cut missing source_cut.
             (
                 target0.clone(),
                 None,
                 Some(no_source_cut),
                 start1.run_id.clone(),
             ),
-            // Unauthorized/unknown agent_id with absent cut and with valid parent cut.
             (
                 target0.clone(),
                 Some(AgentId::new("unknown-child-agent")),
@@ -1218,7 +1191,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
             next_id += 1;
         }
 
-        // Detach target0 while cache is warm and prove revoked/detached route cannot read Header or Chunk.
         call(
             &connection,
             next_id,
@@ -1263,7 +1235,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         .await;
         next_id += 1;
 
-        // Create an explicit branch node on Session 0 via SessionBranch so Session 0 owns two distinct nodes.
         let tail = cp0
             .snapshot
             .transcript
@@ -1336,7 +1307,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         next_id += 1;
         let branch_cut = hist_branch.read_cut.expect("branch node cut");
 
-        // Warm history cache cleanly with explicit original_node.
         let MethodResult::WorkflowRunSnapshotHeader { header: root_hdr } = call(
             &connection,
             next_id,
@@ -1354,7 +1324,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         next_id += 1;
         assert!(root_hdr.is_some());
 
-        // History Header & Chunk must reject wrong/forked node_id, missing node, cross-session, future/stale/activation cuts even while cache is warm.
         assert!(root_cut.through > 0);
         let mut future_hist_cut = root_cut.clone();
         future_hist_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
@@ -1374,35 +1343,30 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         no_src_hist_cut.source_cut = None;
 
         let history_denials = [
-            // Wrong branched node with root cut.
             (
                 f.sessions[0].id.clone(),
                 Some(branched_node.clone()),
                 root_cut.clone(),
                 start1.run_id.clone(),
             ),
-            // Wrong branched node with its own cut targeting root run_id.
             (
                 f.sessions[0].id.clone(),
                 Some(branched_node),
                 branch_cut,
                 start1.run_id.clone(),
             ),
-            // Nonexistent node_id.
             (
                 f.sessions[0].id.clone(),
                 Some(SessionNodeId::new(format!("node_{}", uuid::Uuid::now_v7()))),
                 root_cut.clone(),
                 start1.run_id.clone(),
             ),
-            // Cross-session read with root cut.
             (
                 f.sessions[1].id.clone(),
                 None,
                 root_cut.clone(),
                 start1.run_id.clone(),
             ),
-            // Future sequence / revision / activation_id / missing source_cut.
             (
                 f.sessions[0].id.clone(),
                 Some(original_node.clone()),
@@ -1459,7 +1423,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
 
         f.close().await;
 
-        // Verify real subagent (agent_id) authorization & activation_id/cut checks using ChildDelivery.
         let child = ChildDelivery::with_delivery(false).await;
         let MethodResult::AgentObserve {
             observation:
@@ -1515,7 +1478,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
             invocation: 0,
         };
 
-        // Authorized child_id + valid child_cut + child-scoped run_id returns Ok(None) cleanly on both Header and Chunk.
         let MethodResult::WorkflowRunSnapshotHeader { header: child_hdr } = call(
             &child.connection,
             next_id,
@@ -1551,7 +1513,6 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         next_id += 1;
         assert!(child_chunk.is_none());
 
-        // Mismatched activation, absent cut/activation, wrong conversation, future cut, and unauthorized agent_id must all fail on BOTH Header and Chunk.
         let mut wrong_activation_cut = child_cut.clone();
         wrong_activation_cut.activation_id = Some(SubagentId::for_conversation(&child_conv, 999));
         let mut absent_activation_cut = child_cut.clone();
@@ -1560,39 +1521,32 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         future_child_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
 
         let agent_denials = [
-            // Missing cut with agent_id: Some(...).
             (Some(child.agent.clone()), None, child_scoped_run.clone()),
-            // Parent cut supplied for child agent_id.
             (
                 Some(child.agent.clone()),
                 Some(parent_cp.read_cut),
                 child_scoped_run.clone(),
             ),
-            // Child cut with activation_id stripped.
             (
                 Some(child.agent.clone()),
                 Some(absent_activation_cut),
                 child_scoped_run.clone(),
             ),
-            // Child cut with mismatched activation_id.
             (
                 Some(child.agent.clone()),
                 Some(wrong_activation_cut),
                 child_scoped_run.clone(),
             ),
-            // Valid child cut requesting parent-scoped run_id.
             (
                 Some(child.agent.clone()),
                 Some(child_cut.clone()),
                 parent_scoped_run,
             ),
-            // Future cut on child conversation.
             (
                 Some(child.agent.clone()),
                 Some(future_child_cut),
                 child_scoped_run.clone(),
             ),
-            // Unauthorized unknown agent_id even with authentic child_cut.
             (
                 Some(AgentId::new("other-unauthorized-agent")),
                 Some(child_cut),
@@ -1689,8 +1643,6 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
             }
             tokio::task::yield_now().await;
         }
-        // A settled Workflow header does not join the independently published
-        // Journal source. Choose the read-only baseline after both are installed.
         f.manager
             .configuration_host(&f.sessions[0].id)
             .unwrap()
@@ -1870,8 +1822,6 @@ async fn issue552_workflow_trace_locator_routes_exact_reads_without_execution_or
         drop(resident);
         f.close().await;
 
-        // The real child inspection socket accepts the same finite read and
-        // supplies its own cut; the parent cannot substitute its conversation.
         let child = ChildDelivery::with_delivery(false).await;
         let MethodResult::AgentObserve {
             observation: AgentObservation::Checkpoint { checkpoint, .. },

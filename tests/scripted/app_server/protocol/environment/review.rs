@@ -1,4 +1,3 @@
-//! Real regressions for credential projection, terminal signals and watch rechecks.
 use super::*;
 
 async fn input(connection: &AppServerConnection, id: &str, bytes: &[u8]) {
@@ -91,9 +90,6 @@ pub(crate) async fn terminal_signals() {
         tokio::spawn(async move { call(&worker, 1, Method::CommandExec(params)).await });
     signal_marker(&connection, id, b"READY", &mut command).await;
     for (signal, marker) in [(3, b"INT".as_slice()), (28, b"QUIT".as_slice())] {
-        // Bash defers a trap received just before read(2) until that read
-        // completes. The empty canonical line wakes that exact pre-read race;
-        // it neither supplies the trap marker nor substitutes for later input.
         input(&connection, id, &[signal, b'\n']).await;
         signal_marker(&connection, id, marker, &mut command).await;
         input(&connection, id, b"alive\n").await;
@@ -104,7 +100,6 @@ pub(crate) async fn terminal_signals() {
     assert_eq!(result.status, ExecStatus::Completed);
     assert_eq!(result.exit_code, Some(0));
 
-    // Cat itself echoes readiness, after exec has restored default signals.
     for signal in [3, 28] {
         let mut params = parameters(
             &fixture,
@@ -127,8 +122,6 @@ pub(crate) async fn terminal_signals() {
         );
     }
 
-    // The inner owner is deliberately killed after a client-established gate.
-    // The outer must contain the group and report a control failure promptly.
     let mut params = parameters(
         &fixture,
         &[
@@ -297,8 +290,6 @@ pub(crate) async fn watch_recheck() {
         b"still observed"
     );
 
-    // Keep the data lane occupied while an independent control receipt
-    // proves the directory observer stopped and returns its capacity.
     let endpoint = fixture.manager.execution_endpoint(&session_id).unwrap();
     let (held, locked) = tokio::sync::oneshot::channel();
     let (release, unlocked) = std::sync::mpsc::channel();
@@ -354,8 +345,6 @@ async fn unwatch_queued_retirement() {
     let queued = connection.watch_retirement_for_test("retiring");
     std::fs::rename(&replacement, &path).unwrap();
     bounded(queued).await.unwrap();
-    // No notification is ever read. Unwatch must wake the obsolete receipt
-    // wait while this healthy client and its transport remain connected.
     call(
         &connection,
         2,
@@ -446,8 +435,6 @@ pub(crate) async fn catalog_credentials() {
                         if reference { "" } else { &extra }
                     );
                     if reference && let Some(option) = option {
-                        // Keep ordinary transport controls in the complete secret
-                        // set while native DTO keys and enum facts stay intact.
                         writeln!(transport, "headers = {{ \"X-Option\" = {option:?} }}").unwrap();
                     }
                     transport
@@ -605,7 +592,6 @@ pub(crate) async fn catalog_credentials() {
     let _ = server.await;
 }
 
-/// Waits until a physically spawned pid is gone: the Client reaped it.
 async fn wait_gone(pid: i32) {
     bounded(async {
         while nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
@@ -617,10 +603,6 @@ async fn wait_gone(pid: i32) {
     .await;
 }
 
-/// Five sequential operations on one Session, each abandoned by its UI
-/// connection after START: every one physically terminates, the next one
-/// still starts (no leaked capacity), and an independent operation on another
-/// connection keeps running to its own result.
 pub(crate) async fn detached_operations_release_without_touching_siblings() {
     let fixture = Fixture::with_session_count(None, 1).await;
     grant(&fixture);
@@ -674,8 +656,6 @@ pub(crate) async fn detached_operations_release_without_touching_siblings() {
     execution.kill().await.unwrap();
 }
 
-/// A release refused before the wire as a busy data lane is retried within the
-/// one release budget and then succeeds; the business result is unchanged.
 pub(crate) async fn release_retries_prewire_busy_then_releases() {
     use crate::app_server::command::ReleaseOutcome;
     let fixture = Fixture::with_session_count(None, 1).await;

@@ -1,5 +1,3 @@
-//! Connection-owned, anonymous document scratch. Control records carry 64 KiB
-//! chunks; only the existing source transaction can publish an authored file.
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,8 +16,6 @@ use crate::workflow_file::{MAX_WORKFLOW_DOCUMENT_BYTES, WorkflowFileDocument};
 const CAPACITY: usize = 4;
 const TTL: Duration = Duration::from_secs(60);
 const CHUNK: usize = 65_536;
-/// Exact-u64 wire strings add quotes. Twice the normalized document allowance
-/// accommodates numeric encoding without shrinking its independent 16 MiB cap.
 pub(crate) const MAX_TRANSFER_BYTES: usize = 2 * MAX_WORKFLOW_DOCUMENT_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -448,7 +444,6 @@ impl WorkflowDocuments {
         target: &SourceTarget,
         document: &WorkflowFileDocument,
     ) -> Result<WorkflowDocumentRef, RpcError> {
-        // Already validated under the native expanded-document policy.
         document.validate().map_err(|_| invalid())?;
         let bytes = super::wire::workflow_document_to_bytes(document).map_err(io)?;
         let reference = self.begin(
@@ -526,8 +521,6 @@ impl WorkflowDocuments {
             byte_length: 0,
             sha256: String::new(),
         };
-        // Reserve the same finite connection-owned capacity before serialization.
-        // Reports have derived schemas, so their length is not a source-file cap.
         let entry = self.insert(target, Reference::CheckReport(reference.clone()))?;
         let result = (|| {
             let mut entry = entry.lock().expect("Workflow report");
@@ -649,8 +642,6 @@ mod tests {
     fn reports_are_read_only_scoped_chunked_and_do_not_inherit_candidate_byte_limits() {
         let documents = WorkflowDocuments::default();
         let target = SourceTarget::User;
-        // Carrier-only fixture: derived report size has no relationship to the
-        // input document's transfer allowance. Real compilation is covered by stdio.
         let report = WorkflowCheckReport {
             agent_nodes: Vec::new(),
             revision: None,

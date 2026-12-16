@@ -1,8 +1,3 @@
-//! Each direction has one writer. A logical JSON message occupies contiguous
-//! length-prefixed records, including when an argument, snapshot, complete
-//! reply, output or terminal overlay spans many records. Only the VM's bridge
-//! memory reservation bounds reassembly. Never deliver a prefix as a value.
-
 use std::io::{self, Read, Write};
 
 use rustx_execution_protocol::transport::{

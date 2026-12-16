@@ -1,5 +1,3 @@
-//! Derived auxiliary reads over the Journal and Call tasks.
-
 use super::super::sqlite_error;
 
 use super::{
@@ -708,7 +706,6 @@ impl SqliteConversationStore {
         let transaction = connection.transaction().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("auxiliary audit snapshot: {error}"))
         })?;
-        // Pin one WAL snapshot for the cut, cursor and related authority rows.
         let total = audit_total_at_connection(&transaction, cut)?;
         let after = after_offset.unwrap_or(0);
         if after > total {
@@ -1059,7 +1056,6 @@ impl SqliteConversationStore {
                 format!("auxiliary request audit snapshot: {error}"),
             )
         })?;
-        // The request, Call and owner rows must describe one committed state.
         if cut.journal > journal_prefix(&transaction)? {
             return Err(ConversationStoreError::InvalidReference(
                 "auxiliary audit cut is in the future".into(),

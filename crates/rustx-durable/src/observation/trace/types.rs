@@ -625,10 +625,6 @@ pub struct TraceToolOutcomeUpdate {
     pub detail: Option<TracePreview>,
 }
 
-// ---------------------------------------------------------------------------
-// Detail
-// ---------------------------------------------------------------------------
-
 /// Heavy inspection detail for one exact record identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -654,7 +650,7 @@ pub struct TraceDetail {
 /// still shows what was actually sent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[allow(clippy::struct_excessive_bools)] // Orthogonal inspection truncation flags, not lifecycle state.
+#[allow(clippy::struct_excessive_bools)]
 pub struct TraceRequestDetail {
     /// Frozen physical/request coordinates and provider correlation labels.
     pub tool_associations: Vec<crate::model::occurrence::ActualRequestToolAssociation>,

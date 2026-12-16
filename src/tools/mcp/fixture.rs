@@ -252,7 +252,6 @@ impl FixtureServer {
         }
     }
 
-    /// The revisions this fixture serves, newest first.
     fn versions(&self) -> Vec<ProtocolVersion> {
         self.supported_versions.clone().unwrap_or_else(|| {
             let mut versions = ProtocolVersion::KNOWN_VERSIONS.to_vec();
@@ -261,8 +260,6 @@ impl FixtureServer {
         })
     }
 
-    /// The fixture tool catalog for the current state. In pagination mode
-    /// the catalog is the finite five-tool set served two tools per page.
     fn catalog(&self) -> Vec<Tool> {
         if let Some(page_size) = self.page_size {
             let _ = page_size;
@@ -454,13 +451,6 @@ pub const ROUTED_TOOL_HEADER: &str = "Region";
 /// The scalar value [`STRUCTURED_SCALAR_TOOL`] returns as `structuredContent`.
 pub const STRUCTURED_SCALAR_VALUE: i64 = 42;
 
-/// The prefixed names of one fixture's MCP 2026 conformance tools, together
-/// with the results they answer.
-///
-/// Kept beside `call_tool` rather than inside it: the conformance tools are
-/// one bounded family with one shape (a fixed result per name), and the
-/// fixture's own catalog behaviour stays readable when they are not inlined
-/// into the general dispatch chain.
 struct ConformanceTools {
     routed: String,
     structured_scalar: String,
@@ -476,13 +466,8 @@ impl ConformanceTools {
         }
     }
 
-    /// The conformance result for `request`, when it names one of these
-    /// tools; `None` leaves the request to the fixture's ordinary dispatch.
     fn result(&self, request: &CallToolRequestParams) -> Option<CallToolResult> {
         if request.name == self.structured_scalar {
-            // MCP 2026 complete result framing carrying a *scalar*
-            // `structuredContent`: the field is arbitrary JSON, not an
-            // object.
             return Some(CallToolResult::structured(serde_json::json!(
                 STRUCTURED_SCALAR_VALUE
             )));
@@ -525,12 +510,6 @@ pub const MRTR_TOOLS: [&str; 13] = [
     MRTR_UNSUPPORTED_SCHEMA_TOOL,
 ];
 
-/// The prefixed names of one fixture's SEP-2322 guard tools.
-///
-/// These are **guard tools** in the modern MRTR sense, not imperative
-/// `elicitation/create` callers: a round returns an `InputRequiredResult` as
-/// its complete result, and the next round observes the client's
-/// `inputResponses` and echoed `requestState` in its own request params.
 struct MrtrTools {
     confirm: String,
     exact_scalars: String,
@@ -732,8 +711,6 @@ fn input_requests(
     })
 }
 
-/// The round number this call is: round 1 has no echoed state, and every
-/// later round carries the `rustx-fixture-round-<n>` state the fixture minted.
 fn fixture_round(request: &CallToolRequestParams) -> usize {
     request
         .request_state
@@ -881,9 +858,6 @@ impl ServerHandler for FixtureServer {
             capabilities.resources = Some(rmcp::model::ResourcesCapability::default());
         }
         let mut info = ServerConfig::new(capabilities);
-        // The legacy `initialize` fallback echoes this revision whenever the
-        // client asks for one the fixture does not serve, so it must be a
-        // revision the fixture really serves.
         if let Some(newest) = self.versions().first() {
             info.protocol_version = newest.clone();
         }
@@ -898,9 +872,6 @@ impl ServerHandler for FixtureServer {
         &self,
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<DiscoverResult, rmcp::ErrorData>> + Send {
-        // Overridden only so the advertised set matches `versions()` even
-        // when the fixture narrows it, and so the probe itself is countable
-        // wire evidence of the inline lifecycle.
         self.discover_calls.fetch_add(1, Ordering::Release);
         std::future::ready(Ok(DiscoverResult::from_server_info(
             self.versions(),
@@ -951,9 +922,6 @@ impl ServerHandler for FixtureServer {
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<rmcp::model::ListToolsResult, rmcp::ErrorData>> + Send
     {
-        // Counted before any early return: the seam answers "did this
-        // request reach the server", which is exactly as true for a failed
-        // catalog as for a successful one.
         let request_number = self.list_tools_calls.fetch_add(1, Ordering::Release) + 1;
         if let Some(bytes) = self.list_tools_error_bytes {
             let message = format!("catalog unavailable: {}", "x".repeat(bytes));
@@ -982,8 +950,6 @@ impl ServerHandler for FixtureServer {
             result.ttl_ms = ttl_ms;
             return std::future::ready(Ok(result));
         };
-        // Cursor-based pagination: the cursor is the index of the first tool
-        // of the next page; `None` starts at page zero.
         let cursor = request.and_then(|request| request.cursor);
         let start = cursor
             .and_then(|value| value.parse::<usize>().ok())
@@ -1117,8 +1083,6 @@ impl ServerHandler for FixtureServer {
                         })?;
                 }
                 if let Some(marker) = mutate_release_file {
-                    // A cross-process rendezvous, not a timing assumption:
-                    // the parent releases only after its ProgressReporter ran.
                     tokio::select! {
                         () = async {
                             while !marker.exists() {
@@ -1130,9 +1094,6 @@ impl ServerHandler for FixtureServer {
                         )),
                     }
                 }
-                // Inline-lifecycle clients open a `subscriptions/listen`
-                // stream; legacy clients get the plain
-                // `notifications/tools/list_changed` their revision defines.
                 if let Some(sink) = sink.lock().await.clone() {
                     sink.notify_tool_list_changed().await.map_err(|error| {
                         rmcp::ErrorData::internal_error(
@@ -1199,9 +1160,6 @@ impl ServerHandler for FixtureServer {
                 &context,
                 None,
             )?;
-            // The deliberately malformed scenario: a snapshot describing a
-            // different task id, which is a second remote execution identity
-            // trying to appear inside one rustX invocation.
             if registry.answers_foreign_id(&request.task_id) {
                 return Ok(tasks::foreign_snapshot(&request.task_id));
             }
@@ -1255,9 +1213,7 @@ impl ServerHandler for FixtureServer {
     }
 }
 
-/// The prefixed names of one fixture's SEP-2663 Tasks guard tools.
 struct TaskTools {
-    /// Model-facing name -> unprefixed scenario name.
     scenarios: Vec<(String, &'static str)>,
 }
 
@@ -1279,8 +1235,6 @@ impl TaskTools {
     }
 }
 
-/// Records one task-protocol request, with the per-request client
-/// capabilities it actually carried.
 fn record_task(
     registry: &tasks::FixtureTaskRegistry,
     file: Option<&std::path::Path>,
@@ -1304,11 +1258,6 @@ fn record_task(
     )
 }
 
-/// The whole SEP-2663 guard-tool behaviour of the fixture (Issue #243).
-///
-/// Every branch answers `tools/call` with a real `CreateTaskResult`; the task
-/// itself then progresses through [`tasks::FixtureTaskRegistry`], which is a
-/// counted transition table rather than a timer.
 fn task_call(
     scenario: &'static str,
     request: &CallToolRequestParams,
@@ -1332,8 +1281,6 @@ fn task_call(
                 .and_then(|responses| serde_json::to_value(responses).ok()),
         },
     )?;
-    // One synchronous SEP-2322 round *before* the task exists, so a task can
-    // be materialized by a continuation and not only by round one.
     if scenario == tasks::TASK_MRTR_TOOL && fixture_round(request) == 1 {
         return Ok(rmcp::model::InputRequiredResult::new(
             Some(input_requests(serde_json::json!({
@@ -1346,13 +1293,6 @@ fn task_call(
     Ok(registry.create(scenario, request.name.as_ref()).into())
 }
 
-/// The whole SEP-2322 guard-tool behaviour of the fixture (Issue #242).
-///
-/// Every branch is a complete `tools/call` leg: it either returns an
-/// `InputRequiredResult` (the ask) or a `CallToolResult` (the completion).
-/// Nothing here blocks on a server-initiated client request, which is exactly
-/// what distinguishes modern MRTR from the legacy `elicitation/create`
-/// callback model.
 #[allow(
     clippy::too_many_lines,
     reason = "the guard-tool family is one dispatch chain"
@@ -1387,7 +1327,6 @@ async fn mrtr_call(
         },
     )?;
     let name = request.name.as_ref();
-    // The answer the client gave for `choice`, when this is a later round.
     let answered = |key: &str, property: &str| -> Option<String> {
         request
             .input_responses
@@ -1435,10 +1374,6 @@ async fn mrtr_call(
                         "message": "Your contact address?",
                         "requestedSchema": {
                             "type": "object",
-                            // The type is supported; the `email` format is the
-                            // one constraint rustX cannot faithfully enforce,
-                            // so it refuses this schema instead of accepting
-                            // the field and dropping the constraint.
                             "properties": {
                                 "contact": {"type": "string", "format": "email"},
                             },
@@ -1468,8 +1403,6 @@ async fn mrtr_call(
             .and_then(|answer| answer.get("content"))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        // The final result is the exact JSON the client sent, so a test can
-        // prove the types on the wire, not merely their rendered text.
         return Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string(&accepted).unwrap_or_default(),
         )])
@@ -1492,8 +1425,6 @@ async fn mrtr_call(
             .and_then(|answer| answer.get("content"))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        // Echoed verbatim, so a test proves the exact values that crossed the
-        // wire rather than their rendered text.
         return Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string(&accepted).unwrap_or_default(),
         )])
@@ -1534,14 +1465,12 @@ async fn mrtr_call(
             Some(input_requests(serde_json::json!({
                 "ask": mrtr_choice_request("Which channel?", "channel"),
             }))?),
-            // Deliberately far above the rustX retention bound.
             Some("s".repeat(64 * 1024)),
         )
         .into());
     }
     if name == tools.state_only {
         if round < rounds {
-            // The spec's load-shedding shape: continuation state, no ask.
             return Ok(
                 rmcp::model::InputRequiredResult::from_request_state(fixture_round_state(round))
                     .into(),
@@ -1635,7 +1564,6 @@ async fn mrtr_call(
             CallToolResult::success(vec![ContentBlock::text("continuation cancelled")]).into(),
         );
     }
-    // `tools.confirm`: the ordinary guard tool.
     if round < rounds {
         return Ok(rmcp::model::InputRequiredResult::new(
             Some(input_requests(serde_json::json!({

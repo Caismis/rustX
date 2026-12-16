@@ -3,7 +3,6 @@
 
 use rustx_types::message::types::{UserContentBlock, UserMessageBlock};
 
-/// The maximum rendered preview length persisted with a canonical row.
 const SESSION_PREVIEW_LIMIT: usize = 120;
 
 /// Renders one canonical user message as the bounded single line a `/resume`
@@ -12,8 +11,6 @@ const SESSION_PREVIEW_LIMIT: usize = 120;
 /// so with `None` is more honest than inventing one.
 #[must_use]
 pub fn preview_of(message: &UserMessageBlock) -> Option<String> {
-    // Only the first normalized 121 characters can affect the exact 120
-    // character preview. Stream the native blocks without joining their bodies.
     let mut preview = String::with_capacity(SESSION_PREVIEW_LIMIT * 4);
     let (mut count, mut gap, mut first) = (0_usize, false, true);
     for block in &message.content {

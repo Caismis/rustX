@@ -1,8 +1,3 @@
-//! Configuration commit: off-side candidate preparation, the staged commit
-//! at the runtime's own safe boundary, and independently published units.
-//! Authored-configuration composition is the application owner's concern
-//! (`local_runtime::configuration`).
-
 use super::{
     Arc, CapabilityCoordinator, ConfigurationCut, ContextBinding, ConversationLifecycleState,
     ConversationObservation, ConversationRuntime, CoordinatorState, DurableOperation,
@@ -17,11 +12,8 @@ use crate::runtime::configuration_commit::{
 
 impl RuntimeInner {
     fn complete_runtime_catalog_observation(&self, state: &mut CoordinatorState, observed: u64) {
-        // This candidate's observation cut belongs to its newly adopted
-        // physical authority; an older generation's cursor cannot cover it.
         state.config.catalog_revision = observed;
         if self.capability.catalog_revision() > state.config.catalog_revision {
-            // A committed older capture cannot consume a later live result.
             self.wake.eligibility.notify_one();
         } else if std::mem::take(&mut state.config.catalog_admission_deferred) {
             // Resume only the admission pass that previously reached this cut.
@@ -32,8 +24,6 @@ impl RuntimeInner {
             .send_replace(state.config.catalog_revision);
     }
 
-    /// An older candidate cannot consume a distinct, later successful result.
-    /// The existing worker recaptures that ready fact; no source I/O is retried.
     fn defer_newer_catalog_observation(&self, captured: u64) -> bool {
         if self.capability.catalog_revision() > captured {
             self.wake.eligibility.notify_one();
@@ -43,9 +33,7 @@ impl RuntimeInner {
         }
     }
 
-    /// A live result and next Attempt capture share this native lock. A result
-    /// observed during an Attempt stays pending until that whole Attempt settles.
-    #[allow(clippy::too_many_lines)] // One native capture, validation and capability commit boundary.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn publish_runtime_catalogs_locked(&self, state: &mut CoordinatorState) {
         state.config.catalog_commit_blocked = false;
         let Some(prepare) = self.runtime_catalog_preparer.get() else {
@@ -60,8 +48,6 @@ impl RuntimeInner {
             }
             return;
         }
-        // Detached executions and children retain their frozen tools/specs and
-        // physical leases. They do not own publication of future runtime facts.
         if !self.lifecycle.is_running()
             || state.foreground.slot.blocks_runtime_publication()
             || state.foreground.manual_tail.is_unreaped()
@@ -92,8 +78,6 @@ impl RuntimeInner {
             {
                 Ok(true) => Ok(Some(candidate)),
                 Ok(false) => {
-                    // The old source authority cannot consume observations
-                    // completed under the current adopted binding.
                     self.wake.eligibility.notify_one();
                     return;
                 }
@@ -255,9 +239,6 @@ impl RuntimeInner {
             .send_replace(state.config.binding_revision);
     }
 
-    /// Publishes the adopted generation, Session model and approval mode of
-    /// `state` as one resource observation. Called inside the coordinator
-    /// critical section that installed them, so observers see the same cut.
     pub(super) fn observe_resources(
         &self,
         state: &CoordinatorState,
@@ -299,18 +280,12 @@ impl RuntimeInner {
                 .is_some_and(crate::runtime::subagent::SubagentRegistry::configuration_busy)
     }
 
-    /// Foreground owners that must settle before a staged resource/context
-    /// commit publishes. Pure `ExecutionPolicy` / `approval_mode` publication
-    /// does not use this predicate: it applies under the coordinator lock
-    /// without waiting on background or subagent residency (Issue #544 P13).
     fn live_execution_blocks_configuration(&self, state: &CoordinatorState) -> bool {
         state.foreground.slot.is_foreground_active()
             || state.foreground.manual_tail.is_unreaped()
             || self.durability_gate.is_failed()
     }
 
-    /// Report one staged candidate's outcome outside the coordinator lock. A
-    /// candidate that did not commit retires its uncommitted physical owners.
     pub(super) fn settle_staged_configuration(
         &self,
         staged: StagedConfiguration,
@@ -336,10 +311,7 @@ impl RuntimeInner {
         });
     }
 
-    /// Commit the staged candidate when it is still current and no real owner
-    /// blocks it. Called under the coordinator lock at every boundary pass and
-    /// before Attempt admission, so commit and admission have one order.
-    #[allow(clippy::too_many_lines)] // One validation, publication and evidence boundary.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn commit_staged_configuration_locked(&self, state: &mut CoordinatorState) {
         state.config.configuration_commit_waiting = false;
         let Some(staged) = state.config.staged_configuration.take() else {
@@ -381,8 +353,6 @@ impl RuntimeInner {
             {
                 Ok(committed) => committed,
                 Err(crate::capabilities::CapabilityCommitError::Busy) => {
-                    // A lifecycle admission is crossing the capability plane;
-                    // the worker waits for that exact owner to release it.
                     state.config.configuration_commit_waiting = true;
                     state.config.staged_configuration = Some(StagedConfiguration {
                         prepared,
@@ -497,12 +467,6 @@ impl RuntimeInner {
             });
         state.config.resources = resources;
         state.config.binding_revision = binding_revision;
-        // The change record and the generation it describes share this
-        // critical section: no Attempt can be admitted between them. A record
-        // that cannot be made durable fences admission instead of letting new
-        // work run on an unrecorded generation.
-        // Revoke durable pursuit inside the same admission boundary. A storage
-        // failure must fence this generation just like an unrecorded change.
         let outcome = if let Some(goal) = disabled_goal
             && let Err(error) = goal.disarm()
         {
@@ -519,17 +483,11 @@ impl RuntimeInner {
         };
         self.observe_resources(state, availability);
         if reopens {
-            // Work accepted before the selection became unavailable was held,
-            // not dropped; this commit is what admits it.
             self.mailbox.wake().notify_one();
         }
         self.report_staged_outcome(None, settled, outcome);
     }
 
-    /// Record the change fact of a generation just installed under the
-    /// coordinator lock. No effective change records nothing; a record that
-    /// cannot be made durable fences admission and leaves the commit
-    /// uncertain, since the generation is already published.
     fn record_effective_change(
         &self,
         state: &mut CoordinatorState,
@@ -552,8 +510,6 @@ impl RuntimeInner {
         }
     }
 
-    /// Append the Session-level change fact with its transcript position and
-    /// release it to observers in Journal order. It belongs to no Attempt.
     fn record_configuration_change(
         &self,
         change: ConfigurationChange,
@@ -584,8 +540,6 @@ impl RuntimeInner {
             .store
             .append_configuration_change(event, &content.instructions, &content.catalog)
             .map_err(|error| error.to_string())?;
-        // The wrapper releases the fact's transcript position and Journal
-        // sequence in order; the inner fact becomes the clients' live row.
         self.observe(ConversationObservation::Published {
             journal_sequence: event.sequence,
             observation: Box::new(ConversationObservation::ConfigurationApplied {
@@ -616,8 +570,6 @@ impl ConversationRuntime {
         assert!(self.inner.runtime_catalog_preparer.set(prepare).is_ok());
     }
 
-    /// A later successful catalog cannot erase a newer explicit failure.
-    /// Reconciliation may retry it only under its still-adopted authority.
     pub(crate) fn needs_mcp_refresh(&self) -> bool {
         let state = self.inner.lock_state();
         self.inner.capability.needs_mcp_refresh()
@@ -634,10 +586,7 @@ impl ConversationRuntime {
                 })
     }
 
-    /// An explicit retry uses the committed source closure and queues only its
-    /// capability result. The eventual idle commit retains whatever model and
-    /// context the runtime has adopted by then.
-    #[allow(clippy::too_many_lines)] // One capture/validate/commit pass, kept linear.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn refresh_runtime_catalogs(&self) -> Result<(), String> {
         let sequence = {
             let mut state = self.inner.lock_state();
@@ -664,8 +613,6 @@ impl ConversationRuntime {
         if let Some(gate) = gate {
             gate.enter();
         }
-        // Completion validation is wholly synchronous. Rejected physical
-        // owners are returned out of the native lock before they are retired.
         let completion = (|| {
             let mut state = self.inner.lock_state();
             if !self.inner.lifecycle.is_running()
@@ -777,15 +724,6 @@ impl ConversationRuntime {
         self.inner.runtime_catalog_publication.subscribe()
     }
 
-    /// Prepare a source binding for its explicit selection without holding
-    /// execution admission. Availability uses the captured default; rebinding
-    /// to an existing Session is a separate preparation step.
-    ///
-    /// The Session binding revision, current generation and model are read
-    /// before `prepare` runs, so a candidate prepared across a concurrent
-    /// adoption is stale at its own commit boundary. `prepare` is the
-    /// application's off-side resource preparation over this runtime's
-    /// capability coordinator; it owns its own cancellation.
     pub(crate) async fn prepare_configuration<'c>(
         &'c self,
         prepare: impl FnOnce(
@@ -829,9 +767,6 @@ impl ConversationRuntime {
         })
     }
 
-    /// Binds a prepared candidate to its complete context. The Session's own
-    /// `selection` is carried, never re-chosen: a catalog that no longer
-    /// admits it yields an unavailable candidate.
     pub(crate) fn complete_candidate_context(
         &self,
         candidate: &mut PreparedConfiguration,
@@ -854,10 +789,6 @@ impl ConversationRuntime {
         Ok(())
     }
 
-    /// Prepares a context-only candidate over the exact adopted generation
-    /// this call selects. `compose` is the application's composition of its
-    /// context units over that generation's configuration. Context adoption
-    /// carries Session intent; it cannot choose a model.
     pub(crate) fn prepare_context_configuration(
         &self,
         compose: impl FnOnce(&RuntimeConfiguration) -> ContextBinding,
@@ -889,14 +820,6 @@ impl ConversationRuntime {
         })
     }
 
-    /// Stage one fully prepared candidate for this runtime's safe boundary.
-    ///
-    /// The candidate replaces any earlier staged one, which is superseded.
-    /// When no real execution owner blocks replacement the commit happens
-    /// here, inside this call; otherwise the runtime commits it before it
-    /// admits its next independent Attempt, or when the last blocker settles.
-    /// The caller holds its source fence, so no newer desire can be captured
-    /// between its currency check and this staging.
     pub(crate) fn stage_configuration(&self, staged: StagedConfiguration) {
         let mut state = self.inner.lock_state();
         if let Some(previous) = state.config.staged_configuration.replace(staged) {
@@ -905,29 +828,22 @@ impl ConversationRuntime {
         }
         self.inner.commit_staged_configuration_locked(&mut state);
         drop(state);
-        // A blocked candidate is retried at the worker's next boundary pass.
         self.inner.wake.eligibility.notify_one();
     }
 
-    /// The identity of this runtime allocation, shared with every candidate
-    /// it prepares.
     pub(crate) fn configuration_owner(&self) -> &Arc<()> {
         &self.inner.configuration_owner
     }
 
-    /// This allocation's native authority over unrecorded configuration
-    /// commits.
     pub(crate) fn configuration_health(&self) -> ConfigurationHealth {
         ConfigurationHealth(self.inner.unrecorded_configuration.clone())
     }
 
-    /// The Session model state configuration changes are compared against.
     #[cfg(test)]
     pub(crate) fn model_state_for_test(&self) -> crate::model::session::SessionModelState {
         self.inner.lock_state().config.model.clone()
     }
 
-    /// Whether a candidate is staged and waiting for the safe boundary.
     #[cfg(test)]
     pub(crate) fn has_staged_configuration(&self) -> bool {
         self.inner
@@ -937,10 +853,6 @@ impl ConversationRuntime {
             .is_some()
     }
 
-    /// Publish the shared child capacity unit. `capacity` is the desired
-    /// configuration whose child limit the subagent registry adopts; `compose`
-    /// is the application's composition of that unit over the adopted
-    /// generation's configuration (`None` when nothing it carries changes).
     pub(crate) fn apply_shared_capacity(
         &self,
         capacity: &crate::local_runtime::config::CurrentRuntimeConfig,
@@ -962,8 +874,6 @@ impl ConversationRuntime {
     }
 
     pub(crate) async fn settle_configuration_resources(&self) {
-        // Retirement only collects generations whose immutable leases are gone.
-        // Physical failure is reported by the existing native health owner.
         let _ = self.inner.capability.settle_ready_mcp_runtimes().await;
     }
 
@@ -980,32 +890,6 @@ impl ConversationRuntime {
         Ok(())
     }
 
-    /// Publish a newly available Model Catalog to this Session for future
-    /// selection without adopting anything.
-    ///
-    /// Under the lock Attempt admission and model changes take, the Session's
-    /// selection authority ([`SessionModelState::publish_catalog`]), the
-    /// catalog its configuration generation carries and the retained binding
-    /// are committed together, so `model_catalog`, `model_set` and every
-    /// later admission observe one catalog. The current invocations, their
-    /// adapters and the capability snapshot are retained verbatim; an
-    /// admitted Attempt keeps the snapshot and registry it froze. A configured
-    /// selection the catalog no longer admits becomes unavailable rather than
-    /// blocking publication. The binding revision advances so no candidate
-    /// prepared against the older catalog can adopt over this one, and
-    /// `retain` commits the retained binding at that revision inside the same
-    /// critical section. `compose` is the application's composition of the
-    /// Provider unit over the adopted generation's configuration. The caller
-    /// holds the source/application fence.
-    ///
-    /// Returns `Ok(false)`, changing nothing, when the current configuration
-    /// would resolve to different invocations against `models`: that change
-    /// needs preparation and adoption.
-    ///
-    /// # Errors
-    ///
-    /// Returns `retain`'s refusal, or a generation that carries no
-    /// configuration, with nothing committed.
     pub(crate) fn publish_model_catalog(
         &self,
         models: crate::model::invocation::ModelBindingRegistry,
@@ -1045,16 +929,6 @@ impl ConversationRuntime {
         Ok(true)
     }
 
-    /// Publish independent execution policy without changing the adopted
-    /// context or any admitted Attempt. `compose` is the application's
-    /// composition of that unit over the adopted generation's configuration
-    /// (`None` when nothing it carries changes). The native configuration owner
-    /// holds its input fence across this call; this lock orders the swap
-    /// against Attempt capture.
-    ///
-    /// # Errors
-    ///
-    /// Returns a diagnostic when the runtime is not running.
     pub(crate) fn apply_execution_policy(
         &self,
         compose: impl FnOnce(&RuntimeConfiguration) -> Option<RuntimeConfiguration>,
@@ -1063,9 +937,6 @@ impl ConversationRuntime {
         if !self.inner.lifecycle.is_running() {
             return Err("runtime is not running".into());
         }
-        // Approval / ExecutionPolicy publishes immediately under this lock.
-        // Live Attempts keep the mode frozen at their admission; background and
-        // subagent residency never delay the session-level mode swap (P13).
         let Some(configuration) = state
             .config
             .resources
@@ -1085,8 +956,6 @@ impl ConversationRuntime {
                 .with_configuration(configuration)
                 .with_revision(state.config.resources.revision().next()),
         );
-        // The unit keeps its own commit identity: it changes the generation
-        // future Attempts freeze, never the Session binding.
         let change = configuration_change_between(
             crate::runtime::configuration_commit::ConfigurationChangeReason::Source,
             (state.config.binding_revision, state.config.binding_revision),
@@ -1101,8 +970,6 @@ impl ConversationRuntime {
         Ok(outcome)
     }
 
-    /// Reads the adopted generation, Session intent and admitted work in one
-    /// coherent cut of the coordinator state.
     #[must_use]
     pub(crate) fn configuration_cut(&self) -> ConfigurationCut {
         let state = self.inner.lock_state();
@@ -1127,14 +994,10 @@ impl ConversationRuntime {
 #[cfg(test)]
 mod tests;
 
-/// One runtime allocation's answer to whether it published a configuration
-/// commit whose change fact it could not record. The failure is absorbing, so
-/// only a replacement allocation recovers from it.
 #[derive(Clone)]
 pub(crate) struct ConfigurationHealth(Arc<std::sync::OnceLock<String>>);
 
 impl ConfigurationHealth {
-    /// The diagnostic of the first unrecorded commit, if any.
     pub(crate) fn unrecorded(&self) -> Option<String> {
         self.0.get().cloned()
     }

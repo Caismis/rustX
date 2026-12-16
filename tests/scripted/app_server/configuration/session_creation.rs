@@ -1,6 +1,4 @@
-//! Session creation bindings: exact native application identity, the created
-//! Session's model catalog, initial model commits and multi-client visibility.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[cfg(target_os = "linux")]
@@ -176,8 +174,6 @@ async fn native_source_application_identity_uses_exact_facts_not_projection() {
     let original = capture(&f.manager);
     assert_eq!(original, capture(&f.manager));
 
-    // The wire view changes, but an immutable process location is not an
-    // authored source input. Re-hashing SourceSettings would fail this contract.
     sources.runtime_root = sources.runtime_root.join("other-binding");
     f.manager.configuration = UserConfigManager::new(sources.clone()).unwrap();
     let other = f
@@ -238,9 +234,6 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
                 session_resources: None,
             })
         };
-        // The first creation publishes this Workspace's binding. A model then
-        // authored in its document but never published is configuration, not
-        // a selectable model of a Session created now.
         create(directory.clone()).await.unwrap();
         let authored = std::fs::read_to_string(&user.user.path).unwrap();
         let document: toml::Value = toml::from_str(&authored).unwrap();
@@ -299,8 +292,6 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
             catalog
         );
 
-        // A missing default model can fall back to a selectable model without
-        // altering the authored preference or creating a Session on a read.
         let removed = fixture.workspaces[0].parent().unwrap().join("removed");
         std::fs::create_dir(&removed).unwrap();
         let mut missing_credentials = document["providers"]["local"].clone();
@@ -356,8 +347,6 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
         }).await.unwrap_err();
         assert!(error.to_string().contains("UNSET_FIXTURE_KEY"), "{error}");
 
-        // An invalid preset for an existing model is still a configuration
-        // failure. A read creates no Session where native cannot bind one.
         let broken = fixture.workspaces[0].parent().unwrap().join("broken");
         std::fs::create_dir(&broken).unwrap();
         std::fs::write(
@@ -766,8 +755,6 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
     .await;
 }
 
-/// #419: creation is the only initial-model owner. Validate/persist before ACK,
-/// without composing a runtime, then freeze that selection at first admission.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue419_initial_model_commit_readback_admission_and_later_switch() {
     Box::pin(bounded(async {
@@ -1021,7 +1008,6 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
             tokio::task::spawn_blocking(move || gate.wait_entered())
                 .await
                 .unwrap();
-            // The creation owner already captured A; private preparation is gated.
             assert_eq!(
                 f.manager
                     .sessions
@@ -1068,8 +1054,6 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
             f.manager.reconcile_configuration(&source).await.unwrap();
             source_settled(&f, &source).await;
             settled(&f, 0).await;
-            // Inspect the current creation binding through its Workspace observation
-            // while the earlier creator is still parked.
             let workspace = f
                 .manager
                 .registered_workspace(&f.workspaces[0])
@@ -1098,7 +1082,7 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                     .arm_write_fault_after_rename();
             }
             drop(release);
-            visibility.await.unwrap(); // Creator is parked before scope bookkeeping/ACK.
+            visibility.await.unwrap();
             let id = loop {
                 if let NotificationMethod::SummaryInvalidated {
                     session_id,
@@ -1151,9 +1135,6 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
             );
             assert_eq!(runtime.model_view().configured, *retained.session_model());
             assert!(!create.is_finished());
-            // The ACK registers this Session with desired source B. A later
-            // warm load can publish its catalog without changing selected A.
-            // Keep that ordinary publication separate from creation ownership.
             let publication = f.manager.probe(&target.conversation_id);
             publication.before_catalog_publication.arm();
             finish.send(()).unwrap();
@@ -1189,8 +1170,6 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
                 guidance(&retained.project_context_files)
             );
             publication.before_catalog_publication.release();
-            // The catalog publishes, then the desired instructions commit
-            // automatically; the Session's own selection is never replaced.
             let application = session_applied(&f, &id).await;
             assert_eq!(
                 application.units[&ApplyUnit::Instructions],
@@ -1309,7 +1288,6 @@ args = ["--require", "dotenv/config", "--require", "./preload", "../client-input
         let MethodResult::McpProbe { result } = call(&connection, 1, request()).await else {
             panic!("Workspace stdio probe");
         };
-        // The argv fixture exits without speaking MCP.
         assert_eq!(result.outcome, McpProbeOutcome::ConnectionFailed);
         let observed = directory.join("observed-argv");
         assert_eq!(
@@ -1361,8 +1339,6 @@ args = ["--check-hash-based-pycs", "always", "../server.py"]
         )
         .unwrap();
         let mut client = fixture.start_execution(0).await;
-        // The Host must reject the same existing bare script before it opens
-        // a Client process, even when the Client cwd contains that script.
         let invalid_document = br#"
 [mcp_servers.inspect]
 command = "python3"
@@ -1394,8 +1370,6 @@ args = ["--", "server.py"]
             "Host must refuse before launch"
         );
         std::fs::write(agents.join("mcp.toml"), document).unwrap();
-        // Exercise the admitted Client directly as well as the Host. A real
-        // script exists in the Client cwd, so a bypass would run it.
         let scope = fixture.manager.execution_scope(&fixture.sessions[0].id);
         let binding = scope.bind_stdio_mcp(directory).unwrap();
         let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
@@ -1520,7 +1494,6 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
         let source = if case == "failed_python" {
             let package = agents.join("tools/broken");
             std::fs::create_dir_all(&package).unwrap();
-            // A demanded package is rejected before runtime/network preparation.
             std::fs::write(
                 package.join("server.py"),
                 "raise RuntimeError('unusable')\n",
@@ -1957,8 +1930,6 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let effective = crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap();
         assert_eq!(effective.tool_deadline.hard_deadline_seconds.as_millis(), 34_567);
 
-        // A Server directory at the same spelling is a decoy. Bound
-        // reconciliation must not run the Server's authoring repair over it.
         std::fs::create_dir(workspace).unwrap();
         let decoy = workspace.join("rustx.toml");
         let decoy_text = "[agent.tools.native]\ntodo = 'direct'\nlegacy = 'do not repair'\n";
@@ -1975,8 +1946,6 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         assert_instructions("Reconciled instructions");
         std::fs::write(&instructions, "Reconciled instructions").unwrap();
 
-        // The retained Client binding must also remain admissible when the
-        // same spelling names a non-directory in the Server's mount.
         std::fs::write(workspace, b"unrelated Server file").unwrap();
         write_config(45_678);
         fixture.manager.reconcile_configuration(&source).await.unwrap();
@@ -2081,8 +2050,6 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         std::fs::rename(original_root, workspace).unwrap();
         let invalid_collection = physical.join("unavailable-agents");
         std::fs::write(&invalid_collection, b"not a collection").unwrap();
-        // A confirmed absent layer can reveal lower definitions. Swap the
-        // physical collection atomically so the watcher observes an invalid root.
         let exchange_collection = || {
             rustix::fs::renameat_with(
                 rustix::fs::CWD, &workspace_agents, rustix::fs::CWD,
@@ -2421,7 +2388,7 @@ async fn client_package_watch_refreshes_permissions_and_nested_source_from_the_s
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
-#[allow(clippy::too_many_lines)] // The same isolated Client serves both physical watch lanes.
+#[allow(clippy::too_many_lines)]
 async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registration() {
     assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
     Box::pin(bounded(async {
@@ -2513,14 +2480,12 @@ async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registrat
             }
             changed.changed().await.unwrap();
         }
-        // Neither the public alias nor either marker changes at this cut.
         select("../skills-b");
         while runtime.runtime_resources().capability().skills().packages()[0].description()
             != "Intermediate retarget"
         {
             changed.changed().await.unwrap();
         }
-        // Only the linked ignore file's physical target changes.
         std::fs::write(&ignore, "watched\n").unwrap();
         while !runtime
             .runtime_resources()
@@ -2560,7 +2525,6 @@ async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registrat
         let staged = mount.path().join("staging");
         std::fs::create_dir(&staged).unwrap();
         write_marker(&staged.join("SKILL.md"), "Missing target recovered");
-        // The next change creates only the physical target, with both aliases untouched.
         std::fs::rename(staged, restored).unwrap();
         while runtime
             .runtime_resources()
@@ -2734,8 +2698,6 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         }
         assert_eq!(description(&runtime.runtime_resources()), "Original");
 
-        // Wait for native registration and its resync before editing the
-        // replacement. Only the package marker changes after this point.
         let registered = wait_for_resync();
         resume.send(()).unwrap();
         registered.await.unwrap();
@@ -2884,7 +2846,6 @@ async fn session_input_commit_publishes_its_bound_skill_dependencies() {
         assert_eq!(description(), "Skill b");
         check_paths("targets/b", "targets/a");
 
-        // The old capture may settle, but its ticket no longer owns publication.
         let old = next_resync();
         resume.send(()).unwrap();
         old.await.unwrap();
@@ -2979,8 +2940,6 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
         );
         assert_eq!(observe(), before);
 
-        // The capture was initially admitted, but the pair disappears
-        // before the settings transaction reaches its admission cut.
         let captured = Arc::new(Gate::default());
         let _released = captured.arm_scoped();
         fixture
@@ -2999,9 +2958,6 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
         captured.wait_entered_async().await;
         endpoint.detach_live_pair_for_test();
         assert!(endpoint.control().is_none());
-        // Accept the original Client's recovery while the stale capture is at
-        // its verification gate. Waiting on the stale request first can
-        // leave the recovery Hello unread for its full transport deadline.
         Fixture::admit_execution_pair(&endpoint).await;
         assert!(endpoint.control().is_none());
         captured.release();
@@ -3380,7 +3336,6 @@ async fn replacing_a_skill_directory_atomically_refreshes_the_catalog() {
         ready.await.unwrap();
 
         let mut changes = fixture.manager.configuration_changes();
-        // Both the Skills collection and its symbolic link stay unchanged.
         rustix::fs::renameat_with(
             rustix::fs::CWD,
             &target,
@@ -3740,8 +3695,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
             crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
                 if server_id.as_str() == "inventory" && source == "workspace")));
 
-        // Reconciliation records the changed Tool definitions in the real
-        // journal. Read the retained catalog back through its bounded content API.
         std::fs::write(overlay.join(".agents/mcp.toml"), format!(
             "[mcp_servers.inventory]\nurl = '{origin}/mcp'\nheaders = {{ Authorization = 'Bearer $RUSTX_612_CLIENT_TOKEN', X-Fixture = 'changed' }}\n"
         )).unwrap();
@@ -3866,7 +3819,6 @@ async fn workspace_catalog_follows_the_live_session_context() {
         };
         assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
 
-        // Unsettled durable RecoveryFence without an in-memory slot also refuses fallback.
         let (fenced_binding, _) =
             rustx_execution_server::Binding::reserve(rustx_execution_server::Reservation {
                 environment: rustx_execution_protocol::EnvironmentId::new("env"),
@@ -4074,9 +4026,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                         break;
                     };
                     match (&req, &reply) {
-                        // Drive recovery through the coverage clock. Client
-                        // filesystem hints can legitimately start an
-                        // independent capture while the injected read fails.
                         (
                             _,
                             ClientReply::ConfigWatch(
@@ -4171,7 +4120,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             async move { manager.run_bound_source_watch(stop).await }
         });
         observed.await.unwrap();
-        // Initial watch registration changes the watch plan and performs one full resync.
         let healthy_after_register = *capture_counts.lock().unwrap().get("healthy-pkg").unwrap();
         let incomplete_after_register = *capture_counts
             .lock()
@@ -4223,9 +4171,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             assert!(endpoint.control().unwrap().same_pair(&watch_owner));
             let failed = settled(&fixture, 0).await;
             assert!(matches!(failed.units[&ApplyUnit::Capabilities], UnitApplication::Failed { .. }));
-            // The real watcher exercised the initial selective fallback.
-            // Stop its clock before driving the recovery calls so no other
-            // watch pass can consume a fault meant for a specific recheck.
             stop.cancel();
             resume.send(()).unwrap();
             watch.await.unwrap();
@@ -5589,8 +5534,6 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
             },
         );
 
-        // Inject coverage_lost on both sessions' next drain and force the first repair Sync
-        // for both sessions to report complete: false so the 5s recovery timer must retry.
         telemetry.arm_coverage_lost_drains(2);
         telemetry.arm_incomplete_syncs(2);
 
@@ -5612,7 +5555,6 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
         )
         .unwrap();
 
-        // Immediate repair Sync fires on the unchanged watch plan for both sessions.
         while telemetry.syncs() < syncs_before + 2 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -5622,8 +5564,6 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
             changes.changed().await.unwrap();
         }
 
-        // Because the first repair Syncs returned complete: false, the 5s recovery timer must
-        // fire and retry Sync on the unchanged watch plan until both sessions return complete: true.
         tokio::time::timeout(std::time::Duration::from_secs(12), recovery_rx)
             .await
             .expect("recovery timer fired for incomplete coverage")
@@ -5640,7 +5580,6 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         let syncs_after_repair = telemetry.syncs();
 
-        // A subsequent skill edit must reach BOTH sessions promptly without triggering extra Syncs.
         std::fs::write(
             skill_dir.join("SKILL.md"),
             "---\nname: alpha\ndescription: After Repair\n---\nBody\n",

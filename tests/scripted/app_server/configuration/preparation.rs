@@ -1,7 +1,4 @@
-//! Preparation and publication of mixed applications: process binding,
-//! policy registries, model baselines, lost write responses, bounded retries
-//! and capability failures that preserve leases.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test]
@@ -78,8 +75,6 @@ async fn t05_complete_policy_registry_publishes_independently_of_instructions() 
     let id = &fixture.sessions[0].id;
     fixture.manager.load(id, None).await.unwrap();
     let runtime = fixture.manager.configuration_runtime(id).unwrap();
-    // Fixture seeds the full native builtin set (including grep). Narrow first
-    // so the later NativeTools publish is an observable Capabilities add.
     write(
         &fixture,
         0,
@@ -173,8 +168,6 @@ async fn t08_model_baseline_change_recaptures_prepared_context() {
             .configuration_application(id)
             .unwrap()
             .desired;
-        // A deliberate model commit uses the same runtime gate and advances
-        // the Session baseline while preparation holds no admission lock.
         fixture
             .manager
             .set_model(
@@ -186,8 +179,6 @@ async fn t08_model_baseline_change_recaptures_prepared_context() {
             .await
             .unwrap();
         probe.before_configuration_publish.release();
-        // The stale preparation never commits; the recaptured input commits
-        // over the new baseline and keeps the explicit selection.
         let application = applied(&fixture, 0).await;
         assert_eq!(
             application.units[&ApplyUnit::Instructions],
@@ -246,8 +237,6 @@ async fn t12_lost_source_write_response_does_not_cancel_native_application() {
                 )
                 .await
         });
-        // The source commit and ownership transfer have happened; the caller
-        // cannot yet receive a response. Drop exactly that caller's future.
         waiting.await.unwrap();
         rpc.abort();
         assert!(rpc.await.unwrap_err().is_cancelled());
@@ -261,7 +250,6 @@ async fn t12_lost_source_write_response_does_not_cancel_native_application() {
         );
         assert_eq!(ready.desired, preparing.desired);
         assert!(ready.version > preparing.version);
-        // Reconnect rereads authority. It does not repeat the source mutation.
         let reread = fixture
             .manager
             .source_settings(&crate::local_runtime::configuration::settings::SourceTarget::User)
@@ -318,7 +306,6 @@ async fn t02_later_tool_batch_and_model_step_keep_admitted_registry_policy() {
             },
         )
         .await;
-        // The admitted Attempt owns its registry, so the capability change is staged.
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Capabilities],
@@ -326,8 +313,6 @@ async fn t02_later_tool_batch_and_model_step_keep_admitted_registry_policy() {
         );
         assert_eq!(runtime.runtime_resources().revision(), captured.generation);
         let mut settlement = SettlementReceiptWait::capture(&runtime);
-        // Only now can the provider release the Tool proposal. The Tool batch
-        // and subsequent model Step are created after newer selection was saved.
         fixture.gates[0].release();
         settlement.wait().await;
         let committed = applied(&fixture, 0).await;
@@ -397,9 +382,6 @@ async fn t09_unselected_model_and_default_edits_publish_without_adoption_t15_new
             .values()
             .all(|unit| *unit == UnitApplication::Applied)
     );
-    // The redefined unselected Model is published to this Session's catalog;
-    // its own invocation and every resource are retained, and the new
-    // default is not this Session's selection.
     let published = runtime.runtime_resources();
     assert_eq!(published.revision(), old.revision().next());
     assert!(Arc::ptr_eq(old.capability(), published.capability()));
@@ -773,9 +755,6 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         c1i2.skill_discovery.packages,
         retained(id).skill_discovery.packages
     );
-    // The second Session composes from its retained C1 closure; its deferred
-    // C2 is then prepared again for that allocation and commits as one
-    // recorded reallocation whose `before` is exactly the retained C1 Tools.
     assert_eq!(
         retained(&second).config.agent.tools.native,
         before.configuration().unwrap().config.agent.tools.native
@@ -791,9 +770,6 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         change.reason,
         crate::runtime::configuration_commit::ConfigurationChangeReason::Reallocation
     );
-    // Fixture C1 already includes grep among the full native builtin set. The
-    // deferred C2 authored selection is read+grep, so reallocation removes the
-    // extras rather than adding grep; grep must survive into the catalog.
     assert!(
         !change.tools.removed.names.contains(&"grep".to_owned()),
         "{change:?}"
@@ -805,8 +781,6 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
     let catalog = configuration_catalogs(&second_runtime.tool_runtime().durable_store())
         .pop()
         .unwrap();
-    // Diff catalogs list removed entries by name; surviving tools are proven on
-    // the live registry (grep was already present on C1 and must remain on C2).
     assert!(
         second_runtime
             .runtime_resources()
@@ -817,8 +791,6 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
             .any(|tool| tool.name == "grep"),
         "grep must remain after reallocation; catalog={catalog}"
     );
-    // Retry the same authored C2: it prepares and every resident Session
-    // commits it automatically, while new Sessions bind C2 as well.
     fixture
         .manager
         .reconcile_configuration(

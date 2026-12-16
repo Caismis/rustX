@@ -101,7 +101,6 @@ pub struct Profile {
     /// Default output budget; at most the Model's `max_output_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
-    // The complete native request parameters of this profile.
     #[serde(default)]
     pub request_params: AuthoredRequestParams,
 }
@@ -246,7 +245,6 @@ request_params = '{"thinking":{"type":"disabled"}}'
         );
         let registry = registry(&catalog);
         let mut selection = ModelSelection::of(ModelRef::parse("p/m").unwrap());
-        // The default profile applies; its budget defaults to the hard maximum.
         let invocation = registry.resolve(&selection).unwrap();
         assert_eq!(invocation.profile().unwrap().as_str(), "balanced");
         assert_eq!(invocation.max_output_tokens(), 4096);
@@ -254,7 +252,6 @@ request_params = '{"thinking":{"type":"disabled"}}'
             serde_json::Value::Object(invocation.request_params().clone()),
             json!({"reasoning_effort":"medium","vendor":[false,{"enabled":null}]})
         );
-        // An explicit profile is a complete preset with its own budget default.
         selection.profile = Some(ModelProfileId::new("fast"));
         selection.request_params =
             serde_json::from_value(json!({"future":{"replacement":[null]}})).unwrap();
@@ -264,7 +261,6 @@ request_params = '{"thinking":{"type":"disabled"}}'
             serde_json::Value::Object(invocation.request_params().clone()),
             json!({"reasoning_effort":"low","future":{"replacement":[null]}})
         );
-        // An explicit budget replaces the profile default.
         selection.max_output_tokens = Some(4000);
         assert_eq!(
             registry.resolve(&selection).unwrap().max_output_tokens(),
@@ -278,7 +274,7 @@ request_params = '{"thinking":{"type":"disabled"}}'
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // one serialization and execution-isolation matrix
+    #[allow(clippy::too_many_lines)]
     fn reasoning_order_round_trips_without_changing_selection_or_frozen_authority() {
         let mut baseline = None;
         for order in [
@@ -322,8 +318,6 @@ request_params = '{"thinking":{"type":"disabled"}}'
                 for auxiliary in [None, Some(None), Some(Some("off"))] {
                     let mut config = SessionModelConfig::of(ModelRef::parse("p/m").unwrap());
                     config.profile = primary.map(ModelProfileId::new);
-                    // ModelDefault keeps this matrix order-independent; Lowest
-                    // resolution against reasoning_profile_order is covered elsewhere.
                     config.auxiliary = match auxiliary {
                         None => AuxiliaryModelPolicy::Session {
                             profile: AuxiliaryProfileSelection::ModelDefault,
@@ -479,7 +473,6 @@ image_budget = { max_images = 73, max_base64_bytes = 4096, max_pixels = 8192, ma
                 assert_eq!(view["capabilities"]["jsonSchemaOutput"], enabled);
                 assert_eq!(view["declaredCapabilities"]["jsonSchemaOutput"], enabled);
                 let before = invocation.view();
-                // A separately authored replacement cannot mutate an admitted invocation.
                 let replacement = registry(&omitted).resolve(&selection).unwrap();
                 assert!(!replacement.capabilities().json_schema_output);
                 assert_eq!(invocation.view(), before);
@@ -512,7 +505,6 @@ image_budget = { max_images = 73, max_base64_bytes = 4096, max_pixels = 8192, ma
             ModelCatalog::from_toml_slice(written.as_bytes()).unwrap(),
             ModelCatalog::from_toml_slice(CATALOG.as_bytes()).unwrap()
         );
-        // Client JSON carries the structured objects.
         let value = serde_json::to_value(&document).unwrap();
         assert_eq!(
             value["models"]["p/m"]["profiles"]["fast"]["request_params"],

@@ -16,16 +16,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Semantic allocation identity; paths are derived from the trusted product root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DeletionScope {
-    /// One catalog node's private Conversation allocation.
     Node {
         node_id: SessionNodeId,
         conversation_id: ConversationId,
     },
-    /// One durably owned descendant's private allocation.
     Child {
         conversation_id: ConversationId,
         parent_conversation: ConversationId,
@@ -53,7 +50,6 @@ impl DeletionScope {
         root.confined(&self.path(root, session))
     }
 }
-/// Finite presentation snapshot. Contains no guards or caller-authored paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionDeletePreview {
@@ -69,8 +65,6 @@ pub(crate) enum DeletionBlocker {
     ResourceConflict,
     InvalidOwnership { detail: String },
 }
-/// Internal outcomes shared by catalog execution and recovery.
-/// The frozen deletion workset is recovery authority, not public control-plane data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SessionDeleteResult {
@@ -100,8 +94,6 @@ pub(crate) enum SessionDeleteResult {
         session_id: SessionId,
     },
 }
-/// Frozen authority exists only while cleanup is pending. Completion durably
-/// removes this record; allocation high-water marks reserve native identities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeletionRecord {
@@ -129,7 +121,6 @@ impl UploadBatch {
         })
     }
 }
-/// An owned cleanup capability. It never borrows a catalog or root snapshot.
 #[derive(Debug)]
 pub(crate) struct CleanupWork {
     root: ProductRoot,
@@ -139,9 +130,6 @@ pub(crate) struct CleanupWork {
     _controller: Option<Arc<crate::runtime::local_storage::ProductController>>,
 }
 impl CleanupWork {
-    /// Remove the frozen private allocations. The committed catalog record
-    /// fences all new access; existing access must physically release each
-    /// Conversation first. The shared Session workspace is never removed.
     pub(crate) async fn settle(self) -> std::io::Result<()> {
         #[cfg(test)]
         if let Some(gate) = self.cleanup_gate.clone() {
@@ -154,7 +142,6 @@ impl CleanupWork {
             .map_err(std::io::Error::other)?
     }
 
-    /// Synchronous private-allocation leaf used by the existing deletion tests.
     #[cfg(test)]
     pub(crate) fn run(&self) -> std::io::Result<()> {
         #[cfg(test)]
@@ -269,7 +256,7 @@ impl SessionCatalog {
             }
         })
     }
-    #[allow(clippy::result_large_err)] // Preserve the typed deletion boundary result.
+    #[allow(clippy::result_large_err)]
     fn preview_preflight(
         &self,
         id: &SessionId,
@@ -345,7 +332,6 @@ impl SessionCatalog {
             scopes,
         }
     }
-    /// Return a finite snapshot and release all exclusion before confirmation.
     #[must_use]
     pub(crate) fn delete_preview(&self, id: &SessionId) -> SessionDeleteResult {
         match self.preview_preflight(id) {
@@ -355,8 +341,6 @@ impl SessionCatalog {
             Err(result) => result,
         }
     }
-    /// Fresh preflight, semantic validation and one coherent durable mutation.
-    /// An error is strictly pre-visibility; post-visibility uncertainty is typed.
     pub(crate) fn commit_delete(
         &mut self,
         id: &SessionId,
@@ -411,8 +395,6 @@ impl SessionCatalog {
             upload_batches,
         };
         next.deletions.insert(id.clone(), record.clone());
-        // Preflight already holds the exclusive root snapshot. Do not reacquire
-        // a shared mutation lock or release the snapshot before publication.
         match self.commit_under_ownership(next) {
             Ok(()) => {}
             Err(SessionError::CatalogCommit {
@@ -437,16 +419,12 @@ impl SessionCatalog {
             _controller: self.lifecycle.clone(),
         }))
     }
-    /// Republish the existing frozen authority to establish durability, including
-    /// after an uncertain rename. Never call preflight or inspect a Conversation.
-    #[allow(clippy::result_large_err)] // Preserve the typed deletion boundary result.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn recover_delete(
         &mut self,
         id: &SessionId,
     ) -> Result<CleanupWork, SessionDeleteResult> {
         let Some(record) = self.document.deletions.get(id).cloned() else {
-            // Absence may be an unconfirmed final rename. Confirm the current
-            // metadata before reporting it; never reconstruct a cleanup workset.
             if let Err(e) = self.confirm_catalog_durability() {
                 return Err(SessionDeleteResult::CommittedDurabilityUncertain {
                     session_id: id.clone(),
@@ -457,7 +435,6 @@ impl SessionCatalog {
                 session_id: id.clone(),
             });
         };
-        // Republish the frozen record before granting cleanup authority.
         if let Err(e) = self.commit(self.document.clone()) {
             return Err(SessionDeleteResult::CommittedDurabilityUncertain {
                 session_id: record.session_id,
@@ -478,8 +455,6 @@ impl SessionCatalog {
         cleanup: std::io::Result<()>,
     ) -> SessionDeleteResult {
         if !self.document.deletions.contains_key(&frozen.session_id) {
-            // A competing retry already removed the authority. Confirm visible
-            // absence before returning an absent result after an uncertain finish.
             if let Err(e) = self.commit(self.document.clone()) {
                 return SessionDeleteResult::CommittedDurabilityUncertain {
                     session_id: frozen.session_id.clone(),
@@ -527,8 +502,6 @@ impl SessionCatalog {
     pub(crate) fn pending_deletion_ids(&self) -> Vec<SessionId> {
         self.document.deletions.keys().cloned().collect()
     }
-    // Test driver of the same startup boundary; production runs owned work in
-    // composition or the supervisor, never inside a catalog mutation method.
     #[cfg(test)]
     pub(crate) fn recover_deletions(&mut self) -> Vec<SessionDeleteResult> {
         let ids: Vec<_> = self.document.deletions.keys().cloned().collect();
@@ -570,8 +543,6 @@ impl SessionCatalog {
                 .any(|scope| scope.conversation() == conversation)
         })
     }
-    /// Storage admission uses the same catalog authority, under the existing
-    /// allocation exclusion protocol. Residual files never grant normal access.
     pub(crate) fn check_allocation_live(
         root: &ProductRoot,
         allocation: &Path,
@@ -579,9 +550,6 @@ impl SessionCatalog {
         let Some(catalog) = Self::read_under_guard(root).map_err(std::io::Error::other)? else {
             return Ok(());
         };
-        // Recognize native placement only to reject reused identities, never
-        // to discover ownership. Pending identities cannot evade exclusion by
-        // moving from a node allocation to a child allocation (or vice versa).
         let components: Vec<_> = allocation
             .strip_prefix(root.root())
             .map_err(std::io::Error::other)?
@@ -639,7 +607,7 @@ impl SessionCatalog {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Validate the complete frozen ownership record together.
+#[allow(clippy::too_many_lines)]
 pub(super) fn validate_records(document: &CatalogDocument) -> Result<(), SessionError> {
     let invalid = || SessionError::Catalog {
         detail: "invalid or reused deletion identity".into(),
@@ -675,8 +643,6 @@ pub(super) fn validate_records(document: &CatalogDocument) -> Result<(), Session
             .map(DeletionScope::conversation)
             .collect();
         for scope in &record.scopes {
-            // Every child chain must terminate at a frozen catalog node. The
-            // persisted authority must not encode a detached cycle or root.
             let mut current = scope;
             let mut seen = BTreeSet::new();
             while let DeletionScope::Child {

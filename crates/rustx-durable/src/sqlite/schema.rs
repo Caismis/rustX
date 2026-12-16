@@ -172,10 +172,6 @@ pub fn has_table(connection: &Connection, table: &str) -> Result<bool, Conversat
         })
 }
 
-// This is an index discriminator, not a second occupancy fact. The Journal
-// continues to own the usage payload and the compaction's explicit absence.
-// A primary terminal qualifies only with an actual input measurement, including
-// zero. Output-only Usage must preserve the previous reading before LIMIT.
 pub const CONTEXT_READING_PREDICATE: &str = "event_kind = 'compaction_completed' OR (COALESCE(json_type(event_json, '$.event.usage.input_tokens'), 'null') != 'null' AND event_owner_kind = 'agent')";
 
 #[derive(Clone, Copy)]
@@ -264,7 +260,7 @@ pub fn validate_primary_request_owner_fact(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // Closed indexed scope vocabulary in one place.
+#[allow(clippy::too_many_lines)]
 /// The actual bounded SQL used by the reader and its query-plan contract tests.
 pub fn presentation_statements(
     query: &crate::presentation::FactQuery,
@@ -408,7 +404,6 @@ pub fn presentation_statements(
     Ok(statements)
 }
 
-// Full index suffixes, including predicates that every matching reader implies.
 pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     (
         "entries_journal_primary_request_kind_idx",
@@ -496,8 +491,6 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
 ];
 
-// Unmarked stores predate frozen tool modes. Never infer that policy from
-// current settings or scan request history to decide whether a store can open.
 const SESSION_FORMAT: i32 = 2;
 
 fn check_session_format(
@@ -521,7 +514,7 @@ fn check_session_format(
     )))
 }
 
-#[allow(clippy::too_many_lines)] // One idempotent schema creation; no migrations.
+#[allow(clippy::too_many_lines)]
 pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStoreError> {
     register_integrity_function(connection)?;
     let transaction = connection
@@ -800,8 +793,6 @@ impl SqliteConversationStore {
         })
     }
 
-    // A rejected writable handle must leave the original WAL intact. Restore
-    // normal checkpointing only after the store has passed every admission check.
     fn restore_checkpoint_on_close(&self) -> Result<(), ConversationStoreError> {
         self.lock()?
             .set_db_config(
@@ -831,7 +822,6 @@ impl SqliteConversationStore {
         })?;
         #[cfg(any(test, feature = "test-hooks"))]
         super::commit_counter::install(&connection, path);
-        // A rejected WAL database must not be checkpointed when this handle closes.
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -992,10 +982,6 @@ impl SqliteConversationStore {
         if forked {
             super::forks::select_views(&connection, true)?;
         }
-        // Native capture, receipts and publication alternate on one connection.
-        // A repeated-turn trace observed 171 distinct prepared shapes even with
-        // the old 64-entry cache. Give that fixed workload 256 bounded slots;
-        // this caches plans only, never read results or evidence.
         connection.set_prepared_statement_cache_capacity(256);
         // Native readers select bounded index ranges explicitly. Do not
         // recompile their plans whenever a historical cut or identity changes:

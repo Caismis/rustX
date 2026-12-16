@@ -11,7 +11,7 @@
 //! coalescing, interaction settlement, terminal uniqueness) are owned by the
 //! in-crate scripted suites and are not re-proven here.
 
-#![allow(clippy::too_many_lines)] // deterministic store scenarios stay linear
+#![allow(clippy::too_many_lines)]
 
 mod interaction_audit;
 #[path = "../common/launch.rs"]
@@ -27,7 +27,6 @@ mod identity_fixture;
 #[path = "../common/agent_authority.rs"]
 mod agent_authority;
 
-/// Write a typed checkpoint through the actual durable grant/CAS/receipt contract.
 fn checkpoint(
     store: &dyn rustx::durable::ConversationStore,
     id: &str,
@@ -122,7 +121,6 @@ fn checkpoint(
         .unwrap()
 }
 
-// Fixtures freeze the same typed input that the actual-start boundary validates.
 fn freeze_request(
     store: &dyn rustx::durable::ConversationStore,
     snapshot: &mut rustx::model::RequestSnapshot,

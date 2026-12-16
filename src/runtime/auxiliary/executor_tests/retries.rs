@@ -1,4 +1,3 @@
-//! Deterministic production retries, including actual SQLite settlement gates.
 use super::*;
 use crate::events::types::RuntimeEvent;
 use crate::model::adapter::validation::{
@@ -261,7 +260,6 @@ async fn transient_retry_confirms_failure_before_fresh_start_and_counts_settleme
         "local stream teardown consumed the first second of backoff"
     );
     fixture.clock.advance(1_500);
-    // Lose the real committed acknowledgement, then hold exact confirmation.
     drop(gates.release_ack);
     gates.confirming.await.unwrap();
     assert!(
@@ -717,7 +715,7 @@ async fn bounded_candidate_evaluation_and_selection_share_three_starts_and_causa
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[allow(clippy::too_many_lines)] // One capture/mutation/retry sequence preserves its exact resource witness.
+#[allow(clippy::too_many_lines)]
 async fn retry_keeps_selected_occurrences_and_captured_media_after_source_mutation() {
     use crate::model::media::MediaSnapshot;
     use crate::scripted_suites::support::model::{

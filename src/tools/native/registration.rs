@@ -39,33 +39,12 @@ use crate::runtime::identity::ToolId;
 use crate::tools::executor::{BusinessArgumentNormalizer, ToolExecutor};
 use crate::tools::types::{ToolDefinition, ToolInvocationPolicy, ToolOrigin, ToolReplayPolicy};
 
-/// One fully constructed native tool: its canonical definition, executor,
-/// and optional business-argument normalizer.
-///
-/// This is the internal composition object of the native tool plane — a
-/// native tool module builds one, and [`register_native_tools`] consumes
-/// it. It is deliberately not part of the public tool-plane API: external
-/// consumers depend on [`ToolDefinition`], [`ToolExecutor`],
-/// [`ToolRegistry`], and [`ToolExecutionResult`], and the registry keeps
-/// owning registration validation and the definition/executor
-/// relationship and preflight normalization boundary.
-///
-/// [`ToolRegistry`]: crate::tools::executor::ToolRegistry
-/// [`ToolExecutionResult`]: crate::tools::types::ToolExecutionResult
 pub(crate) struct NativeToolRegistration {
-    /// Trusted invocation policy, independent of the physical implementation.
     pub(crate) foreground: crate::tools::deadline::ForegroundPolicy,
-    /// The canonical tool-owned definition (identity, description, input
-    /// schema, policies).
     pub(crate) definition: ToolDefinition,
-    /// The executor serving that definition.
     pub(crate) executor: Arc<dyn ToolExecutor>,
-    /// Tool-owned normalization applied after runtime metadata is stripped
-    /// and before the canonical schema is validated.
     pub(crate) normalizer: BusinessArgumentNormalizer,
-    /// Exact-or-source resource permission object frozen with the registration.
     pub(crate) resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
-    /// Per-target permission objects for invocations that select a named target.
     pub(crate) resource_permission_targets:
         BTreeMap<String, crate::runtime::permission::ResourcePermissionSet>,
 }
@@ -75,8 +54,6 @@ impl NativeToolRegistration {
         crate::tools::deadline::ForegroundPolicy::Leaf
     }
 
-    /// Pairs one canonical definition with its executor and identity
-    /// normalization.
     pub(super) fn new(definition: ToolDefinition, executor: Arc<dyn ToolExecutor>) -> Self {
         Self {
             definition,
@@ -88,7 +65,6 @@ impl NativeToolRegistration {
         }
     }
 
-    /// Attaches the winning authored resource permission object.
     #[must_use]
     pub(super) fn with_resource_permissions(
         mut self,
@@ -99,7 +75,6 @@ impl NativeToolRegistration {
         self
     }
 
-    /// Attaches per-target permission objects for named-target invocations.
     #[must_use]
     pub(super) fn with_resource_permission_targets(
         mut self,
@@ -118,14 +93,11 @@ impl NativeToolRegistration {
         self
     }
 
-    /// Attaches one tool-owned business-argument normalizer.
     pub(super) fn with_normalizer(mut self, normalizer: BusinessArgumentNormalizer) -> Self {
         self.normalizer = normalizer;
         self
     }
 
-    /// Converts into the registry registration while preserving frozen
-    /// permission metadata.
     pub(crate) fn into_tool_registration(self) -> crate::tools::executor::ToolRegistration {
         let Self {
             definition,
@@ -146,18 +118,11 @@ impl NativeToolRegistration {
     }
 }
 
-// The registry seam deliberately gives identity normalization the same fallible
-// shape as tool-owned normalizers so every registered tool follows one path.
 #[allow(clippy::unnecessary_wraps)]
 fn identity_arguments(arguments: &serde_json::Value) -> Result<serde_json::Value, String> {
     Ok(arguments.clone())
 }
 
-/// Builds a canonical native tool definition whose input schema is
-/// generated from the tool's typed input contract `I`.
-///
-/// Native tools are always builtin-origin and never replayable; execution
-/// ownership comes from the composed [`ToolInvocationPolicy`].
 pub(crate) fn native_definition<I: JsonSchema + 'static>(
     id: &str,
     name: &str,
@@ -177,24 +142,6 @@ pub(crate) fn native_definition<I: JsonSchema + 'static>(
     }
 }
 
-/// Generates the canonical model-facing JSON Schema of one native tool
-/// input contract.
-///
-/// The generated document is a self-contained root object schema:
-/// subschemas are inlined, so no `$ref`/`$defs` indirection reaches the
-/// provider surface, and the meta-schema declaration plus the generated
-/// root title/description are dropped because a tool's identity and purpose
-/// are carried by the [`ToolDefinition`], never by the schema document.
-/// Per-property documentation is kept: it is the model-facing description
-/// of each argument.
-///
-/// An optional field means the property may be *absent*
-/// ([`OptionalIsAbsentNotNull`]); it does not implicitly accept `null`.
-///
-/// # Panics
-///
-/// Panics only when a native input contract generates a non-object root
-/// schema, which cannot happen for the derived struct contracts.
 pub(crate) fn input_schema<I: JsonSchema + 'static>() -> Arc<serde_json::Value> {
     // Only this closed set of native Rust input types enters the cache. No
     // authored schema, credential, executor or conversation authority lives here.
@@ -209,8 +156,6 @@ pub(crate) fn input_schema<I: JsonSchema + 'static>() -> Arc<serde_json::Value> 
     )
 }
 
-/// Output schemas describe serialized values. Inline their fields so a tool
-/// can also embed the declaration as a variant of a larger result.
 pub(super) fn output_schema<T: JsonSchema>() -> serde_json::Value {
     let mut settings = SchemaSettings::draft2020_12().for_serialize();
     settings.inline_subschemas = true;
@@ -232,7 +177,6 @@ fn generate_input_schema<I: JsonSchema>() -> serde_json::Value {
         .expect("native tool input contracts generate root object schemas");
     object.remove("title");
     object.remove("description");
-    // Every native call accepts an object, including tagged input enums.
     object.insert("type".into(), serde_json::json!("object"));
     schema
 }
@@ -306,9 +250,6 @@ impl Transform for OptionalIsAbsentNotNull {
                 serde_json::Value::Array(types)
             };
             schema.insert("type".to_owned(), value);
-            // The property was widened for optionality; remove the two
-            // residues of that widening that now contradict the collapsed
-            // type.
             if let Some(members) = schema
                 .get_mut("enum")
                 .and_then(serde_json::Value::as_array_mut)

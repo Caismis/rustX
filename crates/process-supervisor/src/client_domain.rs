@@ -419,14 +419,11 @@ fn run_in_namespace(
     let (mut guardian, mut launcher) =
         match spawn_namespace(receipt_path, scratch, &staging_socket, program, arguments) {
             Ok(launched) => launched,
-            // No Bubblewrap executable started. There is no namespace to
-            // await, but the owner must still settle its scratch and receipt.
             Err(error) => return Ok(NamespaceOutcome::NotLaunched(error)),
         };
     let (descriptor, sender) = match namespace_init(&guardian) {
         Ok(ready) => ready,
         Err(error) => {
-            // No PID descriptor means the private launch grant was never sent.
             drop(guardian);
             let status = launcher.wait()?;
             eprintln!("Client namespace setup failed: {error}");
@@ -455,8 +452,6 @@ fn run_in_namespace(
         request_exit(&descriptor)?;
     }
     let status = launcher.wait()?;
-    // Bubblewrap owns the launcher wait. Only the exact PID1 descriptor
-    // proves that all descendants and their writers have left this domain.
     verify_exit(&descriptor)?;
     if let Some((lease, mut watcher)) = lease {
         drop(lease);
@@ -521,8 +516,6 @@ pub fn supervise(
     };
     match report.and_then(|()| result.flush()) {
         Ok(()) => Ok(()),
-        // The durable observation remains authoritative after the Server
-        // and its reporting pipe have gone away.
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(error) => Err(error),
     }

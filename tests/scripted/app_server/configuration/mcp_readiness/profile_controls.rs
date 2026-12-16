@@ -1,4 +1,3 @@
-//! Runtime catalog facts preserve the profile-owned Agent control plane.
 use super::*;
 
 fn admit_reviewer_without_workflows(fixture: &Fixture) {
@@ -122,8 +121,6 @@ async fn unchanged_catalog_keeps_named_agent_controls_without_a_workflow() {
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
         assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 1);
 
-        // A supported explicit recovery owns a new live connection, but
-        // recomposes exactly the same admitted Agent control plane.
         runtime.refresh_runtime_catalogs().await.unwrap();
         wait_runtime_catalog(&runtime, &mut publications, published).await;
         assert_agent_controls(&runtime.runtime_resources());

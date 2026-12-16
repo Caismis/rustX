@@ -234,8 +234,6 @@ fn tool_state(
     };
     Ok(value)
 }
-/// Apply the existing per-field capture budget to the entire ordered list.
-/// A partial list could publish the wrong final replacement.
 pub(crate) fn inline_todo_effects(result: &ToolExecutionResult) -> bool {
     result.todo_effects.is_empty()
         || super::bounded::bounded_item_bytes(&result.todo_effects, 1024).is_some()

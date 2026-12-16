@@ -17,9 +17,6 @@ pub fn to_writer<T: serde::Serialize + ?Sized>(
         return small(writer, &value);
     }
     let mut layout = Layout::new().map_err(error)?;
-    // Construction belongs to the optional native commit layout, rather than
-    // a client request deadline. Its scratch space remains fixed independently
-    // of source size; a busy host must not permanently lose a valid source.
     layout.deadline = None;
     {
         let mut buffered = std::io::BufWriter::with_capacity(65_536, &mut layout);

@@ -282,9 +282,6 @@ pub static READONLY_COMMAND_POLICIES: LazyLock<HashMap<&'static str, BashReadonl
         map.insert(
             "uniq",
             BashReadonlyCommandPolicy {
-                // `uniq INPUT OUTPUT` writes the second positional; prove
-                // absence of an output operand before allowing the readonly
-                // fast path.
                 allow_any_args: true,
                 danger_callback: Some(DangerCallbackId::Uniq),
                 ..Default::default()

@@ -1,5 +1,3 @@
-//! Atomic intermediate request settlement. The persisted delay is audit data,
-//! never a substitute for the live executor's monotonic deadline authority.
 use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryAuditCut, AuxiliaryCallId,
     AuxiliaryCallOutcome, AuxiliaryCommitConfirmation, AuxiliaryCommitDisposition,

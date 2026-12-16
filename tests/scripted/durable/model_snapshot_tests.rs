@@ -1,5 +1,3 @@
-//! Model snapshot store suites covering provider-adapter request shapes.
-
 mod tests {
     use crate::durable::model::snapshot::*;
     use rustx_conversation::surface::SurfaceRevision;
@@ -104,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One captured cross-protocol/native/Original-Derived request matrix.
+    #[allow(clippy::too_many_lines)]
     fn frozen_tool_associations_equal_captured_adapter_wire_and_reconstruction() {
         use crate::model::{ModelProtocol, projected::CanonicalMessageRef};
         use rustx_types::message::types::{
@@ -204,7 +202,6 @@ mod tests {
                                 request.continuation = native;
                             }
                             request.messages.push(assistant.into());
-                            // Results deliberately reverse the call order within a complete batch.
                             for (block, id) in [(start + 1, "repeat-b"), (start, "repeat-a")] {
                                 request.messages.push(
                                     MessageBlock::Tool(ToolMessageBlock {
@@ -267,8 +264,6 @@ mod tests {
                         }
                         snapshot.freeze_input(&scope, &request).unwrap();
                         snapshot.tool_associations = associations.clone();
-                        // Oracle: retain the old full-array mapping/relabeling semantics
-                        // across every Original/Derived, native replay and duplicate-ID case.
                         let history = crate::durable::projection::HistoricalModelInput {
                             tool_associations: snapshot
                                 .tool_associations

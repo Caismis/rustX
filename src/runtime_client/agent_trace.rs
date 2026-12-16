@@ -1,6 +1,3 @@
-//! Child-owned Trace reads use the same durable projection as the root.
-//! Registry identity chooses the store; callers never supply a child path or
-//! substitute the parent's observation cursor. Reads remain valid after exit.
 use super::{RuntimeClientError, RuntimeClientResult, host::ClientInner};
 use crate::observation::trace::TraceCursor;
 use crate::runtime::identity::AgentId;

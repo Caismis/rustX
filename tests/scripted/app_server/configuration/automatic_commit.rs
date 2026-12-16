@@ -1,9 +1,4 @@
-//! Automatic configuration commit by live Sessions: native commits a saved
-//! configuration at its own safe boundary with no client action, admitted
-//! Attempts keep their capture, real owners defer the commit until they
-//! settle, newer desire supersedes staged work, and commit orders against
-//! independent admission.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 fn system_prompt(runtime: &crate::runtime::ConversationRuntime) -> String {
@@ -133,7 +128,6 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
             },
         )
         .await;
-        // Prepared and staged: the running Attempt owns the current generation.
         let staged = settled(&fixture, 0).await;
         assert_eq!(
             staged.units[&ApplyUnit::Capabilities],
@@ -153,8 +147,6 @@ async fn issue383_disabled_extension_keeps_admitted_configuration_until_settleme
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture.gates[0].release();
         settlement.wait().await;
-        // Settlement alone commits the staged candidate: no save, click or
-        // message drives it.
         let committed = applied(&fixture, 0).await;
         assert_eq!(
             committed.units[&ApplyUnit::Capabilities],
@@ -244,8 +236,6 @@ async fn t04_every_resident_session_commits_and_t09_policy_and_healthy_rescan_ar
                 .approval_mode,
             crate::runtime::ApprovalMode::FullAccess
         );
-        // The independently published policy unit records its own fact,
-        // without rebinding the Session.
         let changes = configuration_changes(runtime);
         assert_eq!(changes.len(), 2, "{changes:?}");
         assert_eq!(
@@ -456,9 +446,6 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
     .await;
 }
 
-/// A model timeout or a Tool deadline edited alone is an effective
-/// execution-policy change: the running Attempt keeps its capture, the next
-/// one freezes the successor, and each commit records exactly one fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact() {
     bounded(async {
@@ -562,8 +549,6 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
         runtime.submit_inbound(input("request-A")).await.unwrap();
         fixture.gates[0].wait_entered().await;
         assert!(Arc::ptr_eq(&before, &runtime.runtime_resources()));
-        // External source ingestion, including its failure, wins the source
-        // fence while old preparation is parked off-side.
         std::fs::write(
             fixture.workspaces[0].join("rustx.toml"),
             "[agent]\nagents=['missing']\n",
@@ -585,9 +570,6 @@ async fn t06_offside_preparation_allows_admission_and_t07_new_failure_supersedes
             latest.units[&ApplyUnit::Capabilities],
             UnitApplication::Failed { .. }
         ));
-        // The User instructions remain desired and independently valid; they
-        // are staged under the newest identity while the Attempt owns the
-        // generation.
         assert_eq!(
             latest.units[&ApplyUnit::Instructions],
             UnitApplication::Ready
@@ -618,7 +600,6 @@ async fn t11_ready_candidate_commits_before_racing_independent_admission() {
         let id = fixture.sessions[0].id.clone();
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
-        // Park the admission pass before it takes the coordinator lock.
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
@@ -630,7 +611,6 @@ async fn t11_ready_candidate_commits_before_racing_independent_admission() {
         applied(&fixture, 0).await;
         drop(release);
         fixture.gates[0].wait_entered().await;
-        // The commit linearized first, so the independent Attempt froze it.
         let admitted =
             crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(
                 &runtime,
@@ -649,10 +629,6 @@ async fn t11_ready_candidate_commits_before_racing_independent_admission() {
     .await;
 }
 
-/// A complete capability candidate whose commit finds the native capability
-/// boundary held stays staged and holds back the accepted input's admission:
-/// once the boundary is released the worker commits it and resumes exactly that
-/// admission, with no further message, and the Attempt captures the successor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
     Box::pin(bounded(async {
@@ -679,7 +655,6 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
         )
         .await;
         probe.before_configuration_publish.entered().await;
-        // The input is accepted and its admission parked before the lock.
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let admission = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
@@ -687,8 +662,6 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
         tokio::task::spawn_blocking(move || gate.wait_entered())
             .await
             .unwrap();
-        // A concurrent lifecycle commit holds the capability boundary while
-        // the complete candidate is staged.
         let (release, held) = std::sync::mpsc::channel();
         runtime.lifecycle_for_test().hold_commit_boundary(held);
         probe.before_configuration_publish.release();
@@ -735,10 +708,6 @@ async fn busy_capability_commit_defers_admission_until_the_boundary_releases() {
     .await;
 }
 
-/// A runtime that drained itself in place (a failed physical reclamation)
-/// while still resident can commit nothing: its application defers to the next
-/// allocation instead of preparing again forever, and every other Session
-/// still commits the same save.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_runtime_closed_in_place_defers_its_application_and_others_still_commit() {
     bounded(async {
@@ -803,9 +772,6 @@ async fn a_runtime_closed_in_place_defers_its_application_and_others_still_commi
     .await;
 }
 
-/// A client attaching to the runtime that already holds a Ready candidate
-/// changes nothing: the candidate is neither discarded nor prepared again, and
-/// it commits once, as a Source change, at the next safe boundary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reattaching_the_same_runtime_keeps_its_ready_candidate() {
     bounded(async {
@@ -859,9 +825,6 @@ async fn reattaching_the_same_runtime_keeps_its_ready_candidate() {
     .await;
 }
 
-/// A rebind that re-prepares for a new allocation also consumes the cold
-/// deferral left beside the replaced allocation's marker, so the next attach
-/// to that same allocation keeps the re-prepared Ready candidate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reallocation_consumes_its_deferral_and_a_later_attach_keeps_the_candidate() {
     bounded(async {
@@ -922,8 +885,6 @@ async fn a_reallocation_consumes_its_deferral_and_a_later_attach_keeps_the_candi
     .await;
 }
 
-/// A background executor that signals its start, parks until released, and
-/// then completes successfully; cancellation still wins while parked.
 pub(super) struct GatedBackgroundExecutor {
     started: tokio::sync::watch::Sender<bool>,
     release: tokio::sync::watch::Sender<bool>,
@@ -985,7 +946,6 @@ impl crate::tools::executor::ToolExecutor for GatedBackgroundExecutor {
     }
 }
 
-/// Accept one gated background execution directly on the runtime.
 fn start_background(
     runtime: &crate::runtime::ConversationRuntime,
     call: &str,
@@ -1056,8 +1016,6 @@ async fn live_model_selection_supersedes_a_candidate_blocked_by_background_owner
             "selection retains physical background ownership"
         );
         assert_eq!(instructions(&runtime), original);
-        // Selection superseded the staged candidate; the source is prepared
-        // again over the explicit selection and stays staged.
         let reprepared = settled(&fixture, 0).await;
         assert_ne!(reprepared.desired, staged.desired);
         assert_eq!(
@@ -1081,17 +1039,11 @@ async fn live_model_selection_supersedes_a_candidate_blocked_by_background_owner
     .await;
 }
 
-/// The catalog observer cuts the runtime's binding revision without the
-/// lock a staged commit retains its binding under: a commit that lands
-/// between that cut and the observer's write keeps its newer revision, so the
-/// next model selection is not refused as a conflict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
-        // Drive the observer explicitly below. Its initial live pass must not
-        // supersede the staged candidate before the test takes its cut.
         let observer = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let observer_release = observer.arm_scoped();
         *fixture
@@ -1154,7 +1106,6 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
         })
         .await
         .unwrap();
-        // The observer holds its cut at `before`; the staged commit lands now.
         release.send_replace(true);
         runtime
             .tool_runtime()
@@ -1162,9 +1113,6 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
             .wait_until_terminal(&execution_id)
             .await
             .unwrap();
-        // Preparing the background continuation's provider request can need
-        // the application lock this observer holds. Observe the commit at
-        // the coordinator before releasing that lock, not at the provider.
         while runtime.configuration_cut().binding_revision == before {
             tokio::task::yield_now().await;
         }
@@ -1172,8 +1120,6 @@ async fn a_catalog_rebase_never_rewinds_a_binding_a_commit_retained() {
         assert_eq!(retained(&fixture), committed);
         drop(rebase_release);
         rebase.await.unwrap();
-        // The same observer can run again without re-entering the test gate.
-        // This also covers a live publication racing the explicit rebase.
         fixture
             .manager
             .rebase_runtime_catalog(&id, incarnation, &runtime);
@@ -1211,8 +1157,6 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
         let (execution_id, mut started, release) =
             start_background(&runtime, "call-background-gate");
         started.wait_for(|entered| *entered).await.unwrap();
-        // Attribution: no foreground attempt and no subagent owns work; the
-        // background registry alone owns the generation.
         assert!(
             runtime
                 .subagent_registry()
@@ -1245,9 +1189,6 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
             terminal.state,
             crate::tools::background::BackgroundLifecycle::Succeeded
         ));
-        // The execution's own terminal notification is consumed by one
-        // continuation attempt; it, not the commit, is the only model traffic
-        // settlement causes.
         fixture.gates[0].wait_entered().await;
         fixture.gates[0].release();
         let committed = applied(&fixture, 0).await;
@@ -1273,10 +1214,6 @@ async fn t11_background_ownership_defers_commit_until_it_settles() {
     .await;
 }
 
-/// Issue #518: an external edit of a supported Workspace source reaches the
-/// same native path as a Save through the bounded watcher — a notification is
-/// only invalidation — and commits automatically, recording one change fact.
-/// An edit of an ordinary project file in the same Workspace changes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn external_workspace_edit_commits_through_the_bounded_source_watch() {
     bounded(async {
@@ -1313,7 +1250,6 @@ async fn external_workspace_edit_commits_through_the_bounded_source_watch() {
     .await;
 }
 
-/// Body edits stay inert; frontmatter edits publish exactly one definition change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
     bounded(async {
@@ -1364,8 +1300,6 @@ async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
             runtime.runtime_resources().capability().revision(),
             revision
         );
-        // Only a changed definition, including a preserved metadata field,
-        // starts configuration preparation and publishes a new version.
         let frontmatter = "---\nname: guide\ndescription: Project guide\nlicense: MIT\n---\n";
         std::fs::write(skill.join("SKILL.md"), frontmatter).unwrap();
         fixture
@@ -1385,9 +1319,6 @@ async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
             changes[before].skills.added.is_empty() && changes[before].skills.removed.is_empty()
         );
         let frontmatter = frontmatter.replace("license: MIT", "license: Apache-2.0");
-        // A third version with no request between them: each fact keeps the
-        // version it installed, readable after the file moved on and the
-        // runtime that recorded them is gone.
         std::fs::write(skill.join("SKILL.md"), format!("{frontmatter}third body\n")).unwrap();
         fixture
             .manager
@@ -1432,9 +1363,6 @@ async fn skill_resources_stay_inert_and_frontmatter_changes_are_recorded() {
     .await;
 }
 
-/// A selected Workflow whose program changes under an identical name,
-/// description and input schema is a `changed` Tool: its implementation is
-/// the enabled program, and the next call runs the successor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workflow_program_only_change_records_one_changed_fact() {
     bounded(async {
@@ -1524,10 +1452,6 @@ async fn workflow_program_only_change_records_one_changed_fact() {
     .await;
 }
 
-/// A Tool runs the Named Agents it admits, so an instructions-only edit of
-/// an Agent the `review` Workflow froze and `subagent` delegates to changes
-/// both Tools, and the next Workflow call runs the edited Agent; an edit of
-/// an Agent nothing admits records nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
     bounded(async {
@@ -1612,9 +1536,6 @@ async fn named_agent_edits_change_exactly_the_tools_that_run_them() {
     .await;
 }
 
-/// A Named Agent's identity is its resolved execution, not only its
-/// definition: a Skill only a delegated child selects changes the `subagent`
-/// Tool when its content changes, while a Skill nothing runs changes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
     bounded(async {
@@ -1720,9 +1641,6 @@ async fn a_child_only_skill_version_changes_the_tool_that_runs_it() {
     .await;
 }
 
-/// Invocation overrides read the current inert catalog, even when no profile
-/// selects the changed Skill. Existing Attempt captures keep the old catalog;
-/// publication neither prepares dependencies nor records an effective change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unselected_skill_catalog_updates_future_overrides_without_preparation_or_facts() {
     bounded(async {
@@ -1847,10 +1765,6 @@ async fn unselected_skill_catalog_updates_future_overrides_without_preparation_o
     }).await;
 }
 
-/// The Model domain compares the invocations that run, not the Session's
-/// client view: a parameter change of the model only a delegated Agent
-/// selects and a provider endpoint move under unchanged selections are each
-/// one Model fact, while adding a model nothing selects records nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_facts_follow_the_invocations_that_run() {
     bounded(async {
@@ -1947,9 +1861,6 @@ async fn model_facts_follow_the_invocations_that_run() {
     .await;
 }
 
-/// A direct Model node of an enabled Workflow is a model that runs: a
-/// parameter change of the model only it names is one Model fact through
-/// the commit path, while adding a model nothing selects records nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workflow_model_node_is_a_model_that_runs() {
     bounded(async {
@@ -2029,10 +1940,6 @@ async fn a_workflow_model_node_is_a_model_that_runs() {
     .await;
 }
 
-/// Provider reports `applied` only for invocations actually installed: a
-/// capture that tunes the model only a Workflow Model node names and edits
-/// that Workflow's prompt fails capability preparation, so Provider fails
-/// too, nothing is recorded, and the runtime keeps the old Workflow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_preparation_never_reports_an_uninstalled_workflow_model() {
     bounded(async {
@@ -2060,7 +1967,6 @@ async fn a_failed_preparation_never_reports_an_uninstalled_workflow_model() {
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let resources = runtime.runtime_resources();
         let facts = configuration_changes(&runtime).len();
-        // One capture: the model only the Workflow names, and its prompt.
         let user = fixture
             .manager
             .source_settings(&SourceTarget::User)
@@ -2104,10 +2010,6 @@ async fn a_failed_preparation_never_reports_an_uninstalled_workflow_model() {
     .await;
 }
 
-/// The authorized Tool environment is part of what runs: changing one value
-/// changes the `subagent` Tool whose child inherits it and the Session's
-/// execution policy, and the retained catalog names the variable, never its
-/// value.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_environment_value_change_is_recorded_without_its_value() {
     bounded(async {
@@ -2190,9 +2092,6 @@ async fn an_environment_value_change_is_recorded_without_its_value() {
     .await;
 }
 
-/// An authorized tool-environment change is execution policy. The fact names
-/// the changed variable and does not carry its value. Skill metadata is not
-/// an environment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_authorized_environment_change_is_execution_policy() {
     bounded(async {
@@ -2241,9 +2140,6 @@ async fn an_authorized_environment_change_is_execution_policy() {
     .await;
 }
 
-/// A removal keeps what it removed: 17 Skills present since bootstrap, with
-/// no request and no earlier fact, all removed at once, stay readable in full
-/// from that one fact after the runtime is gone and the files changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removal_retains_every_removed_definition() {
     bounded(async {
@@ -2326,9 +2222,6 @@ async fn a_removal_retains_every_removed_definition() {
     .await;
 }
 
-/// Every guidance file the loader reads is watched: an external edit of the
-/// User `AGENTS.md` and of a Workspace `AGENTS.md` each commits on its own,
-/// with no save, rescan or second edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn external_guidance_edits_commit_through_the_source_watch() {
     bounded(async {
@@ -2368,8 +2261,6 @@ async fn external_guidance_edits_commit_through_the_source_watch() {
     .await;
 }
 
-/// A standalone root Markdown skill is discovered and updated from its own
-/// file notifications, without a collection event or an explicit rescan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn standalone_skill_file_notifications_publish_the_live_catalog() {
     bounded(async {
@@ -2417,9 +2308,6 @@ async fn standalone_skill_file_notifications_publish_the_live_catalog() {
     .await;
 }
 
-/// Replacing a watched Skill directory at the same path re-registers its
-/// watch before the replacement is captured: an edit landing right after that
-/// capture, before the watch loop runs again, still commits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
     bounded(async {
@@ -2464,8 +2352,6 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
             skill(&agents.join("skills-next"), "second", "one");
             std::fs::rename(agents.join("skills"), agents.join("skills-old")).unwrap();
             std::fs::rename(agents.join("skills-next"), agents.join("skills")).unwrap();
-            // The replacement's capture has read; this edit lands before the
-            // watch loop runs again and must still be observed.
             captured.entered().await;
             skill(&agents.join("skills"), "third", "three");
             captured.release();
@@ -2543,7 +2429,6 @@ async fn assert_bound_capture_respects_session_closure(detach: bool) {
         capture.await.unwrap();
         let after = fixture.manager.applications.lock().bound_source_cut(id);
         if detach {
-            // The test reaped the detached Client, so it cannot send a receipt.
             let _ = fixture.manager.shutdown_workspace_machine().await;
         } else {
             closed.settle().await.unwrap();
@@ -2632,8 +2517,6 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
             captured.release();
             stop.cancel();
         };
-        // The Client watcher also uses the capture gate. Drive the User watcher
-        // alone so only its rescan can release the observation above.
         let (watched, ()) = tokio::join!(
             fixture.manager.run_native_source_watch(stop.clone()),
             observe
@@ -2644,7 +2527,6 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
     .await;
 }
 
-/// The Client’s file notifications commit one configuration fact for a Skill edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workspace_skill_edit_commits_exactly_one_configuration_fact() {
     bounded(async {
@@ -2711,9 +2593,6 @@ async fn a_workspace_skill_edit_commits_exactly_one_configuration_fact() {
     .await;
 }
 
-/// A User Skill inside a known Workspace stays a User source: its edit,
-/// notified in another case of the User root, refreshes a Session in another
-/// cwd that consumes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
     bounded(async {
@@ -2746,8 +2625,6 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        // Register the same directory so it is also a Workspace. The
-        // injected event below models an alternate case from the User watcher.
         fixture
             .manager
             .register_workspace(
@@ -2819,10 +2696,6 @@ fn pending_notifications(fixture: &Fixture) -> std::sync::Arc<super::super::sour
         .unwrap()
 }
 
-/// A flood of notifications while a capture is slow stays bounded: the
-/// watch holds at most a fixed number of paths, then one rescan, which still
-/// reaches an edit no notification named; and the watch stops while the
-/// flood goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
     bounded(async {
@@ -2855,8 +2728,6 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
             watch_settled(&fixture).await;
             let config = user.join("rustx.toml");
             assert!(fixture.manager.notify_source_watch(modified(&config)));
-            // The pass is parked after its capture: everything below arrives
-            // while the watch is busy.
             captured.entered().await;
             std::fs::write(user.join("AGENTS.md"), "reached by the rescan").unwrap();
             let pending = pending_notifications(&fixture);
@@ -2881,7 +2752,6 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
                 applied(&fixture, 0).await;
                 tokio::task::yield_now().await;
             }
-            // Stopping is not starved by notifications that keep arriving.
             let flooding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let flood = tokio::spawn({
                 let (manager, flooding, user) =
@@ -2941,8 +2811,6 @@ fn settled_passes(fixture: &Fixture) -> tokio::sync::watch::Receiver<u64> {
         .subscribe()
 }
 
-/// Wait until the running source watch has settled its first pass, every
-/// input it found captured again, and the worker is idle.
 async fn watch_settled(fixture: &Fixture) {
     settled_passes(fixture)
         .wait_for(|passes| *passes > 0)
@@ -2953,7 +2821,6 @@ async fn watch_settled(fixture: &Fixture) {
     }
 }
 
-/// Text of the resident runtime's project instructions.
 fn project_text(runtime: &crate::runtime::ConversationRuntime) -> String {
     runtime
         .runtime_resources()
@@ -2962,7 +2829,6 @@ fn project_text(runtime: &crate::runtime::ConversationRuntime) -> String {
         .to_owned()
 }
 
-/// Exercise captured symlink dependencies through the canonical guidance file.
 fn link_workspace_guidance(fixture: &Fixture, target: &str) {
     std::os::unix::fs::symlink(target, fixture.workspaces[0].join("AGENTS.md")).unwrap();
 }
@@ -3061,9 +2927,6 @@ async fn skill_visibility_change(hide: bool) {
     .await;
 }
 
-/// A newly selected instruction file whose first capture fails stays an
-/// input: fixing only that file, through its own notification, recovers the
-/// same resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_newly_selected_file_that_fails_its_first_capture_recovers_from_its_own_edit() {
     bounded(async {
@@ -3111,9 +2974,6 @@ async fn a_newly_selected_file_that_fails_its_first_capture_recovers_from_its_ow
     .await;
 }
 
-/// A selected instruction file that is an absolute link is observed through
-/// its final target: editing only the target, through its own notification,
-/// reaches the resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edited_absolute_link_target_reaches_the_resident_runtime() {
     bounded(async {
@@ -3155,9 +3015,6 @@ async fn an_edited_absolute_link_target_reaches_the_resident_runtime() {
     .await;
 }
 
-/// Re-point `link` to `to`, notify only the link itself, and require the
-/// resident runtime of the first Session, already loaded with "version 1",
-/// to reach "version 2".
 async fn a_repointed_link_reaches_the_resident_runtime(
     fixture: &Fixture,
     link: &std::path::Path,
@@ -3194,7 +3051,6 @@ async fn a_repointed_link_reaches_the_resident_runtime(
     watched.unwrap();
 }
 
-/// Two versioned policy directories, each holding `policy.md`.
 fn versioned_policies(directory: &std::path::Path) {
     for version in ["1", "2"] {
         let path = directory.join(format!("v{version}"));
@@ -3203,8 +3059,6 @@ fn versioned_policies(directory: &std::path::Path) {
     }
 }
 
-/// An absolute directory link that passes through another link keeps that
-/// link observed: re-pointing only it reaches the resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repointed_intermediate_link_reaches_the_resident_runtime() {
     bounded(async {
@@ -3232,7 +3086,6 @@ async fn a_repointed_intermediate_link_reaches_the_resident_runtime() {
     .await;
 }
 
-/// Global AGENTS.md can use a target beneath its own resource root.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repointed_parent_link_of_global_guidance_reaches_the_resident_runtime() {
     bounded(async {
@@ -3262,10 +3115,6 @@ async fn a_repointed_parent_link_of_global_guidance_reaches_the_resident_runtime
     .await;
 }
 
-/// A newly selected instruction file whose authorization fails before it
-/// is read (its directory is a regular file) stays an input: repairing only
-/// the directory, through the directory's own notification, recovers the
-/// same resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_selected_file_beneath_a_non_directory_recovers_when_the_directory_is_repaired() {
     bounded(async {
@@ -3315,9 +3164,6 @@ async fn a_selected_file_beneath_a_non_directory_recovers_when_the_directory_is_
     .await;
 }
 
-/// An input the watcher learns of only from a capture is captured again
-/// once it is watched: an edit after that capture read it, before its watch
-/// existed, still reaches the resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
     bounded(async {
@@ -3354,7 +3200,6 @@ async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
             captured_rx.await.unwrap();
             applied(&fixture, 0).await;
             assert!(project_text(&runtime).contains("Policy version A"));
-            // The Client has captured A but has yet to watch its directory.
             std::fs::write(&policy, "Policy version B").unwrap();
             resume.send(()).unwrap();
             let mut changes = fixture.manager.configuration_changes();
@@ -3372,9 +3217,6 @@ async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
     .await;
 }
 
-/// Replacing the directory that holds a captured input with a pre-filled
-/// one notifies only the directory; that notification alone captures the
-/// new content into the resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replaced_input_directory_recaptures_its_readers() {
     bounded(async {
@@ -3433,9 +3275,6 @@ fn context_failed(fixture: &Fixture) -> bool {
         })
 }
 
-/// The first pass treats every input it finds as new: an edit after the
-/// capture that read it and before the watch started, with no notification
-/// at all, reaches the resident runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edit_before_the_watch_starts_is_captured_by_its_first_pass() {
     bounded(async {
@@ -3469,9 +3308,6 @@ async fn an_edit_before_the_watch_starts_is_captured_by_its_first_pass() {
     .await;
 }
 
-/// An execution-policy update that really published after an earlier
-/// unrecorded commit is retained: it survives unload/load, and the healthy
-/// replacement allocation recovers the Session's application view.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_published_policy_after_an_unrecorded_commit_survives_reload() {
     bounded(async {
@@ -3526,7 +3362,6 @@ async fn a_published_policy_after_an_unrecorded_commit_survives_reload() {
                 .all(|unit| !matches!(unit, UnitApplication::Uncertain { .. })),
             "a healthy replacement recovers the view: {view:?}"
         );
-        // Observers waiting on the old view learn of the recovery.
         assert!(changed.has_changed().unwrap());
         assert!(*changed.borrow_and_update() >= view.version, "{view:?}");
         fixture.manager.drain_all_runtimes().await;
@@ -3534,14 +3369,8 @@ async fn a_published_policy_after_an_unrecorded_commit_survives_reload() {
     .await;
 }
 
-/// Loading is one state switch: while the publication of a healthy
-/// replacement is parked before it attaches to the Session's application,
-/// `load()` has not returned; once it returns, the application already
-/// belongs to the replacement and observers were notified.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_load_returns_only_after_its_runtime_owns_the_application() {
-    // A parked publication blocks a worker thread: release it however this
-    // test ends.
     struct Release(std::sync::Arc<AsyncGate>);
     impl Drop for Release {
         fn drop(&mut self) {
@@ -3589,7 +3418,6 @@ async fn a_load_returns_only_after_its_runtime_owns_the_application() {
             tokio::spawn(async move { manager.load(&id, None).await.map(|_| ()) })
         };
         gate.entered().await;
-        // Parked before the attach: the resident is not reported loaded.
         tokio::task::yield_now().await;
         assert!(
             !reload.is_finished(),
@@ -3598,7 +3426,6 @@ async fn a_load_returns_only_after_its_runtime_owns_the_application() {
         assert!(uncertain(&fixture));
         gate.release();
         reload.await.unwrap().unwrap();
-        // No wait: the returned load already owns the application.
         assert!(
             !uncertain(&fixture),
             "{:?}",
@@ -3612,15 +3439,8 @@ async fn a_load_returns_only_after_its_runtime_owns_the_application() {
     .await;
 }
 
-/// A replaced allocation's late attach never takes the application back:
-/// A's publication parks after taking its runtime handle and before the
-/// application lock; meanwhile A is unloaded, B loads, and B publishes a
-/// commit it cannot record. When A resumes, the application stays B's and
-/// stays uncertain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replaced_allocation_never_reattaches_late() {
-    // A parked publication blocks a worker thread: release it however this
-    // test ends.
     struct Release(std::sync::Arc<AsyncGate>);
     impl Drop for Release {
         fn drop(&mut self) {
@@ -3645,12 +3465,10 @@ async fn a_replaced_allocation_never_reattaches_late() {
             tokio::spawn(async move { manager.load(&id, None).await.map(|_| ()) })
         };
         gate.entered().await;
-        // A is resident but parked before it attaches.
         let a = fixture.manager.configuration_runtime(&id).unwrap();
         let conversation = a.conversation_id().clone();
         drop(a);
         let _ = fixture.manager.unload(&conversation).await;
-        // B passes the gate, which parks only the first publication.
         fixture.manager.load(&id, None).await.unwrap();
         let b = fixture.manager.configuration_runtime(&id).unwrap();
         b.fail_next_configuration_record();
@@ -3685,17 +3503,8 @@ async fn a_replaced_allocation_never_reattaches_late() {
     .await;
 }
 
-/// The configuration worker never hands an application to the allocation it
-/// looked up once that allocation is gone: A could not record a commit; a
-/// comment-only edit's preparation looks A up and parks before the
-/// application lock; meanwhile A is unloaded and a healthy B loads, with
-/// nothing staged or deferred for its rebind to prepare again. When the
-/// worker resumes, the edit is prepared for B: no unit reports A's
-/// uncertainty or a policy failure from the stopped A.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_preparation_never_attaches_the_allocation_it_outlived() {
-    // A parked worker never finishes the edit: release it however this
-    // test ends.
     struct Release(std::sync::Arc<AsyncGate>);
     impl Drop for Release {
         fn drop(&mut self) {
@@ -3752,7 +3561,6 @@ async fn a_preparation_never_attaches_the_allocation_it_outlived() {
                     .await
             })
         };
-        // The worker holds A's handle, before the application lock.
         gate.entered().await;
         let _ = fixture.manager.unload(&loaded.conversation).await;
         fixture.manager.load(&id, None).await.unwrap();
@@ -3777,10 +3585,6 @@ async fn a_preparation_never_attaches_the_allocation_it_outlived() {
     .await;
 }
 
-/// The allocation's own failure decides uncertainty, not the order its
-/// settlement arrives in: a comment-only edit captured after the runtime
-/// failed to record a commit, but before that settlement reached the
-/// application owner, still reports the commit uncertain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_late_unrecorded_settlement_is_never_reported_applied() {
     bounded(async {
@@ -3799,7 +3603,6 @@ async fn a_late_unrecorded_settlement_is_never_reported_applied() {
         settlement.arm();
         runtime.fail_next_configuration_record();
         write_guidance(&fixture, "published, not recorded".into()).await;
-        // Native published B and failed to record it; its report is parked.
         settlement.entered().await;
         assert_eq!(instructions(&runtime), "published, not recorded");
         assert!(runtime.durability_failure().is_some());
@@ -3830,7 +3633,6 @@ async fn a_late_unrecorded_settlement_is_never_reported_applied() {
             view.units.values().all(|unit| *unit != UnitApplication::Applied),
             "{view:?}"
         );
-        // The superseded report arrives late and changes nothing reported.
         let mut changed = fixture.manager.configuration_changes();
         changed.mark_unchanged();
         settlement.release();
@@ -3842,10 +3644,6 @@ async fn a_late_unrecorded_settlement_is_never_reported_applied() {
     .await;
 }
 
-/// The allocation's configuration health is its own fact, not the first
-/// failure its durability gate kept: a commit the runtime could not record
-/// after an earlier, unrelated durable failure stays uncertain through a
-/// later comment-only edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unrecorded_commit_behind_an_earlier_durability_failure_stays_uncertain() {
     bounded(async {
@@ -3912,10 +3710,6 @@ async fn an_unrecorded_commit_behind_an_earlier_durability_failure_stays_uncerta
     .await;
 }
 
-/// A commit whose change fact cannot be recorded is uncertain: the generation
-/// is already published, nothing is recorded, admission is fenced by the
-/// absorbing durability failure, and nothing is applied again or reported as
-/// the previous configuration kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
     bounded(async {
@@ -3959,8 +3753,6 @@ async fn an_unrecorded_live_commit_is_uncertain_and_fences_admission() {
             desired,
             "the uncertain commit is never applied again"
         );
-        // A comment-only edit is a new source revision whose capture equals
-        // the published generation; it settles without clearing uncertainty.
         let document = fixture.workspaces[0].join("rustx.toml");
         let mut text = std::fs::read_to_string(&document).unwrap_or_default();
         text.push_str("\n# comment only\n");

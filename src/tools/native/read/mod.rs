@@ -1,6 +1,3 @@
-//! Native Read tool.
-//!
-
 #[cfg(test)]
 mod document;
 #[cfg(test)]
@@ -28,10 +25,8 @@ use input::ReadInput;
 
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "read";
-/// The canonical identity of the rustX native Read capability.
 pub(crate) const TOOL_ID: &str = "tool-read";
 
-/// The tool-owned registration of the native Read tool.
 #[must_use]
 pub(super) fn definition(policy: ToolInvocationPolicy) -> crate::tools::types::ToolDefinition {
     native_definition::<ReadInput>(
@@ -152,14 +147,9 @@ async fn run_read(
     if continuation && let Some(result) = read_published(&target, &input, context).await {
         return result;
     }
-    // Workspace files, live Bash output and Hosted Saves are Client-owned.
     let Some(scope) = context.workspace.execution_scope().cloned() else {
         return failed_result("Session execution unavailable: no admitted Execution Client");
     };
-    // The scope owns the whole dispatch: bounded admission, the single
-    // writer wait under the absolute page deadline, and the blocking
-    // exchange awaited to physical settlement even when cancellation
-    // wins — a cancelled read never detaches the wire.
     let bash = scope
         .resolve_bash_output(&target, &context.cancellation)
         .await;
@@ -209,7 +199,6 @@ async fn run_read(
             return cancelled_result(context.cancellation.reason());
         }
         Err(error) => {
-            // The first lookup may have raced promotion and physical discard.
             if continuation && let Some(result) = read_published(&target, &input, context).await {
                 return result;
             }
@@ -247,20 +236,12 @@ async fn read_published(
     })
 }
 
-/// Renders one physical-read failure as the user-meaningful diagnostic.
-/// The stable [`rustx_execution_protocol::ReadError`] code is recovered by
-/// downcast — message text is never parsed — and mapped onto the
-/// historical Read diagnostics using only the interpreted target and the
-/// whitelist's extension label. Parser details never cross the execution
-/// boundary, so a decode refusal reports the rustX classification.
 fn read_failure(
     target: &std::path::Path,
     format: Option<rustx_execution_protocol::DocumentFormat>,
     error: &std::io::Error,
 ) -> String {
     use rustx_execution_protocol::ReadError;
-    // The unavailable condition carries its own complete diagnostic —
-    // wrapping it in "cannot read" would only obscure it.
     if error.kind() == std::io::ErrorKind::NotConnected {
         return error.to_string();
     }
@@ -393,8 +374,6 @@ fn oversized_line(
         SourceExposure::Direct => "bash",
         SourceExposure::CodeMode => "tools.bash in codemode",
     };
-    // Single-quote the actual name, including embedded quotes. Input redirection
-    // also treats a leading dash as filename data.
     let quoted = path.replace('\'', "'\\''");
     if matches!(
         rustx_execution_protocol::classify_source(std::path::Path::new(path)),
@@ -453,8 +432,6 @@ mod tests {
             .description;
         assert!(description.contains("PDF, DOCX, XLSX, or PPTX"));
         assert!(description.contains("deterministic Markdown"));
-        // The tool schema stays Read-shaped: no document-specific arguments,
-        // no xberg implementation details.
         assert!(!description.contains("xberg"));
         assert!(!description.contains("OCR"));
     }
@@ -613,8 +590,6 @@ mod tests {
         let removed = ReadTool.start(invocation, execution).completion.await;
         assert!(matches!(removed.status, ToolExecutionStatus::Failed { .. }));
 
-        // The Skill's own relative reference, resolved against the package
-        // directory the location names.
         let asset = skill.join("assets/checklist.md");
         let (invocation, execution) = context("read-skill-asset", &asset.to_string_lossy());
         let asset_result = ReadTool.start(invocation, execution).completion.await;
@@ -642,8 +617,6 @@ mod tests {
             "no linked body may leak: {error}"
         );
 
-        // A missing workspace-relative path still fails; Skill locations are
-        // ordinary host paths, not virtual aliases.
         let (invocation, execution) = context(
             "read-skill-missing",
             ".agents/skills/release-guide/SKILL.md",
@@ -655,8 +628,6 @@ mod tests {
         ));
     }
 
-    /// Symlinked Skill instructions and references remain unreadable through
-    /// their link paths, even though absolute Client paths are supported.
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinked_skill_locations_are_denied() {
@@ -706,19 +677,8 @@ mod tests {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // Document projection (Issue #48)
-    // -----------------------------------------------------------------------
-
-    /// The committed corpus of deterministic document fixtures.
     const FIXTURE_ROOT: &str = "tests/fixtures/read/documents";
 
-    /// A minimal end-to-end harness: one workspace bound to a real
-    /// Session execution route (an admitted staged Execution Client)
-    /// plus the full `ToolExecutionContext`, exactly the native-tool
-    /// execution boundary. Native Read has no Server-local path, so a
-    /// harness without the route would only prove the unavailable
-    /// diagnostic.
     struct TestRead {
         _directory: tempfile::TempDir,
         execution: crate::session_execution_support::ExecutionFixture,
@@ -758,7 +718,6 @@ mod tests {
             }
         }
 
-        /// Runs one `read` invocation through the real executor boundary.
         async fn read(&self, call: &str, arguments: serde_json::Value) -> ToolExecutionResult {
             let signal = crate::runtime::CancellationSignal::new();
             self.execute_with_signal(call, arguments, &signal).await
@@ -814,16 +773,12 @@ mod tests {
             ReadTool.start(invocation, context).completion
         }
 
-        /// Writes `bytes` into the workspace and returns its absolute host
-        /// path spelling.
         fn write(&self, name: &str, bytes: &[u8]) -> String {
             let path = self.workspace.root().join(name);
             std::fs::write(&path, bytes).expect("fixture bytes");
             path.to_str().expect("workspace path is UTF-8").to_owned()
         }
 
-        /// Copies one committed corpus fixture into the authorized
-        /// workspace under its exact name and returns the absolute Client path.
         fn copy_fixture(&self, relative: &str) -> String {
             let bytes = std::fs::read(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -991,9 +946,6 @@ mod tests {
         }
     }
 
-    /// The committed binary fixtures are byte-for-byte the output of the
-    /// in-repo generator, so every fixture stays reviewable and
-    /// reproducible.
     #[test]
     fn committed_fixture_corpus_matches_the_in_repo_generator() {
         for (name, bytes) in testdata::corpus() {
@@ -1010,9 +962,6 @@ mod tests {
         }
     }
 
-    /// Each whitelisted format projects to deterministic Markdown through
-    /// the real tool boundary: a repeated read returns exactly equal
-    /// model-facing text of the ordinary textual Read kind.
     #[tokio::test]
     async fn whitelisted_documents_project_deterministic_markdown() {
         let expected_fragments: &[(&str, &[&str])] = &[
@@ -1057,7 +1006,6 @@ mod tests {
                 .read("first", serde_json::json!({ "path": path }))
                 .await;
             assert_eq!(first.status, ToolExecutionStatus::Success, "{fixture}");
-            // The model-facing result is an ordinary textual Read result.
             assert!(matches!(
                 first.content.as_slice(),
                 [ToolResultContent::Text(_)]
@@ -1099,7 +1047,6 @@ mod tests {
             .find("Page two heading. Second page body text.")
             .expect("page two text");
         assert!(one < two, "page one must precede page two");
-        // The projector separates the pages with a blank line.
         assert!(text.contains("body text.\n\nPage two heading."));
     }
 
@@ -1124,9 +1071,6 @@ mod tests {
         }
     }
 
-    /// A scanned (text-less) PDF must fail honestly. OCR and every other
-    /// model-backed inference path are excluded at compile time and
-    /// disabled at runtime, so no text can be fabricated.
     #[tokio::test]
     async fn scanned_pdf_fails_explicitly_without_ocr() {
         let read = TestRead::new();
@@ -1147,14 +1091,10 @@ mod tests {
         );
     }
 
-    /// `offset` and `limit` address the lines of the projected Markdown,
-    /// with the ordinary continuation diagnostics.
     #[tokio::test]
     async fn offset_and_limit_address_projected_markdown_lines() {
         let read = TestRead::new();
         let path = read.copy_fixture("xlsx/small.xlsx");
-        // The projected workbook has 12 lines: `## Summary`, blank, table,
-        // blank, `## Data`, blank, table.
         let page = read
             .read(
                 "page",
@@ -1166,7 +1106,6 @@ mod tests {
             text_of(&page),
             "| Metric | Value |\n| --- | --- |\n\n[8 more lines in file. Use offset=5 to continue.]"
         );
-        // Zero normalizes to one, exactly as for text files.
         let zero = read
             .read(
                 "zero",
@@ -1177,7 +1116,6 @@ mod tests {
             text_of(&zero),
             "## Summary\n\n[11 more lines in file. Use offset=2 to continue.]"
         );
-        // Offset validation sees the same line accounting as text.
         let beyond = read
             .read("beyond", serde_json::json!({ "path": path, "offset": 13 }))
             .await;
@@ -1187,8 +1125,6 @@ mod tests {
         );
     }
 
-    /// The 2000 complete-line Read bound applies to projected document
-    /// text, and the continuation offset resumes inside the projection.
     #[tokio::test]
     async fn document_projection_honors_the_2000_line_bound() {
         let read = TestRead::new();
@@ -1217,9 +1153,6 @@ mod tests {
         assert!(text_of(&tail).ends_with("| row-002100 | x |"));
     }
 
-    /// The 50KB complete-line Read bound applies to projected document
-    /// text. `original_bytes` reports the size of the complete untruncated
-    /// projection — the logical output — never the compressed source size.
     #[tokio::test]
     async fn document_projection_honors_the_50kb_byte_bound_and_honest_original_bytes() {
         let read = TestRead::new();
@@ -1235,11 +1168,6 @@ mod tests {
         );
         let state = result.truncation.expect("truncation metadata");
         assert!(state.truncated);
-        // The honest logical size: the complete projected Markdown, not the
-        // stored (compressed) .docx bytes. The decode runs on the same
-        // blocking boundary the tool itself uses.
-        // The decoder drives its own current-thread runtime, so it runs
-        // on the blocking pool here just as it does inside the Client.
         let notes_path = read.workspace.root().join("notes.docx");
         let projected = tokio::task::spawn_blocking(move || {
             rustx_document_reader::decode(
@@ -1281,8 +1209,6 @@ mod tests {
         }
     }
 
-    /// PDF bytes named `.docx` are decoded only by the DOCX decoder and
-    /// fail there; they are never reinterpreted as PDF or as text.
     #[tokio::test]
     async fn mislabeled_documents_are_never_reinterpreted() {
         let read = TestRead::new();
@@ -1298,14 +1224,9 @@ mod tests {
         );
     }
 
-    /// An unsupported binary format stays on the text path and fails as
-    /// binary even though xberg itself could decode the legacy format;
-    /// the whitelist is rustX policy, not xberg capability.
     #[tokio::test]
     async fn unsupported_binary_formats_stay_unsupported() {
         let read = TestRead::new();
-        // An OLE/CFB magic header: the legacy .doc container xberg's office
-        // support can parse, which rustX's whitelist deliberately excludes.
         let ole2: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x01];
         let path = read.write("legacy.doc", ole2);
         let result = read
@@ -1352,8 +1273,6 @@ mod tests {
         assert!(!failure_of(linked).contains("ordinary text"));
     }
 
-    /// The rustX-owned source-size bound rejects an oversized document
-    /// before any decoder runs, deterministically.
     #[tokio::test]
     async fn oversized_document_sources_fail_before_decoding() {
         let read = TestRead::new();
@@ -1379,7 +1298,6 @@ mod tests {
     async fn archive_member_accounting_rejects_packages_over_the_decoder_bound() {
         let read = TestRead::new();
 
-        // Below the bound: the equivalent package decodes normally.
         let under = read.write(
             "under-members.docx",
             &testdata::docx_with_member_count(testdata::DOCX_BASE_MEMBERS),
@@ -1390,19 +1308,12 @@ mod tests {
         assert_eq!(under_result.status, ToolExecutionStatus::Success);
         assert!(text_of(&under_result).contains("member accounting control"));
 
-        // Above the bound: rejected deterministically by the member bound.
-        // xberg 1.0.14 pins its DOCX package bound at 10_000 entries and
-        // reports a stable security-limit failure for it.
         let over = read.write(
             "over-members.docx",
             &testdata::docx_with_member_count(10_001),
         );
         let over_result = read.read("over", serde_json::json!({ "path": over })).await;
         let error = failure_of(over_result);
-        // The Agent boundary reports the stable rustX classification; the
-        // parser's detailed member-limit reason stays at the parser
-        // boundary (see the document-reader test) and never crosses the
-        // execution wire.
         assert!(
             error.contains("cannot decode") && error.contains("as DOCX"),
             "the member bound must surface as a decode refusal: {error}"
@@ -1418,11 +1329,6 @@ mod tests {
         assert_eq!(text_of(&retry), text_of(&under_result));
     }
 
-    /// Recursive embedded-object extraction is structurally disabled
-    /// (`max_archive_depth: 0`): a whitelisted DOCX carrying a real
-    /// embedded object under `word/embeddings/` — the exact prefix xberg's
-    /// recursive path scans — projects only the main body, never content
-    /// found only inside the embedded object.
     #[tokio::test]
     async fn embedded_objects_never_reach_the_projection() {
         let read = TestRead::new();
@@ -1440,28 +1346,19 @@ mod tests {
             .await;
         assert_eq!(result.status, ToolExecutionStatus::Success);
         let text = text_of(&result);
-        // Positive control: the main body is projected.
         assert!(text.contains("Embedded boundary control"));
-        // The invariant: embedded-only content never surfaces.
         assert!(
             !text.contains("SECRET EMBEDDED PAYLOAD"),
             "embedded object content leaked into the projection: {text}"
         );
     }
 
-    /// Cancellation observable before dispatch means the exchange is
-    /// never admitted — no request frame is ever written — and the tool
-    /// settles as cancelled.
-    // The session guard deliberately spans the awaits: it serializes the
-    // hook-using tests within this single-threaded test runtime.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_cancelled_read_is_never_dispatched() {
         let read = TestRead::new();
         let path = read.write("pre-cancelled.docx", &testdata::docx());
         let _session = document::read_hooks::lock_session();
-        // The post-send cut: `starts` literally counts request frames
-        // written to the wire.
         let hook = document::read_hooks::install_sent(std::path::Path::new(&path));
 
         let signal = crate::runtime::CancellationSignal::new();
@@ -1480,13 +1377,6 @@ mod tests {
         assert_eq!(hook.starts(), 0, "a cancelled read writes no request frame");
     }
 
-    /// Cancellation observed while the exchange is parked inside its
-    /// acceptance gate — before the linearized `with_active` grant —
-    /// still yields zero request frames: releasing the gate lets the
-    /// grant run, and the grant refuses. The connection itself is never
-    /// touched.
-    // The session guard deliberately spans the awaits: it serializes the
-    // hook-using tests within this single-threaded test runtime.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_cancelled_admission_writes_no_request_frame() {
@@ -1494,21 +1384,15 @@ mod tests {
         let path = read.write("gate-cancelled.docx", &testdata::docx());
         let _session = document::read_hooks::lock_session();
         let mut hook = document::read_hooks::install_gated(std::path::Path::new(&path));
-        // A second watcher on the post-send cut is impossible (one hook
-        // at a time), so the reply counter is the evidence no frame ever
-        // reached the Client: an answered request would count a reply.
         let signal = crate::runtime::CancellationSignal::new();
         let mut read_future =
             read.execute_with_signal("doc", serde_json::json!({ "path": path }), &signal);
 
-        // The worker reaches the acceptance gate and parks there.
         let probed =
             std::future::poll_fn(|cx| std::task::Poll::Ready(read_future.as_mut().poll(cx))).await;
         assert!(probed.is_pending(), "read must not settle immediately");
         hook.wait_started().await;
 
-        // Cancellation becomes observable while the exchange is gated
-        // inside its own admission — before `with_active` runs.
         signal.cancel();
         hook.release();
 
@@ -1528,48 +1412,24 @@ mod tests {
         );
     }
 
-    /// Cancellation observed after dispatch admission: Read stays pending
-    /// at the exact cut where cancellation is observable and the admitted
-    /// blocking exchange is still physically gated, waits for the accepted
-    /// operation's reply before settling, discards its successful semantic
-    /// result, and settles as the normalized cancelled result. (Blocking-
-    /// task physical settlement itself is established by the production
-    /// executor's `exchange.await`; this test proves Read cannot settle
-    /// before that await has done its job.)
-    ///
-    /// The synchronization is fully deterministic (rendezvous edges and
-    /// explicit probes, no sleeps): an implementation that returned
-    /// `Cancelled` immediately without awaiting the blocking task would be
-    /// `Ready` at the post-cancellation pre-release probe and fail here.
-    // The session guard deliberately spans the awaits: it serializes the
-    // hook-using tests within this single-threaded test runtime.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn document_read_settles_cancelled_after_dispatch_started() {
         let read = TestRead::new();
-        // A valid document: the decode, if allowed to finish, would succeed.
         let path = read.write("gated.docx", &testdata::docx());
         let _session = document::read_hooks::lock_session();
-        // The post-send cut: the exchange is gated with its request frame
-        // already on the wire and the reply unread — an accepted exchange
-        // the settlement await must still run to its physical end.
         let mut hook = document::read_hooks::install_sent_gated(std::path::Path::new(&path));
 
         let signal = crate::runtime::CancellationSignal::new();
         let mut read_future =
             read.execute_with_signal("doc", serde_json::json!({ "path": path }), &signal);
 
-        // 1. First poll: admits the exchange (spawns the blocking task).
         let probed =
             std::future::poll_fn(|cx| std::task::Poll::Ready(read_future.as_mut().poll(cx))).await;
         assert!(probed.is_pending(), "read must not settle immediately");
 
-        // 2. Start rendezvous: the dispatch worker has definitely entered
-        //    the exchange and is about to block in the gate.
         hook.wait_started().await;
 
-        // 3. While the exchange is physically gated, Read must not report
-        //    any semantic result.
         let probed =
             std::future::poll_fn(|cx| std::task::Poll::Ready(read_future.as_mut().poll(cx))).await;
         assert!(
@@ -1577,13 +1437,8 @@ mod tests {
             "a gated exchange must not settle: {probed:?}"
         );
 
-        // 4. Cancellation becomes observable while the exchange is gated.
         signal.cancel();
 
-        // 5. The critical cut: cancellation observable AND the admitted
-        //    blocking exchange still physically gated. Read must remain
-        //    pending here — it may only settle after the blocking task has
-        //    physically settled.
         let probed =
             std::future::poll_fn(|cx| std::task::Poll::Ready(read_future.as_mut().poll(cx))).await;
         assert!(
@@ -1591,18 +1446,11 @@ mod tests {
             "Read must not settle while the admitted blocking exchange is still physically running: {probed:?}"
         );
 
-        // 6. The accepted exchange has not replied yet.
         assert!(!hook.replied());
 
-        // 7–8. Release the gate, then rendezvous on the reply the
-        //       accepted exchange must produce. Without the executor's
-        //       settlement await this rendezvous would race an
-        //       already-settled (abandoned) tool.
         hook.release();
         hook.wait_replied().await;
 
-        // 9. Read settles as the normalized cancelled result: the
-        //    exchange's success is discarded.
         let result = read_future.await;
         assert_eq!(
             result.status,
@@ -1612,7 +1460,6 @@ mod tests {
             }
         );
 
-        // 10. Exactly one dispatch and exactly one reply.
         assert_eq!(hook.starts(), 1);
         assert_eq!(hook.replies(), 1);
     }

@@ -63,8 +63,6 @@ fn agent(text: &str) -> InboundDraft {
     }
 }
 
-/// Opens a file-backed store at a fresh temp path and returns it with the
-/// path retained so the same file can be reopened.
 fn file_store() -> (SqliteConversationStore, std::path::PathBuf) {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
@@ -73,14 +71,10 @@ fn file_store() -> (SqliteConversationStore, std::path::PathBuf) {
         &path,
     )
     .expect("open store");
-    // Leak the temp dir so the file survives this scope; tests reopen it.
     std::mem::forget(dir);
     (store, path)
 }
 
-/// Accepted Human, Runtime, and Agent inbound each survive an immediate
-/// reopen (process death) before any adoption, with their exact identity,
-/// sequence, provenance, and timestamp intact.
 #[test]
 fn accepted_inbound_survives_reopen_before_adoption() {
     let (store, path) = file_store();
@@ -133,8 +127,6 @@ fn accepted_inbound_survives_reopen_before_adoption() {
     let _ = path;
 }
 
-/// Mixed provenance shares one durable per-conversation sequence domain and
-/// the committed order remains stable after reopening the store.
 #[test]
 fn mixed_provenance_uses_one_durable_sequence_domain() {
     let (store, path) = file_store();
@@ -169,8 +161,6 @@ fn mixed_provenance_uses_one_durable_sequence_domain() {
     let _ = path;
 }
 
-/// A safe boundary freezes a finite watermark: an item accepted after the
-/// selection is excluded from the selected batch and belongs to the next one.
 #[test]
 fn finite_watermark_excludes_post_watermark_arrivals() {
     let store = Arc::new(
@@ -186,10 +176,7 @@ fn finite_watermark_excludes_post_watermark_arrivals() {
         .expect("select")
         .expect("batch");
     assert_eq!(batch.watermark.get(), 2);
-    // A post-watermark arrival.
     store.accept_inbound(runtime("C")).expect("C");
-    // The selected batch is frozen: adoption through its watermark adopts
-    // exactly A and B, never C.
     let adopted = store
         .adopt_pending_batch(batch.watermark, None)
         .expect("adopt");
@@ -206,8 +193,6 @@ fn finite_watermark_excludes_post_watermark_arrivals() {
     );
 }
 
-/// Crash before adoption leaves the item pending; crash after adoption leaves
-/// it canonical exactly once and never re-adoptable.
 #[test]
 fn adoption_is_atomic_and_exactly_once_across_reopen() {
     let (store, path) = file_store();
@@ -223,8 +208,6 @@ fn adoption_is_atomic_and_exactly_once_across_reopen() {
     assert_eq!(adopted.items.len(), 2);
     drop(store);
 
-    // Crash after the adoption commit: canonical owns both messages exactly
-    // once and they are no longer independently re-adoptable.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -247,7 +230,6 @@ fn adoption_is_atomic_and_exactly_once_across_reopen() {
         ],
         "each adopted inbound is a distinct canonical message in sequence order"
     );
-    // Adopting the same watermark again finds nothing pending.
     let again = reopened
         .adopt_pending_batch(rustx::runtime::inbound::InboundSequence::new(2), None)
         .expect("adopt again");
@@ -258,9 +240,6 @@ fn adoption_is_atomic_and_exactly_once_across_reopen() {
     let _ = path;
 }
 
-/// A producer retry with the same committed correlation is exactly-once: it
-/// returns the same acceptance (even after adoption) and never allocates a
-/// second semantic delivery.
 #[test]
 fn producer_correlation_retry_is_exactly_once() {
     let store = Arc::new(
@@ -285,8 +264,6 @@ fn producer_correlation_retry_is_exactly_once() {
     assert!(retry.retried);
     assert_eq!(store.load_pending().expect("load").len(), 1);
 
-    // Adopt, then retry again: the retry still resolves to the same
-    // acceptance and produces no new pending/canonical delivery.
     store
         .adopt_pending_batch(first.sequence, None)
         .expect("adopt");
@@ -313,8 +290,6 @@ fn producer_correlation_retry_is_exactly_once() {
     );
 }
 
-/// A failed acceptance returns no success and leaves no visible pending item
-/// or consumed sequence.
 #[test]
 fn failed_acceptance_leaves_nothing() {
     let store = Arc::new(
@@ -323,7 +298,6 @@ fn failed_acceptance_leaves_nothing() {
         ))
         .expect("in-memory"),
     );
-    // Empty content is rejected before any durable work.
     let empty = InboundDraft {
         content: Vec::new(),
         ..human("empty")
@@ -332,8 +306,6 @@ fn failed_acceptance_leaves_nothing() {
         store.accept_inbound(empty),
         Err(ConversationStoreError::EmptyContent)
     ));
-    // A producer-supplied duplicate message id is rejected and consumes
-    // nothing.
     store.accept_inbound(human("ok")).expect("ok");
     let duplicate = InboundDraft {
         message_id: Some(MessageId::new(
@@ -379,12 +351,10 @@ fn tool_block(id: &str) -> MessageBlock {
     })
 }
 
-/// Opening an existing Session file only accepts identities it already contains.
 #[test]
 fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
-    // First open binds the database to conv-A.
     let store = SqliteConversationStore::open(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
@@ -392,7 +362,6 @@ fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     .expect("open");
     store.accept_inbound(human("hi")).expect("accept");
     drop(store);
-    // Reopen as conv-A succeeds with the original data intact.
     let reopened = SqliteConversationStore::open_existing(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
@@ -400,13 +369,11 @@ fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     .expect("reopen");
     assert_eq!(reopened.load_pending().expect("load").len(), 1);
     drop(reopened);
-    // Opening an absent Conversation through the existing-only API fails.
     let missing = ConversationId::new("conv_530bdfb5-8243-79aa-8d17-20f3da5355fc");
     assert!(matches!(
         SqliteConversationStore::open_existing(missing.clone(), &path),
         Err(ConversationStoreError::InvalidReference(detail)) if detail.contains(missing.as_str())
     ));
-    // No mutation: conv-A still owns its accepted pending item.
     let again = SqliteConversationStore::open_existing(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
@@ -419,9 +386,6 @@ fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     );
 }
 
-/// Issue #63 canonical adoption (Finding 2): the durable Message Ledger is a
-/// complete ordered prefix — it preserves Assistant and Tool facts that occur
-/// between two inbound adoption commits, not a filtered subsequence.
 #[test]
 fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen() {
     let dir = tempdir().expect("temp dir");
@@ -431,7 +395,6 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
         &path,
     )
     .expect("open");
-    // Initial canonical prefix.
     store
         .initialize(&[MessageBlock::User(
             rustx::message::types::UserMessageBlock {
@@ -443,13 +406,10 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
             },
         )])
         .expect("seed");
-    // Inbound batch 1.
     store.accept_inbound(human("A")).expect("accept A");
     store
         .adopt_pending_batch(rustx::runtime::inbound::InboundSequence::new(1), None)
         .expect("adopt A");
-    // Intervening canonical facts (assistant + tool) between the two
-    // inbound adoptions, appended through the canonical durability seam.
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
@@ -466,15 +426,12 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
         }))
         .expect("assistant");
     store.append_canonical(&tool_block("tool-1")).expect("tool");
-    // Inbound batch 2.
     store.accept_inbound(human("B")).expect("accept B");
     store
         .adopt_pending_batch(rustx::runtime::inbound::InboundSequence::new(2), None)
         .expect("adopt B");
     drop(store);
 
-    // Reopen: the durable ledger is the complete ordered prefix, never a
-    // filtered subsequence.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -502,9 +459,6 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
     );
 }
 
-/// Issue #63 (seed identity): reopening an existing durable conversation
-/// verifies that the re-supplied bootstrap initial messages equal the
-/// persisted initial prefix instead of silently ignoring a mismatch.
 #[test]
 fn initialize_verifies_the_initial_history() {
     let dir = tempdir().expect("temp dir");
@@ -526,7 +480,6 @@ fn initialize_verifies_the_initial_history() {
     store.initialize(&initial).expect("seed");
     drop(store);
 
-    // A matching re-supply is accepted.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -535,7 +488,6 @@ fn initialize_verifies_the_initial_history() {
     reopened.initialize(&initial).expect("matching seed");
     drop(reopened);
 
-    // A mismatched re-supply is a typed failure, not a silent ignore.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -556,17 +508,6 @@ fn initialize_verifies_the_initial_history() {
     ));
 }
 
-/// A seeded lineage's parts land in their durable homes, history included.
-///
-/// `initialize_lineage` is the seam a Session clone/fork/tree uses, and its
-/// whole reason for existing is that a conversation's canonical history, its
-/// Surface projection, and the operations that produced that projection are
-/// not the same set of facts. The seed below is a compacted source's shape —
-/// a summary that is the *newest* Ledger row and the *only* active one, over
-/// facts it retired — and the assertions are that the Ledger keeps all of
-/// it, the Surface shows only what the history leaves active, the Surface
-/// order is the history's rather than the Ledger's, and the seeded lineage
-/// retains that history as its own.
 #[test]
 fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     let user = |id: &str, text: &str| {
@@ -650,9 +591,6 @@ fn a_seeded_lineage_retains_projection_dependencies_after_source_deletion() {
     reopened.projected_history().unwrap();
 }
 
-/// A seeded Surface history that does not replay against its own Ledger is
-/// refused. A store that accepted one would hold a retained operation log it
-/// could never reconstruct.
 #[test]
 fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
     let live = MessageBlock::User(rustx::message::types::UserMessageBlock {
@@ -662,7 +600,6 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
         kind: InboundKind::Message,
         timestamp: None,
     });
-    // An operation naming a fact the seeded Ledger does not carry.
     assert!(matches!(
         LineageSeed::replayed(
             vec![live.clone()],
@@ -672,7 +609,6 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
         ),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    // A history that does not replay: the same message appended twice.
     assert!(matches!(
         LineageSeed::replayed(
             vec![live.clone()],
@@ -696,17 +632,6 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
     );
 }
 
-/// Replaying is necessary and not sufficient. `LineageSeed` is the public
-/// durable authority a lineage copy is admitted through, so it has to refuse
-/// every seed no sequence of durable transitions could have produced — not
-/// only the ones that fail to project.
-///
-/// The pairing it enforces is the one the runtime commits: a canonical row
-/// and the single Surface operation that introduces it are written in the
-/// same transaction, so the Ledger in commit order *is* the identities the
-/// history introduces in revision order. Both seeds below satisfy every
-/// reference, replay cleanly to a well-formed Surface, and are still states
-/// the store can never reach.
 #[test]
 fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
     let user = |id: &str, text: &str| {
@@ -719,10 +644,6 @@ fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
         })
     };
 
-    // A Ledger ordered against its own history. Every reference resolves and
-    // the replay yields [A, B], but the two rows were introduced in the
-    // opposite order to the one the Ledger records, which no pair of commits
-    // produces.
     assert!(
         matches!(
             LineageSeed::replayed(
@@ -741,12 +662,6 @@ fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
         "a seeded Ledger ordered against its own operation history is refused"
     );
 
-    // A canonical row no operation introduces or retires. It replays fine —
-    // the history never mentions it — and that is exactly the danger: it is
-    // conversation state with no Surface provenance whatsoever, invisible to
-    // the boundaries a later fork of this lineage reads, and fully visible to
-    // everything that rebuilds from canonical history, the task list
-    // included.
     assert!(
         matches!(
             LineageSeed::replayed(
@@ -761,11 +676,6 @@ fn a_seeded_lineage_must_introduce_its_ledger_in_ledger_order() {
     );
 }
 
-/// Issue #63 bootstrap identity: the durable store records one immutable
-/// bootstrap initial-history identity (exact message count + content
-/// digest) at the first seed, and every reopen must re-supply an initial
-/// history exactly equal to the original — never a shorter prefix, never
-/// an empty replacement, never the same identities with changed content.
 #[test]
 fn initial_history_identity_is_exact() {
     let user = |id: &str, text: &str| {
@@ -781,23 +691,18 @@ fn initial_history_identity_is_exact() {
     let path = dir.path().join("inbound.db");
     let original = vec![user("msg-a", "A"), user("msg-b", "B")];
 
-    // First bootstrap establishes the identity (and the seed rows).
     let store = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
     )
     .expect("open");
     store.initialize(&original).expect("first bootstrap");
-    // Grow the durable Ledger beyond the bootstrap boundary, exactly as
-    // live execution does (adopted inbound, assistant facts, ...).
     store.accept_inbound(human("C")).expect("accept C");
     store
         .adopt_pending_batch(rustx::runtime::inbound::InboundSequence::new(1), None)
         .expect("adopt C");
     drop(store);
 
-    // Reopen with the exact original: accepted even though the Ledger has
-    // grown past the bootstrap boundary.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -807,8 +712,6 @@ fn initial_history_identity_is_exact() {
         .initialize(&original)
         .expect("the exact original initial history is accepted");
 
-    // A shorter prefix is rejected: the boundary is not inferred from the
-    // current Ledger.
     assert!(
         matches!(
             reopened.initialize(&original[..1]),
@@ -816,7 +719,6 @@ fn initial_history_identity_is_exact() {
         ),
         "a shorter prefix of the original bootstrap must be rejected"
     );
-    // An empty replacement of a non-empty bootstrap is rejected.
     assert!(
         matches!(
             reopened.initialize(&[]),
@@ -824,7 +726,6 @@ fn initial_history_identity_is_exact() {
         ),
         "an empty replacement of a non-empty bootstrap must be rejected"
     );
-    // The same identities with changed semantic content are rejected.
     assert!(
         matches!(
             reopened.initialize(&[user("msg-a", "changed"), user("msg-b", "B")]),
@@ -832,7 +733,6 @@ fn initial_history_identity_is_exact() {
         ),
         "changed content under the same identities must be rejected"
     );
-    // A longer re-supply (original plus extra messages) is rejected.
     assert!(
         matches!(
             reopened.initialize(&[user("msg-a", "A"), user("msg-b", "B"), user("msg-c", "C")]),
@@ -841,8 +741,6 @@ fn initial_history_identity_is_exact() {
         "a superset of the original bootstrap must be rejected"
     );
     drop(reopened);
-    // The exact original is still accepted after every rejected attempt:
-    // a failed validation mutates nothing.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -853,9 +751,6 @@ fn initial_history_identity_is_exact() {
         .expect("rejected validations never consume the identity");
 }
 
-/// Issue #63 bootstrap identity: an explicitly empty initial history is a
-/// valid bootstrap, recorded distinctly from "never initialized" — a later
-/// empty re-supply is accepted and a non-empty one is rejected.
 #[test]
 fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     let user = |id: &str, text: &str| {
@@ -870,7 +765,6 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("inbound.db");
 
-    // First bootstrap with an explicitly empty initial history.
     let store = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -881,7 +775,6 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
         .expect("an empty initial history is a valid bootstrap");
     drop(store);
 
-    // Reopen: empty matches the recorded empty bootstrap exactly.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         &path,
@@ -890,8 +783,6 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     reopened
         .initialize(&[])
         .expect("the recorded empty bootstrap accepts an empty re-supply");
-    // A non-empty re-supply is rejected: "initialized empty" is not
-    // "uninitialized".
     assert!(
         matches!(
             reopened.initialize(&[user("msg-a", "A")]),
@@ -901,9 +792,6 @@ fn empty_initial_history_is_an_explicit_bootstrap_identity() {
     );
 }
 
-/// Issue #63 bootstrap identity: a canonical Ledger that exists without
-/// its bootstrap identity fails closed — the initial-history boundary is
-/// never guessed from the current Ledger content.
 #[test]
 fn ledger_without_bootstrap_identity_fails_closed() {
     let dir = tempdir().expect("temp dir");
@@ -913,16 +801,12 @@ fn ledger_without_bootstrap_identity_fails_closed() {
         &path,
     )
     .expect("open");
-    // Build canonical content without ever seeding (accepted + adopted
-    // inbound appends to the Ledger directly).
     store.accept_inbound(human("A")).expect("accept A");
     store
         .adopt_pending_batch(rustx::runtime::inbound::InboundSequence::new(1), None)
         .expect("adopt A");
     assert_eq!(store.load_canonical().expect("load").len(), 1);
 
-    // A first seed over an orphan Ledger cannot establish an exact
-    // bootstrap boundary: it fails closed instead of guessing.
     assert!(
         matches!(
             store.initialize(&[]),
@@ -932,9 +816,6 @@ fn ledger_without_bootstrap_identity_fails_closed() {
     );
 }
 
-/// Issue #63 (correlation identity): reusing an idempotency key with a
-/// conflicting semantic payload is a typed conflict, never a silent return of
-/// the original acceptance.
 #[test]
 fn correlation_conflict_is_rejected_typed() {
     let store = Arc::new(
@@ -962,12 +843,9 @@ fn correlation_conflict_is_rejected_typed() {
         conflict,
         ConversationStoreError::CorrelationConflict { ref correlation } if correlation == "background-terminal:exec_1"
     ));
-    // The original acceptance is unchanged.
     assert_eq!(store.load_pending().expect("load").len(), 1);
 }
 
-/// The remaining restart gate is structural: an incomplete tool turn fails
-/// closed, while durable Surface compaction history is safe to reopen.
 #[test]
 fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
     use rustx::conversation::recovery_safety;
@@ -995,10 +873,8 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
     });
     let tool = tool_block("call-1");
 
-    // Complete tool group is safe.
     recovery_safety(&[user("u0"), assistant.clone(), tool.clone()]).expect("complete is safe");
 
-    // Incomplete tool tail fails closed.
     assert!(matches!(
         recovery_safety(&[user("u0"), assistant.clone()]),
         Err(rustx::conversation::RecoverySafetyError::IncompleteToolTurn { .. })
@@ -1209,7 +1085,6 @@ fn mutation_response_loss_and_reopen_expose_exact_committed_outcome() {
     let (store, path) = file_store();
     let edited = store.accept_inbound(human("old")).unwrap();
     let removed = store.accept_inbound(human("gone")).unwrap();
-    // Commit, deliberately discard responses, then destroy process-local owners.
     let _ = store
         .edit_pending(&pending_ref(&edited), "durable")
         .unwrap();
@@ -1258,9 +1133,6 @@ fn mutation_exact_identity_isolates_conversations_and_edits_text_blocks() {
         "conv_d9298a10-d1b0-7358-87dc-4bd85dac641b",
     ))
     .unwrap();
-    // The reference is an occurrence inside the Store's authority, not a
-    // cross-conversation bearer token. Advance A with a genuine removed
-    // occurrence so its selected sequence is absent from B's native inbox.
     let prior = store.accept_inbound(human("prior A occurrence")).unwrap();
     assert!(matches!(
         store.remove_pending(&pending_ref(&prior)),

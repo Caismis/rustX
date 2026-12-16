@@ -1,13 +1,7 @@
-//! Display domain sources from native observations. Owner sources are prepared
-//! outside projection synchronization. Agent detail reads use the native
-//! registry; activity is folded only into the current working snapshot.
 use super::{Arc, ConversationObservation, background_view};
 #[cfg(test)]
 use super::{ConversationStore, MessageId};
 
-/// No Store operation occurs under the native Projection synchronization
-/// boundary. Preparation serializes drain order; every prepared observation
-/// still folds and publishes only under the one Projection lock.
 pub(super) fn source_value<T>(value: T) -> Arc<super::super::domain::SourceValue<T>> {
     Arc::new(super::super::domain::SourceValue::new(Arc::new(value)))
 }
@@ -48,9 +42,6 @@ pub(super) fn prepare_display_sources(observation: &ConversationObservation) {
         _ => {}
     }
 }
-/// These callbacks carry complete immutable owner receipts and no J debt.
-/// Registry callbacks hold their native owner lock: this selection must never
-/// invoke Registry reads or source preparation that reacquires that owner.
 pub(super) fn native_actor_transition(observation: &ConversationObservation) -> bool {
     match observation {
         ConversationObservation::Published { observation, .. } => {
@@ -66,9 +57,6 @@ pub(super) fn native_actor_transition(observation: &ConversationObservation) -> 
         | ConversationObservation::PendingHead { .. }
         | ConversationObservation::InteractionPending { .. }
         | ConversationObservation::InteractionSettled { .. }
-        // Native drain already owns this finite state transition. Publish it
-        // before return, so projection close cannot discard a queued shutdown.
-        // Preparation is CPU-only and never re-enters the coordinator.
         | ConversationObservation::Shutdown => true,
         #[cfg(test)]
         ConversationObservation::InteractionRemoved { .. } => true,
@@ -84,8 +72,6 @@ pub(super) fn native_actor_transition(observation: &ConversationObservation) -> 
         ConversationObservation::ObservationBatch(items) => {
             !items.is_empty() && items.iter().all(native_actor_transition)
         }
-        // Durable transitions are discharged by their indexed source proof,
-        // and disposable progress/activity remains in the existing finite lanes.
         _ => false,
     }
 }

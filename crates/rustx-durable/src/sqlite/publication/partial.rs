@@ -1,5 +1,3 @@
-//! Assemble the committed prefix of an interrupted generation.
-
 use std::collections::{BTreeMap, HashMap};
 
 use rustx_publication::{PublicationFrame, PublicationPayload};

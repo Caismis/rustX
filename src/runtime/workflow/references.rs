@@ -1,5 +1,3 @@
-//! Executable reads, including reads inherited by nested bodies. Literal data
-//! and schema metadata never create variable dependencies.
 use super::{WorkflowNodeDefinition, WorkflowPredicate, WorkflowValue};
 
 fn value<'a>(input: &'a WorkflowValue, reads: &mut Vec<&'a [String]>) {

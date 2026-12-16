@@ -1,9 +1,5 @@
-//! An Agent's output routes and failure handling, as
-//! Dify's Agent node.
 use super::*;
 
-/// A `triage` Agent whose outgoing edges and `done` return are authored;
-/// every return yields `{result: string}` from the named reference.
 fn agent(node: Value, exits: &[(&str, Option<WorkflowPort>, &str)]) -> WorkflowDefinition {
     let mut nodes = BTreeMap::from([("triage".into(), serde_json::from_value(node).unwrap())]);
     let mut edges = Vec::new();
@@ -65,7 +61,6 @@ fn routes_are_exits_the_child_picks_through_a_required_switch() {
     };
     assert_eq!(compiled.terminal_schema().as_ref(), Some(value));
 
-    // A declared schema keeps its fields and gains the switch.
     let structured = node(&json!({"routes":routes(),"output":{"type":"json_schema",
         "schema":schema(json!({"reason":{"type":"string"}}), &["reason"])}}));
     compile_test(agent(
@@ -100,7 +95,6 @@ fn routes_are_exits_the_child_picks_through_a_required_switch() {
         ("edited", Some(WorkflowPort::case("revise")), "triage.text"),
     ];
     for definition in [
-        // Every route leads somewhere, and a routed Agent has no `next`.
         agent(node(&json!({"routes":routes()})), &both[..1]),
         agent(
             node(&json!({"routes":routes()})),
@@ -113,7 +107,6 @@ fn routes_are_exits_the_child_picks_through_a_required_switch() {
         agent(node(&json!({"routes":reserved})), &both),
         agent(node(&json!({"routes":duplicate})), &both),
         agent(node(&json!({"routes":undescribed})), &both),
-        // The switch is reserved once routes exist.
         agent(
             node(&json!({"routes":routes(),"output":{"type":"json_schema",
                 "schema":schema(json!({"switch":{"type":"string"}}), &[])}})),
@@ -135,7 +128,6 @@ fn only_the_fail_path_sees_the_error_and_defaults_satisfy_the_node_value() {
         ],
     ))
     .unwrap();
-    // Routes and a fail branch together: each route is a success path.
     let mut routed_fail = node(&fail);
     routed_fail["routes"] = routes();
     compile_test(agent(
@@ -183,7 +175,6 @@ fn only_the_fail_path_sees_the_error_and_defaults_satisfy_the_node_value() {
                 ("recover", Some(WorkflowPort::Fail), "triage.text"),
             ],
         ),
-        // A routed default names one of its routes.
         agent(
             node(
                 &json!({"routes":routes(),"on_error":{"type":"default_value",
@@ -277,7 +268,6 @@ async fn rendered_agent_task_is_preserved_across_the_delegate_frame() {
     assert_eq!(run.await.unwrap().unwrap(), json!({"result":"reviewed"}));
 }
 
-/// Runs `definition` with one scripted child answering `result`.
 #[cfg(unix)]
 async fn run(
     definition: WorkflowDefinition,
@@ -429,7 +419,6 @@ async fn the_child_switch_selects_the_route_and_its_text_flows_on() {
     assert!(events.iter().any(|event| matches!(event,
         RuntimeEvent::WorkflowBranchSelected { port, successor, .. }
             if *port == WorkflowPort::case("revise") && successor == "edited")));
-    // A switch outside the routes is the child's failure, never a guess.
     let (outcome, _) = run(
         routed(),
         ChildResultStatus::Succeeded,
@@ -476,7 +465,6 @@ async fn a_failed_child_takes_the_fail_branch_or_its_default() {
     )
     .await;
     assert_eq!(outcome.unwrap(), json!({"result":"Needs a human look."}));
-    // Without a strategy the run still stops.
     let (outcome, _) = run(
         agent(node(&json!({})), &[("done", None, "triage.text")]),
         ChildResultStatus::Failed,

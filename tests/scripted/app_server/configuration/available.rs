@@ -1,7 +1,4 @@
-//! The available binding new Sessions use: preparation failures and retries,
-//! cold Sessions outside the residency budget, workflow-only agent rebuilds,
-//! healthy registration and process restarts.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -113,9 +110,6 @@ async fn t09_t13_t15_new_sessions_use_available_during_preparation_failure_and_r
             guidance(&retained(&during).project_context_files),
             "available after success"
         );
-        // Loading composes the retained binding, then queues the cold Session's
-        // current desired configuration. Hold that second preparation so its
-        // valid commit cannot race the assertion about the first binding.
         reload_probe.before_configuration_prepare.arm();
         fixture.manager.load(&after_failure, None).await.unwrap();
         reload_probe.before_configuration_prepare.entered().await;
@@ -167,7 +161,6 @@ async fn t06_t15_configuration_save_keeps_cold_sessions_outside_residency_budget
                 .id,
         );
     }
-    // Persist the small process limit so source reconciliation keeps it.
     let source = fixture
         .manager
         .source_settings(&crate::local_runtime::configuration::settings::SourceTarget::User)
@@ -248,7 +241,6 @@ async fn t06_t15_configuration_save_keeps_cold_sessions_outside_residency_budget
     );
     fixture.manager.load(&ids[0], None).await.unwrap();
     let runtime = fixture.manager.configuration_runtime(&ids[0]).unwrap();
-    // The resident Session commits; the cold ones stay unloaded.
     loop {
         if fixture
             .manager
@@ -270,8 +262,6 @@ async fn t06_t15_configuration_save_keeps_cold_sessions_outside_residency_budget
         guidance(runtime.runtime_resources().project_context_files()),
         "cold desired context"
     );
-    // It composed from the retained binding and committed the cold desire on
-    // top of it, as one recorded reallocation.
     let facts = configuration_changes(&runtime);
     let [change] = facts.as_slice() else {
         panic!("one reallocation fact: {facts:?}");
@@ -353,8 +343,6 @@ async fn t09_t15_new_session_during_preparation_keeps_available_binding_after_su
             .unwrap()
             .historical_canonical_history()
             .unwrap();
-        // Residency prepares the desired source again and commits it without
-        // a client; canonical history is untouched.
         session_applied(&fixture, &during).await;
         assert_eq!(
             guidance(runtime.runtime_resources().project_context_files()),
@@ -393,8 +381,6 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
         toml::from_str(&std::fs::read_to_string(&source.user.path).unwrap()).unwrap();
     document["agent"]["model"]["model"] = "local/b".into();
     document["models"].as_table_mut().unwrap().remove("local/a");
-    // Require real capability construction as well as new provider/default
-    // preparation; the old Session cannot bind this catalog to its selection.
     document["agent"]["tools"]["native"] =
         toml::from_str("read = 'direct'\ngrep = 'direct'").unwrap();
     std::fs::write(&source.user.path, toml::to_string(&document).unwrap()).unwrap();
@@ -407,10 +393,6 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
         )
         .await
         .unwrap();
-    // The removed selection blocks neither the source generation nor the
-    // catalog: the Provider unit publishes at once, reporting the Session's
-    // selection unavailable, and the real capability change prepared against
-    // that published binding commits automatically.
     let committed = applied(&fixture, 0).await;
     assert!(
         committed
@@ -461,11 +443,8 @@ async fn t09_available_default_preparation_is_independent_of_retained_session_se
             .find(|tool| tool.name == "read")
             .unwrap()
             .execution_policy,
-        // Product default after removing native_tools execution overlays.
         crate::tools::types::ToolExecutionPolicy::ForegroundOnly
     );
-    // The commit published the capabilities; the old Session keeps its
-    // configured selection, still unavailable, and the published catalog.
     let view = runtime.model_view();
     assert_eq!(view.configured.model.to_string(), "local/a");
     assert!(view.unavailable.unwrap().contains("local/a"));
@@ -548,8 +527,6 @@ async fn workflow_only_agent_change(model_change: bool) {
         assert!(child.to_string().contains(if model_change { "reviewer A" } else { "reviewer B" }));
         let retained = fixture.manager.sessions.configuration_bindings.lock().unwrap()[id].clone();
         assert_eq!(retained.same_provider(&retained_before), !model_change);
-        // The admitted generation keeps its captured definition. A fresh
-        // Client lookup refuses the replacement outside the registered workspace.
         let moved = workspace.parent().unwrap().join("outside-agents");
         std::fs::rename(agent.parent().unwrap(), &moved).unwrap();
         std::os::unix::fs::symlink(&moved, agent.parent().unwrap()).unwrap();
@@ -592,7 +569,6 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
         .probe(&fixture.sessions[0].active_conversation_id);
     std::fs::write(fixture.workspaces[0].join("rustx.toml"),
         "approval_mode='full_access'\n[model_timeout_policy]\nresponse_start_timeout_seconds=12.345\nstream_idle_timeout_seconds=23.456\n[tool_deadline_policy]\nhard_deadline_seconds=34.567\n[subagents]\nmax_concurrent=3\n").unwrap();
-    // Save publishes policy independently; Instructions then explicitly adopt.
     write_guidance(&fixture, "healthy N+1".into()).await;
     settled(&fixture, 0).await;
     let independent =

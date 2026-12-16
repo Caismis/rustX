@@ -1,4 +1,3 @@
-//! The seekable structural representation of an owning fact.
 use super::{Connection, ConversationStoreError, storage};
 use crate::observation::{
     ObservationValueChunk, RequestObservationField, RequestObservationKey, RequestObservationPage,
@@ -11,7 +10,6 @@ pub struct Source(pub SeekableObservationSource);
 
 impl Source {
     pub fn new(source: SeekableObservationSource) -> Result<Self, ConversationStoreError> {
-        // Validate encoded field paths using the active traversal stack.
         let mut siblings: Vec<std::collections::HashSet<String>> = Vec::new();
         source
             .visit_field_geometry(|field| {
@@ -51,8 +49,6 @@ impl Source {
         if Sha256::digest(json.as_bytes()).as_slice() != digest {
             return Err(storage("native event bytes changed"));
         }
-        // A Value preserves the original order and the explicit nulls in the
-        // native record, including nonfinite progress values emitted as null.
         let mut value: serde_json::Value = super::super::decode(&json, "observation event")?;
         if value["sequence"].as_u64() != Some(sequence)
             || value["event"]["type"].as_str() != Some(&kind)

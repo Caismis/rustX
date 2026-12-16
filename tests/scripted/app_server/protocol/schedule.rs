@@ -1,4 +1,3 @@
-//! Product controls use the real cold writer and never manufacture an attachment.
 #![allow(clippy::large_futures, clippy::too_many_lines)]
 use super::*;
 use crate::scheduler::{

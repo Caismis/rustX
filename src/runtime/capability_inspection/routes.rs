@@ -1,6 +1,3 @@
-//! Display evidence for a frozen route. Only the selection owner decides
-//! reachability. This layer joins its decisions to public binding and policy
-//! metadata without retaining transports, credentials or executable handles.
 use std::collections::BTreeMap;
 
 use crate::capabilities::ToolSourceId;
@@ -293,7 +290,6 @@ impl CapabilityInspection {
                     .and_then(|routes| routes.tools.get_mut(definition.source_local_name()))
                 && route.permissions.is_none()
             {
-                // A child may only retain its exact executable registration.
                 route.bind(
                     registration.resource_permissions,
                     PermissionOrigin::Registration,

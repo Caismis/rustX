@@ -215,7 +215,6 @@ impl std::fmt::Debug for LocalRuntimeDependencies {
     }
 }
 
-/// Captured at native submission receipt, before any load or source-resolution wait.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SubmissionIntent(tokio::time::Instant);
 impl SubmissionIntent {
@@ -231,8 +230,6 @@ struct InitialSubmissionState {
     policy: Option<super::config::McpStartupPolicyDocument>,
 }
 
-/// Shared by a loading owner and a submission that may arrive later. Early
-/// preparation has no elapsed deadline; the first native intent arms it once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct McpInitialSubmission {
     state: Arc<std::sync::Mutex<InitialSubmissionState>>,
@@ -255,8 +252,6 @@ impl McpInitialSubmission {
         );
         self.arm(&state)
     }
-    /// A load is only a prospective recovery receipt. Ordinary empty attaches
-    /// remain unarmed until durable evidence proves accepted executable work.
     pub(crate) fn note_recovery_receipt(&self, receipt: SubmissionIntent) {
         let mut state = self.state.lock().expect("initial submission");
         state.recovery_received = Some(
@@ -278,15 +273,11 @@ impl McpInitialSubmission {
         let Some(received) = received else {
             return Ok(());
         };
-        // Recognition is read-only. Native bootstrap still owns reconciliation
-        // and consumes the same existing recovery policy after ownership transfer.
         let pending = store
             .load_pending()
             .map_err(|error| LocalRuntimeError::ToolRuntime {
                 detail: error.to_string(),
             })?;
-        // A recovered Claim only retires its prior owner; only an Accepted
-        // Workflow can start fresh work and arm this load's original receipt.
         let scheduled = store.scheduled_workflow_pending(256).map_err(|error| {
             LocalRuntimeError::ToolRuntime {
                 detail: error.to_string(),
@@ -353,9 +344,6 @@ pub struct LocalConversationCore {
     tool_runtime: ConversationToolRuntime,
     capability: CapabilityCoordinator,
     workflow_terminal: Option<WorkflowChildTerminal>,
-    /// The configuration-owner resource preparation of a root Session
-    /// composition. A subagent child's generation is frozen by its parent and
-    /// is never prepared again, so it has none.
     resource_loader: Option<Arc<LocalRuntimeResourceLoader>>,
     standalone_execution: Option<super::session_runtime_manager::StandaloneExecution>,
 }
@@ -635,9 +623,6 @@ impl LocalConversationCore {
         Ok(())
     }
 
-    /// Composes one selected native `SessionNode`'s linear conversation from
-    /// current runtime configuration plus the Session-local persistent state.
-    /// This method never reads or writes `SessionCatalog` state.
     #[cfg(test)]
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub(crate) async fn compose_from_config(
@@ -713,8 +698,6 @@ impl LocalConversationCore {
         .await
     }
 
-    /// The shared native composition consumes already-admitted allocation authority.
-    /// Session callers must acquire it before resolving authoritative cold settings.
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub(crate) async fn compose_with_access(
         paths: &AdmittedSessionConfig,
@@ -735,7 +718,7 @@ impl LocalConversationCore {
         >,
         lineage_request: Option<Arc<crate::durable::store::LineageRequest>>,
     ) -> Result<Self, LocalRuntimeError> {
-        startup.note_recovery_receipt(SubmissionIntent::now()); // Keep the one-shot preparation state off the awaiting caller's stack.
+        startup.note_recovery_receipt(SubmissionIntent::now());
         Box::pin(async move {
             startup
                 .bind_policy(paths.config.mcp_startup_policy)
@@ -748,10 +731,7 @@ impl LocalConversationCore {
                     detail: error.to_string(),
                 }
             })?;
-            let product_root = conversation_access.root().to_path_buf(); // The current runtime default was validated by the composition
-            // caller before any first-Session publication. Validate it here too
-            // for direct low-level callers, while the selected durable Session
-            // model remains an independent Session-local choice.
+            let product_root = conversation_access.root().to_path_buf();
             paths
                 .validate_resource_authority()
                 .map_err(|detail| LocalRuntimeError::Capability { detail })?;
@@ -759,9 +739,6 @@ impl LocalConversationCore {
             if let Some(default) = &runtime_config.agent.model {
                 SessionModelState::new(registry.clone(), default.clone())?;
             }
-            // A persisted selection the catalog no longer admits composes an
-            // unavailable Session: it loads, advertises this catalog and admits
-            // nothing until a valid selection is committed.
             let model = SessionModelState::restore(
                 registry.clone(),
                 session_state
@@ -773,24 +750,12 @@ impl LocalConversationCore {
                     })?,
             )?;
 
-            // Initial Root Plugin selection comes from the resolved CFG3 profile.
-            // Later configuration adoption publishes a new profile; admitted work
-            // retains its generation. Conversation Todo/Goal state owners remain
-            // stable independently of whether a generation exposes their Tools.
-            // Named Agents resolve their own independent Plugin profiles.
-            let extensions = runtime_config.extension_composition(); // 5-6. The conversation identity authority and the one conversation
-            // tool runtime (workspace, runtime-private artifact root, canonical
-            // mailbox, background registry, base authorized environment, and the
-            // Todo/Goal domain owners).
+            let extensions = runtime_config.extension_composition();
             let base_environment = runtime_config.tool_environment()?;
             let mut tool_runtime_config = crate::tools::runtime::ConversationRuntimeConfig::new(
                 &paths.workspace,
                 artifacts_root.clone(),
-            ) // The one frozen composition, handed to its materialization owner.
-            // Everything Todo downstream — the Tool plane the coordinator
-            // composes, the presentation Agent Status consumes, the Runtime
-            // Client projection — is derived from what this materializes, never
-            // configured a second time.
+            )
             .with_extensions(extensions.clone());
             tool_runtime_config.lifecycle = Some(conversation_access.clone());
             tool_runtime_config.environment = Some(base_environment.clone());
@@ -841,14 +806,7 @@ impl LocalConversationCore {
                     &product_root,
                     conversation_id.clone(),
                 ),
-            )); // 7-8. The base tool registry with the explicit native composition,
-            // using *this* conversation's background registry for the
-            // `execution` intrinsic and this conversation's subagent
-            // registry for the `subagent` intrinsic (Issue #60).
-            // The named-subagent catalog of the launch generation. It is
-            // loaded before the base registry, because the `subagent`
-            // intrinsic's model-facing description is generated from exactly
-            // the catalog this generation admits.
+            ));
             let subagent_catalog = paths.subagents.clone();
             let main_admission = runtime_config
                 .agent
@@ -857,14 +815,8 @@ impl LocalConversationCore {
                 .cloned()
                 .collect::<BTreeSet<_>>();
             let main_catalog = subagent_catalog.selected_definitions(&main_admission);
-            let mut workflows = paths.workflows.as_ref().clone(); //
-            // The frozen model timeout policy is resolved once here so the
-            // parent runtime and every launched subagent child share exactly
-            // the same deadlines (Issue #138): the child inherits the policy
-            // through its typed startup specification and applies it locally.
-            let model_timeout_policy = runtime_config.timeout_policy()?; // The frozen tool execution-liveness policy (Issue #204) follows the
-            // same inheritance: one generic policy for the parent runtime and
-            // every subagent child, carried through the typed child spec.
+            let mut workflows = paths.workflows.as_ref().clone();
+            let model_timeout_policy = runtime_config.timeout_policy()?;
             let tool_deadline_policy = runtime_config.tool_deadline_policy()?;
             let subagents = crate::runtime::subagent::SubagentRegistry::new(
                 crate::runtime::subagent::SubagentRegistryConfig {
@@ -897,19 +849,13 @@ impl LocalConversationCore {
                                     detail: error.to_string(),
                                 })?
                             }
-                        }, // Child conversation stores and their disposable
-                        // physical incarnations live below the launch's one
-                        // runtime-private root. Keeping this identity namespace
-                        // independent of the selected Session's artifact path
-                        // lets a later generic inspection attach by
-                        // `child_conversation_id` alone.
+                        },
                         product_root: crate::runtime::local_storage::ProductRoot::clone(
                             &conversation_access,
                         ),
                     }, // The Session's authorized execution binding. Children
                     // share it; no Git or isolated resource is derived from it.
-                    workspace: tool_runtime.workspace().root().to_path_buf(), // Generation-owned capacity belongs to the live registry;
-                    // safe-boundary publication replaces capacity when no child owns it.
+                    workspace: tool_runtime.workspace().root().to_path_buf(),
                     max_active: runtime_config.subagents.max_concurrent,
                 },
             )
@@ -945,13 +891,9 @@ impl LocalConversationCore {
             crate::tools::host::register(&mut base_registry, host_tools, &dependencies.host_tools)
                 .map_err(|detail| LocalRuntimeError::Capability { detail })?;
 
-            // Launch resolution froze the ordered Skill collections.
-            // Package discovery reserves Workspace shadows before validation;
-            // Agent profiles independently select prompt visibility.
             let skill_discovery = SkillDiscoveryConfig {
                 automatic: paths.skill_sources.clone(),
-            }; // 9. The resolver supplied the complete CFG3 profile and policies.
-            // The existing coordinator prepares only finite admitted source demand.
+            };
             let source_demand = admitted_source_demand(
                 &runtime_config,
                 &paths.subagents,
@@ -965,9 +907,7 @@ impl LocalConversationCore {
                 source_demand,
                 conversation_id: tool_runtime.conversation_id().clone(),
                 workspace: tool_runtime.workspace().clone(),
-                base_tool_registry: Arc::new(base_registry), // Stable owner-backed Plugin registrations. Each generation's
-                // authored profile selects enabled Plugins independently of
-                // ordinary Tool availability; Todo/Goal state remains domain-owned.
+                base_tool_registry: Arc::new(base_registry),
                 extension_tools: tool_runtime.extension_tool_plane(),
                 agent_activation: AgentActivation {
                     profile: runtime_config.agent.clone(),
@@ -996,12 +936,6 @@ impl LocalConversationCore {
             }
             let startup_owner = capability.clone();
             let outcome = async {
-                // 10-11. Build one complete candidate off-side before publishing any
-                // capability or resource state. The named-subagent catalog, its two
-                // admission domains, the discovered Workflow programs, project
-                // instructions, and the capability candidate are validated as one
-                // coherent generation. Root Direct failures reject it, and
-                // Workflow and hook admission retain their own source outcomes.
                 let mut retried = false;
                 let (capability_snapshot, resource_data) = loop {
                     workflows = paths.workflows.as_ref().clone();
@@ -1045,10 +979,7 @@ impl LocalConversationCore {
                         LocalRuntimeError::Capability {
                             detail: error.to_string(),
                         }
-                    })?; // This is the sole startup publication boundary. Every value below
-                    // was admitted against the exact candidate that is now committed,
-                    // so startup cannot expose a capability generation whose subagent or
-                    // Workflow catalog belongs to another configuration generation.
+                    })?;
                     let (candidate, resource_data) = prepared.into_parts();
                     match capability.commit(candidate) {
                         Ok(snapshot) => break (snapshot, resource_data),
@@ -1083,19 +1014,13 @@ impl LocalConversationCore {
                         .clone()
                         .unwrap_or_else(|| Arc::new(paths.credentials.clone())),
                     workflow_runtime,
-                )); // Reopening a selected lineage must re-supply only its immutable
-                // bootstrap prefix to ConversationRuntime. Later canonical turns are
-                // recovered by the runtime itself; passing the whole transcript here
-                // would incorrectly change the store's bootstrap identity.
+                ));
                 let initial_messages = tool_runtime
                     .durable_store()
                     .load_bootstrap_history()
                     .map_err(|error| LocalRuntimeError::ToolRuntime {
                         detail: error.to_string(),
-                    })?; // 12-13. The context policy/estimator/status pieces and the one
-                // authoritative conversation runtime coordinator, constructed
-                // **inactive**: the final composition path activates it after the
-                // optional Runtime Client host binds.
+                    })?;
                 let runtime = ConversationRuntime::new_session_owned(RuntimeConversationConfig {
                     explicit_model: session_state.model.is_some(),
                     agent_id: runtime_config.agent_id.clone(),
@@ -1106,10 +1031,6 @@ impl LocalConversationCore {
                     context: ConversationContextConfig {
                         status_clock: Arc::clone(&dependencies.status_clock),
                         estimator: Arc::clone(&dependencies.estimator),
-                        // The root Agent's frozen native Agent Extension composition
-                        // is materialized here, once, and never again (Issue #256).
-                        // Its Todo half was materialized alongside the conversation's
-                        // other owned resources in the tool runtime above.
                         status_engine: extensions
                             .agent_status_engine(Arc::clone(&dependencies.status_clock)),
                     },
@@ -1174,8 +1095,6 @@ impl LocalConversationCore {
         &self.capability
     }
 
-    /// How this core settles, when it was composed for a Workflow-owned
-    /// `AgentRun`.
     pub(crate) fn workflow_terminal(&self) -> Option<WorkflowChildTerminal> {
         self.workflow_terminal.clone()
     }
@@ -1196,20 +1115,7 @@ impl LocalConversationCore {
         Ok(runtime)
     }
 
-    /// Binds the Runtime Client host over the composed runtime and stops
-    /// there: the returned runtime is **inert**.
-    ///
-    /// Binding and activation are separated so a caller with work of its
-    /// own before activation — the runtime manager's display-projection
-    /// arming, a child's interaction route and observation subscription — can
-    /// place it between them. Every fallible composition step is then on the
-    /// pre-activation side, and the activation that follows cannot fail.
     pub(crate) fn into_bound(self) -> Result<LocalConversationRuntime, LocalRuntimeError> {
-        // 14. The Runtime Client projection/control/attachment adapter over
-        // that runtime. Binding is a pre-activation composition decision
-        // (Issue #61): the runtime is still inert here, so the host's
-        // initial snapshot is the runtime's real state at the activation
-        // cut and no bootstrap fact can fabricate a live client event.
         let host = RuntimeClientHost::new(RuntimeClientHostConfig {
             runtime: self.runtime.clone(),
             replay_limit: None,
@@ -1224,7 +1130,6 @@ impl LocalConversationCore {
     /// the one [`LocalConversationCore::compose`] builds.
     #[must_use]
     pub fn into_headless(self) -> HeadlessConversationRuntime {
-        // The one explicit lifecycle boundary, without step 14.
         self.runtime.activate();
         HeadlessConversationRuntime { core: self }
     }
@@ -1267,10 +1172,6 @@ async fn prepare_standalone_configuration(
     prepared
 }
 
-/// Loads the current model catalog and constructs its resolved binding
-/// authority. This is intentionally a composition concern, not a
-/// `SessionCatalog` concern: callers can validate the current runtime default
-/// before publishing a first durable Session.
 pub(crate) fn load_model_registry(
     paths: &AdmittedSessionConfig,
     dependencies: &LocalRuntimeDependencies,

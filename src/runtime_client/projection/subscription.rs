@@ -1,4 +1,3 @@
-//! Subscribers: consumed cursors into the one bounded replay ring plus wakeups.
 use super::SharedSnapshot;
 use super::{
     Arc, Notify, RuntimeClientCursor, RuntimeClientError, RuntimeClientProjection,
@@ -15,9 +14,6 @@ impl Drop for Subscriber {
 }
 
 impl RuntimeClientProjection {
-    /// The oldest cursor a subscription can still serve: one before the
-    /// oldest retained replay entry, or the current cursor when the ring
-    /// is empty.
     pub(super) fn earliest_serviceable(&self) -> RuntimeClientCursor {
         match self.replay.front() {
             Some((cursor, _)) => RuntimeClientCursor::new(cursor.get().saturating_sub(1)),
@@ -74,15 +70,6 @@ impl RuntimeClientProjection {
         Ok((subscriber_id, notify))
     }
 
-    /// Polls one registered subscriber for the next retained event after
-    /// its consumed cursor, advancing that cursor on delivery.
-    ///
-    /// This is the one delivery path: exactly one retained ring entry is
-    /// handed out per call, so a consumer can never observe a
-    /// non-contiguous cursor sequence. If the events the subscriber still
-    /// needs were evicted, the poll reports [`SubscriberPoll::Lagged`]
-    /// without advancing the cursor — the condition is stable and terminal
-    /// until the client re-subscribes.
     pub(crate) fn poll_subscriber(&mut self, subscriber_id: u64) -> SubscriberPoll {
         if self.exhausted {
             return SubscriberPoll::Exhausted;
@@ -110,8 +97,6 @@ impl RuntimeClientProjection {
                 earliest_serviceable: earliest,
             };
         }
-        // Published cursors advance by one and eviction removes only a
-        // prefix. A following subscriber is usually at the far end of the ring.
         let wanted = consumed.get().checked_add(1);
         let Some((cursor, event)) = wanted
             .and_then(|wanted| wanted.checked_sub(self.replay.front()?.0.get()))
@@ -119,9 +104,6 @@ impl RuntimeClientProjection {
             .and_then(|index| self.replay.get(index))
             .filter(|(cursor, _)| Some(cursor.get()) == wanted)
         else {
-            // Unreachable while `consumed < self.cursor` and
-            // `consumed >= earliest_serviceable`; treated as lag rather
-            // than as a silent skip.
             return SubscriberPoll::Lagged {
                 after_cursor: consumed,
                 earliest_serviceable: earliest,
@@ -139,9 +121,6 @@ impl RuntimeClientProjection {
         })
     }
 
-    /// Removes one registered subscriber (attachment detach, re-subscribe,
-    /// or a dropped subscription handle) and wakes it so a parked consumer
-    /// observes the closure instead of waiting forever.
     pub(crate) fn remove_subscriber(&mut self, subscriber_id: u64) {
         if let Some(index) = self
             .subscribers
@@ -153,27 +132,22 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// The current cursor (host observability/tests).
     #[cfg(test)]
     pub(crate) fn cursor(&self) -> RuntimeClientCursor {
         self.cursor
     }
 
-    /// Forces the cursor near exhaustion (overflow tests).
     #[cfg(test)]
     pub(crate) fn force_cursor_for_test(&mut self, value: u64) {
         self.cursor = RuntimeClientCursor::new(value);
     }
 
-    /// The current snapshot read model reference (host/tests).
     pub(crate) fn snapshot_ref(&self) -> &SharedSnapshot {
         self.published_seed
             .as_ref()
             .map_or(&self.snapshot, |seed| &seed.snapshot)
     }
 
-    /// The current snapshot read model reference, failing explicitly once
-    /// the observation stream is exhausted.
     pub(crate) fn snapshot_ref_checked(&self) -> Result<&SharedSnapshot, RuntimeClientError> {
         if self.exhausted {
             return Err(RuntimeClientError::ProjectionExhausted);
@@ -186,7 +160,6 @@ impl RuntimeClientProjection {
         Ok(self.snapshot_ref())
     }
 
-    /// The retained replay ring (tests).
     #[cfg(test)]
     pub(crate) fn replay_len(&self) -> usize {
         self.replay.len()

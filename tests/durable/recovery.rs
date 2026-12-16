@@ -59,10 +59,6 @@ use rustx::runtime::types::{CancellationReason, RuntimeClock, RuntimeError, Syst
 use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
 use tempfile::TempDir;
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
 const CONVERSATION: &str = "conv_913f99b1-8948-7c08-a391-6a5251940cc1";
 
 fn fixed_time() -> DateTime<Utc> {
@@ -71,8 +67,6 @@ fn fixed_time() -> DateTime<Utc> {
         .expect("valid fixed time")
 }
 
-/// A fixed clock: every recovery-generated timestamp is deterministic, so a
-/// repeated restart produces byte-identical facts.
 #[derive(Debug, Clone, Copy)]
 struct FixedClock;
 
@@ -86,7 +80,6 @@ fn conversation_id() -> ConversationId {
     ConversationId::new(CONVERSATION)
 }
 
-/// A retained temp directory plus the durable database path inside it.
 struct Durable {
     _dir: TempDir,
     path: std::path::PathBuf,
@@ -99,8 +92,6 @@ impl Durable {
         Self { _dir: dir, path }
     }
 
-    /// Opens the same durable conversation again. Between two `open` calls the
-    /// previous handle has been dropped, which is the crash boundary.
     fn open(&self) -> SqliteConversationStore {
         SqliteConversationStore::open(conversation_id(), &self.path).expect("open durable store")
     }
@@ -169,14 +160,6 @@ fn success_result(body: &str) -> ToolExecutionResult {
     }
 }
 
-/// Commits exactly the durable transition `repair_tool_turns` commits: the
-/// canonical `ToolResult` sibling plus its `ToolMessageCommitted` fact, with
-/// the recovery envelope carrying **no** attempt identity.
-///
-/// This is the narrow, deterministic hook the second-crash regressions use:
-/// it builds the "recovery repair committed, attempt terminal absent" durable
-/// prefix without sleeps or timing — the exact prefix that must reclassify
-/// truthfully on the next startup.
 fn commit_recovery_tool_repair(
     store: &SqliteConversationStore,
     assistant_message_id: &str,
@@ -240,7 +223,6 @@ fn invocation(model: &str) -> ModelInvocationConfig {
     }
 }
 
-/// Freezes one Request Snapshot exactly as the live request-start path does.
 fn snapshot_at(
     store: &SqliteConversationStore,
     attempt_id: &AttemptId,
@@ -275,7 +257,6 @@ fn snapshot_at(
     snapshot
 }
 
-/// Runs the real recovery pipeline over a freshly reopened durable store.
 fn recover_reopened(durable: &Durable) -> RecoveryReport {
     let store = durable.open();
     recover(&store, &FixedClock).expect("recovery succeeds")
@@ -312,13 +293,6 @@ fn terminal_count(events: &[RuntimeEvent], attempt_id: &AttemptId) -> usize {
         .count()
 }
 
-// ---------------------------------------------------------------------------
-// Test A — accepted Pending Inbound before the crash
-// ---------------------------------------------------------------------------
-
-/// Accepted-but-not-yet-adopted inbound survives a crash with its exact
-/// durable identity, stays pending, and is classified as ordinary admissible
-/// work — never as something recovery has to recreate from producer state.
 #[test]
 fn accepted_pending_inbound_survives_a_crash_unchanged() {
     let durable = Durable::new();
@@ -378,22 +352,11 @@ fn accepted_pending_inbound_survives_a_crash_unchanged() {
     );
 }
 
-/// A lineage seeded from supplied history — a fork, a clone, a tree node, a
-/// persona seed — owes no answer for its own bootstrap prefix.
-///
-/// The prefix ends in an ordinary human message, exactly like an adopted turn
-/// this conversation accepted, so no canonical *shape* can tell the two apart.
-/// The difference is durable and structural: supplied history enters through
-/// `initialize`, which is not an adoption and commits no answer obligation, so
-/// a reopened forked lineage starts nothing until its own first inbound
-/// arrives.
 #[test]
 fn a_seeded_lineage_owes_no_answer_for_its_bootstrap_prefix() {
     let durable = Durable::new();
     {
         let store = durable.open();
-        // The exact `/fork` seed shape: the canonical prefix up to and
-        // including the selected user message.
         store
             .initialize(&[
                 user_block("seed-user-1", "the forked question"),
@@ -411,8 +374,6 @@ fn a_seeded_lineage_owes_no_answer_for_its_bootstrap_prefix() {
     );
     assert!(report.reconciliation().is_empty());
 
-    // The same lineage after it accepts and adopts one message of its own does
-    // owe an answer, so the rule is about adoption rather than about seeds.
     {
         let store = durable.open();
         let batch = {
@@ -433,15 +394,6 @@ fn a_seeded_lineage_owes_no_answer_for_its_bootstrap_prefix() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test B — crash after the canonical adoption commit
-// ---------------------------------------------------------------------------
-
-/// The exact adoption boundary: the Ledger append, the Surface advance, the
-/// checkpoint, and the pending deletion commit together. After a crash the
-/// `UserMessage` is canonical exactly once, under the same `MessageId`, and it
-/// is never re-adopted. Identity — not content equality — is the idempotency
-/// key.
 #[test]
 fn crash_after_adoption_keeps_the_user_message_canonical_exactly_once() {
     let durable = Durable::new();
@@ -480,24 +432,12 @@ fn crash_after_adoption_keeps_the_user_message_canonical_exactly_once() {
         canonical.iter().map(message_id_of).collect::<Vec<_>>(),
         vec![accepted.message_id.clone()],
     );
-    // Re-adopting the same watermark finds nothing: the durable transition
-    // consumed the pending record in the same transaction.
     assert!(
         adopt_through(&store, accepted.sequence).is_empty(),
         "an adopted item can never re-enter adoption"
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test C — crash before the request-start commit
-// ---------------------------------------------------------------------------
-
-/// An attempt that was admitted and whose inbound was already canonicalized,
-/// but which crashed before any external start commit, is Class B.
-///
-/// Nothing claims a request started, no `ModelRequestStarted` is fabricated,
-/// the canonical turn is not lost, and continuation is explicitly permitted
-/// because no external side effect is outstanding.
 #[test]
 fn crash_before_request_start_is_class_b_and_permits_continuation() {
     let durable = Durable::new();
@@ -517,7 +457,6 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
                 },
             ))
             .expect("attempt started");
-        // CRASH: no ModelRequestStarted, no ToolExecutionStarted.
     }
 
     let store = durable.open();
@@ -534,7 +473,6 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
         plan.resume(),
         ResumeDisposition::ContinueAdoptedTurn { goal: None }
     );
-    // Classification is pure: the same durable facts classify identically.
     assert_eq!(RecoveryPlan::classify(&evidence), plan);
 
     let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
@@ -557,7 +495,6 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
         "no fake provider failure is invented for lifecycle symmetry"
     );
     assert_eq!(terminal_count(&events, &attempt), 1);
-    // The already-canonical user turn is intact and was not re-adopted.
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
     assert_eq!(
         store.load_pending().expect("pending"),
@@ -565,21 +502,6 @@ fn crash_before_request_start_is_class_b_and_permits_continuation() {
     );
 }
 
-/// The answer obligation survives the recovery terminal that recovery itself
-/// writes, and keeps surviving an unbounded chain of deaths in the
-/// adoption/request-start window.
-///
-/// This is the durability half of the Class-B permission. Reconciliation
-/// terminalizes the interrupted attempt with `RestartInterrupted` **before**
-/// the continuation it just permitted can reach a `ModelRequestStarted`. If
-/// that terminal consumed the obligation like a decided one, the very next
-/// process death would reopen a conversation whose journal holds an adopted
-/// canonical turn, a terminal attempt, and no obligation — and the accepted
-/// message would be stranded forever with nothing pending to re-admit it.
-///
-/// A `RestartInterrupted` terminal is a statement about a dead *attempt*, not
-/// a decision about the *turn*, so the obligation transfers to whichever
-/// attempt continues the turn next.
 #[test]
 fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
     let durable = Durable::new();
@@ -600,11 +522,8 @@ fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
                 },
             ))
             .expect("attempt started");
-        // CRASH #1, inside the attempt-start window.
     }
 
-    // Recovery #1 permits the continuation *and* durably terminalizes the
-    // dead attempt in the same pass.
     let first = recover_reopened(&durable);
     assert_eq!(
         first.resume(),
@@ -615,8 +534,6 @@ fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
         Some(&attempt_one)
     );
 
-    // Reopening that durable authority with no further work must reach the
-    // same verdict: recovery never destroys its own permission.
     let repeated = recover_reopened(&durable);
     assert_eq!(
         repeated.attempt_class(),
@@ -634,8 +551,6 @@ fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
     );
 
     {
-        // The permitted continuation starts its new attempt and dies again in
-        // exactly the same window.
         let store = durable.open();
         store
             .append_event(envelope(
@@ -647,7 +562,6 @@ fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
                 },
             ))
             .expect("attempt started");
-        // CRASH #2, before any request start.
     }
 
     let second = recover_reopened(&durable);
@@ -667,7 +581,6 @@ fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
         Some(&attempt_two)
     );
 
-    // The turn was never re-adopted, never duplicated, and never answered.
     let store = durable.open();
     assert_eq!(store.load_canonical().expect("canonical").len(), 1);
     assert_eq!(
@@ -691,13 +604,6 @@ fn the_answer_obligation_survives_a_chain_of_recovery_terminals() {
     );
 }
 
-/// A *decided* terminal still consumes the obligation, so the survival rule
-/// above is about `RestartInterrupted` alone and not about attempt terminals
-/// in general.
-///
-/// A cancelled turn is the sharpest case: it is adopted, canonical, and
-/// permanently unanswered, and a reopened runtime must still start nothing
-/// for it.
 #[test]
 fn a_decided_terminal_still_consumes_the_answer_obligation() {
     let durable = Durable::new();
@@ -743,13 +649,6 @@ fn a_decided_terminal_still_consumes_the_answer_obligation() {
     assert!(report.reconciliation().is_empty());
 }
 
-/// The same survival rule under Class E: an attempt whose *previous* request
-/// outcome is durably known, carrying a turn adopted after it at a safe
-/// boundary.
-///
-/// Recovery terminalizes that attempt honestly — nothing is resent — and the
-/// newly adopted turn, which never reached a request start, is still owed an
-/// answer after the terminal commits.
 #[test]
 fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
     let durable = Durable::new();
@@ -790,8 +689,6 @@ fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
                 },
             ))
             .expect("request completed");
-        // The live attempt drains a second message at a safe boundary and
-        // dies before the request that would carry it.
         let second = store.accept_inbound(human("second")).expect("accept");
         adopt_through(&store, second.sequence);
     }
@@ -823,17 +720,6 @@ fn a_known_outcome_terminal_transfers_the_obligation_of_a_later_adopted_turn() {
     assert!(repeated.reconciliation().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Test D — request start committed, provider outcome unknown
-// ---------------------------------------------------------------------------
-
-/// The critical class. `RequestSnapshot` + `ModelRequestStarted` exist, no
-/// request outcome and no attempt terminal do.
-///
-/// Recovery reconstructs the exact historical provider-neutral request (for
-/// diagnosis and audit), classifies the outcome as indeterminate, settles the
-/// attempt, and resends nothing. Reconstructability is explicitly **not**
-/// replay permission.
 #[test]
 fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
     let durable = Durable::new();
@@ -859,14 +745,12 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
             .expect("attempt started");
         let snapshot = snapshot_at(&store, &attempt, "0", "model-before-restart");
         request_id = snapshot.request_id.clone();
-        // The one request-start transaction: snapshot + ModelRequestStarted.
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
         historical = store
             .reconstruct_model_request(&request_id)
             .expect("historical request");
-        // CRASH: no ModelRequestCompleted, no ModelRequestFailed, no terminal.
     }
 
     let store = durable.open();
@@ -886,7 +770,6 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
         "an unknown provider outcome never authorizes a continuation"
     );
 
-    // Exact historical reconstruction, from frozen durable facts alone.
     let reconstructed = store
         .reconstruct_model_request(&request_id)
         .expect("reconstruct after restart");
@@ -923,8 +806,6 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestFailed { .. })),
         "recovery never invents a provider failure"
     );
-    // The attempt settles; the request outcome stays unknown. Those are
-    // different facts and recovery keeps them apart.
     let terminal = events
         .iter()
         .find_map(|event| match event {
@@ -946,22 +827,8 @@ fn started_request_with_unknown_outcome_is_indeterminate_and_never_resent() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tests E1 / E2 — external outcome durably known, canonical settlement missing
-// ---------------------------------------------------------------------------
-
-/// A model request whose provider outcome completed **durably** before the
-/// crash — but whose canonical Assistant message never committed — must not
-/// become the Class-B "no external start" continuation.
-///
-/// The provider already executed the request; resending would re-execute a
-/// turn whose outcome rustX durably observed. The Assistant message content
-/// is never recoverable from `ModelRequestCompleted`, so recovery neither
-/// fabricates a body nor resends: it classifies the external work as
-/// durably started with a known outcome, settles the attempt honestly, and
-/// permits no automatic continuation.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn completed_model_request_before_assistant_commit_is_not_class_b() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -985,12 +852,9 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
             .expect("attempt started");
         let snapshot = snapshot_at(&store, &attempt, "0", "model-before-restart");
         request_id = snapshot.request_id.clone();
-        // The one request-start transaction: snapshot + ModelRequestStarted.
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
-        // The provider completed the request; rustX observed and committed
-        // the outcome. The canonical Assistant message never committed.
         store
             .append_event(envelope(
                 "request-completed",
@@ -1007,7 +871,6 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
                 },
             ))
             .expect("request completed");
-        // CRASH: no AssistantMessageCommitted, no attempt terminal.
     }
 
     let store = durable.open();
@@ -1049,8 +912,6 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
         "no tool repair applies"
     );
 
-    // Recovery starts no replacement request and fabricates no Assistant
-    // body.
     let events = all_events(&store);
     assert_eq!(
         events
@@ -1087,12 +948,8 @@ fn completed_model_request_before_assistant_commit_is_not_class_b() {
     assert_eq!(terminal_count(&events, &attempt), 1, "terminal is unique");
 }
 
-/// A model request whose provider outcome **failed** durably before the
-/// crash must not become a safe Class-B continuation either: converting it
-/// into "no external start" would create an implicit generic retry policy,
-/// which M9a explicitly does not have.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn failed_model_request_before_terminal_is_not_retried() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -1117,8 +974,6 @@ fn failed_model_request_before_terminal_is_not_retried() {
         store
             .commit_model_turn_start(&[], &snapshot, fixed_time())
             .expect("request start");
-        // The provider failed durably; the crash happened before the attempt
-        // could settle.
         store
             .append_event(envelope(
                 "request-failed",
@@ -1145,7 +1000,6 @@ fn failed_model_request_before_terminal_is_not_retried() {
                 },
             ))
             .expect("request failed");
-        // CRASH: no attempt terminal.
     }
 
     let store = durable.open();
@@ -1182,8 +1036,6 @@ fn failed_model_request_before_terminal_is_not_retried() {
         Some(&attempt)
     );
 
-    // No automatic provider retry: recovery appends no request start, no
-    // retry schedule, and no invented success.
     let events = all_events(&store);
     assert_eq!(
         events
@@ -1199,7 +1051,6 @@ fn failed_model_request_before_terminal_is_not_retried() {
             .any(|event| matches!(event, RuntimeEvent::ModelRetryScheduled { .. })),
         "M9a has no generic retry engine"
     );
-    // The historical failure remains durable.
     assert!(
         events
             .iter()
@@ -1225,13 +1076,6 @@ fn failed_model_request_before_terminal_is_not_retried() {
     assert_eq!(terminal_count(&events, &attempt), 1, "terminal is unique");
 }
 
-// ---------------------------------------------------------------------------
-// Test F — a durable terminal survives repeated restarts
-// ---------------------------------------------------------------------------
-
-/// A durably settled attempt is absorbing: no restart creates a second,
-/// conflicting terminal, and the property is owned by the durable lifecycle,
-/// not by an in-memory flag.
 #[test]
 fn a_durable_attempt_terminal_is_never_created_twice() {
     let durable = Durable::new();
@@ -1281,8 +1125,6 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
         );
     }
 
-    // The durable lifecycle — not a process-local flag — is what refuses a
-    // second terminal, so even a direct append is rejected.
     let store = durable.open();
     let refused = store.append_event(envelope(
         "second-terminal",
@@ -1301,16 +1143,6 @@ fn a_durable_attempt_terminal_is_never_created_twice() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test G — foreground tool started, outcome unknown
-// ---------------------------------------------------------------------------
-
-/// A foreground tool whose external start committed and whose outcome is
-/// unknown becomes a typed `OutcomeUnknown` canonical result — never a silent
-/// re-execution, never an invented success, never an ordinary `Failed`.
-///
-/// The structurally incomplete tool turn is completed, so the conversation is
-/// not left permanently unable to form a valid later model request.
 #[test]
 fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replayed() {
     let durable = Durable::new();
@@ -1356,7 +1188,6 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
                 },
             ))
             .expect("tool started");
-        // CRASH: the external tool ran (or did not) and rustX cannot know.
     }
 
     let store = durable.open();
@@ -1398,9 +1229,6 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
         repaired.result.content.is_empty(),
         "recovery never invents output that was never durably known"
     );
-    // Issue #202: the typed status carries the semantics and the content
-    // stays empty, but the crash-recovered unknown outcome must still reach
-    // the next model-facing turn as text — never as an empty tool result.
     let projection = repaired.result.model_facing_projection();
     assert!(
         !projection.is_empty(),
@@ -1419,13 +1247,10 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
         projection_text.contains("may have partially or fully completed"),
         "the projection warns that side effects may have occurred"
     );
-    // The turn is structurally complete again: every issued call owns exactly
-    // one committed result.
     let active_ids = store.load_head().expect("head").active_message_ids;
     let active = store.load_messages(&active_ids).expect("active");
     rustx::conversation::recovery_safety(&active)
         .expect("the reconciled Surface is at a safe boundary");
-    // Exactly one `ToolExecutionStarted` fact exists: nothing was re-executed.
     assert_eq!(
         all_events(&store)
             .iter()
@@ -1436,13 +1261,8 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
     );
 }
 
-/// The mixed plane: the request outcome is durably **known**, but a started
-/// tool execution's outcome is unknown. The unknown tool is the blocking
-/// fact: the attempt must stay indeterminate (never "no external start",
-/// never an automatic continuation) even though the request itself is not
-/// ambiguous.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -1506,7 +1326,6 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
                 },
             ))
             .expect("tool started");
-        // CRASH: the tool's external outcome is unknown.
     }
 
     let store = durable.open();
@@ -1548,16 +1367,8 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// Test H — mixed sibling tool recovery
-// ---------------------------------------------------------------------------
-
-/// Some siblings have a durably known outcome, one is indeterminate, and one
-/// provably never started. The recovery batch is built from that evidence
-/// alone, in canonical model-call order, in one atomic transaction — no
-/// completion-race ordering and no invented result body.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -1603,9 +1414,6 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
                 ))
                 .expect("tool started");
         }
-        // `call-b` finished durably *before* the crash — physically second,
-        // canonically third — while `call-a` stayed unknown and `call-c`
-        // never started at all.
         store
             .append_event(envelope(
                 "tool-completed-b",
@@ -1618,7 +1426,6 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
                 },
             ))
             .expect("tool completed");
-        // CRASH before the canonical sibling batch was committed.
     }
 
     let store = durable.open();
@@ -1682,8 +1489,6 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
     rustx::conversation::recovery_safety(&active).expect("safe boundary");
 }
 
-/// The sibling batch is atomic: a durable failure of the repair commits no
-/// member at all, so a crash can never expose a durable prefix of the batch.
 #[test]
 fn a_failed_sibling_repair_commits_no_prefix() {
     let durable = Durable::new();
@@ -1697,10 +1502,6 @@ fn a_failed_sibling_repair_commits_no_prefix() {
             .expect("assistant tool-call turn");
     }
     let store = durable.open();
-    // A conflicting Ledger identity for the *second* member alone. The first
-    // member is perfectly committable, so a non-atomic implementation would
-    // leave it behind. The colliding message answers no tool call, so both
-    // siblings genuinely remain missing.
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,
@@ -1722,16 +1523,8 @@ fn a_failed_sibling_repair_commits_no_prefix() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tests E3 — known foreground tool result before the canonical ToolMessage
-// ---------------------------------------------------------------------------
-
-/// A foreground tool whose **exact** durable result committed before the
-/// crash — but whose canonical `ToolMessage` batch did not — is recovered
-/// from that exact result, never re-executed, and never described as "no
-/// external start".
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -1788,7 +1581,6 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
                 },
             ))
             .expect("tool completed");
-        // CRASH: the canonical ToolMessage batch never committed.
     }
 
     let store = durable.open();
@@ -1822,8 +1614,6 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
         Some(&attempt)
     );
 
-    // The exact durable result — body, status, duration, artifacts — becomes
-    // the canonical ToolResult, verbatim.
     let canonical = store.load_canonical().expect("canonical");
     let repaired = canonical
         .iter()
@@ -1844,7 +1634,6 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
         !repaired.content.is_empty(),
         "the durable result body is preserved"
     );
-    // The tool is never re-executed.
     assert_eq!(
         all_events(&store)
             .iter()
@@ -1857,10 +1646,6 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
     let active = store.load_messages(&active_ids).expect("active");
     rustx::conversation::recovery_safety(&active).expect("safe boundary");
 }
-
-// ---------------------------------------------------------------------------
-// Tests E4 / E5 — the second crash after a recovery repair
-// ---------------------------------------------------------------------------
 
 /// The current PR review finding, deterministically: a crash **after** the
 /// recovery tool-turn repair committed but **before** the attempt terminal
@@ -1876,7 +1661,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
 /// to have crossed a tool external-start commit — never reclassified as the
 /// safe Class-B continuation.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn second_crash_after_tool_repair_preserves_external_start_evidence() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -1920,11 +1705,8 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
                 },
             ))
             .expect("tool started");
-        // CRASH #1: the external tool ran (or did not) and rustX cannot know.
     }
 
-    // Recovery #1 runs only the tool-turn repair transition — the exact
-    // durable prefix "repair committed, attempt terminal absent".
     let first = {
         let store = durable.open();
         let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
@@ -1938,7 +1720,6 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
             },
             "the first recovery still sees the unknown outcome"
         );
-        // Narrow, deterministic hook: commit exactly the repair transaction.
         commit_recovery_tool_repair(
             &store,
             "assistant-1",
@@ -1961,10 +1742,8 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
         );
         plan
     };
-    // CRASH #2: the process dies before the recovery attempt terminal.
     drop(first);
 
-    // The next startup reconstructs and classifies again.
     let store = durable.open();
     let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
     let plan = RecoveryPlan::classify(&evidence);
@@ -1973,11 +1752,6 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
         &AttemptRecoveryClass::IndeterminateExternalOutcome {
             attempt_id: attempt.clone(),
             model_request: None,
-            // The call identity was released with its repair evidence: the
-            // committed canonical `OutcomeUnknown` result means the per-call
-            // repair entry is gone. The attempt's external summary still
-            // proves the execution started and its outcome stayed unknown,
-            // which is what keeps the class indeterminate.
             tool_calls: Vec::new(),
         },
         "the committed canonical repair does not erase the historical start"
@@ -1995,8 +1769,6 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
         "the unknown external outcome still blocks automatic continuation"
     );
 
-    // The second recovery writes at most the missing attempt terminal; it
-    // does not create a second ToolResult.
     let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
     assert!(
         report.reconciliation().repaired_tool_results.is_empty(),
@@ -2033,7 +1805,6 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
         "the unknown external outcome stays represented as outcome-unknown"
     );
 
-    // Repeated restart after the terminal is fully idempotent.
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
@@ -2049,12 +1820,8 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
     }
 }
 
-/// The known-outcome twin of the second-crash regression: the recovery
-/// repair committed the **exact** durable tool result, crashed before the
-/// attempt terminal, and the next startup must still know that external
-/// work crossed a start commit.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn second_crash_after_known_outcome_repair_preserves_external_start() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -2111,9 +1878,7 @@ fn second_crash_after_known_outcome_repair_preserves_external_start() {
                 ))
                 .expect("tool fact");
         }
-        // Recovery #1 repair transition: the exact result becomes canonical.
         commit_recovery_tool_repair(&store, "assistant-1", 0, "call-1", exact.clone());
-        // CRASH #2: before the recovery attempt terminal.
     }
 
     let store = durable.open();
@@ -2124,11 +1889,6 @@ fn second_crash_after_known_outcome_repair_preserves_external_start() {
         &AttemptRecoveryClass::ExternalOutcomeKnown {
             attempt_id: attempt.clone(),
             model_request: None,
-            // The exact result was already repaired into the canonical
-            // Surface; its per-call repair evidence was released, so no call
-            // identity remains namable. The attempt summary still proves
-            // external tool work happened with a known outcome — never "no
-            // external start".
             tool_calls: Vec::new(),
         },
         "the attempt still had external execution; the outcome is durably known"
@@ -2270,7 +2030,6 @@ fn recovery_repairs_exact_occurrences_when_provider_ids_repeat_on_the_surface() 
             .unwrap()
             .contains("old-result")
     );
-    // Validate repaired canonical occurrences through the production typed compiler.
     store.projected_history().unwrap();
 }
 
@@ -2317,24 +2076,8 @@ fn recovery_preserves_surface_order_for_multiple_unsettled_assistants() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Finding-15 regression — historical attempt evidence never aliases the
-// current unresolved call
-// ---------------------------------------------------------------------------
-
-/// The recovery fold keys tool evidence by owning attempt **and** call id
-/// because the durable authority does not guarantee `ToolCallId` uniqueness
-/// across the conversation lifetime (providers mint call ids; each
-/// provider response rejects duplicates).
-///
-/// Here a **terminal** historical attempt still carries a started-unknown
-/// tool call whose owning Assistant turn is active (the Class-D repair
-/// shape). A new attempt then crashes with zero external starts. The
-/// historical ambiguity belongs to the settled attempt's own terminal, so
-/// the new attempt must classify as Class B — the old bare-call-id fold
-/// would have made it indeterminate from the historical entry.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
     let durable = Durable::new();
     let conversation = conversation_id();
@@ -2345,9 +2088,6 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
         store
             .initialize(&[user_block("msg-u0", "turn one")])
             .expect("bootstrap");
-        // Attempt 1: a tool call started, outcome unknown, and the attempt
-        // settled anyway — its owning Assistant turn stays active, so its
-        // missing result still needs the Class-D repair.
         store
             .append_event(envelope(
                 "attempt-1-started",
@@ -2398,8 +2138,6 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
                 },
             ))
             .expect("attempt 1 terminal");
-        // Attempt 2: the provider reuses the same call id in its next
-        // response, but the process crashes before anything starts.
         let accepted = store.accept_inbound(human("turn two")).expect("accept");
         adopt_through(&store, accepted.sequence);
         store
@@ -2412,7 +2150,6 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
                 },
             ))
             .expect("attempt 2 started");
-        // CRASH: no ModelRequestStarted, no ToolExecutionStarted.
     }
 
     let store = durable.open();
@@ -2431,8 +2168,6 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
         "the current attempt has zero external-start evidence of its own"
     );
 
-    // The Class-D repair still uses the **historical** attempt's own durable
-    // evidence — attributed exactly, not by bare call id.
     let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
     assert_eq!(
         report.reconciliation().repaired_tool_results,
@@ -2463,10 +2198,6 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tests I / J — background recovery and the publication boundary
-// ---------------------------------------------------------------------------
-
 fn commit_background_ownership(store: &SqliteConversationStore, execution: &ToolExecutionId) {
     let execution = execution.clone();
     store
@@ -2489,10 +2220,6 @@ fn commit_background_ownership(store: &SqliteConversationStore, execution: &Tool
         .expect("background ownership");
 }
 
-/// A background execution that was durably owned and never settled does not
-/// survive the process. Recovery neither assumes it is alive nor relaunches
-/// it: it commits the strongest honest terminal — `OutcomeUnknown`, not
-/// `Failed` — together with exactly one model-visible terminal notification.
 #[test]
 fn nonterminal_background_work_is_terminalized_exactly_once_and_never_relaunched() {
     let durable = Durable::new();
@@ -2501,7 +2228,6 @@ fn nonterminal_background_work_is_terminalized_exactly_once_and_never_relaunched
         let store = durable.open();
         store.initialize(&[]).expect("bootstrap");
         commit_background_ownership(&store, &execution);
-        // CRASH while the detached task was Starting/Running/Cancelling.
     }
 
     let report = recover_reopened(&durable);
@@ -2544,7 +2270,6 @@ fn nonterminal_background_work_is_terminalized_exactly_once_and_never_relaunched
         Some(format!("background-terminal:{execution}").as_str()),
     );
 
-    // Repeated restarts change nothing.
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
@@ -2561,15 +2286,8 @@ fn nonterminal_background_work_is_terminalized_exactly_once_and_never_relaunched
     }
 }
 
-/// The `PublishingTerminal` boundary, both sides of the commit.
-///
-/// Before the publication transaction commits, nothing model-visible exists
-/// and recovery owns the publication. After it commits, the publication is
-/// absorbing and recovery publishes nothing. The two states recover
-/// differently and the notification is published exactly once either way.
 #[test]
 fn the_terminal_publication_boundary_recovers_differently_on_each_side() {
-    // --- pre-commit: the executor settled, the transaction did not commit ---
     let before = Durable::new();
     let execution = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000001");
     {
@@ -2585,7 +2303,6 @@ fn the_terminal_publication_boundary_recovers_differently_on_each_side() {
     );
     assert_eq!(before.open().load_pending().expect("pending").len(), 1);
 
-    // --- post-commit: the same transaction committed before the crash ---
     let after = Durable::new();
     {
         let store = after.open();
@@ -2648,12 +2365,6 @@ fn the_terminal_publication_boundary_recovers_differently_on_each_side() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Test K — repeated restart idempotence
-// ---------------------------------------------------------------------------
-
-/// After the first successful recovery, durable state stops changing — for the
-/// ambiguous-attempt case and the background case alike.
 #[test]
 fn repeated_restarts_settle_once_and_then_change_nothing() {
     let durable = Durable::new();
@@ -2717,16 +2428,6 @@ fn repeated_restarts_settle_once_and_then_change_nothing() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Test L — identity allocator recovery
-// ---------------------------------------------------------------------------
-
-/// A restart never reuses an identity that already entered durable authority.
-///
-/// The attempt allocator is reseeded above every durable ordinal, and the
-/// durable Event Journal independently refuses a second `AttemptStarted` for
-/// one identity — so a reset ordinal cannot silently produce two logical
-/// attempts under one durable identity.
 #[test]
 fn recovered_identity_allocators_never_collide_with_durable_history() {
     let durable = Durable::new();
@@ -2777,8 +2478,6 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
     for ordinal in 0..3 {
         assert_ne!(next, AttemptId::for_conversation(&conversation, ordinal));
     }
-    // The identity bijection round-trips, so the fold is a defined mapping and
-    // not string guessing.
     assert_eq!(next.conversation_ordinal(&conversation), Some(3));
     assert_eq!(
         AttemptId::new("some-other-attempt-7").conversation_ordinal(&conversation),
@@ -2786,7 +2485,6 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
         "an identity outside this conversation's domain never moves the watermark"
     );
 
-    // The durable authority is the second, independent guard.
     let store = durable.open();
     let already_durable = AttemptId::for_conversation(&conversation, 1);
     let refused = store.append_event(envelope(
@@ -2806,14 +2504,6 @@ fn recovered_identity_allocators_never_collide_with_durable_history() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Bounded working set / no second authority
-// ---------------------------------------------------------------------------
-
-/// The recovery fold retains only the unresolved working set: a long history
-/// of fully settled attempts leaves nothing behind, so complete Event Journal,
-/// Request Snapshot, and Ledger history are never materialized as recovery
-/// state.
 #[test]
 fn the_recovery_fold_retains_only_unresolved_work() {
     let durable = Durable::new();
@@ -2875,15 +2565,9 @@ fn the_recovery_fold_retains_only_unresolved_work() {
     assert_eq!(evidence.tool_repair_messages(), []);
     assert_eq!(evidence.pending_inbound(), []);
     assert_eq!(evidence.next_attempt_ordinal(), 40);
-    // 160 durable events and 40 request snapshots are behind this fold; the
-    // classification carries none of them.
     let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
     assert!(report.reconciliation().is_empty());
 }
-
-// ---------------------------------------------------------------------------
-// Bounded tool-evidence regression — one long non-terminal attempt
-// ---------------------------------------------------------------------------
 
 /// The bounded-working-set correction: one non-terminal attempt that fully
 /// canonicalized **many** tool calls across multiple logical turns retains
@@ -2912,7 +2596,7 @@ fn the_recovery_fold_retains_only_unresolved_work() {
 /// (`a_long_settled_fold_retains_bounded_repair_evidence`), where no store
 /// makes the 1000-call prefix free.
 #[test]
-#[allow(clippy::too_many_lines)] // One loop, one durable prefix, one place.
+#[allow(clippy::too_many_lines)]
 fn a_long_settled_attempt_retains_bounded_repair_evidence() {
     const CALLS: usize = 200;
     let durable = Durable::new();
@@ -2996,7 +2680,6 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
                 )
                 .expect("canonical tool message");
         }
-        // CRASH: the attempt never reached its terminal.
     }
 
     let store = durable.open();
@@ -3007,8 +2690,6 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
         &AttemptRecoveryClass::ExternalOutcomeKnown {
             attempt_id: attempt.clone(),
             model_request: None,
-            // Every call's repair evidence was released with its canonical
-            // ToolResult; no call identity remains namable.
             tool_calls: Vec::new(),
         },
         "the non-terminal attempt still knows external tool work happened"
@@ -3020,13 +2701,6 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
         },
         "many canonicalized tool calls never regress the attempt to 'never externally started'"
     );
-    // The end-to-end observable contract of the bounded working set: every
-    // call already owns its canonical ToolResult, so reconciliation performs
-    // **zero** tool repairs — the recovered runtime never recreates or
-    // replays a settled result — and writes only the missing attempt
-    // terminal. The exact hot-state cardinality (N settled calls => one
-    // bounded summary, zero retained repair details) is asserted directly on
-    // the private fold in `src/runtime/recovery.rs`.
     let report = plan.reconcile(&store, &FixedClock).expect("reconcile");
     assert!(
         report.reconciliation().repaired_tool_results.is_empty(),
@@ -3066,7 +2740,7 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
 /// repair map is empty — yet the attempt summary still classifies as
 /// external-start + unknown until the attempt terminal commits.
 #[test]
-#[allow(clippy::too_many_lines)] // One crash prefix, one recovery, one place.
+#[allow(clippy::too_many_lines)]
 fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
     let durable = Durable::new();
     let attempt = AttemptId::for_conversation(&conversation_id(), 0);
@@ -3099,8 +2773,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
                 ),
             )
             .expect("assistant tool-call turn");
-        // call A: fully settled, canonical ToolResult committed with the
-        // live attempt identity.
         let exact_a = success_result("durably known output of A");
         for (index, event) in [
             RuntimeEvent::ToolExecutionStarted {
@@ -3149,7 +2821,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
                 )],
             )
             .expect("canonical ToolResult of A");
-        // call B: started, outcome unknown, no canonical result.
         store
             .append_event(envelope(
                 "call-b-started",
@@ -3161,10 +2832,8 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
                 },
             ))
             .expect("call B started");
-        // CRASH #1: B's outcome is unknowable.
     }
 
-    // First reconstruction: unknown dominates the mixed batch.
     let store = durable.open();
     let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
     let plan = RecoveryPlan::classify(&evidence);
@@ -3173,8 +2842,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
         &AttemptRecoveryClass::IndeterminateExternalOutcome {
             attempt_id: attempt.clone(),
             model_request: None,
-            // The still-repairable unknown call is named: call-a's repair was
-            // released with its canonical ToolResult, so it is not named.
             tool_calls: vec![ToolCallId::new("call-b")],
         },
         "one unknown started side effect dominates the known settled sibling"
@@ -3185,9 +2852,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
         "the unknown outcome blocks automatic continuation"
     );
 
-    // Recovery #1: commit B's repair (OutcomeUnknown) but crash before the
-    // attempt terminal — the exact "repair committed, terminal absent"
-    // prefix, this time with A already settled.
     commit_recovery_tool_repair(
         &store,
         "assistant-1",
@@ -3210,8 +2874,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
     );
     drop(plan);
 
-    // CRASH #2, then the next startup: the repair map is empty, yet the
-    // attempt summary still proves external start + unknown.
     let store = durable.open();
     let evidence = RecoveryEvidence::reconstruct(&store).expect("evidence");
     let plan = RecoveryPlan::classify(&evidence);
@@ -3220,8 +2882,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
         &AttemptRecoveryClass::IndeterminateExternalOutcome {
             attempt_id: attempt.clone(),
             model_request: None,
-            // B's call identity was released with its repair evidence; the
-            // summary still knows the external outcome stayed unknown.
             tool_calls: Vec::new(),
         },
         "the committed OutcomeUnknown repair never resolves the old unknown outcome"
@@ -3250,12 +2910,6 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
     );
 }
 
-/// Recovery reads only rustX-owned durable authority.
-///
-/// A fresh store handle constructed with nothing but the database path — no
-/// client, no mailbox, no registry, no model catalog, no filesystem state —
-/// produces the identical classification, which is what "every recovery
-/// decision is explainable from durable facts alone" means operationally.
 #[test]
 fn recovery_is_a_pure_function_of_durable_authority() {
     let durable = Durable::new();
@@ -3288,8 +2942,6 @@ fn recovery_is_a_pure_function_of_durable_authority() {
         RecoveryPlan::classify(&evidence)
     };
     assert_eq!(first, second, "classification is deterministic");
-    // A different wall clock produces the same classification; only the
-    // recovery facts' timestamps differ.
     let system: Arc<dyn RuntimeClock> = Arc::new(SystemClock);
     let store = durable.open();
     let report = second
@@ -3301,13 +2953,6 @@ fn recovery_is_a_pure_function_of_durable_authority() {
     );
 }
 
-/// A durable authority that contradicts the one-active-attempt invariant is
-/// reported, not silently truncated.
-///
-/// Settling only whichever attempt sorted first would leave the other durably
-/// non-terminal forever while the runtime reported a clean recovery. Recovery
-/// fails closed instead, so no runtime exists that could admit work over an
-/// incoherent attempt plane.
 #[test]
 fn two_concurrently_unsettled_attempts_fail_recovery_closed() {
     let durable = Durable::new();
@@ -3339,8 +2984,6 @@ fn two_concurrently_unsettled_attempts_fail_recovery_closed() {
         detail.contains("non-terminal attempts"),
         "the report names the violation: {detail}"
     );
-    // Nothing was settled: neither attempt received a partial recovery
-    // terminal.
     let events = all_events(&store);
     for ordinal in 0..2 {
         assert_eq!(
@@ -3353,10 +2996,6 @@ fn two_concurrently_unsettled_attempts_fail_recovery_closed() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Issue #60 — subagent recovery: interrupted-only classification
-// ---------------------------------------------------------------------------
 
 fn commit_subagent_ownership(store: &SqliteConversationStore, subagent: &SubagentId) {
     let event = envelope(
@@ -3437,10 +3076,6 @@ fn commit_workflow_ownership(store: &SqliteConversationStore, subagent: &Subagen
         .expect("Workflow ownership");
 }
 
-/// A subagent child that was durably owned and never settled does not
-/// survive its owning process. Recovery publishes the honest interrupted
-/// terminal notice exactly once — never a failure, never a relaunch, never
-/// a reattach.
 #[test]
 fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched() {
     let durable = Durable::new();
@@ -3449,7 +3084,6 @@ fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched()
         let store = durable.open();
         store.initialize(&[]).expect("bootstrap");
         commit_subagent_ownership(&store, &subagent);
-        // CRASH while the child runtime was running.
     }
 
     let report = recover_reopened(&durable);
@@ -3459,8 +3093,6 @@ fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched()
         "the durably owned child is classified"
     );
     assert_eq!(report.subagent_classes()[0].evidence.subagent_id, subagent);
-    // Issue #144: recovery reports the identity the child actually started
-    // with. Name alone would let a later catalog reinterpret an old child.
     assert_eq!(report.subagent_classes()[0].evidence.agent, "explore");
     assert_eq!(
         report.subagent_classes()[0].evidence.definition_digest,
@@ -3509,7 +3141,6 @@ fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched()
         Some(format!("subagent-terminal:{subagent}").as_str()),
     );
 
-    // Repeated restarts change nothing.
     for restart in 0..2 {
         let report = recover_reopened(&durable);
         assert!(
@@ -3526,9 +3157,6 @@ fn nonterminal_subagent_work_is_terminalized_exactly_once_and_never_relaunched()
     }
 }
 
-/// A nonterminal Workflow child is recovered through the direct native
-/// terminal-settlement path: no parent Pending Inbound notice is created and
-/// no Workflow node is replayed.
 #[test]
 fn nonterminal_workflow_child_is_settled_without_parent_notification() {
     let durable = Durable::new();
@@ -3575,8 +3203,6 @@ fn nonterminal_workflow_child_is_settled_without_parent_notification() {
     assert!(report.reconciliation().is_empty());
 }
 
-/// A durably settled subagent (ownership + terminal) is not recovery work:
-/// the fold closes over the absorbing terminal and restart is a no-op.
 #[test]
 fn a_durably_settled_subagent_needs_no_recovery() {
     let durable = Durable::new();
@@ -3608,8 +3234,6 @@ fn a_durably_settled_subagent_needs_no_recovery() {
     );
 }
 
-/// Adopts everything through `watermark`, together with the durable answer
-/// obligation the adoption transaction requires.
 fn adopt_through(
     store: &SqliteConversationStore,
     watermark: rustx::runtime::inbound::InboundSequence,

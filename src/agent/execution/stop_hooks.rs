@@ -1,4 +1,3 @@
-//! An ordinary no-tool completion can reserve a bounded Stop decision on its Attempt.
 use super::{AgentExecution, RuntimeEvent, terminal::Terminal};
 use crate::agent::cancellation::StartAdjudication;
 use crate::durable::hooks::{HookOccurrence, StopBoundary, StopBoundaryState};
@@ -46,8 +45,6 @@ impl AgentExecution<'_> {
             turn: Some(TurnId::new(self.turn.to_string())),
             key: format!("{message}:stop"),
         };
-        // The canonical Assistant remains the immutable source for an oversized response.
-        // Reserve space for IDs and worst-case JSON escaping in the command's stdin envelope.
         let mut assistant = String::new();
         let mut truncated = false;
         let limit = rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES / 8;
@@ -165,7 +162,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// A queued continuation may still be displaced at the actual start boundary.
     pub(super) fn drain_stop_steering(&mut self) -> Result<bool, Terminal> {
         let selected = self
             .tool_runtime

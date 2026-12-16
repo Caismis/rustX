@@ -67,286 +67,136 @@ use crate::runtime::types::ApprovalMode;
 use crate::tools::background::BackgroundExecutionSnapshot;
 use crate::tools::types::ToolProgress;
 
-/// One runtime-owned semantic observation.
-///
-/// The observation union carries every external state change the Runtime
-/// Client projection folds. It is the single entry point of the projection:
-/// no call site folds state directly. Every variant carries runtime-owned
-/// source types only — the Runtime Client layer owns the translation into
-/// its snapshot/event vocabulary.
 #[derive(Debug, Clone)]
-// The pending-interaction variant deliberately keeps its live request,
-// audit envelope, and transcript cursor inline: the enum is constructed on
-// rare interaction boundaries, and boxing an envelope would add an
-// allocation to the hot observation path. The size spread is by design.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum ConversationObservation {
-    /// One complete in-memory native observation transition without a new Journal cut.
     ObservationBatch(Vec<ConversationObservation>),
-    /// Exact native collection owner generation paired with its observation.
     CollectionProof {
         owner: &'static str,
         cut: crate::runtime::identity::ObservationCollectionCut,
         ordinal: Option<u64>,
         observation: Box<ConversationObservation>,
     },
-    /// One finite canonical terminal fact for a loaded Tool occurrence.
     NativeToolResultCommit(Box<crate::durable::observation::NativeToolResultCommit>),
-    /// Exact occurrence from the same native Event append transaction.
     ToolOccurrenceProof {
         occurrence: crate::events::types::ToolObservationOccurrence,
         observation: Box<ConversationObservation>,
     },
-    /// One batch of committed observations and its journal position.
     JournalBatch {
         through: Option<u64>,
         observations: Vec<ConversationObservation>,
     },
-    /// The owner has installed native state for this exact committed receipt.
     Published {
         journal_sequence: u64,
         observation: Box<ConversationObservation>,
     },
-    /// A native Workflow cut published after its corresponding durable receipt.
     Workflow(Vec<crate::observation::workflow_source::WorkflowReadSource>),
-    /// Bounded authoritative durable replacement, ordered under the Goal
-    /// publication boundary. Every Goal change is a durable phase/revision
-    /// change; there is no activation-only Goal observation.
     GoalChanged(crate::observation::goal::RuntimeClientGoalView),
-    /// One finite witness from the native Journal committed prefix.
     JournalFact(crate::durable::observation::ObservationEventWitness),
-    /// Wake the projection worker to process journal or display demand.
     JournalSourceReady,
-    /// One canonical internal runtime fact of an attempt.
     #[cfg(test)]
     Event {
-        /// The emitting attempt.
         attempt_id: AttemptId,
-        /// The canonical fact.
         event: RuntimeEvent,
     },
-    /// One context-compaction lifecycle fact not owned by an Agent attempt.
-    ///
-    /// Manual compaction is runtime maintenance: completion still names the
-    /// atomic durable `RuntimeEvent::CompactionCompleted` fact, but its live
-    /// publication is delayed until coordinator ownership is restored. Start
-    /// and failure are also persisted before publication. Only compaction
-    /// event variants are legal in this lane.
     #[cfg(test)]
     ManualCompactionEvent {
-        /// Client correlation, retained only for this runtime incarnation.
         request_id: Option<crate::runtime::identity::ManualCompactionRequestId>,
-        /// The compaction lifecycle fact.
         event: RuntimeEvent,
     },
-    /// Finite native C evidence; canonical body bytes remain at their source.
     CanonicalCommitted {
         attempt_id: Option<AttemptId>,
         receipt: crate::durable::TranscriptCommitReceipt,
     },
-    /// A live generation closed without a canonical commit.
-    PublicationDiscarded { start: PublicationStreamStart },
-    /// One canonical message commit (the loop's commit observation seam;
-    /// the internal committed-message events reference identity only).
-    #[cfg(test)]
-    Committed {
-        /// The committing attempt, when one is active.
-        attempt_id: Option<AttemptId>,
-        /// The committed canonical message.
-        block: MessageBlock,
-        /// The durable transcript position of this message, when visible.
-        transcript_cursor: Option<TranscriptCursor>,
-    },
-    /// One composed Agent Status observation.
-    Status(crate::observation::status::AgentStatusView),
-    /// One publication stream opened (Issue #108). The frozen identity pins
-    /// the stream to the exact request generation that started it.
-    PublicationOpened {
-        /// The streaming attempt.
-        attempt_id: AttemptId,
-        /// The frozen publication identity.
+    PublicationDiscarded {
         start: PublicationStreamStart,
     },
-    /// One durably committed publication frame, observed at its release
-    /// point. Nothing here reached a client before its own commit.
-    Publication {
-        /// The streaming attempt.
+    #[cfg(test)]
+    Committed {
+        attempt_id: Option<AttemptId>,
+        block: MessageBlock,
+        transcript_cursor: Option<TranscriptCursor>,
+    },
+    Status(crate::observation::status::AgentStatusView),
+    PublicationOpened {
         attempt_id: AttemptId,
-        /// The committed-for-release frame.
+        start: PublicationStreamStart,
+    },
+    Publication {
+        attempt_id: AttemptId,
         frame: PublicationFrame,
     },
-    /// Complete finite pending head from its native transaction.
     PendingReceipt(Arc<crate::durable::PendingObservationReceipt>),
-    /// Test fixture for a native enqueue.
     #[cfg(test)]
     InboundEnqueued(InboundItem),
-    /// Test fixture for native adoption.
     #[cfg(test)]
     InboundDrained(InboundBatch),
-    /// Test fixture for a native pending head.
     #[cfg(test)]
     PendingInboundChanged(Vec<InboundItem>),
-    /// One background registry transition snapshot.
     Background(BackgroundExecutionSnapshot),
-    /// One live, not-yet-durable foreground tool progress report (Issue
-    /// #178). Disposable: latest-value per tool call, coalesced in the
-    /// queue, never durable, never model-facing. The canonical fact commits
-    /// at batch settlement as `RuntimeEvent::ToolExecutionProgress`.
     ToolProgress {
-        /// The owning attempt.
         #[allow(dead_code)]
-        // identity carried for consumers; the in-crate folds key on the call
         attempt_id: AttemptId,
-        /// The in-flight tool call.
         tool_call_id: ToolCallId,
-        /// The executing tool.
         #[allow(dead_code)]
-        // identity carried for consumers; the in-crate folds key on the call
         tool_id: ToolId,
-        /// The latest bounded progress notification.
         progress: ToolProgress,
     },
-    /// One complete registry owner transition, captured under one registry
-    /// lock and released by one durable receipt. Agent lifecycle authority
-    /// travels with the finite activation; clients cannot derive it from
-    /// activation lifecycle. Reliable, ordered, and non-lossy.
     SubagentLifecycle {
-        /// Durable Agent authority, absent for Workflow-owned finite activations.
         agent: Option<Box<crate::runtime::subagent::AgentSnapshot>>,
         snapshot: SubagentSnapshot,
     },
-    /// One subagent live-activity snapshot (Issue #178). **Disposable**:
-    /// latest-value, coalescing, keyed by subagent identity — a push
-    /// overwrites the previous unpublished snapshot of the same subagent,
-    /// so this lane is bounded by the number of active subagents and never
-    /// consumes the queue capacity or ordering authority of the reliable
-    /// lane. A `SubagentLifecycle` snapshot carries the newest observation
-    /// projection of its subagent and evicts any queued activity snapshot
-    /// for it.
     SubagentActivity(SubagentSnapshot),
-    /// One activated authoritative capability snapshot, together with the
-    /// authoritative per-source availability state at that commit (Issue
-    /// #81). The availability may change without a revision swap (a
-    /// diagnostic-only change); the snapshot never changes without one.
-    ///
-    /// A runtime configuration publication does **not** publish this variant: it
-    /// commits a capability generation and a resource generation together
-    /// and publishes both as one [`ConversationObservation::Resources`], so
-    /// no consumer can fold half a generation.
     Capability {
-        /// The activated immutable capability snapshot.
         source: crate::observation::capability_source::CapabilityReadSource,
     },
-    /// One published immutable runtime resource generation, **including the
-    /// capability generation it was built against**.
-    ///
-    /// This is the complete result of one configuration publication and the only
-    /// observation a capability closure commit emits. The capability half is deliberately not
-    /// published separately: the two writes are ordered inside the runtime,
-    /// but the consumer folding this queue runs on its own task under its
-    /// own lock, so two observations would be two folds and a subscriber
-    /// could observe the new capability beside the retired resource
-    /// generation — a pairing that never existed. One observation makes the
-    /// generation atomic for every consumer by construction rather than by
-    /// timing.
-    ///
-    /// Both halves are still carried explicitly, because the resource
-    /// revision and the capability revision move independently: a reload
-    /// that only rewrites project instruction files advances the resource
-    /// revision and leaves the capability revision exactly where it was.
     Resources {
         model: crate::model::session::SessionModelReadSource,
         approval_mode: crate::runtime::ApprovalMode,
-        /// The published immutable resource generation. Its
-        /// `capability()` is the capability snapshot committed by the same
-        /// reload.
         snapshot: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
-        /// The authoritative availability of every evaluated optional
-        /// capability source at that same commit.
         capability: crate::observation::capability_source::CapabilityReadSource,
         display: crate::observation::resource_source::ResourceReadSource,
     },
 
-    /// One complete frozen admission fact, under the coordinator lock.
     AttemptAdmitted {
         attempt_id: AttemptId,
         model: crate::model::session::AttemptModelReadSource,
         resource_revision: crate::runtime::identity::RuntimeResourceRevision,
         approval_mode: ApprovalMode,
     },
-    /// The authoritative session model configuration changed.
     SessionModelChanged {
-        /// The redacted session model state after the update.
         model: crate::model::session::SessionModelReadSource,
     },
-    /// Runtime drain began and new semantic admission closed.
     Shutdown,
-    /// Finite head captured at the same native pending mutation boundary.
     PendingHead {
         owner: &'static str,
         cut: crate::runtime::identity::ObservationCollectionCut,
         head: Vec<crate::observation::interaction::RuntimeClientInteractionHeader>,
     },
-    /// One native interaction became pending.
     InteractionPending {
-        /// The root-facing routed request. The originating coordinator still
-        /// owns the pending waiter and settlement.
         interaction: crate::observation::interaction::RuntimeClientInteractionHeader,
-        /// The originating conversation's requested audit and cursor, when
-        /// this is the primary conversation. Child audits stay child-local.
         audit: Option<(RuntimeEventEnvelope, TranscriptCursor)>,
     },
-    /// One native interaction reached its terminal rendezvous outcome.
     InteractionSettled {
-        /// The full routed identity.
         interaction: InteractionRef,
-        /// The terminal outcome delivered to its semantic owner.
         outcome: InteractionOutcome,
-        /// The originating conversation's settled audit, when this is the
-        /// primary conversation and its commit succeeded.
         audit: Option<(RuntimeEventEnvelope, TranscriptCursor)>,
     },
-    /// A Session configuration commit was recorded at its own transcript
-    /// position. Published inside its Journal sequence's `Published` wrapper.
     ConfigurationApplied {
         event: Box<RuntimeEventEnvelope>,
         cursor: TranscriptCursor,
     },
-    /// A child process died while owning one or more live interactions.
-    ///
-    /// This is a projection removal, not a synthetic interaction settlement:
-    /// the originating coordinator died with the child and no terminal
-    /// response is invented for the historical audit.
     #[cfg(test)]
     InteractionRemoved {
-        /// The no-longer-actionable routed identity.
         interaction: InteractionRef,
     },
-    /// The durable authority (Pending Inbound Inbox / Message Ledger) failed
-    /// a storage operation the coordinator must not silently swallow
-    /// (Issue #63, Finding 5). The failure consumes that stage's one bounded
-    /// retry allowance for the current finite admission cycle and schedules a
-    /// re-kick; the allowance remains consumed if the cycle advances to the
-    /// other durable stage. Accepted pending work remains intact.
     DurableFailure,
-    /// The durable authority failed persistently — a second failure of either
-    /// transient admission stage in the same finite cycle, or an immediately
-    /// non-transient durable
-    /// failure (a semantic contract failure, an active attempt's
-    /// canonical-write failure, or an exhausted background
-    /// terminal-publication budget): the runtime has entered an explicit
-    /// degraded state and will not pretend normal operation continues
-    /// (Issue #63, Finding 5).
     DurabilityFailed {
-        /// The operation that failed persistently.
         operation: String,
-        /// The human-readable failure diagnostic.
         diagnostic: String,
     },
 }
 
-/// Streaming traversal of the complete native transition. No payload or
-/// collection-sized reference buffer is copied while unwrapping envelopes.
 pub(crate) struct ObservationFacts<'a> {
     next: Option<&'a ConversationObservation>,
     parents: Vec<std::slice::Iter<'a, ConversationObservation>>,
@@ -425,11 +275,8 @@ struct FixtureJournal {
 /// traffic provably never consumes queue capacity, synchronization
 /// authority, or terminal progress required by the reliable lane.
 pub(crate) struct PendingObservations {
-    /// Admission installs the frozen model and its first-turn receipt before Journal replay.
     admission_publication: Mutex<()>,
-    /// The delivery lanes.
     state: Mutex<PendingState>,
-    /// Wakes the worker task on every push and on close.
     notify: tokio::sync::Notify,
     /// Set with every wake, cleared by a Journal drain before it reads. A
     /// drain with nothing signaled since the previous one has no new source
@@ -440,18 +287,11 @@ pub(crate) struct PendingObservations {
     journal: std::sync::OnceLock<std::sync::Weak<dyn crate::durable::ConversationStore>>,
     #[cfg(test)]
     fixture_journal: std::sync::OnceLock<FixtureJournal>,
-    /// Set by [`close`](PendingObservations::close). Terminal: no further
-    /// observation is accepted and the worker exits.
     closed: AtomicBool,
     /// Test-only worker-exit signal, so worker termination is observable
     /// deterministically instead of by timeout.
     #[cfg(test)]
     worker_exit: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-    /// Test-only park switch. While set, [`drain`](PendingObservations::drain)
-    /// yields nothing, so a test can step the queue itself instead of
-    /// racing the projection worker. It is read and written only while the
-    /// state lock is held, so a worker that has already entered `drain`
-    /// either completed before the park or observes it.
     #[cfg(test)]
     parked: AtomicBool,
 }
@@ -466,15 +306,9 @@ struct QueueDiagnostic {
     woke: Option<std::time::Instant>,
 }
 
-/// The one Runtime Client adapter at native source publication boundaries.
-/// Canonical and Journal bodies stay at their existing source; ancillary
-/// Session publishers read finite metadata slots in the fan-out below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeReceiptInstallation {
-    /// All finite facts from this exact receipt are in working owner heads.
-    /// This is neither a published cursor nor a client acknowledgement.
     Installed,
-    /// The receipt did not install a complete observation source family.
     Unavailable,
 }
 impl NativeReceiptInstallation {
@@ -520,10 +354,6 @@ pub(crate) trait PublicationProjectionCommit: Send + Sync {
     );
 }
 
-/// Finite source-owned Session metadata, folded at the native C publication.
-/// The first ordinary User boundary and the maximum Human timestamp have
-/// independent aggregation rules: replacing a later receipt cannot erase the
-/// opening boundary, including a settled boundary with no renderable text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum OpeningUserPreview {
     #[default]
@@ -574,7 +404,6 @@ impl SessionObservationMetadata {
 pub(crate) struct ObservationFanout {
     activity: tokio::sync::watch::Sender<()>,
     pub(crate) trace_live: crate::runtime_client::trace::live_inspection::LiveInspection,
-    /// The primary queue owned by the Runtime Client projection.
     primary: Arc<PendingObservations>,
     /// Serializes publication and close so every consumer sees the same
     /// observation order and no subscriber is closed halfway through a
@@ -590,7 +419,6 @@ pub(crate) struct ObservationFanout {
 }
 
 impl ObservationFanout {
-    /// Creates a fan-out with the Runtime Client queue as its primary sink.
     pub(crate) fn new(primary: Arc<PendingObservations>) -> Self {
         Self {
             primary,
@@ -681,14 +509,12 @@ impl ObservationFanout {
         );
     }
 
-    /// Returns the primary Runtime Client queue.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn primary(&self) -> Arc<PendingObservations> {
         Arc::clone(&self.primary)
     }
 
-    /// Publishes to the one Runtime Client owner and finite ancillary slots.
     pub(crate) fn push(
         &self,
         observation: &ConversationObservation,
@@ -788,8 +614,6 @@ impl ObservationFanout {
         }
     }
 
-    /// Exact native Registry commit: owner header and its same-append source
-    /// proof cross one display boundary, without a reliable handle queue.
     pub(crate) fn native_owner(
         &self,
         observation: &ConversationObservation,
@@ -835,8 +659,6 @@ impl ObservationFanout {
         }
         if let Some(projection) = self.publication_projection.get() {
             let installed = projection.native_batch(batch);
-            // The Journal wakes the worker at commit, before the receipt
-            // makes the corresponding read domains eligible for refresh.
             self.primary.signal();
             installed
         } else {
@@ -860,7 +682,6 @@ impl ObservationFanout {
         }
     }
 
-    /// Closes the primary queue and wakes finite ancillary metadata readers.
     pub(crate) fn close(&self) {
         let _dispatch = self
             .dispatch
@@ -872,28 +693,15 @@ impl ObservationFanout {
     }
 }
 
-/// The delivery lanes behind the one queue lock.
 struct PendingState {
-    // Latest Trace-affecting receipt; ignored Journal kinds cannot advance it.
     committed_through: Option<u64>,
     journal_read: u64,
     journal_failed: bool,
-    /// The reliable lane: ordered, non-lossy semantic/lifecycle
-    /// observations.
     reliable: VecDeque<ConversationObservation>,
     pending_head: Option<Arc<crate::durable::PendingObservationReceipt>>,
-    /// The disposable subagent-activity lane: the latest unpublished
-    /// activity snapshot of each subagent that reported one, keyed by
-    /// subagent identity.
     latest_activity: BTreeMap<SubagentId, ConversationObservation>,
-    /// Latest metadata proof for activity outside the native loaded head.
     latest_offhead_activity: Option<ConversationObservation>,
     activity_cut: Option<crate::runtime::identity::ObservationCollectionCut>,
-    /// The disposable live-tool-progress lane (Issue #178): the latest
-    /// unpublished live progress report of each in-flight foreground tool
-    /// call, keyed by tool call. Entries are whole
-    /// [`ConversationObservation::ToolProgress`] values so the key never
-    /// duplicates the payload's identity fields.
     latest_progress: BTreeMap<(u64, u32), ConversationObservation>,
     progress_owners: BTreeMap<usize, (ToolCallId, crate::events::types::ToolObservationOccurrence)>,
     #[cfg(test)]
@@ -995,8 +803,6 @@ impl PendingObservations {
 
     pub(crate) fn push(&self, observation: ConversationObservation) {
         if self.closed.load(Ordering::Acquire) {
-            // A closed observation queue is terminal: never queue an
-            // observation that nothing will ever fold.
             return;
         }
         let mut state = self
@@ -1131,16 +937,12 @@ impl PendingObservations {
         #[cfg(not(test))]
         let _ = journal_bound;
         match observation {
-            // Disposable: overwrite in place — the queue holds only the
-            // latest unpublished activity snapshot per subagent.
             ConversationObservation::SubagentActivity(snapshot) => {
                 state.latest_activity.insert(
                     snapshot.subagent_id.clone(),
                     ConversationObservation::SubagentActivity(snapshot),
                 );
             }
-            // Disposable: overwrite in place — the queue holds only the
-            // latest unpublished live progress report per tool call.
             ConversationObservation::ToolProgress {
                 ref tool_call_id, ..
             } => {
@@ -1176,20 +978,12 @@ impl PendingObservations {
                     }
                 }
             }
-            // Reliable, and authoritative over activity: a lifecycle
-            // snapshot carries the newest observation projection of its
-            // subagent, so it evicts any queued activity snapshot of that
-            // subagent. No consumer ever folds an activity snapshot older
-            // than the lifecycle snapshot it already folded.
             ConversationObservation::SubagentLifecycle { agent, snapshot } => {
                 state.latest_activity.remove(&snapshot.subagent_id);
                 state
                     .reliable
                     .push_back(ConversationObservation::SubagentLifecycle { agent, snapshot });
             }
-            // Reliable; a tool settlement fact retires the call's pending
-            // live progress: a settled call leaves no stale live report
-            // behind.
             #[cfg(test)]
             ConversationObservation::Event { ref event, .. }
                 if matches!(
@@ -1224,16 +1018,12 @@ impl PendingObservations {
         call_id: &ToolCallId,
         occurrence: &crate::events::types::ToolObservationOccurrence,
     ) {
-        // Only native loaded foreground ordinals need disposable progress.
-        // Off-head tools retain their exact canonical/J read domains.
         if occurrence.tool_ordinal >= 32 {
             return;
         }
         let mut state = self.state.lock().expect("native tool progress source");
         let token = call_id.shared_source_token();
         if state.progress_owners.len() < 32 || state.progress_owners.contains_key(&token) {
-            // The source Arc stays alive until retirement, so allocation reuse
-            // cannot associate another execution with this occurrence.
             state
                 .progress_owners
                 .insert(token, (call_id.clone(), occurrence.clone()));
@@ -1257,17 +1047,6 @@ impl PendingObservations {
         }
     }
 
-    /// Drains everything currently queued, in fold order: the reliable
-    /// entries in push order first, then the disposable lanes — the latest
-    /// live progress report of each in-flight tool call (in tool-call
-    /// identity order), then the latest activity snapshot of each subagent
-    /// (in subagent-identity order).
-    ///
-    /// This ordering is regression-free by construction: every queued
-    /// activity entry is strictly newer than any queued lifecycle snapshot
-    /// of the same subagent (a lifecycle push evicts it), and every queued
-    /// live progress entry belongs to a tool call whose settlement fact is
-    /// not queued (a settlement push evicts it).
     pub(crate) fn drain(&self) -> Vec<ConversationObservation> {
         if let Some(store) = self.journal.get().and_then(std::sync::Weak::upgrade) {
             return self.drain_journal(store.as_ref());
@@ -1278,8 +1057,6 @@ impl PendingObservations {
             .expect("pending observation queue lock poisoned");
         #[cfg(test)]
         if self.parked.load(Ordering::Acquire) {
-            // Parked under the state lock: whatever the projection worker
-            // was about to fold, it folds nothing from here on.
             return Vec::new();
         }
         let mut drained: Vec<ConversationObservation> = state.reliable.drain(..).collect();
@@ -1309,8 +1086,6 @@ impl PendingObservations {
         }
     }
 
-    /// Journal commits can be ahead of the worker's replay cursor. Both
-    /// positions are tracked here without admitting a presentation read.
     pub(crate) fn committed_journal_frontier(&self) -> u64 {
         let state = self.state.lock().expect("native source cursor");
         state.journal_read.max(state.committed_through.unwrap_or(0))
@@ -1351,7 +1126,7 @@ impl PendingObservations {
             .collect()
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the bounded queue drain and its cursor update together.
+    #[allow(clippy::too_many_lines)]
     fn drain_journal(
         &self,
         store: &dyn crate::durable::ConversationStore,
@@ -1390,7 +1165,6 @@ impl PendingObservations {
             self.source_signaled.store(true, Ordering::Release);
             return Vec::new();
         }
-        // Reserve space for the current source slots and at most 32 transitions.
         let current_sources = usize::from(state.pending_head.is_some())
             + usize::from(!state.latest_progress.is_empty())
             + usize::from(!state.latest_activity.is_empty())
@@ -1419,8 +1193,6 @@ impl PendingObservations {
             if transitions.len() == 32 {
                 break;
             }
-            // The queue is locked, so this bounded prefix is exactly the set
-            // consumed below. Reserve its proofs plus the one Journal witness.
             let proofs = state
                 .reliable
                 .iter()
@@ -1552,11 +1324,6 @@ impl PendingObservations {
         self.closed.load(Ordering::Acquire)
     }
 
-    /// The terminal close, performed when either owner is destroyed.
-    ///
-    /// Idempotent: the second close is a no-op. No concurrent producer can
-    /// exist after the last owner drops: every producer reaches this queue
-    /// through a live owner handle.
     pub(crate) fn close(&self) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
@@ -1580,13 +1347,6 @@ impl PendingObservations {
         self.signal();
     }
 
-    /// Test-only: stops the projection worker from folding anything, so a
-    /// test owns the fold schedule and can inspect every cut of the
-    /// observation stream deterministically.
-    ///
-    /// Parking takes the state lock, so it is ordered against every
-    /// concurrent `drain`: a worker either drained before the park or
-    /// drains nothing after it. Tests can inspect the parked queue with `queued`.
     #[cfg(test)]
     pub(crate) fn park(&self) {
         let _state = self
@@ -1596,9 +1356,6 @@ impl PendingObservations {
         self.parked.store(true, Ordering::Release);
     }
 
-    /// Test-only: lifts the park and wakes the projection worker, so a
-    /// backlog that accumulated (coalesced) while parked folds on the
-    /// worker's next drain.
     #[cfg(test)]
     pub(crate) fn unpark(&self) {
         {
@@ -1611,9 +1368,6 @@ impl PendingObservations {
         self.signal();
     }
 
-    /// Test-only: whether nothing is left to fold now or once the journal
-    /// commits — no queued observation in any lane, none awaiting its
-    /// journal commit, and no committed cut not yet released as a batch.
     #[cfg(test)]
     pub(crate) fn settled(&self) -> bool {
         let state = self
@@ -1632,8 +1386,6 @@ impl PendingObservations {
             && !state.journal_failed
     }
 
-    /// Test-only: the number of observations waiting to be folded, across
-    /// all delivery lanes.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
         let state = self
@@ -1647,7 +1399,6 @@ impl PendingObservations {
             + state.fixture_progress.len()
     }
 
-    /// Exact native lifecycle debt, excluding the independent latest Activity slot.
     #[cfg(test)]
     pub(crate) fn queued_lifecycle_records(&self) -> usize {
         self.state
@@ -1667,8 +1418,6 @@ impl PendingObservations {
             .count()
     }
 
-    /// Test-only: pending disposable subagent activity, excluding reliable
-    /// lifecycle and configuration observations that must not be coalesced.
     #[cfg(test)]
     pub(crate) fn queued_activity(&self) -> usize {
         let state = self
@@ -1678,8 +1427,6 @@ impl PendingObservations {
         state.latest_activity.len() + usize::from(state.latest_offhead_activity.is_some())
     }
 
-    /// Test-only: every queued observation across the reliable and
-    /// coalescing lanes.
     #[cfg(test)]
     pub(crate) fn queued_total(&self) -> usize {
         let state = self
@@ -1799,9 +1546,6 @@ impl PendingObservations {
         );
     }
 
-    /// Consume one original fact for sequential assertion waits. The scalar
-    /// cursor leaves later original rows unread; finite actor tails stay in the
-    /// existing queue rather than a copied Journal/body cache.
     pub(crate) fn next_fixture_fact(&self) -> Option<ConversationObservation> {
         let fixture = self.fixture_journal.get().expect("fixture Journal bound");
         let recorder = &fixture.recorder;
@@ -1855,15 +1599,9 @@ impl PendingObservations {
             .or_else(|| state.latest_offhead_activity.take())
     }
 
-    /// Headless execution fixtures read original Journal facts after native
-    /// receipt notice. No body is queued by a callback, and this is not a
-    /// Runtime Client read, publication ACK, or production observation path.
     pub(crate) fn drain_fixture_facts(&self) -> Vec<ConversationObservation> {
         let fixture = self.fixture_journal.get().expect("fixture Journal bound");
         let recorder = &fixture.recorder;
-        // This is the fixture reader's cursor, not a native owner/queue lock.
-        // Serialize its finite read so concurrent assertion tasks cannot
-        // consume the same original Journal page twice.
         let mut cursor = fixture
             .cursor
             .lock()
@@ -1889,8 +1627,6 @@ impl PendingObservations {
             .collect::<Vec<_>>();
         let queued = {
             let mut state = self.state.lock().expect("fixture finite observations");
-            // Consume the unavailable-display notice used only to wake this
-            // original-source fixture reader. It is never an installation ACK.
             state.journal_failed = false;
             state.committed_through = None;
             let mut queued = state.reliable.drain(..).collect::<Vec<_>>();
@@ -1912,7 +1648,6 @@ impl PendingObservations {
         facts
     }
 
-    /// Synthetic queue fixture receipts; production receives only scalar native J notice.
     pub(crate) fn committed_fixture(&self, events: Option<Vec<RuntimeEventEnvelope>>) {
         use crate::durable::presentation::JournalObserver;
         let Some(events) = events else {
@@ -2020,7 +1755,6 @@ mod tests {
     use crate::runtime::identity::{AgentId, ConversationId, ToolCallId};
     use crate::runtime::subagent::{SubagentObservation, SubagentState};
 
-    /// A committed Journal highwater owns no event body buffers.
     #[test]
     fn t20_native_journal_workset_retains_scalar_highwater_and_bounded_pages() {
         use crate::durable::{ConversationStore, SqliteConversationStore};
@@ -2096,7 +1830,6 @@ mod tests {
                     panic!("complete native J transition");
                 };
                 assert_eq!(observations.len(), 1);
-                // A bare witness does not reserve 32 absent proofs.
                 assert_eq!(observations.capacity(), 1);
                 let ConversationObservation::JournalFact(witness) = &observations[0] else {
                     panic!("finite source witness");
@@ -2110,7 +1843,6 @@ mod tests {
         assert!(!queue.has_unpublished());
         let empty = queue.drain();
         assert!(empty.is_empty());
-        // An idle drain allocates no observation page.
         assert_eq!(empty.capacity(), 0);
     }
 
@@ -2154,8 +1886,6 @@ mod tests {
         assert_eq!(queue.drain().len(), 1);
     }
 
-    /// A minimal subagent snapshot carrying only the identity and the
-    /// activity revision this suite distinguishes.
     fn subagent_snapshot(subagent_id: &str, revision: u64) -> SubagentSnapshot {
         SubagentSnapshot {
             ownership: crate::events::types::SubagentOwnershipKind::Normal,
@@ -2187,7 +1917,6 @@ mod tests {
         }
     }
 
-    /// One live tool progress report of `call`, carrying `message`.
     fn live_progress(call: &str, message: &str) -> ConversationObservation {
         ConversationObservation::ToolProgress {
             attempt_id: AttemptId::new("attempt-1"),
@@ -2294,8 +2023,6 @@ mod tests {
         assert!(queue.state.lock().unwrap().progress_owners.is_empty());
     }
 
-    /// N activity pushes of one subagent leave exactly one queued entry,
-    /// and the drain yields only the latest snapshot.
     #[test]
     fn activity_pushes_of_one_subagent_coalesce_to_the_latest() {
         let queue = PendingObservations::new();
@@ -2326,8 +2053,6 @@ mod tests {
         assert_eq!(queue.queued(), 0);
     }
 
-    /// Reliable updates can arrive after a stalled consumer's initial cut;
-    /// they stay lossless while activity retains exactly its latest value.
     #[test]
     fn reliable_updates_do_not_change_the_activity_backlog_bound() {
         let queue = PendingObservations::new();
@@ -2366,8 +2091,6 @@ mod tests {
             && activity.observation.revision == 202));
     }
 
-    /// Native ordinal proofs, rather than the number of historical agents,
-    /// bound the disposable lane while source preparation is parked.
     #[test]
     fn t20_native_activity_head_and_offhead_metadata_have_finite_workset() {
         use crate::durable::{ConversationStore, SqliteConversationStore};
@@ -2440,9 +2163,6 @@ mod tests {
         assert!(queue.drain().is_empty());
     }
 
-    /// Activity entries of K subagents coexist: the disposable lane is
-    /// bounded by the number of active subagents, not by the number of
-    /// activity updates.
     #[test]
     fn activity_entries_coexist_per_subagent() {
         let queue = PendingObservations::new();
@@ -2472,10 +2192,6 @@ mod tests {
         }
     }
 
-    /// A lifecycle push evicts the queued activity entry of its subagent,
-    /// and a newer activity push then queues again: the drain folds the
-    /// lifecycle snapshot (reliable, ordered) first and the newer activity
-    /// after it — never a stale activity on top of a lifecycle transition.
     #[test]
     fn a_lifecycle_snapshot_evicts_the_queued_activity() {
         let queue = PendingObservations::new();
@@ -2514,8 +2230,6 @@ mod tests {
         }
     }
 
-    /// Parked, pushed observations accumulate coalesced; the unpark hands
-    /// the backlog to the consumer in one drain.
     #[test]
     fn a_parked_queue_coalesces_and_unpark_releases_the_backlog() {
         let queue = PendingObservations::new();
@@ -2546,7 +2260,6 @@ mod tests {
         }
     }
 
-    /// Close clears both lanes and refuses further pushes.
     #[test]
     fn close_clears_both_lanes_terminally() {
         let queue = PendingObservations::new();
@@ -2563,9 +2276,6 @@ mod tests {
         assert!(queue.is_closed());
     }
 
-    /// N live progress reports of one tool call coalesce to exactly one
-    /// queued entry, and the drain yields only the latest report (after the
-    /// reliable entries, in the documented fold order).
     #[test]
     fn live_progress_reports_of_one_call_coalesce_to_the_latest() {
         let queue = PendingObservations::new();
@@ -2593,8 +2303,6 @@ mod tests {
         }
     }
 
-    /// A settled call leaves no stale live progress behind: the durable
-    /// settlement fact (reliable) evicts the call's pending live entry.
     #[test]
     fn a_tool_settlement_fact_evicts_the_pending_live_progress() {
         let queue = PendingObservations::new();

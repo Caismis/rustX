@@ -1,4 +1,3 @@
-//! Private, file-backed ordering index for a single Summary operation.
 use rusqlite::{Connection, params};
 use rustx_types::model::projected::{
     CanonicalMessageRef, CheckpointSourceRef, DerivedModelMessage, SourceRefs, SourceWriter,
@@ -54,7 +53,6 @@ impl SummarySources {
     pub(crate) fn observe_path(&self, path: &str, modified: bool) -> io::Result<bool> {
         self.insert(if modified { 3 } else { 2 }, path, &())
     }
-    // Compare in index order, including multiplicity, without writing a second proof.
     pub(super) fn matches(&self, summary: &DerivedModelMessage) -> io::Result<bool> {
         let mut statement = self
             .0

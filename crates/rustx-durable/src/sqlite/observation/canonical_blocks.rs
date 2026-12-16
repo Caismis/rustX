@@ -1,5 +1,3 @@
-//! Block data projected from the canonical message body at its ledger position.
-
 use super::{Connection, ConversationStoreError, MessageBlock, storage};
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::message::types::{AssistantContentBlock as Assistant, UserContentBlock as User};

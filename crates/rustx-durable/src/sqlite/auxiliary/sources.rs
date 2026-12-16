@@ -1,4 +1,3 @@
-//! A Summary Call owns one immutable document. Each revision is one range page.
 use super::{
     AuxiliaryCallId, AuxiliaryCallStart, AuxiliaryInputEvidence, Connection, ConversationId,
     ConversationStoreError, SqliteConversationStore, Transaction, decode, storage,

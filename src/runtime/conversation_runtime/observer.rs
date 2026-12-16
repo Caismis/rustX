@@ -1,6 +1,3 @@
-//! The observation seam bridging authoritative runtime owners into the
-//! shared leaf observation queue.
-
 use super::{
     AgentExecutionObserver, AgentStatusObservation, Arc, AttemptId, BackgroundExecutionSnapshot,
     BackgroundObserver, CapabilityObserver, CapabilitySnapshot, ConversationObservation,
@@ -9,33 +6,6 @@ use super::{
 };
 use crate::durable::observation::NativeObservationBatch;
 
-/// The observation seam implementation bridging the authoritative runtime
-/// owners into the shared leaf observation queue.
-///
-/// [`RuntimeObserver::push`] serves the mailbox, the background registry,
-/// the capability coordinator, and `AgentExecution`, all of which fire
-/// while holding (or being owned by) their authoritative boundary. The
-/// observation is appended to the leaf queue and the projection worker is
-/// woken — nothing else. These paths never acquire the coordinator lock or
-/// the Runtime Client projection lock, and the runtime performs no fold of
-/// its own.
-///
-/// # Lifetime
-///
-/// The observer is **non-owning**. Authoritative subsystems keep it alive
-/// (`Arc<dyn InboundObserver>` and friends are unchanged), but it holds
-/// only a `Weak<RuntimeInner>`, so the edge
-/// `RuntimeInner -> subsystem -> Arc<RuntimeObserver> -> RuntimeInner` is
-/// broken: installing an observation seam never extends a runtime's
-/// lifetime.
-///
-/// Every callback upgrades the weak handle and returns without publishing
-/// when the upgrade fails — the observation consumer simply no longer
-/// exists. That is never an error for the subsystem: the mailbox, the
-/// background registry, and the capability coordinator stay authoritative
-/// whether or not a runtime observes them. The upgrade is transient and
-/// confined to the callback, so an observer can neither resurrect nor
-/// prolong a runtime.
 pub(crate) struct RuntimeObserver {
     pub(super) inner: Weak<RuntimeInner>,
 }
@@ -46,7 +16,6 @@ impl RuntimeObserver {
         receipt: &crate::durable::observation::NativeObservationBatch,
         journal_sequence: u64,
     ) {
-        // The final callback installs the whole same-commit transition.
         if receipt
             .journal_range
             .is_some_and(|(_, last)| last != journal_sequence)
@@ -58,20 +27,12 @@ impl RuntimeObserver {
         }
     }
 
-    /// Creates the non-owning observer of one runtime.
-    ///
-    /// Installed by [`RuntimeInner::install_observation_bridge`] on behalf
-    /// of the Runtime Client adapter (or a headless observation consumer);
-    /// a conversation runtime with zero attachments has no subsystem
-    /// observation seams and runs the identical admission/execution path.
     pub(crate) fn new(inner: &Arc<RuntimeInner>) -> Self {
         Self {
             inner: Arc::downgrade(inner),
         }
     }
 
-    /// Source and owner receipts already exist at this callback boundary.
-    /// Nothing is re-read or retained as a growing lifecycle handle queue.
     pub(super) fn publish_owner(
         &self,
         observation: &ConversationObservation,
@@ -92,9 +53,6 @@ impl RuntimeObserver {
         }
     }
 
-    /// Publishes an immutable owner receipt through the existing native sink.
-    /// Disposable activity keeps its finite latest-value lane; exact lifecycle
-    /// and capability receipts publish synchronously without owner re-entry.
     pub(crate) fn push(&self, observation: ConversationObservation) {
         let Some(inner) = self.inner.upgrade() else {
             return;
@@ -145,7 +103,6 @@ impl AgentExecutionObserver for RuntimeObserver {
             if let Some(receipt) = receipt {
                 Self::publish_native_batch(fanout, receipt, journal_sequence);
             } else {
-                // A missing receipt cannot supply the complete display transition.
                 fanout.source_failed();
             }
         }
@@ -158,8 +115,6 @@ impl AgentExecutionObserver for RuntimeObserver {
         receipt: &crate::durable::TranscriptCommitReceipt,
     ) {
         if receipt.observation.native_release_sequence.is_some() {
-            // The final shared Journal receipt installs canonical content with
-            // its provider, turn and terminal facts.
             return;
         }
         self.push(ConversationObservation::CanonicalCommitted {
@@ -188,8 +143,6 @@ impl AgentExecutionObserver for RuntimeObserver {
         if contribution.presentation.is_none() {
             return;
         }
-        // The closed RequestStart receipt publishes this prepared status at
-        // its exact C/J cut. Missing receipt evidence fences only observation.
         if source.is_none()
             && let Some(inner) = self.inner.upgrade()
             && let Some(fanout) = inner.pending.get()
@@ -233,9 +186,6 @@ impl AgentExecutionObserver for RuntimeObserver {
         }
     }
 
-    // The loop fires this while the tool still executes; a leaf push into
-    // the queue's disposable live-progress lane, exactly like the other
-    // callbacks — no coordinator or projection lock is ever taken here.
     fn observe_tool_progress(
         &self,
         attempt_id: &AttemptId,
@@ -278,8 +228,6 @@ impl InboundObserver for RuntimeObserver {
         cut: &crate::durable::reading::ConversationReadCut,
     ) {
         if receipt.is_some_and(|receipt| receipt.native_release_sequence.is_some()) {
-            // The mailbox retains its native ordering and notifies independent
-            // observers; this display head belongs to the shared family release.
             return;
         }
         if let Some(inner) = self.inner.upgrade()
@@ -326,9 +274,6 @@ impl BackgroundObserver for RuntimeObserver {
     }
 }
 
-// The same native owner lock order applies to Child lifecycle receipts.
-// Lifecycle facts use the synchronous owner sink; disposable Activity keeps
-// its existing finite coalescing lane and cannot retire execution authority.
 impl crate::runtime::subagent::SubagentObserver for RuntimeObserver {
     fn on_committed(
         &self,
@@ -416,12 +361,6 @@ impl crate::runtime::subagent::SubagentObserver for RuntimeObserver {
     }
 }
 
-// The coordinator fires `on_snapshot` while the capability state lock is
-// held, with an attempt commit blocked behind it. Push only, so an
-// authoritative capability commit never waits on the coordinator lock or
-// the Runtime Client projection lock. The observation carries the
-// authoritative `CapabilitySnapshot`; the Runtime Client projection owns
-// the translation into its capability view.
 impl CapabilityObserver for RuntimeObserver {
     fn on_snapshot(
         &self,
@@ -466,11 +405,6 @@ pub(super) fn pending_head_observation(
     }
 }
 
-// Interaction pending publication fires while the coordinator's pending-state
-// lock is held; terminal publication fires only after the waiter releases its
-// callback authority and while the coordinator's counted settlement guard is
-// held. Both callbacks are leaves: push only into the queue, never into the
-// Runtime Client projection lock or conversation coordinator lock.
 impl InteractionObserver for RuntimeObserver {
     fn on_pending(
         &self,
@@ -518,23 +452,12 @@ impl InteractionObserver for RuntimeObserver {
 }
 
 impl RuntimeInner {
-    /// Publishes one semantic observation into the shared observation
-    /// fan-out, when a projection consumer exists and the fan-out is open.
-    ///
-    /// This is a leaf publication: the runtime keeps no second fold of the
-    /// observation vocabulary. Because the queue is installed while the
-    /// runtime is still inactive (see
-    /// [`RuntimeInner::install_observation_bridge`]) and an inactive
-    /// runtime publishes nothing, an installed consumer observes every
-    /// observation this runtime ever emits.
-    #[allow(clippy::needless_pass_by_value)] // observer callers construct owned observations
+    #[allow(clippy::needless_pass_by_value)]
     pub(super) fn observe(&self, observation: ConversationObservation) {
         if let ConversationObservation::CanonicalCommitted { receipt, .. } = &observation
             && (receipt.ordinal.checked_add(1) != Some(receipt.observation.count)
                 || receipt.observation.journal_range.is_some())
         {
-            // J-backed canonical writes belong to the same-commit native batch.
-            // Its callback installs C, pending and lifecycle facts together.
             return;
         }
         if let Some(pending) = self.pending.get()

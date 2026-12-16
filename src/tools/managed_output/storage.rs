@@ -1,4 +1,3 @@
-//! Trusted Conversation-local bindings for disposable output namespaces.
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -39,7 +38,6 @@ struct Ownership {
     namespaces: Vec<Binding>,
 }
 
-/// OS randomness is independent of all runtime semantic identity generators.
 pub(super) fn random_name() -> io::Result<String> {
     let mut bytes = [0; 8];
     getrandom::fill(&mut bytes).map_err(io::Error::other)?;
@@ -76,7 +74,6 @@ pub(super) fn directory_at(parent: &File, name: &OsStr) -> io::Result<File> {
     )?))
 }
 
-/// Walk an already canonical absolute spelling, without following any links.
 fn directory(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {
         return Err(invalid());
@@ -376,14 +373,9 @@ impl Namespaces {
         if let Some(current) = &self.current {
             match current.open(&self.owner, &self.conversation) {
                 Ok(dir) => return Ok(dir),
-                // A missing marker, replacement, or other loss of namespace
-                // trust retires it for allocation only. Historical locators
-                // and cleanup still require their original ownership proof.
                 Err(_) => self.current = None,
             }
         }
-        // Recovery reads trusted bindings without touching the current temp
-        // root. Only an actual allocation needs that root to be available.
         let temp_root = self.temp_root.canonicalize()?;
         let _lock = lock(&self.owner)?;
         let mut ownership = read(&self.owner, &self.conversation)?;
@@ -505,7 +497,6 @@ impl Namespaces {
     }
 }
 
-/// Validate and fingerprint local ownership, without requiring disposable files.
 pub(crate) fn ownership_revision(
     owner: &Path,
     conversation: &ConversationId,
@@ -513,7 +504,6 @@ pub(crate) fn ownership_revision(
     serde_json::to_vec(&read(owner, conversation)?).map_err(io::Error::other)
 }
 
-/// Called only under the Session's committed deletion and allocation exclusion.
 pub(crate) fn cleanup(
     product: &Path,
     owner: &Path,
@@ -522,8 +512,6 @@ pub(crate) fn cleanup(
     retirement::cleanup(product, owner, conversation, &mut |_, _| Ok(()))
 }
 
-/// The existing uncommitted child rollback owner retires output before metadata.
-/// The Conversation allocation itself remains a burned identity reservation.
 pub(crate) fn rollback(
     product: &Path,
     owner: &Path,
@@ -593,7 +581,6 @@ mod tests {
         .unwrap();
         cleanup(root.path(), &owner, &conversation).unwrap();
         assert!(!binding.root.exists());
-        // Recorded identities stay consumed even after external deletion.
         let mut attempts = 0;
         assert_eq!(
             Namespaces::allocate(

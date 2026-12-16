@@ -122,32 +122,19 @@ pub struct OutputDelta {
     pub cap_reached: bool,
 }
 
-/// The outcome of one typed exchange with the Execution Client.
 #[derive(Debug)]
 enum Exchange {
-    /// The verified typed reply.
     Reply(ProcessReply),
-    /// The connection's bounded in-flight budget is busy — the caller
-    /// retries on its paced cycle; never a queue, never a failure.
     Busy,
-    /// A transport or protocol failure mapped to the closed public error.
     Failed(RpcError),
 }
 
-/// One UI-accepted operation: the Server-assigned complete identity and
-/// the endpoint/control route it belongs to. The map keys only this UI
-/// connection's own `process_id`s — controls can never target another
-/// connection's operation.
 struct Entry {
     key: ProcessOperationKey,
     process_id: String,
     endpoint: Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     cancellation: crate::runtime::CancellationSignal,
-    /// Set by an authoritative registration refusal or terminal snapshot.
-    /// Either proves this driver has no outstanding physical cancellation.
     reconciled: std::sync::atomic::AtomicBool,
-    /// The strict input sequence — serialized so concurrent writes can
-    /// never double-assign one sequence position.
     next_input: tokio::sync::Mutex<u64>,
 }
 #[derive(Default)]
@@ -172,8 +159,6 @@ impl Commands {
     pub(crate) async fn admitted_for_test(&self, id: &str) {
         let mut revisions = self.revisions.subscribe();
         loop {
-            // State owns admission. A blocked watch writer cannot hide an
-            // already admitted command; changed() retains racing publications.
             if self.state.lock().expect("commands").active.contains_key(id) {
                 return;
             }
@@ -193,7 +178,7 @@ impl Commands {
             entry.cancellation.cancel();
         }
     }
-    #[allow(clippy::too_many_lines)] // One complete admission: gate, spec, identity, task.
+    #[allow(clippy::too_many_lines)]
     pub fn start(
         self: &Arc<Self>,
         params: &ExecParams,
@@ -202,8 +187,6 @@ impl Commands {
         owner: super::host::ServerOperation,
     ) -> Result<oneshot::Receiver<Result<ExecResult, RpcError>>, RpcError> {
         validate(params)?;
-        // Non-creating lookup: no admitted Client means unavailability,
-        // never a Server-local fallback.
         let endpoint = manager
             .execution_endpoint(&params.session_id)
             .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
@@ -302,8 +285,6 @@ impl Commands {
                 root_retired,
             )
             .await;
-            // A failure with an unresolved registration or operation
-            // hands it to the cancellation watcher.
             if result.is_err() && !entry.reconciled.load(std::sync::atomic::Ordering::Acquire) {
                 cancellation.cancel();
             } else {
@@ -330,10 +311,6 @@ impl Commands {
             .cloned()
             .ok_or_else(|| domain(ErrorData::EnvironmentResourceNotFound))
     }
-    /// Whether this exact admission is still live on the connection —
-    /// the per-operation task removes it when the operation ends, so a
-    /// missing entry means the `Unknown` is final rather than an
-    /// admission that outraced its own `Register` dispatch.
     fn still_active(&self, entry: &Arc<Entry>) -> bool {
         self.state
             .lock()
@@ -342,9 +319,6 @@ impl Commands {
             .get(&entry.process_id)
             .is_some_and(|live| Arc::ptr_eq(live, entry))
     }
-    /// One admitted input control — write or close — followed by the
-    /// correlated physical receipt query. The sequence is committed only
-    /// on `InputAccepted`, so a refused admission never leaves a gap.
     async fn input(
         &self,
         entry: &Arc<Entry>,
@@ -361,10 +335,6 @@ impl Commands {
                     break;
                 }
                 Exchange::Reply(ProcessReply::Unknown { .. }) => {
-                    // An admission can outrace its own `Register`
-                    // dispatch — while the entry is still live the
-                    // record may simply not exist yet. A removed entry
-                    // means the operation ended: the miss is final.
                     if !self.still_active(entry) || std::time::Instant::now() >= deadline {
                         return Err(domain(ErrorData::EnvironmentResourceNotFound));
                     }
@@ -374,9 +344,6 @@ impl Commands {
                     return Err(domain(ErrorData::EnvironmentCapacityOrConflict));
                 }
                 Exchange::Reply(_) => return Err(domain(ErrorData::OperationFailed)),
-                // The lane's bounded in-flight budget is full — `WouldBlock`
-                // means the request never dispatched, so a paced retry of
-                // the same sequence is never a replay.
                 Exchange::Busy => {
                     if std::time::Instant::now() >= deadline {
                         return Err(domain(ErrorData::EnvironmentCapacityOrConflict));
@@ -439,16 +406,11 @@ impl Commands {
     /// operation's watcher delivers the keyed cancel on the control lane.
     pub fn terminate(&self, process_id: &str) -> Result<(), RpcError> {
         let entry = self.entry(process_id)?;
-        // The enqueue-only path: a full queue or dead lane is not an
-        // error the caller can act on — the driver already observes its
-        // own cancellation and the lane's health is reported elsewhere.
         entry.cancellation.cancel();
         Ok(())
     }
 }
 
-/// An accepted input keeps its receipt slot until collection or explicit
-/// abandonment is proven. A local failure hands it to binding teardown.
 struct InputReceiptOwner<'a>(
     Option<&'a crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
 );
@@ -518,8 +480,6 @@ async fn collect_input(entry: &Entry, sequence: u64) -> Result<(), RpcError> {
                 return match status {
                     InputOutcome::Applied => Ok(()),
                     InputOutcome::Rejected => Err(domain(ErrorData::InvalidParams)),
-                    // A completed receipt releases the slot. Failed can
-                    // still represent a write that applied a prefix.
                     InputOutcome::Failed | InputOutcome::Pending | InputOutcome::Unknown => {
                         Err(domain(ErrorData::OutcomeUnknown))
                     }
@@ -530,13 +490,9 @@ async fn collect_input(entry: &Entry, sequence: u64) -> Result<(), RpcError> {
                 return Err(domain(ErrorData::OutcomeUnknown));
             }
             _ if !abandon_pending => {
-                // Even an ordinary pre-wire timeout leaves the accepted
-                // slot owned. Make a bounded final claim or abandonment.
                 finish_after_error = true;
                 continue;
             }
-            // The input crossed admission. A failure observing its final
-            // receipt cannot prove what the physical input did.
             _ => return Err(domain(ErrorData::OutcomeUnknown)),
         }
         tokio::select! {
@@ -620,7 +576,6 @@ async fn exchange(
     .await
 }
 
-/// [`exchange`] under one absolute deadline shared with the wire exchange.
 async fn exchange_until(
     endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     request: ProcessRequest,
@@ -658,9 +613,6 @@ async fn exchange_until(
         }
         Ok(Err(io)) if io.kind() == std::io::ErrorKind::WouldBlock => Exchange::Busy,
         Ok(Err(io)) => Exchange::Failed(match io.kind() {
-            // A dead or revoked execution binding — the liveness gate's
-            // `PermissionDenied` — is an execution-lane failure, not a
-            // caller authorization fault.
             std::io::ErrorKind::NotConnected
             | std::io::ErrorKind::BrokenPipe
             | std::io::ErrorKind::PermissionDenied => domain(ErrorData::ExecutionUnavailable),
@@ -670,7 +622,6 @@ async fn exchange_until(
     }
 }
 
-/// The public stream of one output lane (`0` stdout, `1` stderr).
 fn lane_stream(lane: usize) -> OutputStream {
     if lane == 0 {
         OutputStream::Stdout
@@ -679,8 +630,6 @@ fn lane_stream(lane: usize) -> OutputStream {
     }
 }
 
-/// A reply that contradicts the Client's contract after START: the pair that
-/// produced it is retired — never repaired — and the outcome is unknown.
 async fn contradicted(
     endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
 ) -> RpcError {
@@ -689,31 +638,14 @@ async fn contradicted(
     domain(ErrorData::OutcomeUnknown)
 }
 
-/// The one absolute budget of a cancellation delivery, queue wait included.
 const CANCEL_BUDGET: std::time::Duration =
     rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
-/// The one absolute budget of the final release, prewire retries included.
 const RELEASE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The physical outcome pace of the operation task: far inside every
-/// wire budget, never busy-spinning the data lane.
 const OPERATION_POLL: std::time::Duration = std::time::Duration::from_millis(20);
-/// `command/output` deltas are emitted at the physical read granularity:
-/// one bounded notification per chunk keeps the delivery queue's own
-/// bound as the consumer-stall fence.
 const OUTPUT_CHUNK_BYTES: usize = 8192;
 
-/// Drives one accepted operation from registration to release.
-///
-/// Every step is an honest typed exchange: registration replays attach
-/// by fingerprint, `Start` only admits, the `Settled` snapshot is the
-/// terminal proof, output is consumed through the ordered journal, and
-/// the exact final sequence releases it. Cancellation observed locally —
-/// UI detach, root retirement, connection close — is forwarded to the
-/// operation's key on the dedicated control lane; the task then keeps
-/// draining until the Client's own settled snapshot arrives or the lane
-/// fails.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one coherent operation driver
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run(
     entry: Arc<Entry>,
     key: ProcessOperationKey,
@@ -731,18 +663,12 @@ async fn run(
         fingerprint: spec.fingerprint(),
         spec,
     };
-    // Registration and start use the same paced retry for a busy lane —
-    // a concurrent exchange can hold the single connection only for one
-    // bounded wire budget.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if cancellation.is_cancelled()
             || root_retired.is_cancelled()
             || events.closed.is_cancelled()
         {
-            // A record may already exist Client-side (a register reply
-            // could be in flight or lost) — the cancel settles a landed
-            // record or plants the tombstone that fences a late one.
             return Err(domain(ErrorData::ConnectionClosed));
         }
         match exchange(&endpoint, register.clone()).await {
@@ -751,10 +677,6 @@ async fn run(
                 state: OperationState::Settled(snapshot),
                 ..
             }) => {
-                // An exact replay attaching an already-released record: its
-                // bytes were consumed by the earlier attempt and are not
-                // available here. Only an output-free outcome can be
-                // reported exactly; anything else is honestly unknown.
                 entry.reconciled.store(
                     snapshot.physical_settlement_proven,
                     std::sync::atomic::Ordering::Release,
@@ -804,9 +726,6 @@ async fn run(
             || root_retired.is_cancelled()
             || events.closed.is_cancelled()
         {
-            // The record is registered but START was never dispatched —
-            // the control-lane cancel settles it instead of leaving the
-            // `Registered` record to pin a capacity slot.
             return Err(domain(ErrorData::ConnectionClosed));
         }
         #[cfg(test)]
@@ -844,10 +763,7 @@ async fn run(
         None
     };
     let mut cancelled = false;
-    // The UI can no longer receive output: the driver keeps tracking the
-    // physical operation to settlement and releases it, never delivering.
     let mut detached = false;
-    // Cancellation before START settles a minimal record with no journal.
     let mut drained = settled.is_some_and(|snapshot| {
         snapshot.disposition == SettledDisposition::Cancelled
             && snapshot.final_sequence.get() == 0
@@ -869,9 +785,6 @@ async fn run(
             cancelled = true;
             cancellation.cancel();
         }
-        // Settle the outstanding delivery receipt without blocking the
-        // lane: a queued notification the consumer dropped — never
-        // delivered — ends the result honestly instead of hanging.
         if let Some(receipt) = last_receipt.as_mut() {
             match receipt.try_recv() {
                 Ok(()) => last_receipt = None,
@@ -884,10 +797,6 @@ async fn run(
                 }
             }
         }
-        // The settled snapshot is checked once the journal is fully
-        // delivered. A truncation still unannounced by then — exact cap
-        // with truncation visible only in the totals — is announced now,
-        // after the retained output.
         if !finished
             && !detached
             && drained
@@ -908,11 +817,6 @@ async fn run(
             }
             finished = true;
         }
-        // While the operation is live at most one delta is outstanding
-        // — the consumer's receipt is the delivery fence. Once settled
-        // the outbox drains regardless so a consumer that never reads
-        // overflows the bounded event queue rather than stalling the
-        // operation on an unresolvable receipt.
         while let Some((stream, delta_base64, cap_reached)) = outbox.pop_front() {
             if last_receipt.is_some() && settled.is_none() {
                 outbox.push_front((stream, delta_base64, cap_reached));
@@ -928,19 +832,11 @@ async fn run(
             })) {
                 last_receipt = Some(receipt);
             } else {
-                // The consumer is gone: the rest of the output is
-                // discarded and the operation is cancelled — the driver
-                // still settles and releases it.
                 detached = true;
                 outbox.clear();
                 cancellation.cancel();
             }
         }
-        // Drain the ordered journal one bounded page at a time until the
-        // cursor sits at the journal's current end. A live operation
-        // holds paging while a delivery receipt is still outstanding,
-        // and only once the previous page's chunks are all queued — so
-        // the outbox never holds more than one page plus its markers.
         if !drained
             && !detached
             && outbox.is_empty()
@@ -980,8 +876,6 @@ async fn run(
                         capped,
                         last,
                     };
-                    // Stream, offset, and cap are verified before any byte
-                    // is buffered or announced.
                     let Ok(lane) = accounting.admit(&delivery) else {
                         return Err(contradicted(&endpoint).await);
                     };
@@ -991,9 +885,6 @@ async fn run(
                             ProcessStream::Stdout | ProcessStream::Pty => OutputStream::Stdout,
                             ProcessStream::Stderr => OutputStream::Stderr,
                         };
-                        // Emit bounded deltas at the physical read
-                        // granularity so the bounded event queue keeps
-                        // fencing a consumer that never drains.
                         for chunk in bytes.chunks(OUTPUT_CHUNK_BYTES) {
                             outbox.push_back((
                                 stream,
@@ -1001,8 +892,6 @@ async fn run(
                                 false,
                             ));
                         }
-                        // The lane's retained prefix ends with this page once
-                        // it reaches the cap: announce the truncation live.
                         if accounting.prefix_complete(lane) && accounting.announce(lane) {
                             outbox.push_back((lane_stream(lane), String::new(), true));
                         }
@@ -1026,8 +915,6 @@ async fn run(
                     drained = true;
                 }
                 Exchange::Reply(_) => return Err(contradicted(&endpoint).await),
-                // Refusal of a later observation cannot undo the original
-                // START or establish the output that has yet to be read.
                 Exchange::Failed(_) => return Err(domain(ErrorData::OutcomeUnknown)),
             }
         }
@@ -1064,9 +951,6 @@ async fn run(
             .map_err(|()| domain(ErrorData::ConnectionClosed)),
         None => Ok(()),
     };
-    // The exact final sequence releases the settled journal whether its
-    // bytes were delivered or discarded. A failed release leaves a
-    // bounded record and never changes the known outcome.
     release_output(&endpoint, &process_id, &key, snapshot.final_sequence).await;
     delivered?;
     Ok(result_from(snapshot, streaming, stdout, stderr))
@@ -1085,8 +969,6 @@ fn watch_cancellation(
     disarmed: oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // An explicit disarm ends the watch. A dropped sender leaves
-        // cleanup to the watcher if physical ownership is still unresolved.
         let disarmed_ok = tokio::select! {
             biased;
             disarmed = disarmed => disarmed.is_ok(),
@@ -1107,10 +989,6 @@ fn watch_cancellation(
     })
 }
 
-/// Releases the settled journal through its exact final sequence. Only a
-/// refusal proven to precede the wire (`Busy`) is retried, within one
-/// absolute budget; any other answer — including an ambiguous transport
-/// failure — is final and never relaunches or retries the operation.
 async fn release_output(
     endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     process_id: &str,
@@ -1146,12 +1024,6 @@ async fn release_output(
     }
 }
 
-/// Server-side START holds for scripted START-race tests. The
-/// physical START gate itself lives in the Execution Client (its own
-/// in-crate races hold it); this seam proves revocation fences a pending
-/// dispatch on the Server side. Holds are keyed by the operation's
-/// `process_id`: a parallel test's `command/exec` never claims a hold
-/// installed for another operation.
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartCut {
@@ -1300,7 +1172,6 @@ fn record_cancellation_watcher(
 #[cfg(test)]
 static FORCED_RELEASE_BUSY: std::sync::Mutex<Vec<(String, u32)>> =
     std::sync::Mutex::new(Vec::new());
-/// A typed release answer, recorded without any peer-supplied text.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseOutcome {
@@ -1315,8 +1186,6 @@ type ReleaseLog = std::sync::Arc<std::sync::Mutex<Vec<ReleaseOutcome>>>;
 static RELEASE_OBSERVERS: std::sync::Mutex<Vec<(String, ReleaseLog)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Test seam: a keyed observer of one operation's release answers, installed
-/// for one test and removed when dropped.
 #[cfg(test)]
 pub(crate) struct ReleaseObserver {
     process_id: String,
@@ -1350,8 +1219,6 @@ impl Drop for ReleaseObserver {
     }
 }
 
-/// Test seam: the next `times` release attempts of `process_id` are refused
-/// before the wire as a busy data lane.
 #[cfg(test)]
 pub(crate) fn force_release_busy(process_id: &str, times: u32) {
     FORCED_RELEASE_BUSY

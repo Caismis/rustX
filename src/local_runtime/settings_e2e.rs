@@ -1,4 +1,3 @@
-//! Native CFG3 source authoring and complete generation publication contracts.
 use super::configuration::settings::{ConfigMutation, SettingsError, SourceMutation};
 use super::launch::{HostEnvironment, LaunchRequest};
 use std::collections::BTreeMap;
@@ -137,8 +136,6 @@ fn t08_capture_rejects_external_change_between_layers_and_resource_manifest() {
         .unwrap();
     let path = source.user.path;
     let before = std::fs::read_to_string(&path).unwrap();
-    // This hook is exactly after layer capture, before resource resolution and
-    // the final manifest check. No thread scheduling or elapsed time is involved.
     let result = manager.capture_application_at_boundary(&input, None, || {
         std::fs::write(
             &path,
@@ -159,11 +156,6 @@ fn rustx_target(
     }
 }
 
-/// A literal Tool environment value is a secret on the same terms as a Provider
-/// credential: native authority keeps it, and no projection that leaves native
-/// authority may carry it. The identity itself stays reachable so a higher
-/// scope can discover it, label its provenance and author an override without
-/// ever reading the lower-authority literal.
 #[test]
 fn s1_environment_literals_never_leave_native_authority() {
     const SENTINEL: &str = "S1-SECRET-SENTINEL";
@@ -186,16 +178,12 @@ fn s1_environment_literals_never_leave_native_authority() {
     let saved_projection = manager.read_source_settings(&user).unwrap();
     assert_eq!(saved, saved_projection.user.revision);
     let saved = saved_projection;
-    // Native authority really holds the literal: the authored document on disk
-    // is unredacted, which is what the running Tool environment resolves from.
     let document = std::fs::read_to_string(&saved.user.path).unwrap();
     assert!(
         document.contains(SENTINEL),
         "native authoring keeps the value"
     );
 
-    // Every projection of that document is identity-only. Both scopes are
-    // checked, because a Workspace reads the same User document as `resolved`.
     for projection in [
         saved.clone(),
         manager.read_source_settings(&user).unwrap(),
@@ -229,9 +217,6 @@ fn s1_environment_literals_never_leave_native_authority() {
     }
 }
 
-/// The MCP projection redacts literal `env`/`headers` on the same contract, and
-/// names the identities it retained. This is the pattern the environment
-/// projection above follows; asserting it here keeps the two from diverging.
 #[test]
 fn s1_mcp_literal_environment_and_headers_stay_redacted() {
     const SENTINEL: &str = "S1-MCP-SENTINEL";
@@ -271,7 +256,6 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
         rejected,
         crate::local_runtime::configuration::settings::SettingsError::Invalid
     ));
-    // Literal provisioning belongs to the native source owner, not generic RPC.
     std::fs::create_dir_all(before.user_mcp.path.parent().unwrap()).unwrap();
     std::fs::write(
         &before.user_mcp.path,
@@ -310,10 +294,6 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
     assert_eq!(view.retained_env, vec!["TOKEN".to_string()]);
 }
 
-/// A diagnostic belongs to exactly the resource native attributes it to.
-/// Two MCP definitions share one `mcp.toml`, so the file cannot say which one
-/// failed: only the catalog entry keyed by the identity can, and a document
-/// that fails as a whole is the document's diagnostic, not any identity's.
 #[test]
 fn resource_diagnostics_are_attributed_by_identity_never_by_shared_file() {
     use crate::runtime::capability_inspection::{ResourceDiagnosticSubject, ResourceFamily};
@@ -353,7 +333,6 @@ fn resource_diagnostics_are_attributed_by_identity_never_by_shared_file() {
             .find(|entry| entry.family == ResourceFamily::Mcp && entry.name == name)
             .unwrap()
     };
-    // Both identities come from one document; only one of them is invalid.
     assert_eq!(definition("search").location.path, mcp);
     assert_eq!(definition("broken").location.path, mcp);
     assert!(definition("search").valid);
@@ -381,8 +360,6 @@ fn resource_diagnostics_are_attributed_by_identity_never_by_shared_file() {
         }]
     );
 
-    // A document that does not parse names no identity at all: the failure is
-    // the document's, and no identity diagnostic is fabricated from it.
     std::fs::write(&mcp, "invalid = [").unwrap();
     let inventory = manager
         .read_source_settings(&user)

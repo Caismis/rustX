@@ -1,4 +1,3 @@
-//! Native structural and static resource proofs for the one Model node.
 use super::*;
 use crate::runtime::workflow::WorkflowModelPolicy;
 
@@ -246,8 +245,6 @@ fn explicit_model_policy_is_structural_and_explain_redacts_parameters_and_prompt
     }
 }
 
-/// A Loop running `body`, a graph whose Returns are dropped: a body ends
-/// where its nodes do.
 fn loop_definition(id: &str, iterations: u32, mut body: WorkflowBlock) -> WorkflowDefinition {
     body.input = schema(json!({}), &[]);
     body.nodes
@@ -318,8 +315,6 @@ fn expanded_model_calls_are_independent_of_agents_steps_and_live_retention() {
     assert_ne!(default.tool_identity(), raised.tool_identity());
 }
 
-/// A Model whose failure handling is `on_error`, with a `done` Return on its
-/// success path and, when `recover` is set, a `recover` Return on `fail`.
 fn handled(
     on_error: Value,
     retry: Option<Value>,
@@ -370,7 +365,6 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
     ))
     .unwrap();
     for definition in [
-        // Each path sees only its own outcome.
         handled(fail.clone(), None, "generate.text", Some("generate.text")),
         handled(
             fail.clone(),
@@ -378,7 +372,6 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
             "generate.error_message",
             Some("generate.error_message"),
         ),
-        // A fail branch must lead somewhere, and only a fail branch has one.
         handled(fail.clone(), None, "generate.text", None),
         handled(
             json!({"type":"stop"}),
@@ -410,7 +403,6 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
             "generate.text",
             Some("generate.error_message"),
         ),
-        // Only a declared schema has a default structured_output.
         handled(
             json!({"type":"default_value","text":"","structured_output":{}}),
             None,

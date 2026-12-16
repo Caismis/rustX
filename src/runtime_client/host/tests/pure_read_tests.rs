@@ -1,4 +1,3 @@
-// Frozen-source reads do not acquire the observation preparation owner.
 use super::*;
 use base64::Engine as _;
 

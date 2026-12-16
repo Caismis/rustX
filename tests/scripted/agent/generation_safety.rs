@@ -54,18 +54,9 @@ use support::fake::{
 
 const CONVERSATION: &str = "conv_5cdad274-a06f-7a35-8b6c-e0beb9470e1f";
 
-/// The repeating unit of every degenerate fixture. It is a marker so the
-/// discarded output can be searched for in canonical history and in every
-/// later request reconstruction.
 const LOOP_UNIT: &str = "LOOPMARK ";
 
-/// The corrective-context marker of a semantic corrective generation, as it
-/// appears in a request's request-only tail.
 const CORRECTIVE_MARKER: &str = "[runtime generation feedback]";
-
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
 
 fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
     AgentExecutionRequest {
@@ -166,10 +157,6 @@ async fn run(
     run_with(model, cancellation, Setup::new()).await
 }
 
-// ---------------------------------------------------------------------------
-// Scripted generations
-// ---------------------------------------------------------------------------
-
 fn text_delta(text: &str) -> ModelEvent {
     text_delta_at(0, text)
 }
@@ -195,27 +182,17 @@ fn completed(finish_reason: ModelFinishReason) -> ModelEvent {
     }
 }
 
-/// A generation whose visible content collapses into a short-period loop.
-///
-/// The units arrive as separate provider deltas so the fixture also exercises
-/// the loop's per-delta path rather than one convenient blob.
 fn degenerate_content_generation() -> Vec<FakeStep> {
     let mut steps = vec![FakeStep::Emit(ModelEvent::Started)];
     steps.push(FakeStep::Emit(text_delta("Here is the plan. ")));
     for _ in 0..200 {
         steps.push(FakeStep::Emit(text_delta(LOOP_UNIT)));
     }
-    // Never reached: the loop drops the stream at classification.
     steps.push(FakeStep::Emit(completed(ModelFinishReason::Stop)));
     steps
 }
 
-/// A generation whose reasoning collapses into a short-period loop while its
-/// visible content stays perfectly ordinary.
 fn degenerate_reasoning_generation() -> Vec<FakeStep> {
-    // Reasoning is block 0 and visible content is block 1, which is what the
-    // canonical assembler requires and what makes the attribution claim
-    // meaningful: both channels stream, only one of them repeats.
     let mut steps = vec![FakeStep::Emit(ModelEvent::Started)];
     for index in 0..200 {
         steps.push(FakeStep::Emit(reasoning_delta(LOOP_UNIT)));
@@ -225,7 +202,6 @@ fn degenerate_reasoning_generation() -> Vec<FakeStep> {
     steps
 }
 
-/// A generation that thinks continuously without ever repeating itself.
 fn endless_reasoning_generation() -> Vec<FakeStep> {
     let mut steps = vec![FakeStep::Emit(ModelEvent::Started)];
     for index in 0..400 {
@@ -237,7 +213,6 @@ fn endless_reasoning_generation() -> Vec<FakeStep> {
     steps
 }
 
-/// A generation the provider itself truncated at its token limit.
 fn truncated_generation() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -274,9 +249,6 @@ fn transient_generation() -> Vec<FakeStep> {
                 kind: ModelErrorKind::RateLimit,
                 message: "provider rate limit".to_owned(),
                 retry_disposition: ModelRetryDisposition::Transient,
-                // Zero delay keeps the transient path deterministic without a
-                // manual clock; the backoff schedule itself is owned by
-                // `scripted_suites::agent::retry`.
                 retry_after_ms: Some(0),
                 provider_code: Some("rate_limit_error".to_owned()),
                 context_overflow: None,
@@ -288,14 +260,6 @@ fn transient_generation() -> Vec<FakeStep> {
     ]
 }
 
-/// A provider-reported request timeout.
-///
-/// It is a *transport* failure: the request did not produce a usable
-/// generation because the provider stopped responding, which says nothing
-/// about the integrity of anything it did produce. A provider-reported
-/// timeout carries no `timeout_phase`, because this runtime observed no
-/// deadline of its own; the runtime-owned deadline path, which does carry
-/// one, is proven in `scripted_suites::agent::deadlines`.
 fn provider_timeout_generation() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -332,10 +296,6 @@ fn write_tool_definition() -> rustx::tools::types::ToolDefinition {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Assertions
-// ---------------------------------------------------------------------------
-
 fn tool_messages(audit: &common::DurableExecutionAudit) -> Vec<&ToolMessageBlock> {
     audit
         .messages()
@@ -347,7 +307,6 @@ fn tool_messages(audit: &common::DurableExecutionAudit) -> Vec<&ToolMessageBlock
         .collect()
 }
 
-/// Every canonical history fact of the attempt, as one haystack.
 fn canonical_text(audit: &common::DurableExecutionAudit) -> String {
     audit
         .messages()
@@ -356,7 +315,6 @@ fn canonical_text(audit: &common::DurableExecutionAudit) -> String {
         .collect()
 }
 
-/// Which actual requests carried a corrective hint, by ordinal.
 fn corrective_requests(model: &Arc<FakeModel>) -> Vec<usize> {
     model
         .requests()
@@ -369,7 +327,6 @@ fn corrective_requests(model: &Arc<FakeModel>) -> Vec<usize> {
         .collect()
 }
 
-/// Runtime feedback is request-only: it never changes the cacheable prompt.
 fn assert_prompt_stable(model: &Arc<FakeModel>) {
     let requests = model.requests();
     let first = &requests
@@ -384,7 +341,6 @@ fn assert_prompt_stable(model: &Arc<FakeModel>) {
     }
 }
 
-/// The typed generation facts of every durable `ModelRequestFailed`, in order.
 fn generation_failures(audit: &common::DurableExecutionAudit) -> Vec<(ModelErrorKind, ModelError)> {
     audit
         .event_history
@@ -420,9 +376,6 @@ fn assert_nothing_executed(audit: &common::DurableExecutionAudit) {
     );
 }
 
-/// The bounded diagnostic contract: the typed fact carries only integers and
-/// enumerations, and the rendered message is runtime-authored, short, and
-/// free of the discarded output.
 fn assert_bounded_diagnostic(error: &ModelError) {
     assert!(
         error.message.len() < 256,
@@ -444,23 +397,11 @@ fn assert_bounded_diagnostic(error: &ModelError) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Generation integrity
-// ---------------------------------------------------------------------------
-
-/// A degenerated first generation is discarded whole, the step is regenerated
-/// once, and only the corrective generation commits.
-///
-/// This is the Issue #203 core: the failed generation streamed visible deltas
-/// that observers already saw, and none of it is canonical.
 #[tokio::test]
 async fn a_degenerate_generation_is_discarded_and_regenerated_once() {
     let model = fake_model(vec![
         degenerate_content_generation(),
         answer_generation("the plan is to ship it"),
-        // A third script exists deliberately: an extra semantic generation
-        // would show up as a request count of three rather than as a model
-        // failing on an exhausted script.
         answer_generation("this generation must never be requested"),
     ]);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -478,7 +419,6 @@ async fn a_degenerate_generation_is_discarded_and_regenerated_once() {
         },
     );
 
-    // Exactly one canonical Assistant message, and it is the corrective one.
     assert_eq!(assistant_texts(&audit), vec!["the plan is to ship it"]);
     assert!(
         !canonical_text(&audit).contains(LOOP_UNIT),
@@ -494,7 +434,6 @@ async fn a_degenerate_generation_is_discarded_and_regenerated_once() {
         "one accepted provider outcome"
     );
 
-    // The typed provider-independent fact, with channel attribution.
     let failures = generation_failures(&audit);
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].0, ModelErrorKind::GenerationDegenerated);
@@ -516,7 +455,6 @@ async fn a_degenerate_generation_is_discarded_and_regenerated_once() {
     assert!(span_bytes >= 1_024);
     assert_bounded_diagnostic(&failures[0].1);
 
-    // The corrective hint belongs to exactly the corrective generation.
     assert_prompt_stable(&model);
     assert_eq!(corrective_requests(&model), vec![1]);
     let feedback = runtime_feedback(&model.requests()[1]).expect("the corrective hint is the tail");
@@ -526,8 +464,6 @@ async fn a_degenerate_generation_is_discarded_and_regenerated_once() {
     );
 }
 
-/// Degeneration in reasoning is attributed to the reasoning channel even
-/// while the visible content of the same generation is perfectly ordinary.
 #[tokio::test]
 async fn reasoning_degeneration_is_attributed_to_the_reasoning_channel() {
     let model = fake_model(vec![
@@ -556,9 +492,6 @@ async fn reasoning_degeneration_is_attributed_to_the_reasoning_channel() {
     )));
 }
 
-/// Degeneration is recognized from repetition evidence alone, long before any
-/// output budget is relevant: the attempt runs under a budget far larger than
-/// the bytes the degenerate generation ever produced.
 #[tokio::test]
 async fn degeneration_is_detected_before_the_generation_budget_is_consumed() {
     let model = fake_model(vec![
@@ -569,8 +502,6 @@ async fn degeneration_is_detected_before_the_generation_budget_is_consumed() {
     let audit = run_with(
         &model,
         &cancellation,
-        // The whole degenerate fixture is 1_818 bytes; the budget is larger,
-        // so a budget classification here would be a bug rather than a race.
         Setup::new().with_policy(GenerationSafetyPolicy {
             max_generated_bytes: 8_192,
             max_reasoning_bytes: Some(8_192),
@@ -584,9 +515,6 @@ async fn degeneration_is_detected_before_the_generation_budget_is_consumed() {
     assert_eq!(assistant_texts(&audit), vec!["recovered"]);
 }
 
-/// Structured tool-call arguments are wire data, not generated text: a
-/// deliberately repetitive argument stream crosses `ToolCall` acceptance and
-/// executes through the ordinary Tool path.
 #[tokio::test]
 async fn tool_argument_streams_are_not_inspected_as_degenerate_text() {
     let repetitive = serde_json::json!({
@@ -628,13 +556,6 @@ async fn tool_argument_streams_are_not_inspected_as_degenerate_text() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Generation budget
-// ---------------------------------------------------------------------------
-
-/// Continuous, never-repeating reasoning is perfectly live and never trips
-/// the repetition detector. It is bounded by the reasoning budget alone, and
-/// the resulting fact names the reasoning budget rather than the total.
 #[tokio::test]
 async fn continuous_reasoning_cannot_evade_the_reasoning_budget() {
     let model = fake_model(vec![
@@ -676,18 +597,12 @@ async fn continuous_reasoning_cannot_evade_the_reasoning_budget() {
     );
     assert_bounded_diagnostic(&failures[0].1);
 
-    // The over-budget generation is discarded; only the corrective one
-    // commits, and the reasoning it produced is nowhere canonical.
     assert_eq!(model.requests().len(), 2);
     assert_eq!(assistant_texts(&audit), vec!["answered concisely"]);
     assert!(!canonical_text(&audit).contains("considering option"));
     assert!(!reconstructed_request_text(&model).contains("considering option"));
 }
 
-/// A generation the provider itself truncated at its token limit is
-/// incomplete, so it never becomes an ordinary successful assistant
-/// completion: the half sentence is discarded and only the complete
-/// regeneration commits.
 #[tokio::test]
 async fn provider_length_termination_never_commits_a_truncated_turn() {
     let model = fake_model(vec![
@@ -722,8 +637,6 @@ async fn provider_length_termination_never_commits_a_truncated_turn() {
     );
 }
 
-/// Two provider truncations terminate the step explicitly rather than
-/// committing the second half sentence.
 #[tokio::test]
 async fn two_truncated_generations_terminate_without_a_third() {
     let model = fake_model(vec![
@@ -748,12 +661,6 @@ async fn two_truncated_generations_terminate_without_a_third() {
     assert_nothing_executed(&audit);
 }
 
-// ---------------------------------------------------------------------------
-// One shared semantic corrective-generation budget
-// ---------------------------------------------------------------------------
-
-/// A second semantic anomaly of the same class terminates the step: there is
-/// no third semantic generation.
 #[tokio::test]
 async fn two_degenerate_generations_terminate_without_a_third() {
     let model = fake_model(vec![
@@ -931,9 +838,6 @@ async fn a_transient_retry_does_not_restore_the_semantic_budget() {
     assert!(!canonical_text(&audit).contains(LOOP_UNIT));
 }
 
-/// The corrective hint is owned by its generation and disappears the moment
-/// that generation resolves, so the tool→model continuation — a new semantic
-/// generation — is never told to regenerate anything.
 #[tokio::test]
 async fn the_corrective_hint_does_not_survive_its_generation() {
     let call = ScriptedCall {
@@ -1006,9 +910,6 @@ async fn a_timeout_does_not_consume_the_semantic_corrective_budget() {
         "only the degeneration authorized a corrective generation; the timeout did not"
     );
 
-    // The timeout is recorded as a liveness fact and carries no generation
-    // detail; the degeneration is recorded as a generation fact and carries
-    // no timeout phase. Neither is inferred from a message.
     let failures = generation_failures(&audit);
     assert_eq!(failures.len(), 2);
     assert_eq!(failures[0].0, ModelErrorKind::Timeout);
@@ -1035,24 +936,10 @@ async fn a_timeout_does_not_consume_the_semantic_corrective_budget() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Cancellation
-// ---------------------------------------------------------------------------
-
-/// Cancellation racing a rejected generation has exactly one terminal winner.
-///
-/// The interleaving is proven, not made likely: the loop parks at the exact
-/// cut where the degenerate generation is durably settled and the corrective
-/// generation has not yet been authorized. Cancellation is requested while
-/// the loop is held there, so the recovery decision observes it. No second
-/// provider request may start, and nothing from the rejected generation may
-/// commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_racing_a_rejected_generation_has_one_terminal_winner() {
     let model = fake_model(vec![
         degenerate_content_generation(),
-        // Available on purpose: if cancellation lost the race, the corrective
-        // generation would succeed and the request count would say so.
         answer_generation("this generation must never be requested"),
     ]);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -1079,9 +966,6 @@ async fn cancellation_racing_a_rejected_generation_has_one_terminal_winner() {
             .wait_for(|parks| *parks >= 1)
             .await
             .expect("the generation anomaly pause remains open");
-        // The rejected generation is durably settled and no corrective
-        // generation has been authorized. Cancellation requested here
-        // provably linearizes before the recovery decision.
         controller_cancellation.cancel();
         release.send(()).expect("release the recovery decision");
     });

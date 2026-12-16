@@ -1,11 +1,8 @@
-//! Session file history and managed images across fork and branch cuts,
-//! including source deletion and mapping loss.
-
 use super::*;
 use crate::durable::CanonicalStore;
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One real read/copy/publication/deletion transaction across all lineage cuts.
+#[allow(clippy::too_many_lines)]
 async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     use super::super::{LineageSide, deletion::SessionDeleteResult};
     use crate::model::{
@@ -27,9 +24,6 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     )
     .unwrap();
     artifacts.put_bounded(b"irrelevant").unwrap();
-    // Native Read dispatches only through the Session's admitted
-    // Execution Client — the fixture binds the real route, like
-    // production composition.
     let fixture = common::native_fixture_with_execution(Vec::new());
     let path = fixture.runtime.workspace().root().join("snapshot.png");
     let mut bytes = Vec::new();
@@ -231,7 +225,6 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     verify(&branch);
     drop(source_store);
     drop(artifacts);
-    // Delete through the ordinary Session owner; independent destinations survive.
     let SessionDeleteResult::Preview { preview } = catalog.delete_preview(&session) else {
         panic!()
     };
@@ -258,7 +251,7 @@ async fn managed_images_materialize_exact_fork_and_branch_cuts() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One real canonical copy/deletion contract across all lineage cuts.
+#[allow(clippy::too_many_lines)]
 async fn session_file_history_copies_preserve_original_scope_and_deleted_source_is_unavailable() {
     use super::super::{LineageSide, deletion};
     use crate::tools::session_files::{declare, read_authorized};
@@ -367,7 +360,6 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         catalog.finish_delete(&work.record, cleaned),
         deletion::SessionDeleteResult::Deleted { .. }
     ));
-    // The copied canonical facts remain truthful references, without bytes or fallback.
     assert!(catalog.snapshot(&fork.session_id).is_ok());
     let copied = store_for(&catalog, &fork.session_id, &fork.conversation_id)
         .load_canonical()
@@ -405,7 +397,6 @@ fn session_file_mapping_loss_between_open_and_read_returns_no_bytes() {
     let result = read_authorized(&cwd, &reference, || {
         checks.set(checks.get() + 1);
         if checks.get() == 2 {
-            // The descriptor is open, but no bytes have been read yet.
             catalog
                 .borrow_mut()
                 .replace_settings(&session, revision, replacement.clone())

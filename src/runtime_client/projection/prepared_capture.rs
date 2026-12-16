@@ -1,5 +1,3 @@
-//! Immutable capture fragments belong to one exact installed domain value.
-//! Reuse compares immutable domain owners, never values or serialized witnesses.
 use super::CheckpointSeed;
 use crate::runtime_client::checkpoint;
 use serde::Serialize;
@@ -68,8 +66,6 @@ impl PreparedCaptures {
                 reuse!(stringify!($field), left.$field.same_owner(&right.$field));
             };
         }
-        // Capture of native message bodies uses the conversation identity in
-        // deferred content locators, in addition to the body itself.
         reuse!(
             "messages",
             left.conversation_id == right.conversation_id
@@ -151,8 +147,6 @@ struct BindingHead {
     budget: OnceLock<Option<usize>>,
     prefixed: std::sync::Mutex<Option<(BindingPrefix, BindingFragments)>>,
 }
-/// The native mutation owns this finite evidence. Only its latest positional
-/// mapping is cached; previously published values remain immutable Arc owners.
 #[derive(Clone)]
 pub(super) struct PreparedBindingHead(Arc<BindingHead>);
 impl Default for PreparedBindingHead {
@@ -250,9 +244,6 @@ pub(super) fn take_binding_work() -> usize {
     BINDING_WORK.with(|work| work.replace(0))
 }
 
-/// Only the latest finite attempt evidence is retained. Exact value equality
-/// includes position, source revision, readable end and deferred state; cache
-/// ownership never grants authority to an older cut. Issued owners stay frozen.
 #[derive(Clone, Default)]
 pub(super) struct PreparedAttemptBindings(
     Arc<
@@ -284,9 +275,6 @@ impl PreparedAttemptBindings {
 
 type FrontierOwners =
     BTreeMap<String, checkpoint::MetadataFragment<crate::observation::cut::CollectionFrontier>>;
-/// The most recently issued finite frontier set. Comparison touches only a
-/// short domain name and four scalars; unchanged values keep their exact wire
-/// certificate. No previous seed or unbounded history is retained.
 #[derive(Clone, Default)]
 pub(super) struct MetadataFrontiers {
     previous: Arc<FrontierOwners>,
@@ -310,9 +298,6 @@ impl MetadataFrontiers {
         values: Vec<crate::observation::cut::CollectionFrontier>,
     ) -> Vec<checkpoint::MetadataFragment<crate::observation::cut::CollectionFrontier>> {
         let owners = self.current.get().unwrap_or(&self.previous);
-        // Collecting owned 64-byte frontiers into 8-byte owners can reuse the
-        // source allocation and retain its much larger byte capacity. This is
-        // the immutable pointer array: allocate only its own finite slots.
         let mut result = Vec::with_capacity(values.len());
         for value in values {
             result.push(
@@ -335,8 +320,6 @@ impl MetadataFrontiers {
     }
 }
 
-/// Add sufficient native-encoding charges; an absent certificate always uses
-/// the ordinary complete checkpoint admission, including its eviction order.
 #[derive(Clone, Copy)]
 pub(super) struct FitBudget(Option<usize>);
 impl FitBudget {
@@ -379,15 +362,11 @@ impl FitBudget {
         event.value("type", &"checkpoint_advanced");
         event.value("transition", &"projection_transition");
         event.field("checkpoint", checkpoint);
-        // Check::serialize_seq(Some(1)) plus its one element's delimiter.
         let events = event.finish().and_then(|budget| budget.checked_add(4));
         Self::transition(events, metadata)
     }
 }
 
-/// Capturing admission and metadata does not require owning a second complete
-/// snapshot. The closure borrows normalized domains until a reader/replacement
-/// actually needs them; pressured domains own their exact admission result.
 pub(super) struct CapturedCheckpoint<S> {
     pub(super) snapshot: S,
     pub(super) metadata: checkpoint::ProjectionMetadata,

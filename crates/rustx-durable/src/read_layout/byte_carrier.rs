@@ -1,9 +1,6 @@
-//! Bounded resident Source bytes with one-way spill to the Source-owned directory.
 use std::io::{Read, Seek, Write};
 use std::sync::Arc;
 
-// Byte residency is independent of navigation residency. The 16 KiB bound
-// covers the measured 12–13 KiB carriers; navigation has its own metadata budget.
 pub const RESIDENT_BYTES: usize = 16_384;
 
 #[derive(Debug)]
@@ -34,8 +31,6 @@ impl Bytes {
         let input = &input[..input.len().min(65_536)];
         match self {
             Self::Writing(bytes) if input.len() <= RESIDENT_BYTES - bytes.len() => {
-                // Reserve exactly the fixed cap on the first nonempty write;
-                // neither Vec growth nor serializer chunk size can exceed it.
                 if !input.is_empty() && bytes.capacity() == 0 {
                     bytes.reserve_exact(RESIDENT_BYTES);
                 }
@@ -57,8 +52,6 @@ impl Bytes {
                 let count = file.write(input)?;
                 #[cfg(any(test, feature = "test-hooks"))]
                 record_write();
-                // A write failure aborts Source construction. Its directory
-                // owns any partial file, and no sealed Source is published.
                 *self = Self::Disk(Some(file));
                 Ok(count)
             }

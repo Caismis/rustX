@@ -26,12 +26,10 @@
 //! [`FixtureServer`] itself is a small raw-TCP HTTP/1.1 responder that serves
 //! fixture bodies, counts attempts, and records request bodies.
 
-#![allow(dead_code)] // every helper is used only by some test binaries
+#![allow(dead_code)]
 
 pub mod provider_emulator;
 
-/// The shared real Session-execution test rig — the same source the root
-/// crate's unit tests compile as `session_execution_support`.
 #[path = "../support/session_execution.rs"]
 pub mod session_execution;
 
@@ -53,29 +51,23 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-/// A deterministic gate for a provider response's status line and headers.
-/// The server announces that a matching request reached the response boundary
-/// and then waits until the test explicitly releases it.
 pub struct HeaderGate {
     entered: watch::Sender<bool>,
     release: watch::Sender<bool>,
 }
 
 impl HeaderGate {
-    /// Creates a gate that starts closed.
     pub fn new() -> Arc<Self> {
         let (entered, _) = watch::channel(false);
         let (release, _) = watch::channel(false);
         Arc::new(Self { entered, release })
     }
 
-    /// Waits until the provider handler has reached the gated response.
     pub async fn wait_entered(&self) {
         let mut receiver = self.entered.subscribe();
         let _ = receiver.wait_for(|entered| *entered).await;
     }
 
-    /// Releases the gated response.
     pub fn release(&self) {
         self.release.send_replace(true);
     }
@@ -90,11 +82,6 @@ impl HeaderGate {
     }
 }
 
-/// One response to serve, described as a sequence of body chunks. A chunk
-/// with a delay lets tests hold a connection open (cancellation tests) or
-/// simulate a slow stream. A `header_delay_ms` delays the response status
-/// line and headers, letting tests cancel while the client is waiting for
-/// the response headers.
 pub struct FixtureReply {
     pub status: u16,
     pub reason: &'static str,
@@ -104,14 +91,12 @@ pub struct FixtureReply {
     pub chunks: Vec<FixtureChunk>,
 }
 
-/// A body chunk written after an optional delay.
 pub struct FixtureChunk {
     pub delay_ms: u64,
     pub bytes: Vec<u8>,
 }
 
 impl FixtureReply {
-    /// A static body reply.
     pub fn body(
         status: u16,
         reason: &'static str,
@@ -121,7 +106,6 @@ impl FixtureReply {
         Self::chunked(status, reason, content_type, vec![(0, body.into())])
     }
 
-    /// A reply streamed in delayed chunks.
     pub fn chunked(
         status: u16,
         reason: &'static str,
@@ -141,22 +125,18 @@ impl FixtureReply {
         }
     }
 
-    /// Delays the response status line and headers by `delay_ms`; the client
-    /// observes the connection accepted but no response headers yet.
     #[must_use]
     pub fn with_header_delay(mut self, delay_ms: u64) -> Self {
         self.header_delay_ms = delay_ms;
         self
     }
 
-    /// Holds response headers until the gate is explicitly released.
     #[must_use]
     pub fn with_header_gate(mut self, gate: Arc<HeaderGate>) -> Self {
         self.header_gate = Some(gate);
         self
     }
 
-    /// A provider error body as JSON.
     pub fn json_error(status: u16, reason: &'static str, json: &serde_json::Value) -> Self {
         Self::body(
             status,
@@ -167,7 +147,6 @@ impl FixtureReply {
     }
 }
 
-/// A fixture server bound to an ephemeral loopback port.
 pub struct FixtureServer {
     pub address: SocketAddr,
     url_origin: Option<String>,
@@ -177,8 +156,6 @@ pub struct FixtureServer {
 }
 
 impl FixtureServer {
-    /// Starts a server; `responder(attempt, request_head)` decides the reply
-    /// for each connection.
     pub async fn start<F>(responder: F) -> Self
     where
         F: Fn(u64, &str) -> FixtureReply + Send + Sync + 'static,
@@ -186,7 +163,6 @@ impl FixtureServer {
         Self::start_with_body(move |attempt, head, _body| responder(attempt, head)).await
     }
 
-    /// Starts a server over an already-bound listener with an optional logical URL origin.
     #[allow(dead_code)]
     pub fn start_with_listener<F>(
         listener: TcpListener,
@@ -201,10 +177,6 @@ impl FixtureServer {
         })
     }
 
-    /// Starts a server whose responder also sees the request body, for
-    /// conversations whose request ordering is nondeterministic (Issue #60:
-    /// a subagent child runtime calls the same provider concurrently with
-    /// its parent).
     pub async fn start_with_body<F>(responder: F) -> Self
     where
         F: Fn(u64, &str, &str) -> FixtureReply + Send + Sync + 'static,
@@ -253,7 +225,6 @@ impl FixtureServer {
         self.attempts.load(Ordering::SeqCst)
     }
 
-    /// The body of the `index`-th request, in arrival order.
     pub fn request_body(&self, index: usize) -> String {
         self.request_bodies
             .lock()
@@ -263,14 +234,6 @@ impl FixtureServer {
             .expect("request body exists")
     }
 
-    /// A consistent snapshot of every request body observed so far.
-    ///
-    /// Unlike pairing `attempt_count()` with `request_body(i)`, one locked
-    /// snapshot cannot race the per-connection handler: the attempt counter
-    /// increments when a connection is accepted, before its body is read,
-    /// so an accepted-but-abandoned connection (e.g. a client deadline
-    /// firing mid-connect) must not panic a consumer that only ever means
-    /// "the requests actually observed".
     pub fn request_bodies(&self) -> Vec<String> {
         self.request_bodies
             .lock()
@@ -278,7 +241,6 @@ impl FixtureServer {
             .clone()
     }
 
-    /// The base URL pointing at this server.
     pub fn url(&self, prefix: &str) -> String {
         self.url_origin.as_deref().map_or_else(
             || format!("http://{}{}", self.address, prefix),
@@ -343,8 +305,6 @@ where
         if chunk.delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(chunk.delay_ms)).await;
         }
-        // A client that cancelled may have closed the connection; that is a
-        // normal outcome, not a test failure.
         if write_half.write_all(&chunk.bytes).await.is_err() {
             return Ok(());
         }
@@ -363,7 +323,6 @@ fn parse_content_length(head: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Collects one provider-independent model stream into a vector.
 pub async fn collect_items(
     adapter: &dyn rustx::model::ModelAdapter,
     request: rustx::model::ModelRequest,
@@ -377,9 +336,6 @@ pub async fn collect_items(
     items
 }
 
-/// Collects only canonical events from one provider-independent model stream.
-/// Ephemeral progress is intentionally discarded by this canonical test
-/// helper, just as it is absent from history and publication.
 pub async fn collect_events(
     adapter: &dyn rustx::model::ModelAdapter,
     request: rustx::model::ModelRequest,
@@ -394,7 +350,6 @@ pub async fn collect_events(
         .collect()
 }
 
-/// Collects canonical events with a caller-controlled cancellation.
 pub async fn collect_events_with_cancellation(
     adapter: &dyn rustx::model::ModelAdapter,
     request: rustx::model::ModelRequest,
@@ -418,7 +373,6 @@ pub fn sse_fixture(dir: &str, name: &str) -> FixtureReply {
     FixtureReply::body(200, "OK", "text/event-stream", body)
 }
 
-/// Loads a JSON error fixture body.
 pub fn error_fixture(name: &str) -> FixtureReply {
     let path = format!("tests/fixtures/m2/errors/{name}");
     let body =
@@ -426,7 +380,6 @@ pub fn error_fixture(name: &str) -> FixtureReply {
     FixtureReply::body(500, "Internal Server Error", "application/json", body)
 }
 
-/// Pretty-prints an event sequence for assertion messages.
 pub fn describe_events(events: &[rustx::model::ModelEvent]) -> String {
     events
         .iter()
@@ -435,12 +388,6 @@ pub fn describe_events(events: &[rustx::model::ModelEvent]) -> String {
         .join("\n")
 }
 
-/// A `requestParams` object literal.
-///
-/// # Panics
-///
-/// Panics when the value is not a JSON object, which always means the test
-/// itself is wrong.
 pub fn request_params(value: serde_json::Value) -> rustx::model::RequestParams {
     match value {
         serde_json::Value::Object(map) => map,
@@ -448,12 +395,6 @@ pub fn request_params(value: serde_json::Value) -> rustx::model::RequestParams {
     }
 }
 
-/// The canonical text-only invocation configuration of an adapter test.
-///
-/// Adapter tests exercise translation, not selection, so the invocation is
-/// built directly rather than resolved from a catalog. It carries no request
-/// parameters, so any provider field an adapter test observes was produced
-/// by translation and not by a configured overlay.
 pub fn invocation(
     protocol: rustx::model::ModelProtocol,
     model: &str,
@@ -461,7 +402,6 @@ pub fn invocation(
     rustx::durable::sqlite::test_support::invocation_for(protocol, model)
 }
 
-/// A canonical user-only request for the given protocol.
 pub fn simple_request(
     protocol: rustx::model::ModelProtocol,
     model: &str,
@@ -470,9 +410,6 @@ pub fn simple_request(
     rustx::durable::sqlite::test_support::simple_request(protocol, model, prompt)
 }
 
-/// Bind this explicitly selected fixture output to the previous simulated request.
-/// Text-only fixtures also retain the emitted native state-only reasoning unit,
-/// as the production `TurnAssembler` does after a `ContinuationState` event.
 pub fn bind_accepted_continuation_source(
     request: &mut rustx::model::ModelRequest,
     accepted_item: usize,
@@ -517,7 +454,6 @@ pub fn bind_accepted_continuation_source(
     );
 }
 
-// Synthetic tools outside the product catalog are hosted by the fixture.
 pub(crate) fn fixture_origin(name: &str) -> rustx::tools::types::ToolOrigin {
     use rustx::tools::types::ToolOrigin;
     if rustx::capabilities::selection::BUILTIN_TOOL_NAMES.contains(&name) {
@@ -530,7 +466,6 @@ pub(crate) fn fixture_origin(name: &str) -> rustx::tools::types::ToolOrigin {
     }
 }
 
-/// Select the ordinary native entries. Hosted and composed tools have separate owners.
 pub fn fixture_tool_selection(
     tools: &rustx::tools::executor::ToolRegistry,
 ) -> rustx::capabilities::selection::ToolSelectionDocument {
@@ -551,7 +486,6 @@ pub fn fixture_tool_selection(
     }
 }
 
-/// One canonical tool definition used by adapter tests.
 pub fn tool(name: &str, id: &str) -> rustx::tools::types::ToolDefinition {
     use rustx::runtime::identity::ToolId;
     use rustx::tools::types::{ToolDefinition, ToolExecutionPolicy, ToolReplayPolicy};
@@ -567,11 +501,6 @@ pub fn tool(name: &str, id: &str) -> rustx::tools::types::ToolDefinition {
     }
 }
 
-/// Test-only full walk over the bounded `RequestHistory` page API.
-///
-/// Production code must choose an explicit page size; this helper is kept in
-/// the test support module so tests can compare complete retained histories
-/// without restoring an unbounded production API.
 pub fn request_snapshots(
     history: &rustx::runtime::RequestHistory,
 ) -> Vec<rustx::model::RequestSnapshot> {
@@ -588,31 +517,13 @@ pub fn request_snapshots(
     snapshots
 }
 
-/// A test-only audit that loads committed Event Journal facts from the durable
-/// authority in bounded pages after an attempt settles. It deliberately does
-/// not alter [`AgentExecutionResult`]: production settlement has no complete
-/// attempt-local event trace.
 pub struct DurableExecutionAudit {
-    /// Canonical facts read explicitly for the settled execution audit.
     pub canonical_history: Vec<MessageBlock>,
-    /// Immutable historical projection activations read for architectural assertions.
     pub projections: Vec<rustx::durable::projection::ProjectionCheckpoint>,
-    /// The bounded settlement handoff returned by the Agent Loop.
     pub result: AgentExecutionResult,
-    /// The durable Event Journal facts read through fixed-size pages for a
-    /// test that is explicitly auditing execution history.
     pub event_history: Vec<RuntimeEvent>,
-    /// The durable Request Snapshots read through fixed-size pages for a
-    /// test that is explicitly auditing request history.
     snapshot_history: Vec<rustx::model::RequestSnapshot>,
-    /// The publication frames released during the attempt, in release order.
-    ///
-    /// These are collected at the observation seam because a canonically
-    /// accepted stream clears its staging as part of the C transaction: the
-    /// durable plane deliberately keeps no permanent per-frame history
-    /// (Issue #108).
     pub publication_frames: Vec<PublicationFrame>,
-    /// Complete messages released through committed canonical receipts.
     pub canonical_notifications: Vec<MessageBlock>,
 }
 
@@ -624,10 +535,6 @@ impl std::ops::Deref for DurableExecutionAudit {
     }
 }
 
-/// Reads one attempt's complete Event Journal history through bounded pages.
-///
-/// This helper is intentionally test-only. Production callers should use the
-/// store's page API directly and retain only the page they need.
 pub fn read_event_history(
     store: &dyn ConversationStore,
     attempt_id: &AttemptId,
@@ -642,9 +549,6 @@ pub fn read_event_history(
         if page.events.is_empty() {
             break;
         }
-        // Recorded traces compare semantics. Generation timing evidence is a
-        // measurement of one physical generation, so it is normalized out
-        // here and asserted by the regressions that are about timing.
         events.extend(
             page.events
                 .iter()
@@ -656,7 +560,6 @@ pub fn read_event_history(
     events
 }
 
-/// Reads one conversation's retained Request Snapshots through bounded pages.
 pub fn read_request_snapshot_history(
     store: &dyn ConversationStore,
     attempt_id: &AttemptId,
@@ -687,8 +590,6 @@ impl DurableExecutionAudit {
         &self.canonical_history
     }
 
-    /// The released text of the attempt's publication streams, folded in
-    /// release order.
     #[must_use]
     pub fn released_publication_text(&self) -> String {
         self.publication_frames
@@ -702,14 +603,12 @@ impl DurableExecutionAudit {
             .collect()
     }
 
-    /// Returns the test's explicitly paged durable Request Snapshot audit.
     #[must_use]
     pub fn snapshot_history(&self) -> &[rustx::model::RequestSnapshot] {
         &self.snapshot_history
     }
 }
 
-/// Builds the test-only history view from the durable store after settlement.
 #[must_use]
 pub fn durable_agent_result(
     result: AgentExecutionResult,
@@ -718,8 +617,6 @@ pub fn durable_agent_result(
     durable_agent_result_with_publication(result, store, &RecordingPublicationObserver::default())
 }
 
-/// Builds the history view together with the publication release trace an
-/// observer collected during the attempt.
 #[must_use]
 pub fn durable_agent_result_with_publication(
     result: AgentExecutionResult,
@@ -758,11 +655,6 @@ pub fn durable_agent_result_with_publication(
     }
 }
 
-/// The shared publication observation recorder of the deterministic suites.
-///
-/// It records the release trace of the publication plane: which frames the
-/// Agent Loop released (all of them already durably committed) and how each
-/// stream settled when it did not reach canonical acceptance.
 #[derive(Debug)]
 pub struct RecordingPublicationObserver {
     opened: Mutex<Vec<PublicationStreamStart>>,
@@ -784,29 +676,23 @@ impl Default for RecordingPublicationObserver {
     }
 }
 
-/// One deterministic publication lifecycle observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicationObservation {
-    /// A physical provider start opened a stream.
     Opened(PublicationStreamId),
-    /// The open stream was abandoned.
     Discarded(PublicationStreamId),
 }
 
 impl RecordingPublicationObserver {
-    /// The frozen identities of every stream that opened.
     #[must_use]
     pub fn opened(&self) -> Vec<PublicationStreamStart> {
         self.opened.lock().expect("publication opened lock").clone()
     }
 
-    /// The released frames, in release order.
     #[must_use]
     pub fn frames(&self) -> Vec<PublicationFrame> {
         self.frames.lock().expect("publication frame lock").clone()
     }
 
-    /// Complete content actually released at the canonical notification seam.
     #[must_use]
     pub fn committed(&self) -> Vec<MessageBlock> {
         self.committed
@@ -815,20 +701,16 @@ impl RecordingPublicationObserver {
             .clone()
     }
 
-    /// The stream lifecycle trace, in the order the Agent Loop observed it.
     #[must_use]
     pub fn trace(&self) -> Vec<PublicationObservation> {
         self.trace.lock().expect("publication trace lock").clone()
     }
 
-    /// A deterministic release count signal for tests that keep the provider
-    /// parked while advancing a publication clock.
     #[must_use]
     pub fn frame_count(&self) -> watch::Receiver<usize> {
         self.frame_count.subscribe()
     }
 
-    /// The released text of one block, folded from the frames.
     #[must_use]
     pub fn released_text(&self) -> String {
         self.frames()
@@ -905,42 +787,15 @@ impl AgentExecutionObserver for RecordingPublicationObserver {
     }
 }
 
-/// A conversation tool runtime over a unique temporary workspace, with
-/// explicit RAII ownership of the isolated storage root.
-///
-/// Fake tools never touch the workspace, but the durable store now holds the
-/// full canonical Message Ledger, so every fixture gets its own storage roots;
-/// native-tool tests use isolated temporary workspaces. The artifact root is
-/// a sibling of the workspace root, never nested inside it.
-///
-/// # Ownership
-///
-/// The temporary storage root is owned by this fixture, never by the
-/// production runtime: struct fields drop in declaration order, so
-/// `runtime` (and every handle obtained from it) drops FIRST and `temp`
-/// removes the directory SECOND. The fixture is deliberately not `Clone`:
-/// a raw runtime clone must never outlive its storage owner. Consumers
-/// borrow the runtime through `Deref` for the fixture's lifetime, which
-/// also covers any async task the test drives to settlement before the
-/// fixture drops.
 pub struct ToolRuntimeFixture {
-    /// The conversation tool runtime. Declared FIRST so it — and the file
-    /// handles reachable from it — drops before the directory is removed.
     runtime: rustx::tools::runtime::ConversationToolRuntime,
-    /// The admitted Execution Client route, when the fixture was built
-    /// with one: declared after `runtime` so the scope's `Weak` never
-    /// outlives the manager that owns the endpoint.
     #[allow(clippy::used_underscore_binding)]
     _execution: Option<session_execution::ExecutionFixture>,
-    /// The storage-root owner; dropping it removes the whole directory.
-    /// Never move this field above `runtime`.
     #[allow(clippy::used_underscore_binding)]
     temp: tempfile::TempDir,
 }
 
 impl ToolRuntimeFixture {
-    /// The isolated storage root of this fixture (test infrastructure
-    /// only; production code never sees it).
     #[must_use]
     pub fn storage_root(&self) -> &std::path::Path {
         self.temp.path()
@@ -955,15 +810,6 @@ impl std::ops::Deref for ToolRuntimeFixture {
     }
 }
 
-/// A conversation tool runtime over a unique temporary workspace whose
-/// storage root is owned by the returned fixture (RAII cleanup on drop),
-/// with an optional explicitly configured durable authority.
-///
-/// This is the single shared constructor for every
-/// `ConversationToolRuntime` test fixture (integration suites, the
-/// scripted in-crate suites, and direct Agent Loop tests): the storage
-/// root is always a fixture-owned `TempDir`, never a raw
-/// `std::env::temp_dir()` path that outlives the test.
 #[must_use]
 pub fn tool_runtime_with_store(
     conversation_id: &str,
@@ -1000,26 +846,16 @@ pub fn tool_runtime_with_store(
     }
 }
 
-/// A conversation tool runtime over a unique temporary workspace whose
-/// storage root is owned by the returned fixture (RAII cleanup on drop).
 #[must_use]
 pub fn tool_runtime(conversation_id: &str) -> ToolRuntimeFixture {
     tool_runtime_with_store(conversation_id, None)
 }
 
-/// [`tool_runtime`] with the Session's real execution route admitted:
-/// the fixture spawns and holds the staged `rustx-execution-client`
-/// bound to its temporary workspace, so builtin Write/Edit invocations
-/// prepare, authorize, and settle through the actual Client. The child
-/// is killed and reaped when the fixture drops.
 #[must_use]
 pub fn tool_runtime_with_execution(conversation_id: &str) -> ToolRuntimeFixture {
     tool_runtime_with_store_and_execution(conversation_id, None)
 }
 
-/// [`tool_runtime_with_execution`] with an explicitly configured durable
-/// authority, for suites that need both the admitted Client route and a
-/// durable store binding.
 #[must_use]
 pub fn tool_runtime_with_store_and_execution(
     conversation_id: &str,
@@ -1059,7 +895,6 @@ pub fn tool_runtime_with_store_and_execution(
     fixture
 }
 
-/// A canonical tool definition with an explicit execution-ownership policy.
 #[must_use]
 pub fn tool_policies(
     name: &str,
@@ -1080,39 +915,14 @@ pub fn tool_policies(
     }
 }
 
-/// A conversation tool runtime over a unique temporary workspace with the
-/// native tool registry attached.
 pub struct NativeFixture {
-    /// The conversation tool runtime.
     pub runtime: rustx::tools::runtime::ConversationToolRuntime,
-    /// The complete model Tool set: the ordinary native plane plus this
-    /// composition's extension-provided Tools. This is what a model sees, and
-    /// what direct executor-level tests dispatch through.
     pub registry: rustx::tools::executor::ToolRegistry,
-    /// The **ordinary** native plane alone, without the extension-provided
-    /// Tools (Issue #259).
-    ///
-    /// This is the registry to hand a capability coordinator as its
-    /// `base_tool_registry`: the coordinator composes the extension plane
-    /// itself, from the tool runtime's materialized owners, so passing it
-    /// [`Self::registry`] would ask it to publish `todo` twice and fail the
-    /// identity-collision check that keeps the two planes honest.
     pub ordinary_registry: rustx::tools::executor::ToolRegistry,
-    /// The conversation inbound mailbox shared by the runtime and tests.
     pub mailbox: rustx::runtime::inbound::ConversationInboundMailbox,
-    /// The full conversation authority used by direct Agent Loop tests.
-    /// Tool/runtime code receives only the mailbox capability; the test
-    /// harness passes this handle explicitly at the execution boundary.
     pub store: Arc<rustx::durable::SqliteConversationStore>,
-    /// The live Session execution route, when this fixture is bound to a
-    /// real admitted Execution Client (`native_fixture_with_execution`).
-    /// Kept alive for the fixture's lifetime: dropping it unclaims the
-    /// endpoint and reaps the Client child.
     #[allow(clippy::used_underscore_binding)]
     _execution: Option<session_execution::ExecutionFixture>,
-    /// The temporary directory owner, declared LAST: struct fields drop in
-    /// declaration order, so the runtime and every handle obtained from it
-    /// drop before the directory is removed.
     #[allow(clippy::used_underscore_binding)]
     _dir: tempfile::TempDir,
 }
@@ -1127,26 +937,21 @@ impl NativeFixture {
             .expect("the fixture owns a Client scratch mount")
     }
 
-    /// Reaps the real Client while the native runtime and artifacts remain pinned.
     pub fn disconnect_execution(&mut self) {
         drop(self._execution.take().expect("live Execution Client"));
     }
 
-    /// The temporary directory backing this fixture.
     #[must_use]
     pub fn dir(&self) -> &tempfile::TempDir {
         &self._dir
     }
 }
 
-/// A native tool fixture: isolated temporary workspace and artifact root
-/// plus the fully registered native tool plane.
 #[must_use]
 pub fn native_fixture() -> NativeFixture {
     native_fixture_with_environment(Vec::new())
 }
 
-/// A native tool fixture with an explicit authorized tool environment.
 #[must_use]
 pub fn native_fixture_with_environment(environment: Vec<(String, String)>) -> NativeFixture {
     native_fixture_with(
@@ -1155,8 +960,6 @@ pub fn native_fixture_with_environment(environment: Vec<(String, String)>) -> Na
     )
 }
 
-/// A native tool fixture with an explicit authorized environment and an
-/// explicit native tool policy set.
 #[must_use]
 pub fn native_fixture_with(
     environment: Vec<(String, String)>,
@@ -1170,13 +973,6 @@ pub fn native_fixture_with(
     )
 }
 
-/// A native tool fixture composed against **no** native Agent Extension
-/// (Issue #259).
-///
-/// Its runtime owns no task list and its Tool planes publish no `todo`, so a
-/// suite whose subject is the *ordinary* selection plane observes that plane
-/// alone. This is a coherent composition, not a fixture trick: it is exactly
-/// what a launch with `extensions.todo.enabled = false` runs.
 #[must_use]
 pub fn native_fixture_without_extensions() -> NativeFixture {
     native_fixture_with_extensions(
@@ -1186,16 +982,6 @@ pub fn native_fixture_without_extensions() -> NativeFixture {
     )
 }
 
-/// A native tool fixture composed against an explicit native Agent Extension
-/// set (Issue #259).
-///
-/// The two planes are composed the way production composes them: ordinary
-/// native tools through `register_native_tools` under `policies`, and the
-/// extension-provided Tools through the `ExtensionToolPlane` the composed
-/// tool runtime derives from its own materialized extension owners. Passing
-/// [`NativeAgentExtensions::none`](rustx::extensions::NativeAgentExtensions::none)
-/// therefore yields a fixture with no `todo` Tool *and* no task list, which
-/// is exactly what a Todo-disabled runtime is.
 #[must_use]
 pub fn native_fixture_with_extensions(
     environment: Vec<(String, String)>,
@@ -1205,13 +991,6 @@ pub fn native_fixture_with_extensions(
     native_fixture_inner(environment, policies, extensions, false)
 }
 
-/// A native tool fixture whose conversation runtime is bound to a real
-/// Session execution route: an actual catalog Session, a reserved local
-/// endpoint, and an admitted staged `rustx-execution-client` child — the
-/// exact production route a Session-loaded conversation composes.
-///
-/// Fixtures that exercise Session-bound filesystem tools or native Bash
-/// use this route. Other tool tests can compose with [`native_fixture`].
 #[must_use]
 pub fn native_fixture_with_execution(environment: Vec<(String, String)>) -> NativeFixture {
     native_fixture_inner(
@@ -1272,9 +1051,6 @@ fn native_fixture_inner_with_mount(
     );
     let environment = rustx::tools::environment::ToolEnvironment::from_authorized(environment)
         .expect("authorized environment");
-    // The execution route is reserved for exactly the Session's workspace
-    // before the runtime is composed — the same order production
-    // composition binds it.
     let execution = execution
         .then(|| session_execution::ExecutionFixture::with_mount_view(&workspace_root, mount));
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
@@ -1300,10 +1076,6 @@ fn native_fixture_inner_with_mount(
     )
     .expect("native tool registration");
     let ordinary_registry = registry.clone();
-    // The complete model Tool set, composed by the conversation whose state
-    // backs it: the extension half is derived from the owners the tool runtime
-    // just materialized, never registered from the composition a second time
-    // (Issue #259).
     runtime
         .extension_tool_plane_for(extensions)
         .register_into(&mut registry)
@@ -1320,11 +1092,6 @@ fn native_fixture_inner_with_mount(
     }
 }
 
-/// One canonical `todo_write` result with the accepted snapshot in its sidecar.
-///
-/// This is what makes a `TodoBatch` settlement truthful in a test — settling
-/// asserts that canonical history already carries the list being installed —
-/// and it is the same fact a restart rebuilds the list from.
 #[must_use]
 pub fn todo_result_message(
     id: &str,
@@ -1357,7 +1124,6 @@ pub fn todo_result_message(
     })
 }
 
-/// A no-op progress reporter for direct tool invocations.
 #[derive(Debug)]
 pub struct NoopProgress;
 
@@ -1365,8 +1131,6 @@ impl rustx::tools::executor::ProgressReporter for NoopProgress {
     fn report(&self, _progress: rustx::tools::types::ToolProgress) {}
 }
 
-/// Executes one foreground native tool call against a fixture with a
-/// caller-controlled cancellation signal.
 pub async fn run_tool_with_cancellation(
     fixture: &NativeFixture,
     name: &str,
@@ -1431,7 +1195,6 @@ pub async fn run_tool_with_cancellation(
         .await
 }
 
-/// Executes one foreground native tool call against a fixture.
 pub async fn run_tool(
     fixture: &NativeFixture,
     name: &str,
@@ -1446,8 +1209,6 @@ pub async fn run_tool(
     .await
 }
 
-/// One canonical compiled model-facing tool definition used by adapter
-/// tests.
 pub fn model_tool(name: &str, id: &str) -> rustx::tools::types::ModelToolDefinition {
     use rustx::runtime::identity::ToolId;
     rustx::tools::types::ModelToolDefinition {
@@ -1458,7 +1219,6 @@ pub fn model_tool(name: &str, id: &str) -> rustx::tools::types::ModelToolDefinit
     }
 }
 
-/// The compiled definition used for native Bash model requests.
 pub fn compiled_bash() -> rustx::tools::types::ModelToolDefinition {
     native_fixture()
         .registry
@@ -1468,7 +1228,6 @@ pub fn compiled_bash() -> rustx::tools::types::ModelToolDefinition {
         .expect("compiled Bash definition")
 }
 
-/// Checks the flat Bash contract sent to each provider.
 pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
     use serde_json::json;
 
@@ -1494,20 +1253,9 @@ pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
     }
 }
 
-/// Reconstructs the observable execution-phase sequence from a runtime
-/// event trace.
-///
-/// The fold maps each event to the execution phase it implies and rejects
-/// invalid sequences explicitly (a second `AttemptStarted`, an attempt
-/// settlement from the wrong phase, or any event after the terminal event).
-/// Consecutive equal phases are collapsed, so a text-only trace
-/// reconstructs `[Idle, RunningModel, Completed]` and a tool trace
-/// `[Idle, RunningModel, WaitingForTool, RunningModel, Completed]`.
 pub fn replay_execution_states(events: &[RuntimeEvent]) -> Result<Vec<ExecutionState>, String> {
     let mut phases = vec![ExecutionState::Idle];
     for event in events {
-        // This fold is primary-Agent evidence. Auxiliary requests and Calls
-        // share the physical Journal but have no Agent phase.
         if event.is_auxiliary_model_request()
             || matches!(
                 event,
@@ -1555,37 +1303,24 @@ pub fn replay_execution_states(events: &[RuntimeEvent]) -> Result<Vec<ExecutionS
     Ok(phases)
 }
 
-/// The attempt capability fixture of one conversation: a coordinator with
-/// an empty Skill set over the given immutable tool registry, the
-/// conversation's base environment, and a private environment store, with
-/// one pinned attempt lease. The temporary directory is kept alive for the
-/// fixture lifetime.
 pub struct CapabilityFixture {
-    /// The capability coordinator of the conversation.
     pub coordinator: rustx::capabilities::CapabilityCoordinator,
     lease: rustx::capabilities::AttemptCapabilityLease,
-    /// The temporary directory owner, declared LAST: struct fields drop in
-    /// declaration order, so the coordinator (and its handles) drops
-    /// before the directory is removed.
     #[allow(clippy::used_underscore_binding)]
     _dir: tempfile::TempDir,
 }
 
 impl CapabilityFixture {
-    /// The immutable capability snapshot this lease pinned.
     #[must_use]
     pub fn snapshot(&self) -> &std::sync::Arc<rustx::capabilities::CapabilitySnapshot> {
         self.lease.snapshot()
     }
 
-    /// Moves the pinned attempt capability lease out of the fixture.
     #[must_use]
     pub fn into_lease(self) -> rustx::capabilities::AttemptCapabilityLease {
         self.lease
     }
 
-    /// Moves the lease and coordinator out together when a test must keep the
-    /// registered executor handles alive after the attempt settles.
     #[must_use]
     pub fn into_lease_and_coordinator(
         self,
@@ -1597,11 +1332,6 @@ impl CapabilityFixture {
     }
 }
 
-/// Builds the attempt capability lease over the given tool registry and
-/// conversation tool runtime: an empty Skill set (no discovery, no
-/// environment materialization), the base authorized environment, and a
-/// private environment store disjoint from the Workspace. The candidate is
-/// prepared and committed so the lease pins the established revision.
 pub async fn capability_lease(
     tools: rustx::tools::executor::ToolRegistry,
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
@@ -1632,15 +1362,6 @@ pub fn select_extensions(
     }
 }
 
-/// The same lease, composed against an explicit ordinary activation policy
-/// (Issue #259).
-///
-/// There is deliberately no extension parameter beside it. The two planes
-/// remain separate authorities — the policy decides the ordinary capability
-/// plane, the composition decides the extension-provided Tool surfaces — but
-/// the extension half is not a second input a caller supplies here: it is
-/// derived from the extension owners `tool_runtime` materialized, exactly as
-/// production derives it.
 pub async fn capability_lease_with(
     tools: rustx::tools::executor::ToolRegistry,
     tool_runtime: &rustx::tools::runtime::ConversationToolRuntime,
@@ -1685,7 +1406,6 @@ pub async fn capability_lease_with(
     }
 }
 
-/// Explicit source demand for fixture composition, with an inert package catalog.
 pub fn source_demand(
     workspace: &std::path::Path,
     names: impl IntoIterator<Item = impl AsRef<str>>,
@@ -1715,7 +1435,6 @@ pub fn source_demand(
     )
 }
 
-/// Inert package fixtures use the same two-root catalog owner as composition.
 pub fn discover_python_packages(
     workspace: &rustx::tools::Workspace,
 ) -> Result<Vec<rustx::tools::python::DiscoveredPythonPackage>, rustx::tools::python::PythonToolError>
@@ -1742,8 +1461,6 @@ pub fn discover_python_packages(
 #[path = "identity.rs"]
 pub mod identity;
 
-/// Typed materialization of one deliberately small native fixture row.
-/// A deferred row is a fixture failure, never silently replaced with an empty object.
 pub fn native_domain_single<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     result: rustx::runtime_client::RuntimeClientResult,
 ) -> T {

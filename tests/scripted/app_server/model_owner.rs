@@ -1,4 +1,3 @@
-//! Durable Session selection has one owner across every native client handle.
 #![allow(clippy::large_futures)]
 
 use super::model_selection::{assert_authority, selection};
@@ -112,8 +111,6 @@ async fn session_owned_model_selection_rejects_runtime_client_bypass_without_div
         super::configuration::settled(&f, 0).await;
         assert_authority(&f, &selection("local/b")).await;
 
-        // A subsequent catalog publication must not meet an untracked runtime
-        // revision. Adding an unselected model publishes without context adoption.
         let path = &f.manager.configuration.sources.config_path;
         let mut source: toml::Value =
             toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();

@@ -63,7 +63,6 @@ impl Workspaces {
                 "Discarding obsolete Workspace registrations"
             );
             if registry.records.is_empty() {
-                // No registrations survived the obsolete registry.
                 fs::remove_file(&registry.path)?;
                 fs::File::open(runtime)?.sync_all()?;
             } else {
@@ -92,7 +91,6 @@ impl Workspaces {
             .find(|row| &row.environment_id == environment && row.path == path)
     }
 
-    /// A registered path can still be owned by a different machine after a restart.
     pub(crate) fn machine_owners<'a>(
         &'a self,
         path: &'a Path,

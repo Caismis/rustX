@@ -155,7 +155,6 @@ fn attempt_model() -> SessionModelConfig {
     SessionModelConfig::of(ModelRef::parse("local/model-a").expect("model reference"))
 }
 
-/// One main-model (dynamic delegation) resolution.
 fn delegate(
     resources: &RuntimeResourceSnapshot,
     name: &str,
@@ -189,7 +188,6 @@ fn skill_names(spec: &ResolvedSubagentSpec) -> Vec<String> {
         .collect::<Vec<_>>()
 }
 
-/// One temporary world: models, workspace, roles, Skills, and Workflows.
 struct Lab {
     dir: tempfile::TempDir,
 }
@@ -225,12 +223,6 @@ impl Lab {
         .expect("SKILL.md");
     }
 
-    /// Writes one complete configuration.
-    ///
-    /// `builtin_tools` is the **invoking model's** frozen model-facing
-    /// selection, which is deliberately narrower than the generation's
-    /// available catalog: the difference between the two is what makes
-    /// "generation-only authority" a real, testable state.
     fn write_config(&self, roles: &serde_json::Value, builtin_tools: &[&str]) {
         let mut subagents = serde_json::json!({"max_concurrent": 4, "roles": roles});
         let names = subagents["roles"]
@@ -269,20 +261,10 @@ impl Lab {
     }
 }
 
-/// The role every replacement test specializes: read-only, one Skill, and the
-/// authored extension defaults (which compose Agent Status).
 fn reviewer_roles() -> serde_json::Value {
     serde_json::json!({"reviewer": {"description": "Review one bounded change.", "context":{"time":{"enabled":true}}, "tools": {"native": {"read": "direct"}}, "skills": ["review-guidance"]}})
 }
 
-// =====================================================================
-// A. Replacement and isolation
-// =====================================================================
-
-/// Omitting the override, and supplying an explicitly empty one, must both
-/// reproduce the definition's profile exactly — including its extension
-/// composition, which is precisely where a default-bearing document would
-/// otherwise leak through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_no_override_and_an_empty_override_both_reproduce_the_definition() {
     let lab = Lab::new();
@@ -313,8 +295,6 @@ async fn sub258_no_override_and_an_empty_override_both_reproduce_the_definition(
     );
 }
 
-/// Each present dimension replaces its whole dimension; each missing one
-/// still comes from the definition. Proven per dimension and in combination.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit() {
     let lab = Lab::new();
@@ -324,7 +304,6 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
-    // Tools only.
     let tools_only = delegate(
         &resources,
         "reviewer",
@@ -348,7 +327,6 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
         "the missing extension dimension still comes from the definition"
     );
 
-    // Skills only.
     let skills_only = delegate(
         &resources,
         "reviewer",
@@ -364,7 +342,6 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
     );
     assert_eq!(tool_names(&skills_only), vec!["builtin:read".to_owned()]);
 
-    // All three at once, resolved independently.
     let combined = delegate(
         &resources,
         "reviewer",
@@ -380,9 +357,6 @@ async fn sub258_each_present_dimension_replaces_and_missing_dimensions_inherit()
     assert!(!combined.extensions.agent_status().unwrap().time.enabled);
 }
 
-/// The documented empty meanings, including the extension-default trap: the
-/// authored role document composes Agent Status by default, and an explicit
-/// empty extension override must not resurrect it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_explicit_empty_dimensions_have_their_documented_meaning() {
     let lab = Lab::new();
@@ -415,14 +389,11 @@ async fn sub258_explicit_empty_dimensions_have_their_documented_meaning() {
         "an empty selection requires no external materialization"
     );
 
-    // The default really is non-empty, so the assertion above is meaningful.
     let defaults = delegate(&resources, "reviewer", None).expect("defaults resolve");
     assert!(defaults.extensions.agent_status().is_some());
     assert_ne!(cleared.profile_digest(), defaults.profile_digest());
 }
 
-/// Two invocations of one role with different overrides are independent, and
-/// neither mutates the shared definition, catalog, or generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_concurrent_invocations_do_not_mutate_each_other_or_the_role() {
     let lab = Lab::new();
@@ -494,13 +465,6 @@ async fn sub258_concurrent_invocations_do_not_mutate_each_other_or_the_role() {
     );
 }
 
-// =====================================================================
-// B. Dynamic delegation
-// =====================================================================
-
-/// The ceiling end to end against a real generation: a role default the
-/// parent does not hold, a parent capability the role does not hold, their
-/// combination, and a capability only the generation knows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cfg3_named_agent_and_invocation_tools_are_independent_of_root_visibility() {
     let lab = Lab::new();
@@ -550,8 +514,6 @@ async fn cfg3_child_skill_and_plugin_selection_is_independent_of_root_visibility
     product.shutdown().await.unwrap();
 }
 
-/// An unknown or hidden reference keeps its own failure class: it is never
-/// reported as an authority verdict, and never silently dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_unknown_references_keep_their_own_failure_class() {
     let lab = Lab::new();
@@ -576,7 +538,6 @@ async fn sub258_unknown_references_keep_their_own_failure_class() {
             skill: "not-a-skill".to_owned()
         })
     );
-    // Structural child rules survive at the invocation boundary.
     for spelling in [
         serde_json::json!({"tools": {"native": {"subagent": "direct"}}}),
         serde_json::json!({"tools": {"native": {"send_message": "direct"}}}),
@@ -596,13 +557,6 @@ async fn sub258_unknown_references_keep_their_own_failure_class() {
     }
 }
 
-// =====================================================================
-// C. Workflow
-// =====================================================================
-
-/// Equivalent authorized inputs resolve to one specification on both paths.
-/// This is the "one resolver" property stated as an assertion rather than as
-/// a comment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_equivalent_dynamic_overrides_have_one_frozen_identity() {
     let lab = Lab::new();
@@ -617,7 +571,6 @@ async fn sub258_equivalent_dynamic_overrides_have_one_frozen_identity() {
     }));
     let from_tool = delegate(&resources, "reviewer", Some(&requested))
         .expect("the main model holds both capabilities");
-    // A differently spelled but semantically identical request agrees too.
     let respelled = parse_override(serde_json::json!({
         "tools": {"native": {"read": "direct", "grep": "direct"}},
         "skills": ["review-guidance", "review-guidance"],
@@ -631,13 +584,6 @@ async fn sub258_equivalent_dynamic_overrides_have_one_frozen_identity() {
     );
 }
 
-// =====================================================================
-// D. Freeze, identity, and materialization
-// =====================================================================
-
-/// A default that the invocation replaced away is not a dependency any more:
-/// resolution requires only the effective selection's sources, and the role's
-/// separate catalog admission is untouched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_a_replaced_away_default_is_no_longer_a_requirement() {
     let lab = Lab::new();
@@ -646,8 +592,6 @@ async fn sub258_a_replaced_away_default_is_no_longer_a_requirement() {
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
-    // Only the effective Skill definition is frozen; the role's
-    // default Skill is absent from the specification entirely.
     let replaced = delegate(
         &resources,
         "reviewer",
@@ -666,15 +610,12 @@ async fn sub258_a_replaced_away_default_is_no_longer_a_requirement() {
         "no Skill body ever enters the frozen specification"
     );
 
-    // The role's own admission is unchanged: its default still resolves.
     assert_eq!(
         skill_names(&delegate(&resources, "reviewer", None,).expect("defaults")),
         vec!["review-guidance".to_owned()]
     );
 }
 
-/// The effective digest's documented contract: materially different profiles
-/// differ, equivalent profiles agree, and nothing incidental participates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
     let lab = Lab::new();
@@ -692,7 +633,6 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
     };
 
     let defaults = profile(None);
-    // Every dimension materially changes the identity.
     let distinct = [
         defaults.clone(),
         profile(Some(
@@ -715,8 +655,6 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
         "every materially different effective profile has its own identity"
     );
 
-    // Equivalence: an explicit override reproducing the defaults, however it
-    // is spelled, is the same profile.
     let role = resources
         .subagents()
         .get(&agent("reviewer"))
@@ -741,7 +679,6 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
         "no override and an override restating the defaults are one profile"
     );
 
-    // The identity is a value, not an authority token, and survives the wire.
     let frozen = delegate(&resources, "reviewer", None).expect("resolution");
     let over_the_wire: ResolvedSubagentSpec =
         serde_json::from_slice(&serde_json::to_vec(&frozen).expect("encode"))
@@ -761,13 +698,6 @@ async fn sub258_the_effective_profile_digest_follows_its_documented_contract() {
     );
 }
 
-// =====================================================================
-// E. Unchanged behavior
-// =====================================================================
-
-/// An extension-provided capability is governed by extension composition and
-/// is not filtered by the ordinary tools allowlist — and, symmetrically, the
-/// ordinary allowlist is not widened by a composed extension.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
     let lab = Lab::new();
@@ -776,7 +706,6 @@ async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
     let product = lab.compose().await;
     let resources = product.runtime().runtime_resources();
 
-    // Clearing every ordinary tool leaves the composed extension untouched.
     let no_direct_tools = delegate(
         &resources,
         "reviewer",
@@ -792,7 +721,6 @@ async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
         "an enabled extension is never silently stripped by the tools allowlist"
     );
 
-    // And composing an extension adds no ordinary capability.
     let with_extension = delegate(
         &resources,
         "reviewer",
@@ -808,8 +736,6 @@ async fn sub258_extension_composition_is_not_an_ordinary_tool_selection() {
     );
 }
 
-/// Nothing about an override changes the invoking Agent's own execution
-/// capabilities or its frozen generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sub258_a_child_override_never_mutates_the_parent() {
     let lab = Lab::new();
@@ -845,10 +771,6 @@ async fn sub258_a_child_override_never_mutates_the_parent() {
         "the parent's extension composition is untouched"
     );
 }
-
-// =====================================================================
-// Issue #259 — Todo through the shared #258 override machinery.
-// =====================================================================
 
 /// Issue #259 regression 9: a named role's own Todo default, and a
 /// per-invocation override of it, resolve to the exact frozen child extension
@@ -905,8 +827,6 @@ async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly()
     .unwrap();
     assert_eq!(reset_time.extensions, role_default.extensions);
 
-    // The frozen set is part of the child's execution identity, and survives
-    // the serialization contract that actually carries it to a child process.
     assert_ne!(role_default.profile_digest(), disabled.profile_digest());
     let crossed: ResolvedSubagentSpec =
         serde_json::from_slice(&serde_json::to_vec(&role_default).expect("encode"))
@@ -914,8 +834,6 @@ async fn ext259_a_role_todo_default_and_its_invocation_override_freeze_exactly()
     assert_eq!(crossed.extensions, role_default.extensions);
     assert_eq!(crossed.profile_digest(), role_default.profile_digest());
 
-    // And an override restating the role's own composition is the same
-    // effective profile, not merely a similar-looking one.
     let restated = delegate(
         &resources,
         "reviewer",

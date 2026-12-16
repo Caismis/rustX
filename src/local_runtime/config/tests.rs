@@ -8,7 +8,6 @@ pub(super) const MINIMAL: &str = r#"agent_id = "agent-a"
 model = "p/m"
 "#;
 
-/// The minimal configuration parses and derives its policy pieces.
 #[test]
 fn child_capacity_is_a_positive_generation_policy() {
     let mut config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).unwrap();
@@ -95,8 +94,6 @@ fn retired_agent_worktree_authoring_is_refused() {
     }
 }
 
-/// The one shared timeout policy is current runtime state and accepts
-/// seconds with millisecond precision without entering Session model state.
 #[test]
 fn model_timeout_policy_is_configurable() {
     let json = MINIMAL.replace(
@@ -153,8 +150,6 @@ fn named_subagent_execution_deadline_rejects_zero_and_values_above_maximum() {
     assert!(worker_config("\"30s\"").is_err());
 }
 
-/// A zero deadline is rejected at the current-runtime composition
-/// boundary rather than creating an ambiguous request.
 #[test]
 fn zero_model_timeout_is_rejected() {
     let json = MINIMAL.replace(
@@ -171,8 +166,6 @@ model_timeout_policy = { "response_start_timeout_seconds" = 0, "stream_idle_time
     );
 }
 
-/// A policy read for one admission remains unchanged when current
-/// configuration is edited; a later admission reads the new values.
 #[test]
 fn timeout_policy_changes_apply_only_to_later_admissions() {
     let json = MINIMAL.replace(
@@ -204,9 +197,6 @@ model_timeout_policy = { "response_start_timeout_seconds" = 0.007, "stream_idle_
     );
 }
 
-/// The tool execution-liveness deadline policy (Issue #204) is current
-/// runtime state and accepts seconds with millisecond precision without entering
-/// executor-visible or durable state.
 #[test]
 fn tool_deadline_policy_is_configurable() {
     let json = MINIMAL.replace(
@@ -225,8 +215,6 @@ tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = 
     );
 }
 
-/// An omitted tool deadline policy (Issue #204) resolves to the default
-/// finite hard deadline without an idle watchdog.
 #[test]
 fn tool_deadline_policy_defaults_when_omitted() {
     let config = CurrentRuntimeConfig::from_toml_slice(MINIMAL.as_bytes()).expect("valid");
@@ -244,8 +232,6 @@ fn tool_deadline_policy_defaults_when_omitted() {
     assert_eq!(policy.idle_liveness, None);
 }
 
-/// A zero hard deadline is rejected at the policy boundary (Issue #204)
-/// rather than admitting an execution that can never make progress.
 #[test]
 fn zero_tool_hard_deadline_is_rejected() {
     let json = MINIMAL.replace(
@@ -263,8 +249,6 @@ tool_deadline_policy = { "hard_deadline_seconds" = 0, "idle_liveness_seconds" = 
     );
 }
 
-/// A zero idle-liveness window is rejected at the policy boundary
-/// (Issue #204): it would fire at every observation.
 #[test]
 fn zero_tool_idle_liveness_is_rejected() {
     let json = MINIMAL.replace(
@@ -282,9 +266,6 @@ tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = 
     );
 }
 
-/// A policy read for one admission stays frozen when current
-/// configuration is edited (Issue #204); a later admission reads the new
-/// values.
 #[test]
 fn tool_deadline_policy_changes_apply_only_to_later_admissions() {
     let json = MINIMAL.replace(
@@ -310,8 +291,6 @@ tool_deadline_policy = { "hard_deadline_seconds" = 7, "idle_liveness_seconds" = 
     );
 }
 
-/// `ApprovalMode` is current runtime configuration and accepts the
-/// explicit `FullAccess` spelling without becoming Session state.
 #[test]
 fn approval_mode_is_current_configuration_with_policy_default() {
     let json = MINIMAL.replace(
@@ -326,7 +305,6 @@ approval_mode = "full_access""#,
     );
 }
 
-/// Unknown fields fail rather than silently changing semantics.
 #[test]
 fn unknown_fields_are_rejected() {
     let json = r#"agent_id = "a"
@@ -359,10 +337,6 @@ timezone = "UTC""#,
     ));
 }
 
-/// Issue #256 regression 3: the obsolete top-level `agentStatus`
-/// contract is *rejected*, not silently accepted, quietly relocated, or
-/// warned about. There is no alias, no fallback parse, and no
-/// compatibility mode: the strict-field boundary is the whole mechanism.
 #[test]
 fn ext256_the_obsolete_top_level_agent_status_contract_is_rejected() {
     for obsolete in [
@@ -415,7 +389,6 @@ fn time_is_independent_of_automatic_status() {
     assert!(composition.todo().is_none());
 }
 
-/// The obsolete array-based `mcpServers` schema is not a valid document.
 #[test]
 fn array_based_mcp_servers_are_rejected() {
     let json = r#"agent_id = "a"

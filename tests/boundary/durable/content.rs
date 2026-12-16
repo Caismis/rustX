@@ -14,9 +14,6 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native-schema.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b1");
-    // Actual native construction executes the schema transaction. An index
-    // declaration preceding its table must fail here, before any RPC can
-    // claim SessionCreated or before initialize can write its native seed.
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     drop(store);
@@ -125,8 +122,6 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     let captured = store.observation_read_cut().unwrap();
     assert_eq!(captured.ledger_through, 73);
     drop(store);
-    // Every source body is now undecodable; read success proves neither the
-    // snapshot/Surface bootstrap nor a hidden canonical-body load is used.
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
         .execute(
@@ -236,8 +231,6 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     assert_eq!(newer.page.headers.last().unwrap().cursor.get(), 73);
     assert!(newer.newer_cursor.is_none());
 
-    // Physical schema enforcement prevents an oversized derived descriptor
-    // from defeating the bounded query even if a corrupt writer is attempted.
     assert!(
         connection
             .execute("UPDATE entries SET header_json=zeroblob(16385)", [])
@@ -433,8 +426,6 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
         image.content[0].content_ref.representation,
         ContentRepresentation::CanonicalJsonV1
     );
-    // Metadata for this absent artifact is readable; a client cannot turn its
-    // unresolved reference into retained BinaryBytes by changing representation.
     let mut forged = image.content[0].content_ref.clone();
     std::sync::Arc::make_mut(&mut forged).representation = ContentRepresentation::BinaryBytes;
     assert!(store.content_read(&forged, 0, 65_536).is_err());
@@ -1092,7 +1083,6 @@ fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
     let attempt = crate::runtime::identity::AttemptId::new("source-range");
     let mut snapshot = timed_request_snapshot(&store, &attempt, 0, "model".into());
     snapshot.effective_system_prompt = "λ🙂".repeat(400_000);
-    // Freeze the actual changed request, including its exact prompt fingerprint.
     let history = store.projected_history().unwrap();
     snapshot.history_cut = history.cut;
     snapshot
@@ -1614,8 +1604,6 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
             .validate_content_source_cut(&reference, &oldcut)
             .is_err()
     );
-    // The existing lineage Artifact owner materializes settled bytes before C;
-    // the inherited locator belongs exclusively to the Child Conversation.
     let mut captured = store
         .read_lineage_cut(store.load_head().unwrap().revision)
         .unwrap();
@@ -1668,8 +1656,6 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
         offset = next;
     }
     assert_eq!(inherited, bytes);
-    // Rebinding into the Child captures its own durable integrity evidence;
-    // even a same-length filesystem replacement after reopen cannot change it.
     let binary_path = child_dir
         .path()
         .join(format!("{}.bin", child_artifact.as_str()));

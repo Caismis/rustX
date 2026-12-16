@@ -51,7 +51,6 @@ const UV_BOOTSTRAP_DROPS: &[&str] = &[
     "UV_PROJECT_ENVIRONMENT",
 ];
 
-/// One captured host environment. Values are not part of [`std::fmt::Debug`].
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ExecutionHost {
     entries: BTreeMap<String, String>,
@@ -90,7 +89,6 @@ fn host_slot() -> &'static OnceLock<Arc<ExecutionHost>> {
     &HOST
 }
 
-/// The launched host, captured on first use.
 pub(crate) fn current() -> Arc<ExecutionHost> {
     Arc::clone(host_slot().get_or_init(|| Arc::new(capture_process())))
 }
@@ -120,7 +118,6 @@ fn capture_process() -> ExecutionHost {
     ExecutionHost::from_unicode(entries, omitted, closed)
 }
 
-/// The environment a uv or interpreter probe inherits from the host.
 pub(crate) fn bootstrap_environment(host: &ExecutionHost) -> Vec<(String, String)> {
     let mut entries = host
         .entries
@@ -141,7 +138,6 @@ fn excluded_from_bootstrap(key: &str) -> bool {
         || key.starts_with("RUSTX_TEST_")
 }
 
-/// Resolves the command environment the Bash supervisor will apply.
 pub(crate) fn command_entries(
     environment: &ToolEnvironment,
     workspace: &Workspace,
@@ -150,7 +146,6 @@ pub(crate) fn command_entries(
     compose(current().as_ref(), environment, &selection).map_err(str::to_owned)
 }
 
-/// Composes one native Bash environment from an explicit host snapshot.
 pub(crate) fn compose(
     host: &ExecutionHost,
     base: &ToolEnvironment,

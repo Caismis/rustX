@@ -5,7 +5,6 @@ use tempfile::{SpooledTempFile, spooled_tempfile};
 
 use super::{ContextError, ContextErrorKind, Source, failure};
 
-// A spill threshold for each file, independent of the request window.
 const BUFFER_BYTES: usize = 8 * 1024;
 
 pub(super) struct SourceIndex {
@@ -61,7 +60,6 @@ impl SourceIndex {
 
     pub(super) fn get(&self, index: usize) -> Result<Source, ContextError> {
         let mut files = self.files.lock().expect("source index");
-        // Adjacent exclusive ends delimit one record. The first starts at zero.
         let mut bounds = [0; 16];
         let position = index as u64 * 8;
         files

@@ -1,5 +1,3 @@
-//! Projection construction, bootstrap from the native durable cut, and
-//! activation binding. Bootstrap seeds the read model once; it never replays history.
 #[cfg(test)]
 use super::AttemptId;
 #[cfg(test)]
@@ -27,10 +25,7 @@ pub(super) fn initial_client_snapshot(
     initial_model: Option<SessionModelView>,
 ) -> RuntimeClientSnapshot {
     RuntimeClientSnapshot {
-        settings_evidence: super::super::settings::SettingsEvidence::LiveSession, // Absent until the host installs the attached runtime's own
-        // frozen composition. A projection with no runtime behind it
-        // — durable historical inspection — keeps it absent rather
-        // than reconstructing one.
+        settings_evidence: super::super::settings::SettingsEvidence::LiveSession,
         effective_plugins: None,
         workflows: crate::runtime::workflow::read_model::WorkflowSnapshot::default(),
         conversation_id,
@@ -62,8 +57,6 @@ pub(super) fn initial_client_snapshot(
 }
 
 impl RuntimeClientProjection {
-    /// Creates the projection over one conversation with the current Surface
-    /// working set and the initial capability view.
     pub(crate) fn new(
         conversation_id: ConversationId,
         initial_messages: Vec<MessageBlock>,
@@ -157,8 +150,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Installs the test-only linearization hooks. Only available under
-    /// `#[cfg(test)]`; never used by production code.
     #[cfg(test)]
     pub(crate) fn install_probe(
         &mut self,
@@ -167,27 +158,6 @@ impl RuntimeClientProjection {
         self.probe = Some(probe);
     }
 
-    /// Seeds the projection from the runtime-owned bootstrap snapshot.
-    ///
-    /// The conversation runtime captured every fact of this snapshot at
-    /// one global cut `R` while it was still inactive (see
-    /// `ConversationRuntime::install_observation_bridge`); this method
-    /// owns the translation of the semantic source types into the client
-    /// snapshot read model.
-    ///
-    /// **Nothing here publishes and nothing here allocates a cursor.**
-    /// The seed *is* the state at cursor 0 — current Surface, session
-    /// model, the startup capability snapshot, and pending inbound — all
-    /// installed as snapshot state rather than replayed through
-    /// [`RuntimeClientProjection::apply`], so state that existed before
-    /// the bootstrap cut can never fabricate a live event. The background
-    /// seed is provably empty by the ownership-transfer invariant (a
-    /// `ConversationRuntime` is constructed only over a pristine
-    /// tool-runtime background plane, and the transfer then refuses
-    /// dispatch commits while its mailbox is bound inactive) and is still
-    /// installed from the same seed for one coherent cut. Every
-    /// transition after `R` arrives through the live observation stream
-    /// and gets the first real cursor.
     pub(crate) fn set_settings_evidence(
         &mut self,
         evidence: super::super::settings::SettingsEvidence,
@@ -195,18 +165,10 @@ impl RuntimeClientProjection {
         self.snapshot.settings_evidence = evidence;
     }
 
-    /// Seeds the exact dense audit count captured at the bootstrap Journal cut.
     pub(crate) fn set_auxiliary_audit_total(&mut self, total: u64) {
         self.auxiliary_audit_total = Some(total);
     }
 
-    /// Installs the frozen effective native Agent Extension composition of
-    /// the attached Agent runtime (Issue #256).
-    ///
-    /// The host calls this once, at construction, from
-    /// [`ConversationRuntime::native_extensions`](crate::runtime::ConversationRuntime::native_extensions).
-    /// There is no later mutation seam: the projected composition changes
-    /// only when the runtime behind the projection is a different one.
     pub(crate) fn set_effective_plugins(
         &mut self,
         extensions: super::super::settings::EffectivePlugins,
@@ -292,20 +254,11 @@ impl RuntimeClientProjection {
             upsert_background(&mut self.snapshot.jobs, background_view(existing));
         }
         self.bootstrap_agents(&seed.agents);
-        // Resource header is installed by the off-lock bootstrap preparer.
-        // The bootstrap cut is the *only* place the Todo composition fact
-        // enters this projection: `None` here means the attached runtime
-        // composes no Todo extension, and the live fold below deliberately
-        // cannot turn that back into a list.
         self.snapshot.todos.replace_from(&seed.todos);
         self.snapshot.goal.replace_from(&seed.goal);
         self.snapshot.model_status = Some(seed.model.status());
-        // This inactive allocation has no live attempt, Agent Status, or
-        // compaction owner. The host separately seeds committed compaction
-        // metadata from the same durable bootstrap cut.
     }
 
-    /// Seeds bounded historical compaction facts without claiming live ownership.
     pub(crate) fn bootstrap_compaction(
         &mut self,
         compaction: Option<RuntimeClientCompactionView>,
@@ -324,7 +277,6 @@ impl RuntimeClientProjection {
             .collect();
     }
 
-    /// Installs constructor-prepared finite historical readings without a live cursor.
     pub(crate) fn bootstrap_durable_reading(
         &mut self,
         attempt: Option<RuntimeClientAttempt>,
@@ -369,14 +321,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Seeds the normal foreground-tool read model from one canonical child
-    /// message while replaying the child's durable Event Journal. The
-    /// assistant message remains in the Message Ledger; this only gives the
-    /// projection the same call slots that live publication frames create
-    /// before `ToolExecutionStarted`/`ToolExecutionCompleted` facts arrive.
-    ///
-    /// No message is copied into another durable authority and no client event
-    /// is published by this bootstrap-only operation.
     #[cfg(test)]
     pub(crate) fn bootstrap_durable_message(
         &mut self,
@@ -460,7 +404,6 @@ impl RuntimeClientProjection {
         &mut self,
         activation: Option<crate::runtime::identity::SubagentId>,
     ) {
-        // Host construction owns this scope before exposing the first seed or cursor.
         self.activation_id = activation;
     }
 
@@ -477,9 +420,6 @@ impl RuntimeClientProjection {
             self.initial_read_cut = Some(seed.read_cut.clone());
             self.replay_cut_cursors
                 .insert(seed.read_cut.revision, self.cursor);
-            // Reserve the complete bounded checkpoint allowance for its cut metadata.
-            // Immutable source handles already belong to the charged published workset;
-            // unchanged owner revisions permit reuse, while changed owners still expire.
             self.replay_bytes += crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
         }
         self.published_seed = Some(seed);

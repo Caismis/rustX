@@ -105,8 +105,6 @@ impl ModelAdapter for OpenAiResponsesAdapter {
             .as_ref()
             .is_some_and(crate::model::structured::PreparedResponseSchema::is_native)
         {
-            // Native format synthesis creates the parent only when the
-            // original request has no authored `text` parameters.
             normalizer.native_format = if input.request_params().contains_key("text") {
                 ResponsesNativeFormat::Format
             } else {
@@ -145,9 +143,6 @@ async fn responses_phase_next(phase: ResponsesPhase) -> Option<(ModelStreamItem,
                     ResponsesPhase::Finished,
                 ));
             }
-            // The provider request attempt begins: Started is emitted before
-            // the network-opening await so the lifecycle stays consistent
-            // when cancellation interrupts that await.
             Some((
                 ModelStreamItem::Event(ModelEvent::Started),
                 ResponsesPhase::Opening {
@@ -228,8 +223,6 @@ async fn responses_phase_next(phase: ResponsesPhase) -> Option<(ModelStreamItem,
     }
 }
 
-/// Pulls provider wire events into `pending` until at least one stream item is
-/// ready or the invocation is over.
 async fn responses_pull(
     stream: &mut OpenAiSseStream,
     normalizer: &mut ResponsesNormalizer,
@@ -315,12 +308,9 @@ enum ResponsesPhase {
     Finished,
 }
 
-/// Adapter-local canonical block keys for Responses output coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum ResponsesBlockKey {
-    /// A message content part identified by output item and part index.
     ItemPart(u32, u32),
-    /// A whole output item (reasoning or function call) by output index.
     Item(u32),
 }
 
@@ -336,7 +326,6 @@ enum ReasoningPartKey {
     Content(u32, u32),
 }
 
-/// Per-function-call assembly state keyed by the provider output index.
 #[derive(Debug)]
 struct ToolAssembly {
     block_index: ContentBlockIndex,
@@ -346,7 +335,6 @@ struct ToolAssembly {
     started: bool,
 }
 
-/// Normalizes Responses stream events into canonical events.
 #[derive(Debug)]
 struct ResponsesNormalizer {
     tools: std::sync::Arc<ValidatedTools>,
@@ -391,8 +379,6 @@ impl ResponsesNormalizer {
         }
     }
 
-    /// Processes one raw stream event into canonical output and ephemeral
-    /// provider-derived progress in the single adapter stream contract.
     fn push(&mut self, event: &serde_json::Value) -> Result<Vec<ModelStreamItem>, ModelError> {
         self.pending_progress = None;
         let events = self.push_events(event)?;
@@ -406,9 +392,6 @@ impl ResponsesNormalizer {
         Ok(items)
     }
 
-    /// Processes one raw stream event into canonical events. Provider status
-    /// and pre-start argument details are classified by `push` without
-    /// exposing the provider wire representation outside this adapter.
     fn push_events(&mut self, event: &serde_json::Value) -> Result<Vec<ModelEvent>, ModelError> {
         let event_type = str_field(event, "type").unwrap_or("");
         match event_type {
@@ -486,11 +469,7 @@ impl ResponsesNormalizer {
                 "Responses stream event {event_type:?} has output semantics with no canonical representation"
             ))),
             "response.error" | "error" => Err(responses_stream_error(event, self.native_format)),
-            _ => {
-                // Unknown top-level events carry no known output semantics
-                // and must not crash the parser.
-                Ok(Vec::new())
-            }
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -509,7 +488,6 @@ impl ResponsesNormalizer {
         }
         let assembly = self.tool_assembly(output_index);
         if !assembly.started {
-            // Identity is not yet known; fragments stay buffered.
             if let Some(delta) = delta {
                 assembly.arguments.push_str(delta);
             }
@@ -854,9 +832,6 @@ impl ResponsesNormalizer {
                     .get("call_id")
                     .and_then(serde_json::Value::as_str)
                     .or_else(|| item.get("id").and_then(serde_json::Value::as_str));
-                // Identity resolution: the proposal becomes attributable and
-                // the canonical start event may be emitted. The executable
-                // ToolCall does not exist until argument acceptance.
                 let call = resolve_tool_identity(call_id, str_field(item, "name"), &self.tools)?;
                 let canonical_call_id = call.id.clone();
                 let item_arguments = item.get("arguments").and_then(serde_json::Value::as_str);
@@ -1064,9 +1039,6 @@ impl ResponsesNormalizer {
             .get("arguments")
             .and_then(serde_json::Value::as_str)
             .map_or_else(|| assembly.arguments.clone(), str::to_owned);
-        // The ToolCall acceptance linearization point. The item arrived
-        // complete, so identity resolution and argument acceptance run back
-        // to back; the canonical ToolCall exists only once both succeed.
         let call = accept_tool_call(
             assembly.call_id.as_ref().map(ToolCallId::as_str),
             assembly.name.as_deref(),
@@ -1079,7 +1051,6 @@ impl ResponsesNormalizer {
         }])
     }
 
-    /// Handles `response.completed` / `response.incomplete`.
     fn finish_terminal(
         &mut self,
         event: &serde_json::Value,
@@ -1140,8 +1111,6 @@ impl ResponsesNormalizer {
         } else {
             derive_completed_finish_reason(response)
         };
-        // Compatible services may accept `store` but report that no response
-        // was retained. A response id alone is then not a continuation token.
         let storage = if response.get("store") == Some(&serde_json::Value::Bool(false)) {
             ResponsesStorageMode::Stateless
         } else {
@@ -1157,8 +1126,6 @@ impl ResponsesNormalizer {
                     .and_then(serde_json::Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                // Replay must send what canonical history holds: a call whose
-                // argument text was unusable replays the `{}` placeholder.
                 for item in &mut items {
                     if item["type"] == "function_call"
                         && let Some(text) = item["arguments"].as_str()
@@ -1200,8 +1167,6 @@ impl ResponsesNormalizer {
         }]
     }
 
-    /// Terminal handling for a stream that ended without a terminal response
-    /// event: that is a normalized failure, never a success.
     fn finish(&mut self) -> Result<Vec<ModelEvent>, ModelError> {
         if self.terminal_emitted {
             return Ok(Vec::new());
@@ -1212,8 +1177,6 @@ impl ResponsesNormalizer {
     }
 }
 
-/// Derives the semantic finish reason from a completed response's status and
-/// normalized output.
 fn derive_completed_finish_reason(response: &serde_json::Value) -> ModelFinishReason {
     let status = str_field(response, "status").unwrap_or_default();
     match status {
@@ -1332,8 +1295,6 @@ struct WireTool<'a> {
     name: &'a str,
     description: &'a str,
     parameters: &'a serde_json::Value,
-    // Responses otherwise normalizes schemas into strict mode, changing
-    // optional arguments and open objects in the authored tool contract.
     strict: bool,
 }
 
@@ -1367,8 +1328,6 @@ enum WireInput<'a> {
 #[serde(transparent)]
 struct NativeInput<'a> {
     item: &'a serde_json::Value,
-    // Only the correlation string participates in the label pass. The
-    // validated opaque replay unit itself is never cloned or changed.
     #[serde(skip)]
     call_id: Option<serde_json::Value>,
 }
@@ -1908,8 +1867,6 @@ fn continuation_input(
                     "stateless continuation lacks its complete accepted output unit",
                 ));
             }
-            // Stateless native output is not the earlier input history. Replay
-            // the full context, substituting each exact owned output once.
             return Ok((0, None));
         }
         (ResponsesStorageMode::Stateless, _) => {
@@ -2045,7 +2002,6 @@ fn retained_stateless_output<'a>(
         ));
     }
 
-    // Compare visible fields in order without building owned JSON projections.
     let mut visible = assistant
         .iter()
         .filter(|block| !matches!(block, AssistantContentBlock::Reasoning(_)));
@@ -2121,8 +2077,6 @@ fn retained_stateless_output<'a>(
     Ok(Some(items.as_slice()))
 }
 
-/// Append the original readable parts, returning whether plaintext itself
-/// provides the native replay state rather than an encrypted payload.
 fn validate_reasoning_replay(
     item: &serde_json::Value,
     readable: &mut String,
@@ -2456,10 +2410,6 @@ mod tests {
         );
     }
 
-    /// Issue #202: a proven terminal timeout and an admitted unknown outcome
-    /// project their typed status feedback through the wire unchanged — the
-    /// adapter renders the canonical projection and manufactures no
-    /// provider-specific prose of its own.
     #[test]
     fn issue202_responses_translation_consumes_typed_timeout_and_unknown_outcome() {
         for (status, required) in [
@@ -2580,13 +2530,10 @@ mod prefix_publication_tests {
         assert_eq!(prepared(&old), oracle(&old));
         let tools =
             crate::model::adapter::validation::validate_request(&old, old.protocol()).unwrap();
-        // Pause the old request after it has taken its immutable cached prefix.
         let (prefix, translated) = stage_inputs(&old, &tools, 0).unwrap();
         append(&mut current, 1, true, true);
         let expected = oracle(&current);
         assert_eq!(prepared(&current), expected);
-        // Complete the old preparation after the new one has published its
-        // prefix and consumed the old call/result's relabeling work.
         finish_inputs(&old, &tools, prefix, translated, None).unwrap();
         assert_eq!(prepared(&current), expected);
     }

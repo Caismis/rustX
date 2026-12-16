@@ -1,7 +1,3 @@
-//! Parent-authored control of live children: cancellation intent, sealing,
-//! and steer/guidance admission. Every decision is taken under the registry
-//! mutex shared with ownership commit and terminal settlement.
-
 use super::super::MAX_GUIDANCE_BYTES;
 use super::RegistryState;
 use super::SteerTicket;
@@ -115,37 +111,15 @@ impl core::fmt::Display for SubagentSteerError {
 
 impl std::error::Error for SubagentSteerError {}
 
-/// The **cancellation-safe owned ticket** of one admitted parent-authored
-/// steer (Issue #193).
-///
-/// Message admission arms a ticket under the Agent owner mutex. The message
-/// future retains this guard while waiting for the child's durable answer.
-/// Dropping that future removes only its own ticket; it cannot withdraw an
-/// admitted message, cancel the activation, or erase durable acceptance.
-///
-/// Cancellation and terminal settlement may clear the same ticket under the
-/// owner mutex. A later guard drop then finds nothing to remove. The guard holds
-/// only shared registry state, never a process or workspace lifetime lease.
 pub(crate) struct GuidanceTicket {
-    /// The registry state the ticket was armed in. Only the shared `Arc` is
-    /// held, so the guard can never keep the child's driver task, process,
-    /// or workspace alive by itself.
     state: Arc<Mutex<RegistryState>>,
-    /// The child the ticket belongs to.
     subagent_id: SubagentId,
-    /// The ticket's own transport correlation identity.
     guidance_id: u64,
     pub(super) write_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Drop for GuidanceTicket {
     fn drop(&mut self) {
-        // Caller abandonment: remove exactly this ticket if it is still
-        // outstanding. Cancellation, the terminal authority, or the steer's
-        // own commit may already have removed it (all under this same
-        // mutex), in which case the drop is a no-op — removal is idempotent
-        // because it is keyed by the exact guidance id. The section is short
-        // and in-memory; no async work happens in `Drop`.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(&index) = state.index.get(&self.subagent_id) else {
             return;
@@ -194,13 +168,6 @@ impl SubagentRegistry {
         project: impl FnOnce(&SubagentRecord) -> T,
     ) -> Result<Option<T>, crate::runtime::inbound::MailboxError> {
         let _settlement = self.config.mailbox.begin_settlement_admission()?;
-        // Test-only: park the first live cancellation contender (the fired
-        // deadline task or an explicit caller) immediately before the
-        // registry mutex that commits `Running -> Cancelling`. The pause
-        // holds no registry lock, so a second cancellation source — or
-        // terminal settlement — can acquire the boundary first; the parked
-        // contender's release then observes the already-committed
-        // transition and cannot overwrite the winner.
         #[cfg(test)]
         let cancellation_boundary_hook = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -230,14 +197,8 @@ impl SubagentRegistry {
                     | SubagentLifecycle::Running
                     | SubagentLifecycle::Stopping
             ) {
-                // This mutex transition is the cancellation linearization
-                // point. The first source to change Running to Cancelling
-                // owns the reason; later sources can only observe it.
                 record.lifecycle = SubagentLifecycle::Cancelling;
                 record.cancel_reason = Some(reason);
-                // Close local guidance tracking at the same cancellation cut.
-                // Clearing a ticket cannot erase canonical child acceptance or
-                // turn an unacknowledged write into proven non-delivery.
                 record.steer_tickets.clear();
                 if let Some(control) = &record.control {
                     let _ = control.send(super::super::process::DriverCommand::Cancel { reason });
@@ -250,8 +211,6 @@ impl SubagentRegistry {
         Ok(Some(snapshot))
     }
 
-    /// Close message admission under the same mutex as `admit_guidance_locked`.
-    /// The driver drains admitted FIFO messages before granting the child seal.
     pub(super) fn begin_seal(&self, subagent_id: &SubagentId) {
         #[cfg(test)]
         let hook;
@@ -270,32 +229,16 @@ impl SubagentRegistry {
                 hook = state.seal_boundary_hook.take();
             }
         }
-        // The native Stop admission is committed; the driver has not granted
-        // the physical child its seal yet. The hook never holds registry locks.
         #[cfg(test)]
         if let Some(hook) = hook {
             hook.wait();
         }
     }
 
-    /// Guidance has the same budget whether it steers or resumes an Agent.
     pub(super) fn valid_guidance(message: &str, attachments: usize) -> bool {
         (!message.trim().is_empty() || attachments > 0) && message.len() <= MAX_GUIDANCE_BYTES
     }
 
-    /// Advances one ticket to
-    /// [`SteerTicketPhase::ChildAcceptedPendingParentCommit`] once the
-    /// child's durable `Accepted` answer has reached the steer caller.
-    ///
-    /// This is the point where the registry's ticket state learns that the
-    /// steer's semantic effect is committed while its parent acknowledgement
-    /// commit is still owed. It runs under the arbitration mutex, so it
-    /// linearizes against cancellation and terminal authority. If the
-    /// ticket is already gone — cancellation or the terminal authority
-    /// disposed of it while this caller was not scheduled — there is
-    /// nothing to advance: the accepted classification is preserved by the
-    /// caller-held `child_outcome` through the commit, which cleanup cannot
-    /// erase.
     pub(super) fn record_child_decision(
         &self,
         subagent_id: &SubagentId,
@@ -324,23 +267,6 @@ impl SubagentRegistry {
         }
     }
 
-    /// **Effect-frontier phase of steering:** arbitrate ownership and
-    /// lifecycle, hand the envelope to the driver, arm the steer ticket, and
-    /// create its ownership guard — all inside the one arbitration mutex, so
-    /// no cancellation can interleave between the hand-off and the ticket.
-    ///
-    /// This is the steer **effect frontier**: after it returns `Ok`, the
-    /// envelope is provably on the driver's lane and the ticket is armed, so
-    /// the child conversation may durably accept the guidance at any time; a
-    /// refusal returns before any envelope exists and arms nothing.
-    ///
-    /// The returned [`GuidanceTicket`] is the one owner of the ticket's
-    /// terminal disposition when the steer future is dropped before commit;
-    /// dropping it removes exactly its own ticket under this same mutex.
-    ///
-    /// The message must already be validated by
-    /// the shared input policy. Production admission is composed
-    /// inside `send_message` under the same Agent owner mutex.
     #[cfg(test)]
     pub(super) fn admit_guidance(
         &self,
@@ -380,13 +306,6 @@ impl SubagentRegistry {
                 });
             };
             let record = &mut state.records[index];
-            // Ownership outranks lifecycle. A Workflow-owned `AgentRun`'s
-            // semantic input — profile, task, bound inputs, frozen output
-            // schema — belongs to the compiled Workflow program, so the
-            // generic control plane must not author into that conversation
-            // at all. The refusal is structural and therefore checked before
-            // anything else about this child's state, and provably before
-            // any Guidance frame exists.
             if let Some(SubagentTerminalMode::WorkflowOutput {
                 workflow_id,
                 node_id,
@@ -398,9 +317,6 @@ impl SubagentRegistry {
                     node_id: node_id.clone(),
                 });
             }
-            // Reading the lifecycle inside this mutex — rather than as an
-            // unrelated `is_running()` probe — is what gives the refusal a
-            // total order against both cancellation and terminal authority.
             match record.lifecycle {
                 SubagentLifecycle::Running => {}
                 SubagentLifecycle::Cancelling => {
@@ -446,12 +362,6 @@ impl SubagentRegistry {
             {
                 return Err(SubagentSteerError::ControlLost);
             }
-            // The ticket is armed only once the envelope is provably on the
-            // driver's lane, and inside the same critical section. Its
-            // ownership guard is created here, under the same mutex, so a
-            // ticket can never exist without an owner. A new ticket always
-            // starts in [`SteerTicketPhase::AwaitingChildDecision`]: the
-            // child's decision has not yet reached the registry.
             state.records[index].steer_tickets.push(SteerTicket {
                 guidance_id,
                 phase: SteerTicketPhase::AwaitingChildDecision,

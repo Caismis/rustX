@@ -1,4 +1,3 @@
-//! A published catalog can be reused only after checking the current file bytes.
 use std::{fs, path::Path};
 
 use super::{CatalogDocument, SessionCatalog, SessionError, validate_document};

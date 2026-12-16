@@ -1,7 +1,3 @@
-//! Residency transitions: load, compose, unload, retire and replace. Every
-//! transition task owns a terminal guard; callers only watch its flight, and
-//! no await or external work runs under the registry mutex.
-
 use super::super::composition::LocalConversationCore;
 use super::super::configuration::AdmittedSessionConfig;
 use super::super::session::DisplayPreviewSubject;
@@ -32,7 +28,6 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use tokio::sync::watch;
 
-/// One registered residency flight owns a cold Session's provisional Client.
 #[derive(Debug, Default)]
 pub(super) struct LocalRuntimeAdmission {
     pub(super) starting: AtomicBool,
@@ -67,8 +62,6 @@ async fn scheduled_target_pending(
 }
 
 impl SessionRuntimeManager {
-    /// Register the accepted exact-node receipt before any async catalog lookup.
-    /// Existing and future loading owners observe it under the same registry cut.
     pub(crate) fn accept_submission_intent(
         &self,
         session: &SessionId,
@@ -114,16 +107,12 @@ impl SessionRuntimeManager {
         })
     }
 
-    /// Explicit user recovery replaces only a known failed initialization.
-    /// Automatic attach/reconnect never invokes this boundary or replays input.
     pub(crate) async fn retry_failed_initialization(
         &self,
         session: &SessionId,
         node: Option<&SessionNodeId>,
         intent: super::super::composition::SubmissionIntent,
     ) -> Result<(), RuntimeManagerError> {
-        // The catalog selects the retry target. A retained failure for an older
-        // node must never redirect recovery after a cold branch is published.
         let target = self
             .sessions
             .resolve_session_target(session, node)
@@ -149,8 +138,6 @@ impl SessionRuntimeManager {
         Ok(())
     }
 
-    /// Start or join the ordinary bounded load owner without awaiting MCP.
-    /// The caller captures the native receipt before its first await.
     pub(crate) async fn record_submission_intent(
         &self,
         receipt: super::SubmissionReceipt,
@@ -173,10 +160,6 @@ impl SessionRuntimeManager {
                 let mut registry = self.registry.0.lock().expect("registry mutex");
                 registry.check_session(session, &target.conversation_id)?;
                 if receipt.accepted.is_cancelled() {
-                    // The accepted receipt may have armed the clock before
-                    // this lookup. Acknowledge it if its exact initialization
-                    // settled with a retained failure. An unload or replacement
-                    // removes that authority and cannot restart the old receipt.
                     return if registry
                         .failed_submissions
                         .get(&target.conversation_id)
@@ -278,8 +261,6 @@ impl SessionRuntimeManager {
     ) -> Result<Arc<ManagedRuntime>, RuntimeManagerError> {
         let recovery_received = super::super::composition::SubmissionIntent::now();
         loop {
-            // Identity resolution takes no ConversationAccess. Only a registered
-            // flight may acquire allocation authority and compose a runtime.
             let target = self
                 .sessions
                 .resolve_session_target(session, node)
@@ -308,8 +289,6 @@ impl SessionRuntimeManager {
                         }
                         _ => return Err(conflict),
                     };
-                    // Share the Session's cold Client admission outcome. A
-                    // successful admission still permits only one live writer.
                     (flight.clone(), Some(conflict))
                 } else {
                     let flight = match registry.entries.get(&id) {
@@ -331,10 +310,7 @@ impl SessionRuntimeManager {
                             let flight = Flight::with_startup(startup.take().unwrap_or_default());
                             flight.startup.note_recovery_receipt(recovery_received);
                             registry.initialize_loading(&flight, session, &target.id)?;
-                            // Session claim and Conversation flight publish atomically.
                             registry.by_session.insert(session.clone(), id.clone());
-                            // Same-id load linearization: exactly one claimant can
-                            // install this Loading flight before releasing the lock.
                             registry
                                 .entries
                                 .insert(id.clone(), Entry::Loading(flight.clone()));
@@ -441,7 +417,6 @@ impl SessionRuntimeManager {
                     }
                 }
             };
-            // A successful cold admission whose target was already adopted is a no-op.
             match flight.wait().await {
                 Outcome::Resident(_) | Outcome::WriterAbsent(Ok(())) => return Ok(()),
                 other => {
@@ -474,7 +449,6 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let terminal =
             TerminalGuard::new(self, id.clone(), flight.clone(), WriterCertainty::Absent);
-        // The flight is registered before this task can acquire allocation access.
         tokio::spawn(async move {
             let result = owner
                 .acquire_and_compose(&id, &session, &node, &flight)
@@ -579,8 +553,6 @@ impl SessionRuntimeManager {
                     .initial_registered_binding(&endpoint, &input, &self.credentials, capture, true)
                     .map_err(error)
             })?;
-            // Session authoring can commit while a Client is reading the
-            // Workspace. Publication shares its fence with source ingestion.
             let catalog = self.sessions.catalog.blocking_lock();
             if catalog.settings_revision(session).map_err(error)? != expected_settings {
                 continue;
@@ -605,15 +577,12 @@ impl SessionRuntimeManager {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // one ordered ownership transaction
+    #[allow(clippy::too_many_lines)]
     async fn compose(
         &self,
         access: SessionAccess,
         flight: &Arc<Flight>,
     ) -> Result<Arc<ResidentRuntime>, RuntimeManagerError> {
-        // Every caller owns a registered Loading flight before acquiring this
-        // fresh node. Archive cannot commit across that reservation; an earlier
-        // identity-only read does not grant execution after archive commits.
         if access.node.archived {
             return Err(RuntimeManagerError::ThreadArchived);
         }
@@ -704,7 +673,6 @@ impl SessionRuntimeManager {
         let core = LocalConversationCore::compose_with_access(
             &paths,
             &self.dependencies,
-            // Admission and settlement use the same UTC clock for retention.
             self.schedule_clock.clone(),
             registry,
             paths.config().clone(),
@@ -787,24 +755,6 @@ impl SessionRuntimeManager {
                 .host()
                 .install_interaction_lifecycle(sink.clone());
         }
-        // The App Server display-projection seam (Issue #386). Two different
-        // conditions live here and must not be confused:
-        //
-        // *Repair* is Session-owned metadata. It runs for **any** composed
-        // node, because the subject it derives is the Session's root lineage,
-        // not the node being composed: a Session reopened straight onto a
-        // branch would otherwise keep a missing projection forever even though
-        // its root already holds the authoritative first message. Repair is
-        // idempotent and write-free when the projection is already correct, so
-        // ordinary routing still writes nothing.
-        //
-        // *Arming the live publisher* is root-runtime-specific. Only the root
-        // runtime can observe the Session's first ordinary user boundary, so
-        // only a root composition whose root lineage has no boundary yet arms
-        // the one-shot publisher on this still-inert runtime.
-        //
-        // Both are best-effort: canonical history is unaffected, and the row
-        // falls back to identity until a later seam succeeds.
         let session_id = access.session.id.clone();
         if access.node.parent.is_none() {
             super::super::session_title::arm(
@@ -922,8 +872,6 @@ impl SessionRuntimeManager {
                     Some(Entry::Loaded(runtime)) => {
                         let runtime = runtime.clone();
                         let flight = Flight::new();
-                        // Residency claim; native begin_drain owns the actual
-                        // inbound/shutdown winner, not this registry transition.
                         registry.entries.insert(
                             id.clone(),
                             Entry::Unloading {
@@ -942,8 +890,6 @@ impl SessionRuntimeManager {
             if preparing {
                 flight.cancel_loading();
             }
-            // Joining replacement must also unload its resulting incarnation;
-            // a replacement publication is not a successful unload result.
             match flight.wait().await {
                 Outcome::Resident(_) => {}
                 Outcome::WriterAbsent(Err(
@@ -1097,11 +1043,7 @@ impl SessionRuntimeManager {
                 .expect("resident composition")
                 .host()
                 .clone();
-            // Presentation is downstream of admitted requests and native drain.
-            // Wake read-only connection waits before waiting for those owners.
             host.inner.cancel_presentation_reads();
-            // Loading cancellation already fences its owning initialization.
-            // A published runtime first joins its admitted server operations.
             runtime.settle_operations().await;
             runtime.initialization.retire();
             let live = runtime.shutdown_runtime().expect("resident composition");
@@ -1178,10 +1120,6 @@ impl SessionRuntimeManager {
     }
 }
 
-/// Owns terminal publication even if a transition panics or the executor drops
-/// it. Failed Loading is removed; failed Unloading retains the old writer only
-/// when native or projection physical retirement remains unproven.
-/// There is no permanent abandoned Loading entry and no fabricated rollback.
 struct TerminalGuard {
     owner: SessionRuntimeManager,
     registry: Arc<RuntimeRegistry>,
@@ -1209,7 +1147,7 @@ impl TerminalGuard {
             writer,
         }
     }
-    #[allow(clippy::too_many_lines)] // One initialization publication, fenced against retirement.
+    #[allow(clippy::too_many_lines)]
     fn finish(mut self, result: CompositionOutcome) {
         let mut catalog_observer = None;
         let mut status_observer = None;
@@ -1220,9 +1158,6 @@ impl TerminalGuard {
             // No await separates activation and Loaded/result publication.
             self.candidate = Some(runtime.clone());
             self.writer = WriterCertainty::Unproven;
-            // Register every retained native owner while the composition is
-            // inert, outside registry/control locks. It starts observing only
-            // after Loaded is visible; a losing initialization drops it here.
             catalog_observer = self.owner.prepare_runtime_catalog_observer(runtime);
             status_observer = self.owner.prepare_status_observer(runtime);
             let can_activate = self
@@ -1294,8 +1229,6 @@ impl TerminalGuard {
                 .lock()
                 .expect("local runtime admission")
                 .is_some();
-            // Session creation already takes the configuration bindings lock
-            // before residency publication. Use the same order for a cold load.
             let mut bindings = pending.then(|| {
                 self.owner
                     .sessions
@@ -1314,8 +1247,6 @@ impl TerminalGuard {
                 self.check_runtime_admission(&registry, control.retirement_requested)
             {
                 drop(control);
-                // Never publish a usable incarnation after deletion wins. The
-                // original Loading flight now completes only after native drain.
                 registry.entries.insert(
                     self.id.clone(),
                     Entry::Unloading {
@@ -1344,7 +1275,6 @@ impl TerminalGuard {
                             .expect("composed local Session configuration"),
                     );
             }
-            // Publication must share the fence check's lock.
             registry
                 .entries
                 .insert(self.id.clone(), Entry::Loaded(runtime.clone()));
@@ -1370,10 +1300,6 @@ impl TerminalGuard {
         self.publish_after_local_cleanup(result.map(|_| ()));
         self.finished = true;
     }
-    /// Every entry that publishes a resident (client load, Scheduler
-    /// activation, recovery) attaches it to its configuration application
-    /// before reporting it loaded, outside the registry lock: whoever learns
-    /// of the resident reads its application.
     fn report_resident(
         &self,
         runtime: &Arc<ResidentRuntime>,
@@ -1382,8 +1308,6 @@ impl TerminalGuard {
         if let (Some((session, _)), Some(conversation)) =
             (self.flight.target.get(), runtime.shutdown_runtime())
         {
-            // Between taking this handle and the application lock, the
-            // resident may be replaced; the rebind checks it is still current.
             #[cfg(test)]
             attach.park_first_blocking();
             if self
@@ -1456,8 +1380,6 @@ impl TerminalGuard {
         let mut restart = None;
         let outcome = match self.writer {
             WriterCertainty::Absent => {
-                // Publish a settled failure and fence its receipt under the
-                // same registry lock. The native writer is already absent.
                 if result.is_err() {
                     self.flight.initialization.request_retirement();
                 }
@@ -1468,8 +1390,6 @@ impl TerminalGuard {
                     .expect("submission restart")
                     .take();
                 if let Some((session, node)) = requested.filter(|_| !registry.fenced(&self.id)) {
-                    // Writer absence and the next ordinary load claim publish
-                    // atomically. Every competing attach joins this exact clock.
                     let flight = Flight::with_startup(self.flight.startup.clone());
                     if let Err(error) = registry.initialize_loading(&flight, &session, &node) {
                         registry.remove(&self.id);
@@ -1493,8 +1413,6 @@ impl TerminalGuard {
                             | RuntimeManagerError::ThreadArchived)
                     )
                 {
-                    // Retain accepted preparation failures for explicit retry.
-                    // Metadata-dependent archive refusals began no initialization.
                     registry.remove(&self.id);
                     registry
                         .failed_submissions
@@ -1524,9 +1442,6 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if !self.finished {
-            // Activation is synchronous/infallible in ordinary operation. If
-            // an internal panic nevertheless interrupts it, retain the candidate
-            // fail-closed: never remove a potentially activated writer's slot.
             if let Some(candidate) = self.candidate.take() {
                 self.registry
                     .0

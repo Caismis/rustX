@@ -1,37 +1,15 @@
-//! Positive current-lifecycle evidence for records with no durable terminal.
-//!
-//! Only lifecycle *labels* cross this boundary. No registry payload,
-//! workspace path, executor environment or guessed timing does, and no
-//! duration is ever synthesized from current time: a record that is running
-//! right now still has one endpoint, so it still has no duration.
-//!
-//! Durable terminal facts always win. This pass only refines `Incomplete`,
-//! which is the state a durable start with no durable terminal truthfully
-//! has, and only when a current runtime projection positively names that
-//! exact identity.
-//!
-//! There is exactly one state machine here. It reads a narrow borrowed view
-//! of the correlation identities it needs, so an already projected
-//! [`TraceRecord`] page and a freshly resolved [`AnchorFacts`] are repaired
-//! by the same code rather than by two copies that could drift.
-
 use super::anchor::AnchorFacts;
 use crate::observation::tool::ForegroundToolState;
 use crate::observation::trace::types::{TraceKind, TraceRecord, TraceState};
 use crate::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId};
 use crate::runtime_client::snapshot::RuntimeClientAttemptPhase;
 
-/// The exact facts current lifecycle repair reads, and the one it writes.
-///
-/// Every correlation below is an exact identity match. Nothing here reads a
-/// name, a timestamp, a row position or the loaded window.
 pub(super) struct LiveTarget<'a> {
     kind: TraceKind,
     request_id: Option<&'a crate::runtime::identity::RequestId>,
     state: &'a mut TraceState,
     native_id: Option<&'a str>,
     attempt_id: Option<&'a AttemptId>,
-    /// The provisional Assistant identity this request itself froze.
     assistant_message_id: Option<&'a MessageId>,
     tool_occurrence: Option<&'a crate::observation::tool::RuntimeClientToolOccurrence>,
     tool_call: Option<(&'a ToolCallId, &'a ToolId)>,
@@ -120,8 +98,6 @@ impl AnchorFacts {
     }
 }
 
-/// The fields lifecycle repair borrows from either an owned public snapshot or
-/// an internal shared cut. Repair never materializes another whole snapshot.
 #[derive(Clone, Copy)]
 pub(crate) struct LiveSnapshot<'a> {
     conversation_id: &'a crate::runtime::identity::ConversationId,
@@ -165,7 +141,6 @@ macro_rules! live_snapshot {
 live_snapshot!(crate::runtime_client::snapshot::RuntimeClientSnapshot);
 live_snapshot!(crate::runtime_client::projection::shared_snapshot::SharedSnapshot);
 
-/// Applies current lifecycle evidence to the snapshot's own Trace window.
 #[cfg(test)]
 pub(crate) fn repair_live(snapshot: &mut crate::runtime_client::snapshot::RuntimeClientSnapshot) {
     let mut page = std::mem::take(&mut snapshot.trace);
@@ -173,7 +148,6 @@ pub(crate) fn repair_live(snapshot: &mut crate::runtime_client::snapshot::Runtim
     snapshot.trace = page;
 }
 
-/// Applies current lifecycle evidence to already projected summary records.
 pub(crate) fn repair_records<'a>(
     records: &mut [TraceRecord],
     snapshot: impl Into<LiveSnapshot<'a>>,
@@ -184,7 +158,6 @@ pub(crate) fn repair_records<'a>(
     );
 }
 
-/// Applies current lifecycle evidence to one refreshed record's own facts.
 pub(super) fn repair_anchor(
     facts: &mut AnchorFacts,
     snapshot: &crate::runtime_client::snapshot::RuntimeClientSnapshot,
@@ -264,9 +237,6 @@ fn repair<'a>(targets: impl IntoIterator<Item = LiveTarget<'a>>, snapshot: LiveS
         match record.kind {
             TraceKind::Attempt => *record.state = TraceState::Running,
             TraceKind::Request => {
-                // The in-flight generation is named by the provisional
-                // Assistant identity the request itself froze, so a retry of
-                // the same step cannot claim an earlier request's row.
                 if let (Some(assistant), Some(in_flight)) =
                     (record.assistant_message_id, &attempt.in_flight)
                     && *assistant == **in_flight
@@ -298,7 +268,6 @@ fn live_compaction(native_id: Option<&str>, snapshot: LiveSnapshot<'_>) -> Optio
         })
 }
 
-/// A child Trace uses only child activity identities, never the parent's snapshot.
 pub(crate) fn repair_agent_records(
     records: &mut [TraceRecord],
     agent: &crate::runtime_client::snapshot::RuntimeClientAgent,

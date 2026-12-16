@@ -1,6 +1,3 @@
-//! Durable history reads over the conversation store: request history,
-//! bounded transcript pages, and lineage-copy Surface/canonical reads.
-
 use super::*;
 
 impl ConversationRuntime {

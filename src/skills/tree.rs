@@ -1,5 +1,3 @@
-//! Physical readers for the shared Skill collection scanner.
-
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -219,7 +217,6 @@ impl Read for ClientFile<'_> {
                 )
             })
             .map_err(|error| {
-                // A wire failure is a failed observation, distinct from invalid YAML.
                 if error.kind() == io::ErrorKind::InvalidData {
                     io::Error::other(error)
                 } else {

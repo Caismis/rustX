@@ -1,5 +1,3 @@
-//! Ledger authority and Journal-event validation of auxiliary facts inside the caller's transaction.
-
 use super::super::sqlite_error;
 
 use super::{
@@ -209,8 +207,6 @@ pub fn validate_call_start_authority_tx(
             through_journal,
         )?;
     }
-    // Business causality and input selection have independent coordinates.
-    // A newly admitted operation may intentionally consume an older input cut.
     match &start.business_source {
         AuxiliaryBusinessSource::Independent | AuxiliaryBusinessSource::Business { .. } => {}
         AuxiliaryBusinessSource::Submission { identity } => {

@@ -1,4 +1,3 @@
-//! Canonical receipt, descriptor and audit folding, and in-flight foreground text/argument assembly.
 use super::prepared_capture;
 use super::shared_snapshot;
 use super::{
@@ -169,9 +168,6 @@ impl RuntimeClientProjection {
             return events;
         };
         self.retain_descriptor_execution(&mut descriptor);
-        // The complete source head may include already installed earlier C rows.
-        // Only exact unchanged evidence is redundant; this transaction's own
-        // committed rows and every body/Tool/source refinement remain facts.
         if !owns_header && self.canonical_header_unchanged(&header, &descriptor) {
             return events;
         }
@@ -302,7 +298,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Appends one text/reasoning/refusal delta to the in-flight block.
     pub(super) fn append_text(
         &mut self,
         block_index: ContentBlockIndex,
@@ -369,8 +364,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Appends one JSON argument fragment to the in-flight tool-call block
-    /// and the foreground slot.
     pub(super) fn append_arguments(&mut self, block_index: ContentBlockIndex, delta: &str) {
         let expected = self
             .publication_start
@@ -446,7 +439,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Settles one foreground slot with its normalized result.
     pub(super) fn settle_foreground(
         &mut self,
         attempt_id: &AttemptId,

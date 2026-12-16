@@ -285,7 +285,6 @@ pub struct AgentExecutionResult {
     pub permission_reminder_consumed: Option<crate::runtime::types::ApprovalMode>,
     /// Native task identity of the last successful primary request start.
     pub permission_task_message: Option<MessageId>,
-    /// Inbox frontier and mutation revision left pending by a pre-dispatch exit.
     pub(crate) retained_inbox: Option<(u64, u64)>,
 }
 
@@ -311,47 +310,18 @@ impl AgentExecutionResult {
     }
 }
 
-/// Runtime-owned generic execution inputs frozen for one admitted operation.
-///
-/// The runtime supplies the generic execution policy and synchronization
-/// authority explicitly at this boundary; the context plane is not queried
-/// for either value. This is a narrow admission handoff, not a second owner
-/// of runtime execution policy.
 #[derive(Clone)]
 pub(crate) struct AgentExecutionRuntimePolicy {
     pub(crate) workspace_changes: Option<Arc<crate::workspace_changes::ChangeRecording>>,
-    /// The timeout policy frozen for this admitted attempt or operation.
     pub(crate) model_timeout_policy: ModelTimeoutPolicy,
-    /// The tool execution-liveness policy frozen for this admitted attempt
-    /// or operation (Issue #204). It is copied here at admission: a running
-    /// `ToolCall` can never observe a later policy value, and no executor
-    /// ever receives a runtime-current configuration handle.
     pub(crate) tool_deadline_policy: ToolExecutionDeadlinePolicy,
-    /// The shared runtime monotonic clock.
     pub(crate) monotonic_clock: Arc<dyn MonotonicClock>,
-    /// The attempt-scoped subagent resolution view (Issue #144): the
-    /// immutable runtime resource generation this attempt was admitted with,
-    /// plus the model authority frozen at the same admission boundary.
-    ///
-    /// It is frozen here rather than read by the registered `subagent`
-    /// executor, so an attempt admitted under generation R1 keeps resolving
-    /// R1 even after a reload has committed R2 as runtime-current. `None`
-    /// means the composition owns no subagent plane at all — a standalone
-    /// execution fixture, or a subagent child itself.
     pub(crate) subagent_context: Option<crate::runtime::subagent::NativeExecutionContext>,
-    /// The reserved Workflow Agent terminal protocol, when this execution
-    /// belongs to a Workflow-owned child. It is consumed before ordinary
-    /// Tool Plane preflight and dispatch.
     pub(crate) workflow_output: Option<Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>>,
-    /// Frozen execution-permission mode for sparse reminders (Issue #544).
     pub(crate) approval_mode: crate::runtime::types::ApprovalMode,
-    /// Mode last successfully injected on this conversation, when known.
     pub(crate) last_permission_reminder_mode: Option<crate::runtime::types::ApprovalMode>,
-    /// Canonical task identity committed by the last primary request start.
     pub(crate) permission_task_message: Option<MessageId>,
-    /// One-shot candidate from an outstanding native adoption during recovery.
     pub(crate) recovered_permission_task_message: Option<MessageId>,
-    /// Session-owned asynchronous compaction; it never owns this Attempt.
     pub(crate) asynchronous: Option<Arc<dyn crate::context::asynchronous::CompactionCoordinator>>,
 }
 
@@ -370,127 +340,45 @@ pub struct AgentExecution<'a> {
     capability: AttemptCapabilityLease,
     cancellation: &'a AgentCancellation,
     tool_runtime: &'a ConversationToolRuntime,
-    /// The conversation-level durable authority. Tool execution receives
-    /// only the mailbox capability; canonical/request/event durability is
-    /// owned by the conversation execution plane.
     store: std::sync::Arc<dyn ConversationStore>,
     state: ExecutionStateMachine,
-    /// The attempt's owned conversation state: the single mutable
-    /// conversation authority for the attempt's lifetime.
     conversation: ConversationState,
-    /// The durable-authority failure encountered by this attempt, when
-    /// any (Issue #63): carried into [`AgentExecutionResult`] so the
-    /// coordinator never returns to a false healthy durability state
-    /// after an active-attempt durable failure, regardless of how the
-    /// terminal outcome itself is classified.
     durable_failure: Option<String>,
     durable_failure_kind: Option<DurableFailureKind>,
     pending_continuation: Option<ProviderContinuationState>,
-    /// The committed Assistant message that established the pending
-    /// continuation, when one is pending.
     continuation_owner: Option<MessageId>,
     continuation_source: Option<crate::runtime::continuation::AcceptedOutputContinuationSource>,
-    /// The pending fresh inbound turn: `Some` until a successful model
-    /// invocation has observed it. One pending fresh inbound turn produces
-    /// at most one Agent Status generation.
     pending_fresh_inbound: Option<FreshInboundTurn>,
     pub(crate) staged_inbound: Option<crate::runtime::inbound::InboundBatch>,
-    /// Current direct Human request and the exact round admitted by the coordinator.
     goal_human_grant: std::sync::Mutex<Option<crate::goal::GoalHumanGrant>>,
     goal_executor: Option<crate::goal::GoalRef>,
     schedule_authorization: std::sync::Mutex<Option<crate::scheduler::control::ScheduleHumanGrant>>,
-    /// The attempt-local marker installed after one complete canonical
-    /// `ToolResult` batch settles, together with the durable transcript
-    /// position that batch committed at. It is consumed by the next
-    /// primary-step preparation and is never persisted or reconstructed.
     pending_post_tool_batch: Option<PendingPostToolBatch>,
     stop_boundary: Option<crate::durable::hooks::StopBoundary>,
     context_runtime: ContextRuntime,
-    /// The attempt-scoped subagent resolution view, frozen at admission
-    /// together with the attempt's model snapshot and capability lease.
     subagent_context: Option<crate::runtime::subagent::NativeExecutionContext>,
-    /// The Workflow-owned terminal-output authority, when present.
     workflow_output: Option<Arc<dyn crate::runtime::workflow::WorkflowOutputTerminal>>,
-    /// Bounded feedback for the next child model turn after a protocol or
-    /// schema rejection. This is request-only context, never canonical
-    /// conversation history.
     workflow_output_feedback: Option<String>,
-    /// Consecutive malformed tool batches of this attempt, bounded by
-    /// [`MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`].
     malformed_tool_batches: u32,
-    /// The one required immutable lifecycle configuration of the attempt.
-    /// It carries the attempt's single pre-step policy owner and its
-    /// identity-registered tool-result observers; the inert configuration is
-    /// the identity.
     lifecycle: AttemptLifecycle,
-    /// The working set of the current logical primary step. It is replaced
-    /// as one value at every logical-step boundary; the actual-request
-    /// retries of the step reuse it.
     logical_step: LogicalStep,
-    /// Attempt-local compaction failure and refill evidence. A new Attempt
-    /// starts with a fresh tracker; it is never a Session circuit breaker.
     compaction_control: compaction::CompactionControl,
-    /// The Agent-Loop-owned staging buffer of deferred context.
-    ///
-    /// It is **not** canonical history and **not** a second transcript: a
-    /// staged proposal is a transient value that becomes a conversation fact
-    /// only after the next Context Assembly, the pre-step policy, and the
-    /// admission boundary accept it. The buffer is filled after a tool batch
-    /// reaches structural settlement, in canonical `(ToolCall batch position,
-    /// producer identity, proposal FIFO)` order, and drained by the very next
-    /// primary step's assembly, so it never accumulates across turns.
-    ///
-    /// Each entry carries the trusted producer identity the Agent Loop stamped
-    /// from the observer's registration. The buffer records *timing*; the
-    /// identity records *ownership*, and Context Assembly derives lane and
-    /// provenance from the identity alone.
     deferred_context: Vec<DeferredContextProposal>,
-    /// Per-attempt context-generation allocator owned by the Agent Loop.
     context_generation_serial: u64,
-    /// Provider-observed input measurements. They outlive the request that
-    /// produced them and are reused by later compatible requests and steps.
     measurements: RequestMeasurements,
-    /// The exact request identity of the in-flight provider request. The
-    /// provider outcome fact (P) and the publication stream both name it, so
-    /// neither can be attributed to a different request of the same turn.
     last_request_id: Option<RequestId>,
-    /// Generation timing evidence being accumulated for the in-flight actual
-    /// request. Installed at that request's dispatch frontier and taken by
-    /// whichever settlement path records its provider terminal, so exactly
-    /// one terminal fact can carry it and a retry never inherits it.
     generation_timing: Option<GenerationTiming>,
-    /// The bounded publication policy of the attempt.
     publication_policy: CoalescePolicy,
-    /// The monotonic clock the publication latency policy reads.
     monotonic_clock: std::sync::Arc<dyn MonotonicClock>,
-    /// The frozen runtime execution policy copied into every actual request
-    /// admitted by this attempt.
     model_timeout_policy: ModelTimeoutPolicy,
     /// The resolved runtime generation-safety policy of every actual request
     /// admitted by this attempt, frozen once from the attempt's own model
     /// invocation. It is execution state, never model input.
     generation_policy: GenerationSafetyPolicy,
-    /// The frozen tool execution-liveness policy of this attempt (Issue
-    /// #204), copied at admission and owning the hard/idle deadlines of
-    /// every foreground call this attempt starts.
     tool_deadline_policy: ToolExecutionDeadlinePolicy,
-    /// The open, not-yet-settled publication stream of the in-flight model
-    /// request. Exactly one stream is open at a time: a stream settles — as
-    /// canonical, unaccepted, or incomplete — before the next one opens.
     publication: Option<OpenPublication>,
-    /// Set when an attempted audit settlement failed. The stream remains in
-    /// durable authority for startup recovery, but the Agent Loop must not
-    /// retry the transition in the same control-flow turn and accidentally
-    /// continue into a second request.
     publication_settlement_failed: bool,
-    /// The optional live observation seam: when attached, every emitted
-    /// runtime fact, every committed canonical message, and every composed
-    /// Agent Status is observed at its commit linearization point. The
-    /// durable Event Journal remains the historical authority regardless of
-    /// attachment.
     observer: Option<&'a dyn AgentExecutionObserver>,
-    /// Test-only deterministic synchronization points; never present outside
-    /// `#[cfg(test)]`.
     #[cfg(test)]
     pauses: test_sync::ExecutionPauses,
     turn: u32,
@@ -498,14 +386,10 @@ pub struct AgentExecution<'a> {
     pub(crate) next_turn_started: bool,
     pub(crate) resume_tool_batch: Option<crate::runtime::recovery::RecoveredToolBatch>,
     precommitted_terminal: Option<RuntimeEvent>,
-    /// Sparse permission-mode reminder eligibility for this attempt.
     pub(crate) permission_reminder: crate::runtime::permission::PermissionReminderState,
-    /// Canonical opening task, refreshed at each new Human safe boundary.
     pub(crate) permission_task:
         Option<std::sync::Arc<crate::runtime::permission::PermissionTaskEvidence>>,
-    /// Task identity committed by the last successful primary request start.
     pub(crate) committed_permission_task_message: Option<MessageId>,
-    /// One-shot recovered adoption candidate, resolved after Attempt start.
     pub(crate) recovered_permission_task_message: Option<MessageId>,
 }
 

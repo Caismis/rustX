@@ -1,4 +1,3 @@
-//! Internal attempt domains detach independently from issued snapshot cuts.
 use super::shared_snapshot::CowDomain;
 use crate::model::ModelUsage;
 use crate::model::session::AttemptModelView;

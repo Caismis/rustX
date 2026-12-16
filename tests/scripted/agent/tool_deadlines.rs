@@ -1,36 +1,3 @@
-//! Issue #204: deterministic generic foreground tool execution-liveness
-//! deadline regressions.
-//!
-//! The Agent Loop owns the one generic deadline lifecycle: a frozen
-//! per-admission [`ToolExecutionDeadlinePolicy`], a hard lifetime deadline
-//! that progress never extends, and an idle-liveness deadline that each
-//! honest progress observation refreshes — gated by the admitted executor's
-//! declared [`rustx::tools::ToolProgressCapability`], so executors without
-//! meaningful progress evidence run hard-deadline-only. Deadline expiration
-//! is cancellation/liveness *intent*, never proof of settlement: the loop
-//! requests physical cancellation of exactly the admitted execution and
-//! transitions to the executor's settlement authority — the independent
-//! cancellation/settlement control plane, which returns typed
-//! Confirmed/Unconfirmed evidence and is guarded against a contract-violating
-//! executor by the settlement control-plane guard, so an executor whose
-//! settlement plane never returns cannot block the Agent Loop. The loop
-//! commits `TimedOut` only when the executor
-//! proved terminality because of the deadline, keeps an executor-proven
-//! completion or failure that won the physical race, keeps an honest
-//! `OutcomeUnknown` when a post-frontier termination cannot be proven, and
-//! commits `OutcomeUnknown` itself when the guard fires on a settlement
-//! control plane that never returned (the Issue #202 outcome-certainty
-//! contract).
-//! The committed terminal result is absorbing: a late physical completion
-//! can never publish a second result.
-//!
-//! Every cut below is driven by the manual monotonic clock and explicit
-//! watch-channel gates; wall-clock time appears only as an outer anti-hang
-//! guard. The user-cancellation-vs-completion race matrix of the same
-//! arbitration point is owned by the Issue #136 suite
-//! (`tool_cancellation.rs`); this suite covers the deadline winner and its
-//! races.
-
 use super::super::{common, support};
 
 use std::sync::Arc;
@@ -142,7 +109,6 @@ fn call(id: &'static str, tool_id: &'static str, name: &'static str) -> Scripted
     }
 }
 
-/// A tool-call turn scripted from `calls`, followed by a plain Stop turn.
 fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
     let mut first = vec![FakeStep::Emit(ModelEvent::Started)];
     for (index, scripted) in calls.iter().enumerate() {
@@ -173,19 +139,10 @@ fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
     ]
 }
 
-/// What a [`DeadlineProbeTool`] settles with when the invocation's
-/// cancellation signal wins over a release gate.
 #[derive(Clone, Copy)]
 enum ProbeCancelSettlement {
-    /// The executor proves physical cancellation (a stopped local
-    /// operation); the loop normalizes this to `TimedOut` when a deadline
-    /// won the arbitration.
     Cancelled,
-    /// The call crossed its external-effect frontier and the executor
-    /// cannot prove remote terminality.
     OutcomeUnknown,
-    /// The executor proves its normal completion won the physical race even
-    /// though cancellation was requested.
     Completed,
 }
 
@@ -212,8 +169,6 @@ async fn native_agent_cancellation_preserves_attempt_provenance() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let owner = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // Start notification proves physical ownership; cancellation observation
-        // proves delivery before the settlement gate is released.
         await_started(&mut started, "user tool").await;
         assert!(owner.request_cancel(CancellationReason::UserRequested));
         observed.wait_for(|seen| *seen).await.unwrap();
@@ -253,14 +208,6 @@ async fn native_agent_cancellation_preserves_attempt_provenance() {
     );
 }
 
-/// A deterministic scripted executor for the deadline lifecycle: it parks
-/// on one release gate per phase, reports the phase's progress message
-/// after the gate releases, and settles with `result` when the final gate
-/// releases. Every park races the invocation's cancellation signal, whose
-/// observation is reported through `cancel_observed` before the programmed
-/// [`ProbeCancelSettlement`] is returned. An optional settle gate blocks
-/// the *return* of the settled outcome, modelling an executor whose
-/// physical settlement evidence arrives late.
 struct DeadlineProbeTool {
     result: ToolExecutionResult,
     phase_messages: Vec<String>,
@@ -272,7 +219,6 @@ struct DeadlineProbeTool {
     cancel_observed: watch::Sender<bool>,
 }
 
-/// The controller-side handles of a registered [`DeadlineProbeTool`].
 struct ProbeHandles {
     started: watch::Receiver<bool>,
     reported: watch::Receiver<u32>,
@@ -354,11 +300,6 @@ impl ToolExecutor for DeadlineProbeTool {
                     }
                 }
                 let outcome = cancelled.unwrap_or_else(|| self.result.clone());
-                // The settlement gate models late physical settlement
-                // evidence: the outcome is already decided, but the operation
-                // future does not resolve until the executor's settlement is
-                // real. An honest `OutcomeUnknown` here is unconfirmed
-                // settlement evidence of the executor's own control plane.
                 if let Some(settle_gate) = &self.settle_gate {
                     let mut released = settle_gate.subscribe();
                     released
@@ -372,27 +313,11 @@ impl ToolExecutor for DeadlineProbeTool {
         )
     }
 
-    /// The probe reports genuine phase progress, so it honestly declares
-    /// meaningful progress capability and the idle-liveness watchdog applies.
     fn progress_capability(&self) -> rustx::tools::ToolProgressCapability {
         rustx::tools::ToolProgressCapability::Meaningful
     }
 }
 
-/// A deterministic executor that violates the settlement contract (the
-/// Issue #204 uncooperative-executor cut): it signals `started`, and when
-/// its cancellation signal fires it records the observation through
-/// `cancel_observed` — but its operation then never resolves, so the
-/// settlement plane driving it never returns either, however long the
-/// lifecycle waits and whatever the release gate later does. Without
-/// cancellation it settles normally once released.
-///
-/// The operation holds a drop guard flipping `operation_dropped`: the
-/// fixture keeps all of its local ownership inside the handle's futures
-/// (the `settled_by_operation` contract), so when the settlement
-/// control-plane guard fires and the lifecycle drops the handle, the drop
-/// of the hung settlement future provably consumes the operation future —
-/// the real ownership guarantee behind the guard path.
 struct UncooperativeTool {
     result: ToolExecutionResult,
     release: watch::Sender<bool>,
@@ -401,7 +326,6 @@ struct UncooperativeTool {
     operation_dropped: Arc<AtomicBool>,
 }
 
-/// Flips the shared flag when the owning operation future is dropped.
 struct OperationDropGuard(Arc<AtomicBool>);
 
 impl Drop for OperationDropGuard {
@@ -411,10 +335,7 @@ impl Drop for OperationDropGuard {
 }
 
 impl UncooperativeTool {
-    /// Registers the tool and returns its controller handles: start and
-    /// cancellation observation receivers, the release gate, and the
-    /// operation-drop flag.
-    #[allow(clippy::type_complexity)] // one test-fixture constructor tuple
+    #[allow(clippy::type_complexity)]
     fn register(
         registry: &mut ToolRegistry,
         name: &str,
@@ -460,8 +381,6 @@ impl ToolExecutor for UncooperativeTool {
         let drop_guard = OperationDropGuard(self.operation_dropped.clone());
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                // The operation future owns this guard: dropping the
-                // operation drops the guard.
                 let _drop_guard = drop_guard;
                 self.started.send_replace(true);
                 let mut released = self.release.subscribe();
@@ -475,9 +394,6 @@ impl ToolExecutor for UncooperativeTool {
                         return self.result.clone();
                     }
                 }
-                // The contract violation under test: the cancellation request
-                // was observed, yet the operation — and with it the
-                // settlement plane — never settles.
                 std::future::pending::<()>().await;
                 unreachable!("the uncooperative execution never settles")
             }),
@@ -490,11 +406,7 @@ impl ToolExecutor for UncooperativeTool {
     }
 }
 
-/// Registers a probe tool and returns its controller handles. The probe has
-/// `phase_messages.len() + 1` release gates: gate `i` releases phase `i`
-/// (reporting its progress message), and the final gate settles the call
-/// with `result`.
-#[allow(clippy::too_many_arguments)] // one scripted-fixture constructor
+#[allow(clippy::too_many_arguments)]
 fn register_probe(
     registry: &mut ToolRegistry,
     name: &str,
@@ -537,15 +449,6 @@ fn register_probe(
     handles
 }
 
-/// A split-boundary executor for the settlement-authority cut: its physical
-/// completion plane parks forever, so ONLY the independent
-/// cancellation/settlement control plane can ever report. `completion`
-/// flips `completion_resolved` if it ever resolves (it never does; after
-/// settlement the lifecycle drops it as an empty shell). The settlement
-/// plane observes the cancellation request, reports the observation through
-/// `cancel_observed`, parks on the test's confirm gate, and then returns
-/// `Confirmed` with the executor's proven cancellation result. If the two
-/// planes were not genuinely split, this call could never settle.
 struct DetachedSettlementTool {
     started: watch::Sender<bool>,
     cancel_observed: watch::Sender<bool>,
@@ -553,7 +456,6 @@ struct DetachedSettlementTool {
     completion_resolved: watch::Sender<bool>,
 }
 
-/// The controller-side handles of a registered [`DetachedSettlementTool`].
 struct DetachedSettlementHandles {
     started: watch::Receiver<bool>,
     cancel_observed: watch::Receiver<bool>,
@@ -562,9 +464,6 @@ struct DetachedSettlementHandles {
 }
 
 impl DetachedSettlementTool {
-    /// Registers the tool and returns its controller handles: start and
-    /// cancellation-observation receivers, the confirm gate, and the
-    /// completion-resolution observation.
     fn register(
         registry: &mut ToolRegistry,
         name: &str,
@@ -610,8 +509,6 @@ impl ToolExecutor for DetachedSettlementTool {
         let settlement: BoxFuture<'a, ToolSettlement> = Box::pin(async move {
             context.cancellation.cancelled().await;
             cancel_observed.send_replace(true);
-            // The executor's settlement evidence arrives only when its
-            // physical cancellation path has genuinely run to its end.
             let mut released = confirm_gate.subscribe();
             released
                 .wait_for(|is_released| *is_released)
@@ -641,20 +538,6 @@ impl ToolExecutor for DetachedSettlementTool {
     }
 }
 
-/// A split-boundary executor modelling the one VALID `Unconfirmed` case —
-/// a remote external effect with fully reclaimed local ownership (the MCP
-/// shape, Issue #204): `start` records that the dispatch crossed the
-/// external-effect frontier and returns a completion plane that parks
-/// forever. The settlement plane observes the cancellation request, parks
-/// on the test's settle gate, and then reports `Unconfirmed`.
-///
-/// The local-ownership invariant is structural in this fixture: the
-/// executor spawns no task, thread, or process. When the settlement plane
-/// returns, every rustX-owned local operation ownership of the execution
-/// has already settled — the only remaining uncertainty is the remote
-/// external effect, exactly what `ToolSettlement::Unconfirmed` means. The
-/// parked completion plane is an empty poller shell the lifecycle drops
-/// after settlement; dropping it abandons nothing.
 struct RemoteFrontierTool {
     started: watch::Sender<bool>,
     frontier_crossed: watch::Sender<bool>,
@@ -663,7 +546,6 @@ struct RemoteFrontierTool {
     completion_resolved: watch::Sender<bool>,
 }
 
-/// The controller-side handles of a registered [`RemoteFrontierTool`].
 struct RemoteFrontierHandles {
     started: watch::Receiver<bool>,
     frontier_crossed: watch::Receiver<bool>,
@@ -673,7 +555,6 @@ struct RemoteFrontierHandles {
 }
 
 impl RemoteFrontierTool {
-    /// Registers the tool and returns its controller handles.
     fn register(registry: &mut ToolRegistry, name: &str, tool_id: &str) -> RemoteFrontierHandles {
         let tool = Self {
             started: watch::Sender::new(false),
@@ -706,10 +587,6 @@ impl ToolExecutor for RemoteFrontierTool {
         context: ToolExecutionContext<'a>,
     ) -> ToolExecutionHandle<'a> {
         self.started.send_replace(true);
-        // The dispatch itself crossed the external-effect frontier: from
-        // this instant the remote effect can never be proven terminal. No
-        // local task or process is spawned — the fixture's entire local
-        // ownership lives inside the two returned futures.
         self.frontier_crossed.send_replace(true);
         let completion_resolved = self.completion_resolved.clone();
         let completion: BoxFuture<'a, ToolExecutionResult> = Box::pin(async move {
@@ -727,9 +604,6 @@ impl ToolExecutor for RemoteFrontierTool {
                 .wait_for(|is_released| *is_released)
                 .await
                 .expect("settle gate stays open");
-            // Local rustX execution ownership is fully settled — nothing
-            // local remains running. Only the remote external effect is
-            // uncertain.
             ToolSettlement::Unconfirmed {
                 detail: "the dispatched operation crossed the external-effect frontier; remote \
                          terminality cannot be proven"
@@ -781,8 +655,6 @@ async fn run(
     common::durable_agent_result(result, store.as_ref())
 }
 
-/// Failure-only native evidence: one frontier and at most one original fact.
-/// A failed probe is reported without replacing the original execution failure.
 fn diagnose_deadline_journal(store: &dyn rustx::durable::ConversationStore) {
     let frontier = store.presentation_frontier();
     let tail = frontier.as_ref().ok().map(|through| {
@@ -832,13 +704,10 @@ fn tool_messages(audit: &common::DurableExecutionAudit) -> Vec<ToolMessageBlock>
         .collect()
 }
 
-/// The durable execution-fact sequence of one call, in journal order.
 fn fact_sequence(audit: &common::DurableExecutionAudit, call_id: &str) -> Vec<String> {
     fact_sequence_of(&audit.event_history, call_id)
 }
 
-/// The execution-fact sequence of one call within one event history, in
-/// journal order.
 fn fact_sequence_of(events: &[RuntimeEvent], call_id: &str) -> Vec<String> {
     events
         .iter()
@@ -908,10 +777,6 @@ fn deadline_kinds(audit: &common::DurableExecutionAudit, call_id: &str) -> Vec<T
         .collect()
 }
 
-/// A: an executor that starts and never completes is bounded by the hard
-/// deadline. The deadline fires cancellation intent, the executor proves
-/// physical cancellation, and the one canonical result is `TimedOut` —
-/// committed exactly once, after the intent fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_hard_deadline_bounds_a_hung_executor() {
     let scripted = call("call-hung", "tool-hung", "hung");
@@ -995,10 +860,6 @@ async fn issue204_hard_deadline_bounds_a_hung_executor() {
     ));
 }
 
-/// B: a progress observation refreshes the idle watchdog. The idle window
-/// would first have expired at `t=10_000`; the report at `t=9_000` moves
-/// the idle deadline to `t=19_000`, so the hard deadline at `t=15_000` is the
-/// winner — an `Idle` winner here would prove the refresh was lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_progress_refreshes_idle_liveness() {
     let scripted = call("call-progress", "tool-progress", "progressive");
@@ -1027,8 +888,6 @@ async fn issue204_progress_refreshes_idle_liveness() {
             .wait_for(|count| *count == 1)
             .await
             .expect("progress observation channel stays open");
-        // t=15_000: past the unrefreshed idle window (10_000), before the
-        // refreshed one (19_000). Only the hard deadline may fire.
         controller_clock.advance(6_000);
     });
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -1066,9 +925,6 @@ async fn issue204_progress_refreshes_idle_liveness() {
     );
 }
 
-/// C: progress never extends the hard deadline. Reports at `t=9_000` and
-/// `t=17_000` keep the idle watchdog alive forever, yet the hard deadline
-/// still wins at exactly `t=25_000`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_progress_never_extends_the_hard_deadline() {
     let scripted = call("call-chatty", "tool-chatty", "chatty");
@@ -1103,8 +959,6 @@ async fn issue204_progress_never_extends_the_hard_deadline() {
             .wait_for(|count| *count == 2)
             .await
             .expect("second progress observation");
-        // t=25_000: the idle window was refreshed to t=27_000 by the second
-        // report, so only the hard deadline is eligible.
         controller_clock.advance(8_000);
     });
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -1139,8 +993,6 @@ async fn issue204_progress_never_extends_the_hard_deadline() {
     );
 }
 
-/// D: an execution that produces no progress evidence is cancelled by the
-/// idle-liveness deadline while the hard deadline remains far away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_idle_deadline_cancels_a_silent_execution() {
     let scripted = call("call-silent", "tool-silent", "silent");
@@ -1193,10 +1045,6 @@ async fn issue204_idle_deadline_cancels_a_silent_execution() {
     );
 }
 
-/// H: when the hard and idle deadlines become eligible at the same instant,
-/// the documented arbitration order (hard before idle) produces exactly one
-/// cancellation cause and exactly one terminal result — never two intents
-/// and never a duplicate settlement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_simultaneous_hard_and_idle_have_one_winner() {
     let scripted = call("call-tie", "tool-tie", "tied");
@@ -1243,8 +1091,6 @@ async fn issue204_simultaneous_hard_and_idle_have_one_winner() {
     );
 }
 
-/// Force hard Pending at zero, then advance to the common deadline before
-/// idle is polled. Biased polling alone must fail this exact interleaving.
 #[derive(Debug, Default)]
 struct BetweenDeadlinePollsClock {
     clock: Arc<ManualMonotonicClock>,
@@ -1274,10 +1120,6 @@ impl MonotonicClock for BetweenDeadlinePollsClock {
     }
 }
 
-/// F: an executor that crossed its external-effect frontier and cannot
-/// prove remote terminality settles `OutcomeUnknown` after the deadline's
-/// cancellation intent — never `TimedOut`, which requires proven
-/// terminality under the Issue #202 contract.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_unconfirmed_external_termination_is_outcome_unknown() {
     let scripted = call("call-remote", "tool-remote", "remote");
@@ -1300,8 +1142,6 @@ async fn issue204_unconfirmed_external_termination_is_outcome_unknown() {
     let controller = tokio::spawn(async move {
         await_started(&mut started, "remote tool").await;
         controller_clock.advance(20_000);
-        // The deadline's cancellation intent provably reached the executor
-        // before the run may settle.
         cancel_observed
             .wait_for(|observed| *observed)
             .await
@@ -1340,10 +1180,6 @@ async fn issue204_unconfirmed_external_termination_is_outcome_unknown() {
     );
 }
 
-/// I (completion wins the physical race): the deadline's cancellation
-/// intent fires, but the executor proves its normal completion settled
-/// first. The proven completion is authoritative; the deadline intent is
-/// journaled as an observational fact and nothing more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_executor_proven_completion_survives_deadline_intent() {
     let scripted = call("call-race", "tool-race", "racing");
@@ -1395,11 +1231,6 @@ async fn issue204_executor_proven_completion_survives_deadline_intent() {
     );
 }
 
-/// G (deadline side): the physical completion wins the arbitration first —
-/// proven by parking after the physical branch won — so a hard deadline
-/// that becomes eligible during the park never turns into intent: no
-/// cancellation is requested, no intent fact is journaled, and the
-/// completion result is untouched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_physical_completion_winner_never_fires_a_deadline() {
     let scripted = call("call-fast", "tool-fast", "fast");
@@ -1428,8 +1259,6 @@ async fn issue204_physical_completion_winner_never_fires_a_deadline() {
             .wait_for(|reached| *reached)
             .await
             .expect("physical settlement pause channel stays open");
-        // The hard deadline passes while the physical winner is parked: the
-        // arbitration already linearized, so no intent may fire.
         controller_clock.advance(10_000);
         pause_release
             .send(())
@@ -1509,13 +1338,6 @@ async fn issue204_physical_completion_winner_never_fires_a_deadline() {
     );
 }
 
-/// K: repeated cancellation intent — the hard deadline first, then an
-/// attempt-level cancellation while physical settlement is still in flight,
-/// then further clock advances inside the settlement control-plane guard
-/// window — settles the call exactly once. The already-linearized deadline
-/// winner keeps the executor's honest `OutcomeUnknown` (unconfirmed
-/// settlement evidence); the attempt terminates cancelled without a second
-/// turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_repeated_cancellation_intent_settles_exactly_once() {
     let scripted = call("call-repeat", "tool-repeat", "repeated");
@@ -1545,11 +1367,6 @@ async fn issue204_repeated_cancellation_intent_settles_exactly_once() {
             .wait_for(|observed| *observed)
             .await
             .expect("cancellation observation channel stays open");
-        // A second, attempt-level cancellation intent while the executor's
-        // physical settlement is still in flight, plus further time that
-        // stays inside the settlement control-plane guard window — so the
-        // executor's own late evidence, not the guard's expiry, supplies the
-        // outcome.
         assert!(controller_cancellation.request_cancel(CancellationReason::UserRequested));
         controller_clock.advance(5_000);
         settle_gate.send_replace(true);
@@ -1600,13 +1417,6 @@ async fn issue204_repeated_cancellation_intent_settles_exactly_once() {
     ));
 }
 
-/// J: one parallel batch where a sibling reaches its hard deadline while
-/// the other completes normally. Every accepted call receives exactly one
-/// canonical result, in model call order, and the deadline intent of one
-/// call never touches its sibling. The sibling's physical settlement is
-/// linearized through the test pause *before* the clock may cross the
-/// shared hard deadline, so the sibling's completion can never race the
-/// deadline intent on task scheduling.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
     let slow = call("call-slow", "tool-slow", "slow");
@@ -1643,9 +1453,6 @@ async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
             .wait_for(|reached| *reached)
             .await
             .expect("physical settlement pause channel stays open");
-        // The sibling parked at its physical-settlement linearization: the
-        // clock crosses the hard deadline now, so the deadline intent is
-        // provably too late to claim the sibling's slot.
         controller_clock.advance(10_000);
         pause_release
             .send(())
@@ -1713,13 +1520,6 @@ async fn issue204_batch_siblings_settle_exactly_once_in_model_order() {
     ));
 }
 
-/// L (loop-level freeze): the admitted execution obeys the policy frozen in
-/// its [`crate::agent::execution::AgentExecutionRuntimePolicy`]. Two
-/// executions built from different policies are independent authorities: a
-/// call admitted under a 10ms hard deadline settles `TimedOut` at t=10 even
-/// though a second execution admits the same tool under a far larger one.
-/// The configuration regressions prove that automatic policy publication never
-/// reaches any work derived from an already-admitted Attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_admitted_executions_obey_their_own_frozen_policy() {
     let scripted = call("call-frozen", "tool-frozen", "frozen");
@@ -1732,8 +1532,6 @@ async fn issue204_admitted_executions_obey_their_own_frozen_policy() {
     let mut tools = ToolRegistry::new();
     tool.register(&mut tools);
 
-    // Admission P1: hard deadline 10ms. The parked tool outlives it and
-    // settles TimedOut.
     let clock_p1 = Arc::new(ManualMonotonicClock::new());
     let controller_clock = clock_p1.clone();
     let controller = tokio::spawn(async move {
@@ -1757,9 +1555,6 @@ async fn issue204_admitted_executions_obey_their_own_frozen_policy() {
         ToolExecutionStatus::TimedOut
     ));
 
-    // Admission P2 over the same tool: hard deadline one hour. Released
-    // immediately, the call completes normally — P2 never rewrites P1's
-    // already-committed result, and P1 never bounded P2.
     let scripted = call("call-frozen-2", "tool-frozen", "frozen");
     let model_p2 = fake_model(tool_turn_then_stop(&[scripted]));
     let (tool_p2, release_p2) = FakeTool::parking(
@@ -1794,22 +1589,6 @@ async fn issue204_admitted_executions_obey_their_own_frozen_policy() {
     );
 }
 
-/// M (finite settlement, the primary #204 liveness goal): an executor whose
-/// settlement control plane NEVER returns after observing the cancellation
-/// request cannot block the Agent Loop. The hard deadline fires, the
-/// lifecycle requests physical cancellation, the executor provably observes
-/// it and still never settles — so the settlement control-plane guard fires.
-/// Guard expiry is a lifecycle-detected settlement control-plane failure,
-/// never executor settlement evidence: the journal records the typed
-/// `ToolExecutionSettlementControlFailed` fact and NO
-/// `ToolExecutionSettlementObserved`, and the lifecycle commits one
-/// canonical `OutcomeUnknown` (never `TimedOut`: an unreturned settlement
-/// plane is not proven terminality). Dropping the handle then consumes the
-/// executor's remaining local ownership — the operation future is dropped,
-/// proven by its drop guard — so no rustX-owned local execution survives
-/// the guard path. The run completes its second model turn, proving the
-/// loop stayed live, and a late release of the executor's gate cannot
-/// change the committed result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_uncooperative_executor_settles_outcome_unknown_in_finite_time() {
     let scripted = call("call-stuck", "tool-stuck", "stuck");
@@ -1827,16 +1606,11 @@ async fn issue204_uncooperative_executor_settles_outcome_unknown_in_finite_time(
     let controller_clock = clock.clone();
     let controller = tokio::spawn(async move {
         await_started(&mut started, "stuck tool").await;
-        // t=20_000: the hard deadline fires cancellation intent.
         controller_clock.advance(20_000);
-        // The executor provably observed the request — and never settles.
         cancel_observed
             .wait_for(|observed| *observed)
             .await
             .expect("cancellation observation channel stays open");
-        // Exhaust the settlement control-plane guard (30s from the
-        // intent): the executor's settlement authority never returns, a
-        // settlement-contract violation with no evidence.
         controller_clock.advance(30_000);
     });
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -1849,8 +1623,6 @@ async fn issue204_uncooperative_executor_settles_outcome_unknown_in_finite_time(
     )
     .await;
     controller.await.expect("uncooperative controller");
-    // The canonical result is already committed; a late physical release
-    // must be unable to publish a second result or rewrite the first.
     release.send_replace(true);
 
     let messages = tool_messages(&audit);
@@ -1877,10 +1649,6 @@ async fn issue204_uncooperative_executor_settles_outcome_unknown_in_finite_time(
         "one intent fact, one cancellation request, one typed control-plane failure, and \
          exactly one terminal fact"
     );
-    // The control-plane failure is type-distinct from executor evidence:
-    // the settlement authority never returned, so no
-    // ToolExecutionSettlementObserved fact exists for this call, and the
-    // one typed failure fact carries the lifecycle's violation record.
     assert!(
         !audit.event_history.iter().any(|event| matches!(
             event,
@@ -1941,16 +1709,6 @@ async fn issue204_uncooperative_executor_settles_outcome_unknown_in_finite_time(
     ));
 }
 
-/// O (split boundary, confirmed): the `ToolExecutor` boundary is genuinely
-/// split into a physical completion plane and an independent
-/// cancellation/settlement control plane. The fixture's completion plane
-/// parks forever and can never resolve, so the executor's settlement
-/// authority is the ONLY thing that can settle the call. After the hard
-/// deadline's cancellation intent, the loop is parked awaiting exactly that
-/// authority — proven by the confirm gate: while it is closed the call
-/// cannot settle, and the completion plane demonstrably never resolved. The
-/// executor's `Confirmed` evidence then settles the one canonical
-/// `TimedOut`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_settlement_authority_confirms_without_physical_completion() {
     let scripted = call("call-split-confirm", "tool-split-confirm", "split_confirm");
@@ -1968,12 +1726,7 @@ async fn issue204_settlement_authority_confirms_without_physical_completion() {
     let controller_completion = completion_resolved.clone();
     let controller = tokio::spawn(async move {
         await_started(&mut started, "split-confirm tool").await;
-        // t=60_000: the hard deadline fires cancellation intent.
         controller_clock.advance(60_000);
-        // The settlement plane provably observed the cancellation request
-        // and is now parked on the confirm gate; the completion plane did
-        // not resolve, so the loop is parked awaiting exactly the
-        // settlement authority.
         cancel_observed
             .wait_for(|observed| *observed)
             .await
@@ -2026,14 +1779,6 @@ async fn issue204_settlement_authority_confirms_without_physical_completion() {
     ));
 }
 
-/// P (remote external uncertainty, the valid `Unconfirmed`): the executor's
-/// dispatch crossed the external-effect frontier (the MCP shape), and after
-/// the deadline's cancellation intent its settlement plane reports
-/// `Unconfirmed` with all rustX-owned local execution ownership already
-/// settled — the fixture spawns no task or process, so nothing local
-/// remains running. The loop commits one canonical `OutcomeUnknown` and
-/// stays live (the second model turn runs), and the committed terminal
-/// state is absorbing: no late fact can ever be published for the call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_remote_frontier_settlement_settles_unconfirmed() {
     let scripted = call("call-detached", "tool-detached", "detached");
@@ -2049,10 +1794,7 @@ async fn issue204_remote_frontier_settlement_settles_unconfirmed() {
     let controller_clock = clock.clone();
     let controller = tokio::spawn(async move {
         await_started(&mut started, "detached tool").await;
-        // t=20_000: the hard deadline fires cancellation intent.
         controller_clock.advance(20_000);
-        // The settlement plane provably observed the request and is parked
-        // on the settle gate: nothing else can settle this call.
         cancel_observed
             .wait_for(|observed| *observed)
             .await
@@ -2125,10 +1867,6 @@ async fn issue204_remote_frontier_settlement_settles_unconfirmed() {
         !*completion_resolved.borrow(),
         "the completion plane never resolved"
     );
-    // The executor spawned no local task or process: after `Unconfirmed`
-    // no rustX-owned local execution ownership remains — only the remote
-    // external effect is uncertain. The terminal canonical state is
-    // absorbing and the journal never gains another fact for the call.
     let later = common::read_event_history(store.as_ref(), &audit.result.attempt_id);
     assert_eq!(
         fact_sequence_of(&later, "call-detached"),
@@ -2143,19 +1881,6 @@ async fn issue204_remote_frontier_settlement_settles_unconfirmed() {
     );
 }
 
-/// Q (typed facts of the executor-returned `Unconfirmed`): the journal
-/// evidence of an executor-owned unconfirmed settlement is the exact typed
-/// variant sequence, asserted positionally — `ToolExecutionStarted`,
-/// `ToolExecutionDeadlineFired { Hard }`,
-/// `ToolExecutionCancellationRequested { Deadline(Hard) }`,
-/// `ToolExecutionSettlementObserved { Unconfirmed }`, and the terminal
-/// `ToolExecutionCompleted` carrying the canonical `OutcomeUnknown`. This
-/// path is type-distinct from the settlement control-plane failure of the
-/// uncooperative-executor cut: here the executor's settlement authority
-/// genuinely returned its evidence, so the journal records
-/// `SettlementObserved`, never `SettlementControlFailed`. The fixture
-/// records the effect-frontier crossing at dispatch, before any parking,
-/// and leaves no rustX-owned local execution behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_unconfirmed_remote_settlement_journals_typed_facts() {
     let scripted = call(
@@ -2176,8 +1901,6 @@ async fn issue204_unconfirmed_remote_settlement_journals_typed_facts() {
     let controller_clock = clock.clone();
     let controller = tokio::spawn(async move {
         await_started(&mut started, "remote-detached tool").await;
-        // The dispatch crossed the external-effect frontier before the
-        // execution parked: this call can never be proven terminal.
         frontier_crossed
             .wait_for(|crossed| *crossed)
             .await
@@ -2266,20 +1989,10 @@ async fn issue204_unconfirmed_remote_settlement_journals_typed_facts() {
     ));
 }
 
-/// N (capability gating): the configured idle-liveness window applies only
-/// to executors that declared meaningful progress capability. A parked
-/// executor with `ToolProgressCapability::None` is legitimately still
-/// running long past the idle window: no idle intent fires, no cancellation
-/// is requested, and its later normal completion settles as `Success`. Only
-/// the hard deadline bounds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn issue204_idle_liveness_is_gated_by_progress_capability() {
     let scripted = call("call-quiet", "tool-quiet", "quiet");
     let model = fake_model(tool_turn_then_stop(&[scripted]));
-    // `FakeTool` declares no progress capability: with a broken gate the
-    // configured 10s idle window would cancel this parked execution at
-    // t=10_000 and the biased cancellation race would settle it `TimedOut`
-    // before the release at t=50_000.
     let (tool, release) = FakeTool::parking(
         common::tool("quiet", "tool-quiet"),
         success_result("quiet done"),
@@ -2292,8 +2005,6 @@ async fn issue204_idle_liveness_is_gated_by_progress_capability() {
     let controller_clock = clock.clone();
     let controller = tokio::spawn(async move {
         await_started(&mut started, "quiet tool").await;
-        // t=50_000: far past the configured idle window (10s), before the
-        // hard deadline (100s). The execution must still be alive.
         controller_clock.advance(50_000);
         release.send_replace(true);
     });
@@ -2325,8 +2036,6 @@ async fn issue204_idle_liveness_is_gated_by_progress_capability() {
     );
 }
 
-/// Issue #206: the construction and operation panic cuts cannot unwind an
-/// accepted batch. The operation's private owner is reclaimed before commit.
 struct ConformancePanicTool {
     construction: bool,
     reclaimed: Arc<AtomicBool>,

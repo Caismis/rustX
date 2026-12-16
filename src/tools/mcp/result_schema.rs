@@ -1,11 +1,7 @@
-//! Script calls receive the entire `CallToolResult`, including business errors.
 use serde_json::{Value, json};
 
 pub(super) fn envelope(output: Option<&Value>) -> Value {
     let mut structured = output.cloned().unwrap_or_else(|| json!({}));
-    // Give an anonymous remote schema its own resource, at the validator's
-    // usual anonymous base. Local pointers and recursive references then
-    // retain their scope without walking (or rewriting) peer data.
     let legacy = structured["$schema"]
         .as_str()
         .is_some_and(|uri| uri.contains("/draft-04/"));

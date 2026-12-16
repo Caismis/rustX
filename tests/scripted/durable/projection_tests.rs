@@ -315,7 +315,6 @@ fn assert_fresh_receipt_replays_original(
 ) {
     assert!(original.newly_committed);
     assert!(!replayed.newly_committed);
-    // Only physical delivery differs; compare every original native field.
     replayed.newly_committed = true;
     assert_eq!(&replayed, original);
     assert_eq!(
@@ -402,8 +401,6 @@ fn candidate(
     id: &str,
     mut items: Vec<CheckpointItem>,
 ) -> CheckpointCandidate {
-    // Ordinary fixtures describe transformations of a real immutable source.
-    // Negative provenance tests explicitly remove it after candidate assembly.
     let first: String = store
         .lock()
         .unwrap()
@@ -538,7 +535,6 @@ fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head()
             &CancellationSignal::new(),
         ))
         .unwrap();
-    // Replay remains the exact historical receipt even after a newer head.
     assert_fresh_receipt_replays_original(
         &receipt,
         store.commit_projection(first.clone()).unwrap(),
@@ -688,7 +684,7 @@ fn cancellation_before_grant_prevents_commit_and_after_grant_preserves_authorize
                 candidate(&store, "P1", vec![summary("authorized")]),
                 &signal,
             );
-            granted_tx.send(()).unwrap(); // linearization: shared cancellation gate granted O1
+            granted_tx.send(()).unwrap();
             commit_rx.recv().unwrap();
             store.commit_projection(input).unwrap()
         })
@@ -1650,7 +1646,6 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
         if kind == "future-canonical" {
             store.append_canonical(&message(2)).unwrap();
         }
-        // A future parent is valid now, but was not eligible at the candidate's read cut.
         if kind == "future-parent" {
             value.read_cut = old_cut;
             value.expected_head = Some(parent.checkpoint.candidate.checkpoint_id.clone());
@@ -1739,7 +1734,7 @@ fn projection_authority_counts(store: &SqliteConversationStore) -> [u64; 4] {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One file-backed eligibility, pagination and inherited-closure scenario.
+#[allow(clippy::too_many_lines)]
 fn published_history_cut_excludes_future_bodies_before_hydration() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteConversationStore::open(
@@ -1786,8 +1781,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
                 .unwrap(),
         )
         .unwrap();
-    // Origin Journal coordinates belong to the source. Installed inherited
-    // projections precede destination execution and are visible at destination J0.
     assert_eq!(
         crate::runtime_client::projection_history::page(
             &destination,
@@ -2131,7 +2124,6 @@ fn n1_eligible_payload_and_selector_corruption_fail_without_hiding_predecessors(
             );
         }
     }
-    // Even a recomputed selector checksum cannot override a committed Journal coordinate.
     let (_root, store, cut) = n1_file_history(4);
     let connection = store.lock().unwrap();
     let mut header = eligibility_header(&connection, 2).unwrap();
@@ -2925,7 +2917,7 @@ fn compaction_call_audits_use_each_calls_admission_frontier() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One rolling lineage is copied and challenged across the same fork authority.
+#[allow(clippy::too_many_lines)]
 fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority() {
     use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
     let root = tempfile::tempdir().unwrap();
@@ -3134,7 +3126,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Preserve failed Native and accepted Prompt calls through the complete fork scenario.
+#[allow(clippy::too_many_lines)]
 fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     use crate::durable::ObservationStore;
     use crate::model::auxiliary::{AuxiliarySourceRange, AuxiliarySourceRole};
@@ -3156,7 +3148,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
         byte_start: 0,
         byte_end: 5,
     }];
-    // Even a failed Call that never reached a physical start remains in the causal chain.
     let no_request = crate::runtime::identity::AuxiliaryCallId::generate();
     source
         .commit_auxiliary_call_start_with_sources(
@@ -3275,7 +3266,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
             .append_event(event(2, ranges.clone(), Some(final_ref.clone())))
             .is_err()
     );
-    // A different completed Call cannot replay already accepted source bytes.
     let (replayed, request) = start_fragment_call(
         &source,
         &operation,
@@ -3296,7 +3286,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
             .append_event(event(2, ranges.clone(), Some(replayed_ref.clone())))
             .is_err()
     );
-    // A successful reduction has no source ranges and is not a progress fact.
     let (reduction, request) = start_fragment_call(
         &source,
         &operation,
@@ -3479,7 +3468,7 @@ fn local_checkpoint_rejects_unconfirmed_or_unsuccessful_summary_without_partial_
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Exercise each invalid prerequisite against the same native transaction contract.
+#[allow(clippy::too_many_lines)]
 fn summary_generation_dependency_rejects_missing_wrong_and_future_prerequisites() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteConversationStore::open(
@@ -3699,8 +3688,6 @@ fn append_retains_checkpoint_original_dependency_validation() {
             crate::durable::sqlite::canonical::ledger::append_head(&connection).unwrap(),
             (full.revision, full.compaction_generation)
         );
-        // Deliberate external corruption of the Original dependency. The
-        // candidate and activation remain unchanged and must not be reblessed.
         connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
         assert!(
             matches!(crate::durable::sqlite::canonical::ledger::append_head(&connection), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
@@ -3756,7 +3743,6 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
                 .collect(),
         });
         store.append_canonical(&call).unwrap();
-        // Completing only the first occurrence must not admit the batch.
         store
             .append_canonical(&MessageBlock::Tool(ToolMessageBlock {
                 id: MessageId::new("first-result"),
@@ -3770,8 +3756,6 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
                     .into(),
             }))
             .unwrap();
-        // Even a later committed inbound is outside the eligible prefix while
-        // the original Tool batch is open. No Tool fact is synthesized.
         store.append_canonical(&message(3)).unwrap();
         let full = store.compaction_resource_cut().unwrap();
         let (history, cut) = store.auxiliary_history().unwrap();
@@ -4132,7 +4116,7 @@ fn recovery_rejects_an_inconsistent_canonical_head_without_pending_tools() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One native ownership/cut/corruption and independent-domain oracle.
+#[allow(clippy::too_many_lines)]
 fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     use rustx_types::message::types::{
         AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, ToolMessageBlock,
@@ -4172,7 +4156,6 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     );
     let store = store();
     store.initialize(&[]).unwrap();
-    // Existing arbitrary producer identities are not limited by a cache cap.
     let attempt = AttemptId::new("owner-attempt".repeat(512));
     let envelope = |event| RuntimeEventEnvelope {
         tool_occurrence: None,

@@ -1,5 +1,3 @@
-//! The typed model-facing input contract of the native Edit tool.
-
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -32,12 +30,11 @@ pub(super) struct EditReplacement {
     /// admitted Execution Client from the invocation arguments.
     #[serde(rename = "newText")]
     #[schemars(rename = "newText")]
-    #[allow(dead_code)] // schema shape; the Client consumes the raw args
+    #[allow(dead_code)]
     pub new_text: String,
 }
 
 impl EditInput {
-    /// Deserializes and semantically validates one canonical Edit invocation.
     pub(super) fn parse(arguments: &serde_json::Value) -> Result<Self, String> {
         let input: Self = decode(super::NAME, arguments)?;
         input.validate()?;

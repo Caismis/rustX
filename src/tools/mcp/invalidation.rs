@@ -46,21 +46,12 @@ pub(super) struct ToolListChangedSink {
     call_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
-/// One notification admitted against runtime close.
-///
-/// It holds the read side of the runtime's call gate, so the close write
-/// barrier cannot be crossed while the notification is still being applied.
 pub(super) struct AdmittedNotification<'a> {
     sink: &'a ToolListChangedSink,
     _call_gate: tokio::sync::RwLockReadGuard<'a, ()>,
 }
 
 impl ToolListChangedSink {
-    /// Admits one inbound notification.
-    ///
-    /// Returns `None` once the runtime is closed: a callback that begins
-    /// after close's write barrier observes `closed` and must not mutate
-    /// invalidation state.
     pub(super) async fn admit(&self) -> Option<AdmittedNotification<'_>> {
         let call_gate = self.call_gate.read().await;
         if self.closed.load(Ordering::Acquire) {
@@ -74,10 +65,6 @@ impl ToolListChangedSink {
 }
 
 impl AdmittedNotification<'_> {
-    /// Applies one received `tools/list_changed`: the server's epoch
-    /// advances exactly once through the shared invalidation guard, which
-    /// serializes against preparation epoch snapshots and the commit's epoch
-    /// validation and swap, and then every change waiter is woken.
     pub(super) fn invalidate(self) {
         let mut guard = self.sink.invalidation.lock();
         guard.advance(&self.sink.server_id);
@@ -158,8 +145,6 @@ impl McpInvalidationState {
         self.lock().epoch(server_id)
     }
 
-    /// Observe successful live discovery only. Notifications invalidate epochs;
-    /// they do not claim that a replacement catalog has been discovered.
     pub(crate) fn subscribe_catalog_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.catalog_changes.subscribe()
     }
@@ -200,8 +185,6 @@ impl McpInvalidationGuard<'_> {
 }
 
 impl McpServerRuntime {
-    /// The invalidation sink of this generation, shared by whichever
-    /// revision-appropriate entry point the connection installs.
     pub(super) fn tool_list_changed_sink(&self) -> ToolListChangedSink {
         ToolListChangedSink {
             server_id: self.server_id.clone(),
@@ -213,9 +196,6 @@ impl McpServerRuntime {
         }
     }
 
-    /// Opens the MCP 2026-07-28 `subscriptions/listen` stream that carries
-    /// `tools/list_changed` for inline-lifecycle peers: the modern entry
-    /// point into [`ToolListChangedSink`].
     pub(super) async fn subscribe_tool_list_changed(self: &Arc<Self>) -> Result<(), McpError> {
         let mut subscription = self
             .peer
@@ -268,12 +248,6 @@ mod tests {
         )
     }
 
-    /// Both protocol entry points (the 2026-07-28 subscription task and the
-    /// legacy client callback) share this exact sink, so this is the one
-    /// admission/invalidation/notification outcome either can produce: an
-    /// open runtime advances its server's epoch exactly once per
-    /// notification and wakes its change waiters; another server's epoch is
-    /// untouched.
     #[tokio::test]
     async fn an_admitted_notification_advances_one_epoch_once_and_wakes_waiters() {
         let state = Arc::new(McpInvalidationState::new());
@@ -298,9 +272,6 @@ mod tests {
         assert_eq!(state.epoch(&McpServerId::new("fixture")), 2);
     }
 
-    /// After close the sink refuses admission, so neither entry point can
-    /// mutate invalidation state or wake waiters, and the close write
-    /// barrier waits for a notification that was admitted before it.
     #[tokio::test]
     async fn a_closed_runtime_refuses_admission_and_close_waits_for_an_admitted_one() {
         let state = Arc::new(McpInvalidationState::new());

@@ -1,16 +1,3 @@
-//! Issue #81: capability startup isolation, deterministic `ToolVersion`
-//! identity, and MCP protocol negotiation — the end-to-end contract.
-//!
-//! The invariant under test:
-//!
-//! > Failure of an optional capability source changes that source's
-//! > availability state; it must not terminate the core conversation
-//! > runtime.
-//!
-//! Every test composes the **real** runtime (or spawns the real process)
-//! and asserts the runtime contract — alive runtime, usable native tools,
-//! typed unavailable state — never merely an error string.
-
 use crate::launch_fixture::LaunchFixture;
 use std::sync::Arc;
 
@@ -22,8 +9,6 @@ use rustx::observation::capability_source::{
 use rustx::runtime::identity::ConversationId;
 use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientResult};
 
-/// A catalog whose only model is never invoked: these tests compose the
-/// runtime and drive tools directly, they do not run an attempt.
 const MODELS_TOML: &str = r#"[providers.local]
 protocol = "openai_chat_completions"
 base_url = "https://local.fixture.invalid/v1"
@@ -50,9 +35,6 @@ const SESSION_TOML: &str = r#"agent_id = "agent-81"
 model = "local/composed-model"
 "#;
 
-/// Writes the startup files into a temporary root and returns the explicit
-/// paths, together with the canonicalized root (the coordinator resolves
-/// its private store through canonicalized paths).
 fn startup(root: &tempfile::TempDir, session: &str) -> (std::path::PathBuf, LaunchFixture) {
     let canonical = std::fs::canonicalize(root.path()).expect("canonical root");
     let workspace = canonical.join("workspace");
@@ -111,7 +93,6 @@ fn python_source(name: &str) -> CapabilitySourceDescriptor {
     }
 }
 
-/// Attaches the Runtime Client and explicitly loads its bounded checkpoint.
 fn attach_snapshot(
     runtime: &LocalConversationRuntime,
 ) -> rustx::runtime_client::RuntimeClientSnapshot {
@@ -129,7 +110,6 @@ fn attach_snapshot(
         .snapshot
 }
 
-/// The availability view of one source, when the source was evaluated.
 fn source_state(
     snapshot: &rustx::runtime_client::RuntimeClientSnapshot,
     source: &CapabilitySourceDescriptor,
@@ -142,9 +122,6 @@ fn source_state(
         .map(|entry| entry.state.clone())
 }
 
-/// Executes the native `bash` tool of the committed capability set: the
-/// concrete proof that the core tool plane still works while an optional
-/// capability is unavailable.
 async fn prove_native_tool_executes(runtime: &LocalConversationRuntime) {
     prove_native_tool_executes_with(runtime.capability(), runtime.tool_runtime()).await;
 }
@@ -297,8 +274,6 @@ async fn unselected_python_never_opens_its_unusable_store() {
         std::fs::read(environments.join("python-tools/packages")).unwrap(),
         b"not a directory"
     );
-    // The bounded header can defer declarations, including Bash. Check
-    // membership against the full registry at the same revision.
     let committed = runtime.capability().current_snapshot();
     assert_eq!(snapshot.capabilities.revision, committed.revision());
     let names = committed.tool_registry().names();
@@ -383,11 +358,8 @@ fn base_only_capability_setup_is_structurally_independent_of_python_storage() {
 // state, never repairs it) is now covered by the `tools::python` unit
 // tests against the fingerprint-keyed `packages/<fingerprint>` layout.
 
-/// The fatal/isolated boundary: failures that prove the *core* runtime or
-/// the *base* capability plane cannot be constructed stay fatal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn core_and_base_plane_failures_remain_fatal() {
-    // A session selecting a model the catalog does not declare: fatal.
     let root = tempfile::tempdir().expect("temp root");
     let bad_model = SESSION_TOML.replace("local/composed-model", "local/absent-model");
     let (_canonical, paths) = startup(&root, &bad_model);
@@ -398,10 +370,6 @@ async fn core_and_base_plane_failures_remain_fatal() {
             .contains("unknown catalog model")
     );
 
-    // A malformed Skill package is *not* a base capability-plane failure
-    // (Issue #280): it is excluded from the effective catalog with a typed
-    // generation diagnostic while every unrelated valid package publishes.
-    // One malformed Skill must never make the runtime unlaunchable.
     let root = tempfile::tempdir().expect("temp root");
     let (_canonical, paths) = startup(&root, SESSION_TOML);
     let skills = paths.workspace.join(".agents/skills");
@@ -435,8 +403,6 @@ async fn core_and_base_plane_failures_remain_fatal() {
         resolved.skill_diagnostics()
     );
 
-    // An *explicit* Skill launch path that does not exist stays fatal: it is
-    // authored launch intent, not discovered content.
     let root = tempfile::tempdir().expect("temp root");
     let (_canonical, paths) = startup(&root, SESSION_TOML);
     std::fs::write(
@@ -450,7 +416,6 @@ async fn core_and_base_plane_failures_remain_fatal() {
     assert!(error.to_lowercase().contains("skill"), "{error}");
 }
 
-/// MCP-level regressions driving the real self-spawned fixture servers.
 #[cfg(all(unix, feature = "mcp-fixture"))]
 mod mcp {
     use rustx::local_runtime::composition::HeadlessConversationRuntime;
@@ -468,9 +433,6 @@ mod mcp {
         ListTools,
     }
 
-    /// Keep the real stdio peer before discovery until the parent has observed
-    /// composition remain pending. Completion is an explicit control-socket message
-    /// from rmcp's request handler; elapsed time never stands in for readiness.
     async fn serve_delayed_startup_fixture(completion: StartupCompletion) -> bool {
         let Ok(address) = std::env::var(STARTUP_GATE_ENV) else {
             return false;
@@ -541,17 +503,12 @@ mod mcp {
                     StartupCompletion::ListTools,
                 )
             );
-            // Delegate before signalling, including protocol rejection in
-            // rmcp's middleware before its ServerHandler::discover dispatch.
             let result = self.server.handle_request(request, context).await;
             if terminal
                 && !self
                     .reported
                     .swap(true, std::sync::atomic::Ordering::AcqRel)
             {
-                // Publish the receipt before handing the response back to
-                // rmcp. A rejected peer may be killed as soon as the client
-                // reads that response, so a detached notifier would race it.
                 self.responses
                     .lock()
                     .await
@@ -621,8 +578,6 @@ mod mcp {
         .expect("fixture discovery completes");
     }
 
-    /// A session with two stdio MCP servers: `good` (the real fixture) and
-    /// `bad` (a program that does not exist).
     fn session_with_two_servers(
         root: &std::path::Path,
         program: &str,
@@ -650,7 +605,6 @@ mod mcp {
         .unwrap()
     }
 
-    /// A failed Direct source refuses the whole candidate even with a healthy sibling.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn failing_direct_source_rejects_the_entire_candidate() {
         if serve_delayed_startup_fixture(StartupCompletion::ListTools).await {
@@ -685,7 +639,6 @@ mod mcp {
             "{error}"
         );
 
-        // A corrected selection can start and execute the complete healthy catalog.
         let mut corrected: toml::Value = session.parse().unwrap();
         corrected["agent"]["tools"]["sources"]
             .as_table_mut()
@@ -754,8 +707,6 @@ mod mcp {
         runtime.shutdown().await.expect("physical settlement");
     }
 
-    /// Dropping the composition waiter cancels the counted preparation owner;
-    /// the held real child must settle without a discovery release.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn cancelled_mcp_composition_settles_the_held_peer() {
         if serve_delayed_startup_fixture(StartupCompletion::ListTools).await {
@@ -788,7 +739,6 @@ mod mcp {
         );
     }
 
-    /// A Direct source with no shared protocol revision refuses admission.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn no_shared_mcp_revision_rejects_direct_admission() {
         if serve_delayed_startup_fixture(StartupCompletion::Discover).await {
@@ -838,8 +788,6 @@ mod mcp {
         );
     }
 
-    /// A large external tools/list error is bounded before it is reported
-    /// as a Direct admission failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_oversized_mcp_diagnostic_is_bounded_before_authoritative_state() {
         if serve_delayed_startup_fixture(StartupCompletion::ListTools).await {
@@ -955,7 +903,7 @@ async fn app_server_call(
 /// ends it explicitly.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one complete process-level regression
+#[allow(clippy::too_many_lines)]
 async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -973,7 +921,6 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
         "from fastmcp import FastMCP\nmcp = FastMCP('broken')\n",
     )
     .expect("server source without the required requirements.txt");
-    // ... and an MCP server whose program does not exist.
     let session = serde_json::json!({"agent_id": "agent-81", "agent": {"model": {"model": "local/composed-model"}, "tools": {"native": {"read": "direct", "write": "direct", "edit": "direct", "find": "direct", "grep": "direct", "bash": "direct"}, "sources": {"exa": {"exposure":"disabled","selection":"all"}, "python:broken-tool": {"exposure":"disabled","selection":"all"}}}}});
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
@@ -1038,7 +985,6 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
         ),
     )
     .await;
-    // The exact operation the TUI failed on: composing the Session runtime.
     let attached = app_server_call(
         &mut stdin,
         &mut stdout,
@@ -1068,7 +1014,6 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
         server_id: rustx::runtime::identity::McpServerId::new("exa"),
     };
     assert_eq!(source_state(&snapshot, &exa), None);
-    // The process keeps serving after the isolated failures.
     let models = app_server_call(
         &mut stdin,
         &mut stdout,

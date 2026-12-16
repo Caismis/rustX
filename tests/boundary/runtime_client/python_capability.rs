@@ -25,7 +25,7 @@ use rustx::tools::types::ToolOrigin;
 /// location, with no private internals on the wire.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one complete capability fixture
+#[allow(clippy::too_many_lines)]
 async fn capability_projection_covers_native_python_and_skills() {
     if super::super::common::provider_emulator::required_uv("the capability Python origin")
         .is_none()
@@ -123,7 +123,6 @@ async fn capability_projection_covers_native_python_and_skills() {
         ToolOrigin::ManagedPython { package } if package == "py-echo"
     ));
 
-    // Skill identity/version/name/description/host location.
     let location = support::runtime_client_fixture::skill_location(
         fixture.runtime.tool_runtime().workspace().root(),
         "skill-readme",
@@ -139,8 +138,6 @@ async fn capability_projection_covers_native_python_and_skills() {
         "the Skill version is the normalized definition hash"
     );
 
-    // No executor, environment path, package-manager, or dependency
-    // internals ever appear on the wire.
     let json = serde_json::to_string(&capabilities).expect("serialize capabilities");
     for forbidden in ["\"executor\":", "/skill-env", "uv.lock", "pyproject"] {
         assert!(

@@ -1,4 +1,3 @@
-//! Input normalization is a bounded construction, including inserted defaults.
 use std::io::{self, Write};
 
 use super::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH, Value, WorkflowLimit, WorkflowRunError};
@@ -32,14 +31,12 @@ impl Budget {
         Ok(())
     }
 
-    /// Count escaped JSON without allocating a serialization buffer. A scalar
-    /// or key is copied only after its entire encoding fits the shared budget.
     fn serialized(&mut self, value: &impl serde::Serialize) -> Result<(), WorkflowRunError> {
         serde_json::to_writer(self, value).map_err(|_| exceeded())
     }
 
     fn property(&mut self, name: &str, first: bool) -> Result<(), WorkflowRunError> {
-        self.charge(usize::from(!first) + 1)?; // comma and colon
+        self.charge(usize::from(!first) + 1)?;
         self.serialized(&name)
     }
 }
@@ -56,7 +53,6 @@ impl Write for Budget {
     }
 }
 
-/// Count compact JSON using the same escaping and byte ceiling as normalization.
 pub(super) fn serialized_bytes(value: &impl serde::Serialize) -> Result<usize, WorkflowRunError> {
     let mut budget = Budget::default();
     budget.serialized(value).map_err(|_| {
@@ -65,7 +61,6 @@ pub(super) fn serialized_bytes(value: &impl serde::Serialize) -> Result<usize, W
     Ok(budget.bytes)
 }
 
-/// Keep admission and settlement on the same Model fallback representation.
 pub(super) fn model_value(text: &str, structured_output: Option<&Value>) -> Value {
     let mut value = serde_json::json!({
         "text": text, "reasoning_content": "",
@@ -86,7 +81,7 @@ fn normalize(
     budget.visit(depth)?;
     match value {
         Value::Object(fields) => {
-            budget.charge(2)?; // braces
+            budget.charge(2)?;
             let properties = schema.and_then(|schema| schema.get("properties")?.as_object());
             let mut result = serde_json::Map::new();
             for (name, field) in fields {
@@ -114,7 +109,7 @@ fn normalize(
             Ok(Value::Object(result))
         }
         Value::Array(items) => {
-            budget.charge(2)?; // brackets
+            budget.charge(2)?;
             let item_schema = schema.and_then(|schema| schema.get("items"));
             let mut result = Vec::new();
             for item in items {
@@ -130,12 +125,6 @@ fn normalize(
     }
 }
 
-/// Fill absent defaults recursively, across one shared byte and work budget.
-/// On failure, the caller's input is unchanged and the partial result retires.
-///
-/// # Errors
-/// Returns a retained-data limit error before construction exceeds its byte,
-/// depth or work budget.
 pub(crate) fn apply_schema_defaults(
     schema: &Value,
     value: &mut Value,

@@ -73,47 +73,22 @@ pub use crate::events::interaction::{
     SingleChoiceSpecification, TextAnswer, TextAnswerSpecification, TextFormat,
 };
 
-///
-/// This is an internal handoff from the owning Agent Execution to the
-/// conversation-owned coordinator.  Conversation and attempt identity are
-/// deliberately absent: the coordinator injects the conversation identity,
-/// and the owning execution supplies the attempt identity at the narrow
-/// request boundary.  It contains no executor, cancellation handle,
-/// canonical mutation handle, or replacement argument channel.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ApprovalFacts {
-    /// Caller-neutral invocation correlation.
     pub(crate) invocation_id: crate::tools::types::ToolInvocationId,
-    /// The registry-resolved tool identity.
     pub(crate) tool_id: ToolId,
-    /// The registry-resolved model-facing name.
     pub(crate) tool_name: String,
-    /// The registry-resolved origin.
     pub(crate) origin: ToolOrigin,
-    /// The registry-resolved execution mode.
     pub(crate) mode: ToolInvocationMode,
     pub(crate) approval_mode: crate::runtime::types::ApprovalMode,
     pub(crate) elevation_reason: Option<String>,
     pub(crate) cwd: Option<String>,
-    /// The schema-validated business arguments. These are what a client
-    /// renders: they are the exact invocation that will run.
     pub(crate) arguments: serde_json::Value,
-    /// Auditable caller-owned arguments: the Agent's canonical proposal or
-    /// the Workflow node's prepared native invocation. Durable interaction
-    /// authority verifies the Agent proposal; for Workflow its Requested
-    /// transaction is itself the exact preparation-subject commit boundary.
     pub(crate) audit_arguments: serde_json::Value,
-    /// The bounded policy explanation.
     pub(crate) reason: String,
 }
 
 impl ApprovalFacts {
-    /// Splits the owned facts into the live client-facing request and its
-    /// bounded durable audit subject.
-    ///
-    /// The two are produced together, from one immutable set of facts, so the
-    /// prompt a client is shown and the subject interaction authority commits can
-    /// never describe different calls.
     fn into_published(
         self,
         conversation_id: ConversationId,
@@ -148,30 +123,14 @@ impl ApprovalFacts {
     }
 }
 
-/// The bounded facts used to construct one Questionnaire request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuestionnaireFacts {
     pub(crate) invocation_id: crate::tools::types::ToolInvocationId,
-    /// The canonical identity of the tool that asked. It is carried by value
-    /// from here all the way to the Runtime Client and the Event Journal, so
-    /// no layer has to infer whether an MCP server or a native tool is asking.
     pub(crate) requester: InteractionRequester,
-    /// The complete immutable questionnaire specification.
     pub(crate) questionnaire: QuestionnaireSpecification,
 }
 
 impl QuestionnaireFacts {
-    /// Validates the bounded Questionnaire contract before publication.
-    ///
-    /// The native `ask_user_question` Tool uses this same validator before it checks
-    /// provider availability, so malformed model arguments become a clear
-    /// `ToolResult` failure rather than being reported as an unavailable
-    /// interaction provider.
-    ///
-    /// # Errors
-    ///
-    /// Returns a bounded argument diagnostic when the questionnaire cannot
-    /// produce an answerable interaction.
     pub(crate) fn validate(&self) -> Result<(), String> {
         validate_interaction_subject(&InteractionSubject::Questionnaire {
             invocation_id: self.invocation_id.clone(),
@@ -180,9 +139,6 @@ impl QuestionnaireFacts {
         })
     }
 
-    /// Splits the owned facts into the live client-facing request and its
-    /// bounded durable audit subject. The same immutable questionnaire is
-    /// stored by value so the audit and live request cannot diverge.
     fn into_published(
         self,
         conversation_id: ConversationId,
@@ -208,11 +164,6 @@ impl QuestionnaireFacts {
     }
 }
 
-/// Projects one terminal outcome onto its bounded durable settlement.
-///
-/// Every outcome that reaches settlement has a committed requested fact
-/// behind it, so every settlement is recorded: there is never an audit gap
-/// for a prompt a user could have seen.
 fn audit_settlement(outcome: &InteractionOutcome) -> InteractionSettlement {
     match outcome {
         InteractionOutcome::Responded { response } => match response {
@@ -264,7 +215,6 @@ fn questionnaire_outcome(
     })
 }
 
-/// Builds the durable requested envelope of one live request.
 fn requested_envelope(
     request: &InteractionRequest,
     subject: InteractionSubject,
@@ -289,8 +239,6 @@ fn requested_envelope(
     }
 }
 
-/// Builds the durable settled envelope of one interaction, pinned to the
-/// exact attempt/turn envelope its requested fact committed under.
 fn settled_envelope(
     request: &InteractionRequest,
     settlement: InteractionSettlement,
@@ -315,13 +263,6 @@ fn settled_envelope(
     }
 }
 
-/// A deterministic in-memory interaction audit capability for tests.
-///
-/// It records exactly the envelopes the coordinator commits, in commit order,
-/// and can be armed to fail the next requested or settled commit. It is a
-/// recording seam only: it is never a durable authority, and the real
-/// exactly-once/ordering rules are proven against
-/// [`SqliteConversationStore`](crate::durable::SqliteConversationStore).
 #[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct RecordingInteractionAudit {
@@ -346,7 +287,6 @@ impl RecordingInteractionAudit {
         })
     }
 
-    /// The committed audit facts in durable commit order.
     pub(crate) fn events(&self) -> Vec<RuntimeEvent> {
         self.state
             .lock()
@@ -357,7 +297,6 @@ impl RecordingInteractionAudit {
             .collect()
     }
 
-    /// The committed audit envelopes in durable commit order.
     pub(crate) fn committed(&self) -> Vec<RuntimeEventEnvelope> {
         self.state
             .lock()
@@ -366,7 +305,6 @@ impl RecordingInteractionAudit {
             .clone()
     }
 
-    /// Fails the next requested commit exactly once.
     pub(crate) fn fail_next_requested(&self) {
         self.state
             .lock()
@@ -374,7 +312,6 @@ impl RecordingInteractionAudit {
             .fail_requested = true;
     }
 
-    /// Fails the next settled commit exactly once.
     pub(crate) fn fail_next_settled(&self) {
         self.state
             .lock()
@@ -436,13 +373,6 @@ impl ConversationInteractionAudit for RecordingInteractionAudit {
     }
 }
 
-/// A Runtime Client-facing observation sink for the coordinator.
-///
-/// Implementations must be leaf publications. `on_pending` runs while the
-/// coordinator's pending-state lock is held, so it must not call back into the
-/// coordinator or acquire the Runtime Client projection lock. `on_settled`
-/// runs after the terminal map transition, under a separate counted
-/// settlement admission.
 #[derive(Clone)]
 pub(crate) struct PendingHeadProof {
     pub cut: crate::runtime::identity::ObservationCollectionCut,
@@ -451,15 +381,12 @@ pub(crate) struct PendingHeadProof {
 }
 
 pub(crate) trait InteractionObserver: Send + Sync {
-    /// Restored requests already appear in the Journal and carry no new audit batch.
     fn on_pending(
         &self,
         source: &Arc<PendingInteractionSource>,
         audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
         proof: &PendingHeadProof,
     );
-    /// Publishes the one terminal transition for a request after the owning
-    /// waiter has released its callback authority.
     fn on_settled(
         &self,
         interaction_id: &InteractionId,
@@ -469,32 +396,18 @@ pub(crate) trait InteractionObserver: Send + Sync {
     );
 }
 
-/// One semantic interaction fact leaving its originating conversation.
-///
-/// The route carries only the already-authoritative request/settlement facts;
-/// it never receives a waiter, cancellation handle, audit capability, or
-/// execution object.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum InteractionRouteEvent {
-    /// A requested fact has committed and is now being exposed at the root
-    /// human-facing surface.
     Requested(Box<crate::observation::interaction::RuntimeClientInteractionHeader>),
-    /// Physical origin loss retires observation without inventing a settlement.
-    Removed { interaction: InteractionRef },
-    /// The originating coordinator selected its terminal outcome.
-    Settled {
-        /// The originating conversation-local identity, addressed as a pair.
+    Removed {
         interaction: InteractionRef,
-        /// The selected terminal outcome.
+    },
+    Settled {
+        interaction: InteractionRef,
         outcome: InteractionOutcome,
     },
 }
 
-/// The ephemeral proof that a root human-facing provider admitted one exact
-/// interaction publication. This is transport correlation only: it carries
-/// no waiter, pending state, audit capability, cancellation authority, or
-/// settlement authority, and it is consumed by the originating coordinator
-/// before its requested fact is committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InteractionPublicationPermit {
     interaction: InteractionRef,
@@ -510,37 +423,20 @@ impl InteractionPublicationPermit {
     }
 }
 
-/// The reliable route installed on a child conversation coordinator.
-///
-/// The asynchronous operation is used by production request/response paths
-/// so a child can await bounded reliable-control capacity before releasing
-/// its semantic waiter. The synchronous attempt is retained for cancellation
-/// and deterministic local coordinator paths; implementations must never
-/// silently drop a frame from either operation.
 pub(crate) trait InteractionRoute: Send + Sync {
-    /// Asks the root human-provider authority to admit publication of one
-    /// exact interaction. A successful permit is the publication frontier:
-    /// the originating coordinator may commit its own requested fact even if
-    /// a later provider-detach notification reaches the child first.
     fn admit_publication(
         &self,
         interaction: InteractionRef,
     ) -> BoxFuture<'static, Result<InteractionPublicationPermit, InteractionAdmissionError>>;
 
-    /// Publishes one route event through reliable semantic control.
     fn publish(
         &self,
         event: InteractionRouteEvent,
     ) -> BoxFuture<'static, Result<(), InteractionRouteError>>;
 
-    /// Attempts the same publication without awaiting. `Err` means the
-    /// reliable control path could not accept the event; after publication
-    /// the caller must stop supervised execution rather than report provider
-    /// absence.
     #[cfg(test)]
     fn try_publish(&self, event: InteractionRouteEvent) -> Result<(), InteractionRouteError>;
 
-    /// Test-only synchronous form of the publication admission handshake.
     #[cfg(test)]
     fn try_admit_publication(
         &self,
@@ -548,12 +444,6 @@ pub(crate) trait InteractionRoute: Send + Sync {
     ) -> Result<InteractionPublicationPermit, InteractionAdmissionError>;
 }
 
-/// A test-only replacement for the concrete native binding.
-///
-/// Production attempts can bind only the conversation-owned
-/// [`InteractionCoordinator`].  The seam exists solely inside the crate's
-/// deterministic test build so Agent Execution tests can control the waiter
-/// without making an alternate production owner configurable.
 #[cfg(test)]
 pub(crate) trait TestInteractionRendezvous: Send + Sync {
     fn request_approval(
@@ -563,16 +453,11 @@ pub(crate) trait TestInteractionRendezvous: Send + Sync {
     ) -> BoxFuture<'_, InteractionOutcome>;
 }
 
-/// A published interaction ticket owned by the semantic operation that is
-/// blocked on the interaction.
 pub(crate) struct InteractionTicket {
-    /// The interaction identity exposed to the client.
     pub(crate) id: InteractionId,
     receiver: oneshot::Receiver<Result<WaiterPayload, InteractionFailure>>,
 }
 
-/// The result of the publication transition before the child reliable route
-/// has been awaited.
 struct PublishedInteraction {
     ticket: InteractionTicket,
     request: Arc<InteractionRequest>,
@@ -583,7 +468,6 @@ impl PublishedInteraction {
             &self.request,
             InteractionSource::Primary,
         );
-        // The control route names the Child-owned source; Parent never receives a full body mirror.
         header.body = None;
         header.body_complete = false;
         header
@@ -598,32 +482,21 @@ impl core::fmt::Debug for InteractionTicket {
     }
 }
 
-/// The terminal payload retains lifecycle callback authority until the owner
-/// receives and drops it.  Removing a map entry alone is therefore not
-/// settlement for quiescence.
 struct WaiterPayload {
     outcome: InteractionOutcome,
     waiter_admission: Option<LifecycleAdmission>,
     settlement: Option<SettlementNotification>,
 }
 
-/// A terminal transition whose route notification and waiter handoff have
-/// not yet been performed.
 struct SettlementDelivery {
     transition: SettleTransition,
     sender: oneshot::Sender<Result<WaiterPayload, InteractionFailure>>,
     payload: WaiterPayload,
     route: Option<Arc<dyn InteractionRoute>>,
     route_event: Option<InteractionRouteEvent>,
-    /// The owning attempt's process-local failure marker. A route failure
-    /// stops that attempt without becoming an interaction outcome.
     cancellation: ExecutionCancellation,
 }
 
-/// The observation callback is itself kept inside a counted settlement
-/// admission. This closes the small gap between releasing the waiter's
-/// callback authority and publishing the Runtime Client settlement fact: the
-/// lifecycle cannot become Quiescent while this leaf callback is running.
 struct SettlementNotification {
     admission: Option<LifecycleAdmission>,
     observer: Option<Arc<dyn InteractionObserver>>,
@@ -643,18 +516,12 @@ impl SettlementNotification {
                 &self.proof,
             );
         }
-        // Release the publication admission only after the observation
-        // callback has returned. No interaction callback can begin after
-        // this guard reaches zero and Quiescent may be published.
         self.admission.take();
     }
 }
 
 impl Drop for WaiterPayload {
     fn drop(&mut self) {
-        // The semantic owner has either consumed the outcome or dropped its
-        // waiter. Release its callback authority before publishing the
-        // terminal Runtime Client observation.
         self.waiter_admission.take();
         if let Some(mut settlement) = self.settlement.take() {
             settlement.complete();
@@ -667,17 +534,7 @@ struct PendingInteraction {
     sequence: Option<u64>,
     request: Arc<InteractionRequest>,
     source: Arc<PendingInteractionSource>,
-    /// The exact durable audit subject that was committed before this prompt
-    /// was released. Response validation and the settled fact both resolve
-    /// against it, so the live acceptance rule and the durable settlement rule
-    /// are literally the same rule applied to the same value.
     subject: InteractionSubject,
-    /// An owner-observing cancellation view. This is the same live view used
-    /// by the waiter and lets a response that arrives
-    /// after cancellation became observable consume the already-selected
-    /// cause instead of publishing a `Responded` terminal outcome. The
-    /// coordinator never receives the authority that can request or
-    /// arbitrate cancellation.
     cancellation: ExecutionCancellation,
     sender: oneshot::Sender<Result<WaiterPayload, InteractionFailure>>,
     admission: LifecycleAdmission,
@@ -738,10 +595,6 @@ impl InteractionSettleGate {
     }
 }
 
-/// Test-only gate after an owning cancellation has become observable by the
-/// waiter, but before that waiter attempts the coordinator terminal
-/// transition. It proves that runtime drain can settle the pending entry using
-/// the already-selected owner cause without relying on waiter scheduling.
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct InteractionWaitCancellationGate {
@@ -842,21 +695,14 @@ impl CoordinatorState {
     }
 }
 
-/// The one conversation-owned native interaction coordinator.
 pub(crate) struct InteractionCoordinator {
     #[cfg(test)]
     pub(crate) pending_published: tokio::sync::Notify,
     conversation_id: ConversationId,
     lifecycle: ConversationLifecycle,
-    /// The narrow durable audit capability. It carries no Ledger, Surface,
-    /// publication, or general Journal authority: the coordinator may commit
-    /// exactly the requested and settled facts of its own interactions.
     audit: Arc<dyn ConversationInteractionAudit>,
     state: Mutex<CoordinatorState>,
     observer: Mutex<Option<Arc<dyn InteractionObserver>>>,
-    /// A child-only reliable semantic route. This is deliberately separate
-    /// from the Runtime Client observation observer and never owns pending
-    /// state or settlement authority.
     route: Mutex<Option<Arc<dyn InteractionRoute>>>,
     #[cfg(test)]
     settle_gate: Mutex<Option<Arc<InteractionSettleGate>>>,
@@ -917,7 +763,6 @@ impl QuestionnaireRequester {
         }
     }
 
-    /// Follow the native invocation driver's subordinate deadline scope.
     pub(crate) fn with_cancellation(&self, cancellation: ExecutionCancellation) -> Self {
         Self {
             cancellation,
@@ -938,8 +783,6 @@ impl QuestionnaireRequester {
         }
     }
 
-    /// Publishes and awaits one bounded Questionnaire through the existing
-    /// runtime-owned coordinator.
     pub(crate) async fn request_questionnaire(
         &self,
         facts: QuestionnaireFacts,
@@ -999,8 +842,6 @@ impl InteractionCoordinator {
         self.state.lock().expect("interaction state").pending.values().any(|pending|matches!(&pending.request.execution,InteractionExecution::Scheduled{run} if matches!(&run.origin,crate::runtime::workflow::WorkflowRunOrigin::Scheduled{start_id} if start_id==id)))
     }
 
-    /// Creates the coordinator for one conversation, shared lifecycle, and
-    /// narrow durable audit capability.
     #[must_use]
     pub(crate) fn new(
         conversation_id: ConversationId,
@@ -1078,33 +919,24 @@ impl InteractionCoordinator {
         }
     }
 
-    /// The conversation identity owned by this coordinator.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn conversation_id(&self) -> &ConversationId {
         &self.conversation_id
     }
 
-    /// Installs the one Runtime Client observation sink.
     pub(crate) fn install_observer(&self, observer: Arc<dyn InteractionObserver>) {
         let mut installed = self.observer.lock().expect("interaction observer poisoned");
         debug_assert!(installed.is_none(), "one interaction observer only");
         *installed = Some(observer);
     }
 
-    /// Installs the reliable route used by a child conversation to expose its
-    /// own interactions at the root Runtime Client surface.
-    ///
-    /// This is a pre-activation composition seam. The route is not a second
-    /// coordinator and receives no authority beyond typed route events.
     pub(crate) fn install_route(&self, route: Arc<dyn InteractionRoute>) {
         let mut installed = self.route.lock().expect("interaction route poisoned");
         debug_assert!(installed.is_none(), "one interaction route only");
         *installed = Some(route);
     }
 
-    /// Marks whether the one Runtime Client attachment is currently capable
-    /// of answering newly published interactions.
     pub(crate) fn set_provider_available(&self, available: bool) {
         self.state
             .lock()
@@ -1112,11 +944,6 @@ impl InteractionCoordinator {
             .provider_available = available;
     }
 
-    /// Whether a capable attachment is currently present.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the coordinator's internal synchronization state is poisoned.
     #[must_use]
     pub(crate) fn provider_available(&self) -> bool {
         self.state
@@ -1125,22 +952,6 @@ impl InteractionCoordinator {
             .provider_available
     }
 
-    /// Publishes an approval request and returns the owner-owned waiter.
-    ///
-    /// No provider at the publication boundary is an explicit fail-closed
-    /// outcome. A provider that detaches after this method succeeds does not
-    /// settle the already-published interaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InteractionFailure::Unavailable`] only when publication is
-    /// refused before the root publication frontier. Lifecycle, durability,
-    /// and reliable-route failures after that frontier remain internal
-    /// execution/control failures.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the coordinator's internal synchronization state is poisoned.
     #[cfg(test)]
     fn publish_approval_with_cancellation(
         &self,
@@ -1158,10 +969,6 @@ impl InteractionCoordinator {
         self.publish(request, subject, cancellation)
     }
 
-    /// Publishes one bounded Questionnaire request and returns the owner-owned
-    /// waiter. It uses the exact same lifecycle admission, identity,
-    /// durable-before-prompt publication, and terminal settlement path as
-    /// Approval.
     #[cfg(test)]
     fn publish_questionnaire_with_cancellation(
         &self,
@@ -1193,11 +1000,6 @@ impl InteractionCoordinator {
         subject: InteractionSubject,
         cancellation: &ExecutionCancellation,
     ) -> Result<InteractionTicket, InteractionFailure> {
-        // Reject malformed facts before asking the root authority for a
-        // permit. A permit is the publication frontier, so no post-permit
-        // validation path may report provider-level `Unavailable`; a
-        // pre-permit validation rejection is an internal failure, never
-        // provider absence.
         if validate_interaction_subject(&subject).is_err() {
             return Err(InteractionFailure::Invalid);
         }
@@ -1233,30 +1035,12 @@ impl InteractionCoordinator {
                 )))
                 .await
         {
-            // The requested fact already committed after the permit. A
-            // failed reliable route is therefore control loss, never human
-            // provider absence and never a synthetic settlement.
             self.abandon_after_control_failure(&published.request.id, cancellation);
             return Err(error.into());
         }
         Ok(published.ticket)
     }
 
-    /// The one publication transition shared by Approval and Questionnaire.
-    ///
-    /// The durable requested fact commits inside the same critical section
-    /// that admits the pending entry, and strictly **before**
-    /// [`Self::notify_pending`] releases the prompt to a client. A failed
-    /// commit therefore leaves no pending entry, publishes no prompt, and
-    /// fails closed before publication. When a root permit was already
-    /// granted, a requested-commit failure is reported as an internal
-    /// publication failure rather than provider absence, so no user is ever
-    /// asked a question that durable state does not record.
-    ///
-    /// The bounded-payload contract is checked here through the same
-    /// [`validate_interaction_subject`] the durable authority uses, so a
-    /// payload the store would refuse never reaches a commit attempt and never
-    /// reaches a user. There is one set of limits, not two.
     #[cfg(test)]
     fn publish(
         &self,
@@ -1297,8 +1081,6 @@ impl InteractionCoordinator {
         Ok(published.ticket)
     }
 
-    /// The coordinator-owned publication transition. It never awaits or
-    /// calls the child route while holding the returned ticket's owner.
     fn publish_inner(
         &self,
         restored: bool,
@@ -1335,7 +1117,6 @@ impl InteractionCoordinator {
                     }
                     _ => None,
                 };
-                // Restoring a pending head publishes no new Journal batch.
                 let audit = if restored {
                     None
                 } else {
@@ -1371,9 +1152,6 @@ impl InteractionCoordinator {
                     },
                 );
                 debug_assert!(previous.is_none(), "interaction identity was reused");
-                // The prompt is released from the admitted entry itself, so a
-                // client can never be shown a request the pending map does not
-                // already own.
                 self.notify_pending(
                     &state.pending[&id].source,
                     audit.as_ref(),
@@ -1386,10 +1164,6 @@ impl InteractionCoordinator {
                 })
             })
             .map_err(|_| {
-                // The lifecycle refused the commit boundary. That is provider
-                // absence only when no capable publication provider is bound; an
-                // admitted provider makes this an internal publication
-                // failure (for example publication attempted after drain).
                 if publication_admitted || self.provider_available() {
                     InteractionFailure::PublicationFailed
                 } else {
@@ -1456,7 +1230,6 @@ impl InteractionCoordinator {
         self.wait_result(ticket, cancellation).await
     }
 
-    /// Requests approval through the coordinator and waits for the owner.
     pub(crate) async fn request_approval(
         &self,
         execution: InteractionExecution,
@@ -1473,8 +1246,6 @@ impl InteractionCoordinator {
         self.wait_result(ticket, cancellation).await
     }
 
-    /// Publishes and awaits one Questionnaire through the runtime-owned
-    /// coordinator.
     pub(crate) async fn request_questionnaire(
         &self,
         execution: InteractionExecution,
@@ -1494,7 +1265,6 @@ impl InteractionCoordinator {
                 RuntimeEvent::InteractionRequested { interaction_id, .. } => interaction_id.clone(),
                 _ => return Err(InteractionFailure::Invalid),
             },
-            // A restarted Attempt may already have issued process-local ordinals.
             None if wait.is_some() => InteractionId::new(format!(
                 "{}:question:{}",
                 execution.namespace(),
@@ -1537,8 +1307,6 @@ impl InteractionCoordinator {
         self.wait_result(ticket, cancellation).await
     }
 
-    /// Waits for one published interaction using the existing attempt
-    /// cancellation authority.
     async fn wait_result(
         &self,
         ticket: InteractionTicket,
@@ -1553,9 +1321,6 @@ impl InteractionCoordinator {
                 Err(_) => Err(InteractionFailure::ControlLost),
             },
             () = cancellation.cancelled() => {
-                // The response and cancellation paths use the same pending
-                // map transition.  If a response already won, this call is
-                // stale and the receiver still returns the response.
                 #[cfg(test)]
                 self.park_before_waiter_cancellation();
                 if let Ok(delivery) = self.begin_settle(&id, InteractionOutcome::interrupted(&cancellation), false) {
@@ -1578,11 +1343,6 @@ impl InteractionCoordinator {
         }
     }
 
-    /// Test-only convenience wrapper for the historical local coordinator
-    /// contract. Production request paths use [`Self::wait_result`] so a
-    /// post-frontier control failure cannot be collapsed into a human outcome.
-    /// Tests using this wrapper expect a terminal outcome; an interaction
-    /// failure is a test bug and panics here.
     #[cfg(test)]
     async fn wait(
         &self,
@@ -1594,18 +1354,6 @@ impl InteractionCoordinator {
             .expect("the published interaction settles with an outcome")
     }
 
-    /// Accepts one typed client response.  A missing entry is the complete
-    /// stale/duplicate/unknown contract: no callback and no semantic action.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InteractionError::NotPending`] for a stale, duplicate, or
-    /// already-cancelled identity, [`InteractionError::InvalidResponse`]
-    /// when the typed response violates the bounded Approval or Questionnaire
-    /// contract, and [`InteractionError::AuditFailed`] when the durable
-    /// settled fact could not commit. The last case is reported to the client
-    /// exactly because the response must never appear accepted ahead of the
-    /// durable evidence that it existed.
     #[cfg(test)]
     pub(crate) fn respond(
         &self,
@@ -1642,11 +1390,6 @@ impl InteractionCoordinator {
         Ok(())
     }
 
-    /// Accepts one response and waits for the originating conversation's
-    /// reliable route notification before releasing its semantic waiter.
-    /// Primary interactions use the same coordinator transition; child
-    /// interactions additionally use this path so the child-to-root settled
-    /// fact is never sent through the disposable observation lane.
     pub(crate) async fn respond_async(
         &self,
         interaction_id: &InteractionId,
@@ -1697,7 +1440,6 @@ impl InteractionCoordinator {
         Ok(())
     }
 
-    /// Cancels one pending interaction with the owner's first-winner cause.
     #[cfg(test)]
     pub(crate) fn cancel(
         &self,
@@ -1712,7 +1454,6 @@ impl InteractionCoordinator {
         .map(|_| ())
     }
 
-    /// Cancels one pending interaction and awaits its reliable route removal.
     pub(crate) async fn cancel_async(
         &self,
         interaction_id: &InteractionId,
@@ -1738,10 +1479,6 @@ impl InteractionCoordinator {
             })
     }
 
-    /// Settles every interaction that was admitted before runtime drain.
-    ///
-    /// The runtime invokes this after `Running -> Draining`; no new entry can
-    /// pass the lifecycle admission boundary after that transition.
     #[cfg(test)]
     pub(crate) fn cancel_pending(&self, reason: CancellationReason) {
         let ids: Vec<_> = {
@@ -1753,9 +1490,6 @@ impl InteractionCoordinator {
         }
     }
 
-    /// Async drain variant used by live child runtimes so each child-owned
-    /// terminal removal reaches the root over reliable control before the
-    /// child waiter is released.
     pub(crate) async fn cancel_pending_async(&self, reason: CancellationReason) {
         let ids: Vec<_> = {
             let state = self.state.lock().expect("interaction state poisoned");
@@ -1766,9 +1500,6 @@ impl InteractionCoordinator {
         }
     }
 
-    /// A dead parent cannot authorize interaction outcomes. Release waiters as
-    /// control loss before cancelling the enclosing attempt; preserve only the
-    /// historical requested facts.
     pub(crate) fn abandon_after_parent_loss(&self) {
         let pending = {
             let mut state = self.state.lock().expect("interaction state poisoned");
@@ -1781,12 +1512,6 @@ impl InteractionCoordinator {
         }
     }
 
-    /// Returns the authoritative live pending projection in deterministic id
-    /// order. This is a live observation seed, not recovery input.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the coordinator's internal synchronization state is poisoned.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn pending_snapshot(&self) -> Vec<InteractionRequest> {
@@ -1798,7 +1523,6 @@ impl InteractionCoordinator {
             .collect()
     }
 
-    /// Captures the exact current immutable native authority; lookup does not read a body.
     pub(crate) fn observation_source(
         &self,
         interaction: &InteractionRef,
@@ -1849,7 +1573,6 @@ impl InteractionCoordinator {
             .expect("interaction state poisoned")
             .head_proof()
     }
-    /// Seeks the native admission index directly; every continuation advances.
     pub(crate) fn observation_page(
         &self,
         cut: crate::runtime::identity::ObservationCollectionCut,
@@ -1902,11 +1625,6 @@ impl InteractionCoordinator {
         Ok(state.pending[id].source.clone())
     }
 
-    /// Returns the number of live pending interactions.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the coordinator's internal synchronization state is poisoned.
     #[must_use]
     pub(crate) fn pending_count(&self) -> usize {
         self.state
@@ -1925,10 +1643,6 @@ impl InteractionCoordinator {
             .next_ordinal_by_execution
             .entry(execution.namespace())
             .or_insert(1);
-        // Zero is an internal exhausted sentinel. It means the maximum
-        // representable ordinal was already issued; refusing the next
-        // publication is what preserves non-reuse even at integer overflow.
-        // This is an internal limit, never human provider absence.
         if *next == 0 {
             return Err(InteractionFailure::Invalid);
         }
@@ -1961,10 +1675,6 @@ impl InteractionCoordinator {
         Ok(transition)
     }
 
-    /// Performs the coordinator-owned terminal map/audit transition and
-    /// prepares, but does not yet release, the waiter. This split lets child
-    /// response paths await reliable route delivery without moving any
-    /// pending or settlement authority out of this coordinator.
     fn begin_settle(
         &self,
         interaction_id: &InteractionId,
@@ -1982,10 +1692,6 @@ impl InteractionCoordinator {
                 gate.enter();
             }
         }
-        // Keep the observer callback inside the lifecycle's narrow
-        // settlement path. This admission is acquired before the pending
-        // state lock, preserving the lifecycle -> coordinator lock order
-        // used by publication and drain.
         let settlement_admission =
             self.lifecycle
                 .try_enter_settlement()
@@ -2001,18 +1707,11 @@ impl InteractionCoordinator {
         };
         let cancellation_won = validate_response && pending.cancellation.is_cancelled();
         if cancellation_won {
-            // The execution authority owns cancellation provenance, including
-            // native ancestor deadlines. A response after that authority wins
-            // can only settle the same interruption, not publish Allow or
-            // replace a deadline with the attempt's default reason.
             outcome = InteractionOutcome::interrupted(&pending.cancellation);
         }
         if validate_response && let InteractionOutcome::Responded { response } = &mut outcome {
             *response = validate_response_for(&pending.subject, response)?;
         }
-        // Removing the pending entry and selecting the terminal outcome are
-        // one mutex-protected transition.  The losing response/cancellation
-        // path cannot obtain a second sender or alter the winner.
         let pending = state
             .remove_pending(interaction_id)
             .expect("pending entry existed under the same lock");
@@ -2080,9 +1779,6 @@ impl InteractionCoordinator {
         })
     }
 
-    /// Delivers a terminal transition from a synchronous caller. The route
-    /// implementation must make a non-blocking reliable acceptance decision;
-    /// a refused route never changes the already-linearized local outcome.
     #[cfg(test)]
     fn deliver_sync(&self, delivery: SettlementDelivery) -> Result<(), InteractionFailure> {
         let SettlementDelivery {
@@ -2113,10 +1809,6 @@ impl InteractionCoordinator {
         Ok(())
     }
 
-    /// Delivers a terminal transition after awaiting its reliable semantic
-    /// route. Only the final waiter handoff can wake the originating Agent
-    /// Loop, so the child cannot continue before the route event is queued on
-    /// the parent/child control lane.
     async fn deliver_async(&self, delivery: SettlementDelivery) -> Result<(), InteractionFailure> {
         let SettlementDelivery {
             sender,
@@ -2149,11 +1841,6 @@ impl InteractionCoordinator {
         Ok(())
     }
 
-    /// Removes a pending interaction after its requested fact was committed
-    /// but the reliable requested route failed. This is not settlement: no
-    /// human outcome or `InteractionSettled` fact is fabricated. The open
-    /// requested audit remains historical evidence and process/control loss
-    /// owns the enclosing child lifecycle.
     fn abandon_after_control_failure(
         &self,
         interaction_id: &InteractionId,
@@ -2190,45 +1877,25 @@ impl InteractionCoordinator {
     }
 }
 
-/// The result of the one terminal coordinator transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SettleTransition {
-    /// The owning attempt's cancellation authority had already won, so the
-    /// terminal outcome is that cancellation rather than the response.
     cancellation_won: bool,
-    /// The durable settled fact committed. When false the waiter receives an
-    /// internal audit/control failure instead of a fabricated human outcome.
     audit_committed: bool,
 }
 
-/// A typed protocol-facing coordinator error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InteractionError {
-    /// The interaction is no longer pending. This includes duplicate,
-    /// post-cancel, post-quiescent, and pre-crash stale responses.
     NotPending { interaction_id: InteractionId },
-    /// The response shape is not valid for the pending interaction.
     InvalidResponse { message: String },
-    /// The interaction left the pending map, but its durable settled fact
-    /// could not commit. The waiter was released fail-closed and no execution
-    /// authority was granted.
     AuditFailed { interaction_id: InteractionId },
-    /// The reliable semantic route failed after the coordinator selected its
-    /// terminal transition. This is a control failure, not a human outcome.
     ControlLost { interaction_id: InteractionId },
 }
 
-/// The routed error returned at the root Runtime Client boundary and across
-/// the child control lane. Its identity is always the full routed pair even
-/// though the originating coordinator reports its local `InteractionId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RoutedInteractionError {
-    /// The addressed owner has no live pending interaction at that identity.
     NotPending { interaction: InteractionRef },
-    /// The response does not match the owner's immutable request facts.
     InvalidResponse { message: String },
-    /// The owner selected a response but could not commit its durable audit.
     AuditFailed { interaction: InteractionRef },
 }
 
@@ -2272,14 +1939,6 @@ impl core::fmt::Display for InteractionError {
 
 impl std::error::Error for InteractionError {}
 
-/// Validates one typed client response against the exact audit subject that
-/// was durably committed for the pending interaction.
-///
-/// The live acceptance rule and the durable settlement rule are deliberately
-/// the same function applied to the same value: a response the coordinator
-/// accepts is by construction a settlement the store will accept, and a
-/// response the store would refuse is refused here first with a typed
-/// diagnostic instead of failing at the commit.
 fn validate_response_for(
     subject: &InteractionSubject,
     response: &InteractionResponse,
@@ -2343,7 +2002,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // Complete real-store staged publication and settlement regression.
+    #[allow(clippy::too_many_lines)]
     async fn durable_interaction_request_is_readable_before_owner_publication() {
         use crate::durable::{ConversationStore, SqliteConversationStore};
         use crate::runtime::observation::{ConversationObservation, PendingObservations};
@@ -2612,8 +2271,6 @@ mod tests {
             &selected,
             &owner.observation_source_at(changed.cut, 70).unwrap()
         ));
-        // Logical settlement retires only its original source; unrelated native
-        // sources stay authoritative despite projection head eviction.
         assert!(
             owner
                 .observation_source(&selected.request().interaction_ref())
@@ -2817,11 +2474,6 @@ mod tests {
         }
     }
 
-    /// A route whose admission future is explicitly released by the test and
-    /// whose requested frame then fails. The gate makes the permit frontier
-    /// observable: the audit is still empty while admission is waiting, and
-    /// the route failure occurs only after the coordinator commits the
-    /// requested fact.
     struct RequestedRouteFailure {
         admitted: Mutex<Option<oneshot::Sender<InteractionRef>>>,
         release: Arc<tokio::sync::Notify>,
@@ -2868,9 +2520,6 @@ mod tests {
         }
     }
 
-    /// A route that accepts the requested frame and can deterministically
-    /// refuse the later settled frame. This models a reliable control path
-    /// failing after the coordinator selected and audited its outcome.
     struct SettledRouteFailure {
         events: tokio::sync::mpsc::UnboundedSender<InteractionRouteEvent>,
         fail_settlement: Arc<AtomicBool>,
@@ -2953,7 +2602,6 @@ mod tests {
         audited_coordinator().0
     }
 
-    /// A live coordinator plus the recording audit capability it commits to.
     fn audited_coordinator() -> (Arc<InteractionCoordinator>, Arc<RecordingInteractionAudit>) {
         let lifecycle = ConversationLifecycle::new();
         assert!(lifecycle.activate());
@@ -3272,7 +2920,6 @@ mod tests {
                 second.respond(&original.id, answer.clone()),
                 Err(InteractionError::NotPending { .. })
             ));
-            // Drop before the waiter can consume the answer.
         }
         let third = coordinator();
         assert_eq!(
@@ -3545,12 +3192,8 @@ mod tests {
         );
     }
 
-    /// Approval and Questionnaire share one reliable routed interaction
-    /// boundary. The coordinator remains the only owner: the route sees the
-    /// originating request and terminal pair, while responses still enter
-    /// the coordinator's ordinary validation, audit, and waiter path.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::too_many_lines)] // one deterministic multi-owner route proof
+    #[allow(clippy::too_many_lines)]
     async fn routed_approval_and_questionnaire_keep_one_owner_and_identity() {
         let (coordinator, _audit) = audited_coordinator();
         coordinator.set_provider_available(true);
@@ -3616,9 +3259,6 @@ mod tests {
             )
         }));
 
-        // Deliberately answer in reverse publication order. The full local
-        // identity addresses the coordinator entry; no focus or array order
-        // participates in routing.
         for request in requested.iter().rev() {
             let response = match &request.kind {
                 crate::observation::interaction::RuntimeClientInteractionKind::Approval => {
@@ -3707,11 +3347,6 @@ mod tests {
         }
     }
 
-    /// A successful publication permit is the only frontier at which the
-    /// root can admit a child interaction. Once the coordinator crosses it,
-    /// failure of the requested route is control loss: the requested audit is
-    /// retained as historical evidence, no human outcome is synthesized, and
-    /// the owning attempt is marked so supervision cannot continue normally.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn requested_route_failure_after_admission_is_control_loss() {
         let (coordinator, audit) = audited_coordinator();
@@ -3750,8 +3385,6 @@ mod tests {
             "the requested fact is not committed before the permit returns"
         );
 
-        // The permit now returns, so the coordinator commits its own
-        // InteractionRequested before the deliberately failing route call.
         release.notify_one();
         assert_eq!(
             request.await.expect("request task"),
@@ -3776,10 +3409,6 @@ mod tests {
         );
     }
 
-    /// A response still selects and durably audits the originating semantic
-    /// outcome before the waiter can observe it. If the mandatory settled
-    /// route then fails, the selected `Approved` outcome is not rewritten and
-    /// the waiter receives control loss instead of waking a healthy tool turn.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn settled_route_failure_is_not_silently_ignored() {
         let (coordinator, audit) = audited_coordinator();
@@ -3848,12 +3477,6 @@ mod tests {
         ));
     }
 
-    /// The response winner is established while `settle` holds the pending
-    /// state mutex. The gate parks after the mutex-protected removal and before
-    /// waiter notification; cancellation then observes the already-removed
-    /// entry and must lose. Releasing the gate proves the response transition
-    /// happened first, rather than merely observing whichever future happened
-    /// to wake first.
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn parked_response_transition_beats_cancellation() {
         let coordinator = coordinator();
@@ -3887,10 +3510,6 @@ mod tests {
             .await
             .expect("cancellation contender started");
 
-        // The response task has already released the pending-state mutex, but
-        // its terminal transition is parked before waiter notification. The
-        // cancellation task therefore sees the removed entry and cannot
-        // manufacture a second terminal transition.
         gate.release();
         response_task
             .await
@@ -3912,9 +3531,6 @@ mod tests {
         );
     }
 
-    /// `AgentCancellation` owns the first-winner cause even if its waiter has
-    /// not yet reached the coordinator. A client response in that scheduler
-    /// window must settle the same cancellation outcome, never `Responded`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn cancellation_authority_wins_before_waiter_terminal_poll() {
         let coordinator = coordinator();
@@ -3999,9 +3615,6 @@ mod tests {
         );
     }
 
-    /// The cancellation winner uses the same parked terminal transition in
-    /// the opposite order. A response that enters while cancellation owns the
-    /// state mutex is rejected after release and cannot wake a second waiter.
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn parked_cancellation_transition_rejects_response() {
         let coordinator = coordinator();
@@ -4060,10 +3673,6 @@ mod tests {
         );
     }
 
-    /// A terminal transition removes the live map entry immediately, but the
-    /// counted lifecycle admission remains inside the waiter payload. Drain
-    /// therefore cannot publish `Quiescent` until the semantic owner consumes
-    /// the outcome and releases its callback authority.
     #[tokio::test]
     async fn drain_waits_for_waiter_settlement_after_pending_map_is_empty() {
         let coordinator = coordinator();
@@ -4108,11 +3717,6 @@ mod tests {
         );
     }
 
-    /// The Runtime Client settlement observation is deliberately later than
-    /// the terminal map transition. The waiter releases its callback
-    /// authority first; the observation then runs inside a second counted
-    /// settlement admission, so drain cannot publish Quiescent between those
-    /// two actions.
     #[tokio::test]
     async fn settled_observation_follows_waiter_release_before_quiescence() {
         #[derive(Clone)]
@@ -4185,9 +3789,6 @@ mod tests {
         assert!(lifecycle.mark_quiescent());
     }
 
-    /// The two lifecycle winner orders are explicit: admission first leaves
-    /// an owner for drain to cancel, while drain first refuses publication at
-    /// the shared lifecycle commit boundary.
     #[test]
     fn lifecycle_admission_and_drain_have_one_total_order() {
         let coordinator = coordinator();
@@ -4210,9 +3811,6 @@ mod tests {
         assert_eq!(coordinator.pending_count(), 0);
     }
 
-    /// Restart creates a new coordinator with no old pending state. Because
-    /// the new attempt identity is itself recovery-non-reused, the same
-    /// process-local ordinal cannot alias the old interaction identity.
     #[test]
     fn delayed_pre_crash_response_cannot_name_post_restart_work() {
         let old = coordinator();
@@ -4318,10 +3916,6 @@ mod tests {
         );
     }
 
-    /// The requested fact is committed inside the same critical section that
-    /// admits the pending entry, strictly before the prompt is published. The
-    /// publication callback therefore always runs with the audit already
-    /// durable, and a pending entry never exists without it.
     #[test]
     fn requested_audit_commits_before_the_pending_entry_is_observable() {
         struct AuditAtPrompt {
@@ -4384,10 +3978,6 @@ mod tests {
         assert_eq!(envelope.turn_id, Some(TurnId::new("3")));
     }
 
-    /// A requested fact that cannot commit publishes no prompt at all: the
-    /// interaction fails as a publication failure after local provider
-    /// admission, so a user is never asked something durable state does not
-    /// record.
     #[test]
     fn a_failed_requested_commit_publishes_no_prompt() {
         let (coordinator, audit) = audited_coordinator();
@@ -4407,21 +3997,12 @@ mod tests {
             [] as [crate::events::types::RuntimeEvent; 0]
         );
 
-        // The next publication is unaffected: the fault was one commit, not a
-        // coordinator state change.
         coordinator
             .publish_approval(AttemptId::new("conversation-attempt-1"), facts("c2"))
             .expect("the coordinator still publishes");
         assert_eq!(coordinator.pending_count(), 1);
     }
 
-    /// The coordinator refuses exactly the payloads the durable authority
-    /// refuses, because both call [`validate_interaction_subject`].
-    ///
-    /// The publication fails closed as an internal `Invalid` rejection before
-    /// any commit is attempted, so an out-of-contract payload never reaches a
-    /// user and never reaches the Journal. There is one set of limits, not a
-    /// coordinator set and a store set that can drift apart.
     #[test]
     fn the_coordinator_refuses_every_subject_the_durable_authority_refuses() {
         let (coordinator, audit) = audited_coordinator();
@@ -4458,8 +4039,6 @@ mod tests {
             requester: ask_user_requester(),
             questionnaire,
         };
-        // An unnamed requester is refused for the same reason an unanswerable
-        // questionnaire is: the human could not be told who is asking.
         let mut anonymous = facts_of(questionnaire_specification());
         anonymous.requester.tool_name = String::new();
         for facts in [
@@ -4485,9 +4064,6 @@ mod tests {
         assert_eq!(coordinator.pending_count(), 0);
     }
 
-    /// Every response the coordinator accepts is a settlement the durable
-    /// authority accepts against the very subject it committed, and every
-    /// response it rejects settles nothing at all.
     #[tokio::test]
     async fn an_accepted_response_is_always_a_settlement_the_store_accepts() {
         let (coordinator, audit) = audited_coordinator();
@@ -4527,13 +4103,6 @@ mod tests {
             .expect("the committed pair satisfies the durable contract");
     }
 
-    /// The settled fact commits before the waiter is released. When that
-    /// commit fails the waiter receives an internal audit failure and the
-    /// responding client is told, rather than being shown an acceptance the
-    /// audit does not support.
-    ///
-    /// The interaction stays durably open, and no second settlement is
-    /// invented to tidy the lifecycle.
     #[tokio::test]
     async fn a_failed_settled_commit_releases_the_waiter_fail_closed() {
         let (coordinator, audit) = audited_coordinator();
@@ -4577,9 +4146,6 @@ mod tests {
         );
     }
 
-    /// A cancellation terminal is durable audit exactly like an answer: it
-    /// records that a prompt existed and that the owning attempt's
-    /// cancellation authority, not a user, settled it.
     #[tokio::test]
     async fn cancellation_settlement_is_durable_audit() {
         let (coordinator, audit) = audited_coordinator();
@@ -4615,10 +4181,6 @@ mod tests {
         ));
     }
 
-    /// A coordinator constructed over durable state that already holds an
-    /// unanswered approval starts with **no** pending waiter. Approval
-    /// authority is process-owned and cannot be recovered from the audit. The restarted coordinator asks its own new
-    /// question under its own new identity.
     #[test]
     fn a_restarted_coordinator_reconstructs_no_pending_waiter() {
         let (first, audit) = audited_coordinator();
@@ -4629,8 +4191,6 @@ mod tests {
         assert_eq!(first.pending_count(), 1);
         assert_eq!(audit.events().len(), 1, "requested, never settled");
 
-        // The process dies here. A new coordinator is built over the very same
-        // durable audit capability.
         drop(first);
         let lifecycle = ConversationLifecycle::new();
         assert!(lifecycle.activate());
@@ -4650,8 +4210,6 @@ mod tests {
             [] as [crate::runtime::interaction::InteractionRequest; 0]
         );
 
-        // The historical identity grants nothing; a new ask allocates a new
-        // one and is refused for the old one.
         assert_eq!(
             restarted.respond(
                 &ticket.id,
@@ -4670,9 +4228,6 @@ mod tests {
         assert_eq!(audit.events().len(), 2);
     }
 
-    /// Detach only closes future provider admission. It never fabricates an
-    /// answer for a request that was already published, and reconnecting can
-    /// answer the same live identity from the coordinator's snapshot.
     #[tokio::test]
     async fn provider_detach_preserves_live_pending_interaction() {
         let coordinator = coordinator();

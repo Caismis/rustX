@@ -86,12 +86,6 @@ pub const TOOL_ANNOUNCE: &str = "http-announce";
 /// (Issue #243).
 pub const TOOL_TASK: &str = "http-task";
 
-/// The identity of the next fixture instance.
-///
-/// Every fixture mints tool names that belong to exactly one instance, which
-/// is what makes a tool-name-scoped test probe genuinely test-scoped: tests
-/// in one binary run concurrently, and two of them asking for "the echo
-/// tool" must not be the same key.
 static NEXT_FIXTURE_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The parent's control and observation handle on one HTTP fixture.
@@ -102,9 +96,7 @@ pub struct HttpFixtureControl {
     terminated: watch::Sender<u32>,
     pulsed: watch::Sender<u32>,
     release: watch::Sender<bool>,
-    /// How many `tasks/get` requests entered the handler (Issue #243).
     task_gets: watch::Sender<u32>,
-    /// How many cooperative `tasks/cancel` requests arrived.
     task_cancels: watch::Sender<u32>,
     catalog_reads: watch::Sender<u32>,
     catalog_released: watch::Sender<bool>,
@@ -164,7 +156,6 @@ impl HttpFixtureControl {
             .expect("catalog observation");
     }
 
-    /// This fixture instance's own name for one catalog tool.
     fn scoped(&self, base: &str) -> String {
         format!("{base}-{}", self.scope)
     }
@@ -318,7 +309,6 @@ impl HttpFixtureServer {
         ]
     }
 
-    /// Sends one progress notification for the call's own progress token.
     async fn notify(
         context: &RequestContext<RoleServer>,
         progress: f64,
@@ -436,10 +426,6 @@ impl ServerHandler for HttpFixtureServer {
                     .into())
                 }
                 name if name == echo => {
-                    // Counted like every other tool of this fixture, so
-                    // `accepted_calls() == 0` is evidence that a request
-                    // never arrived rather than evidence that this tool
-                    // never counted.
                     control.accepted.send_modify(|accepted| *accepted += 1);
                     Ok(CallToolResult::success(vec![ContentBlock::text("http echo")]).into())
                 }
@@ -452,8 +438,6 @@ impl ServerHandler for HttpFixtureServer {
                     })?;
                     Self::notify(&context, 2.0).await?;
                     control.pulsed.send_modify(|pulsed| *pulsed += 1);
-                    // Never answers: the call stays in flight until the
-                    // generic lifecycle bounds it.
                     context.ct.cancelled().await;
                     control
                         .terminated
@@ -464,10 +448,6 @@ impl ServerHandler for HttpFixtureServer {
                     ))
                 }
                 name if name == announce => {
-                    // Progress first, then the correlated answer, on this
-                    // request's own ordered stream. The acceptance fact is
-                    // published between them, so a parent that awaits it
-                    // knows the notification is already on the wire.
                     Self::notify(&context, 1.0).await?;
                     control.accepted.send_modify(|accepted| *accepted += 1);
                     Ok(CallToolResult::success(vec![ContentBlock::text("http announced")]).into())

@@ -5,7 +5,7 @@ use crate::tools::types::ToolResultContent;
 
 /// An unchanged projection may retain its provenance; changes must append only
 /// supported request-time transformations and preserve every non-media value.
-#[allow(clippy::too_many_lines)] // One exhaustive pure semantic media transformation validation.
+#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn valid(
     expected: &ProjectedMessage,
@@ -30,12 +30,8 @@ pub fn valid(
     }
     if let ProjectedMessage::Assistant { content } = expected
         && content.iter().any(|b|matches!(b, AssistantContentBlock::Reasoning(r) if matches!(r.provider_state,Some(crate::runtime::continuation::ProviderContinuationState::OpenAiResponses(crate::runtime::continuation::OpenAiResponsesContinuation::Stateless { .. }))))) {
-        // Encrypted Responses replay owns its complete native output unit.
-        // A semantic media edit cannot reuse that opaque state.
         return false;
     }
-    // Existing projection transforms may also apply to additional media in a
-    // request. They never grant permission to change unrelated content.
     let images = transformations.contains(&SemanticTransformation::ImageDowngrade);
     let uploads = transformations.contains(&SemanticTransformation::UploadRendering);
     let mut rendered = expected.clone();
@@ -99,8 +95,6 @@ pub fn valid(
         if !rest.starts_with("</user_uploaded_files>\n\n") {
             return false;
         }
-        // Render using only paths extracted from the frozen bytes, never a
-        // live resolver. Exact equality below also checks the preserved body.
         let mut messages = [crate::model::input::ModelInputMessage::Derived(
             super::projected::DerivedModelMessage {
                 message: rendered.clone(),

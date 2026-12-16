@@ -1,5 +1,3 @@
-//! Admission of native conversation observations: revision fences, native
-//! batches and journal facts enter here before folding.
 #[cfg(test)]
 use super::RuntimeEvent;
 #[cfg(test)]
@@ -11,8 +9,6 @@ use super::{
 use crate::runtime::identity::AttemptId;
 use std::sync::Arc;
 
-/// Closed observation classification. Trace invalidation belongs separately to
-/// `JournalBatch`, whose source vocabulary is owned by `PendingObservations`.
 pub(super) fn invalidates_read_domains(observation: &ConversationObservation) -> bool {
     match observation {
         ConversationObservation::JournalFact(witness) => {
@@ -33,7 +29,6 @@ pub(super) fn invalidates_read_domains(observation: &ConversationObservation) ->
         ConversationObservation::Committed { .. } => true,
         ConversationObservation::InteractionPending { audit, .. }
         | ConversationObservation::InteractionSettled { audit, .. } => audit.is_some(),
-        // A transcript row of its own.
         ConversationObservation::ConfigurationApplied { .. } => true,
         #[cfg(test)]
         ConversationObservation::Event { event, .. } => invalidates_event(event),
@@ -98,14 +93,7 @@ pub(super) fn invalidates_event(event: &RuntimeEvent) -> bool {
 }
 
 impl RuntimeClientProjection {
-    /// Applies one authoritative observation: fold the snapshot read
-    /// model, publish the resulting events, and deliver to subscribers.
-    ///
-    /// This is the one projection application path. Fold, cursor
-    /// allocation, replay retention, and delivery share the caller's
-    /// synchronization boundary, so no caller may partially apply an
-    /// observation.
-    #[allow(clippy::too_many_lines)] // Observation folding and publication share one synchronization boundary.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn apply(&mut self, observation: ConversationObservation) {
         let observation = match observation {
             ConversationObservation::Workflow(mut cuts) => {
@@ -207,9 +195,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    // The admitted Attempt publishes its lifecycle and turn boundary as a
-    // native receipt. The Journal can become readable before that callback
-    // installs the related canonical state and prepared outcome.
     fn awaits_attempt_receipt(
         &mut self,
         witness: &crate::durable::observation::ObservationEventWitness,
@@ -245,10 +230,6 @@ impl RuntimeClientProjection {
         from_journal
     }
 
-    // A committed Journal fact can reference a canonical message before that
-    // message's receipt has installed the matching projection. Hold the published
-    // cut until the dependency is installed. A tool start whose proposal has
-    // yet to arrive is left to its native receipt so it is folded with its slot.
     fn journal_canonical_pending(
         &mut self,
         witness: &crate::durable::observation::ObservationEventWitness,
@@ -263,7 +244,6 @@ impl RuntimeClientProjection {
         required > self.canonical_observed_through
     }
 
-    // Either the journal reader or the native receipt may install the start first.
     pub(super) fn already_installed_tool_start(
         &self,
         witness: &crate::durable::observation::ObservationEventWitness,
@@ -496,9 +476,7 @@ impl RuntimeClientProjection {
         self.apply_native_batch(batch);
     }
 
-    /// Installs only finite source-owned receipts. Source I/O and original body
-    /// materialization happened at the native write owner, before this boundary.
-    #[allow(clippy::too_many_lines)] // Fold every closed native family before one shared cut/publication update.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn apply_native_batch(
         &mut self,
         batch: &crate::durable::observation::NativeObservationBatch,
@@ -739,9 +717,6 @@ impl RuntimeClientProjection {
         self.prepared_journal.insert(sequence, (failure, result));
     }
 
-    /// Called under the host lock after reading one coherent native cut.
-    /// A complete replacement advances one Runtime cursor even when the
-    /// independent native Workflow revision has skipped intermediate cuts.
     pub(crate) fn fold_workflows(
         &mut self,
         mut workflows: crate::runtime::workflow::read_model::WorkflowSnapshot,
@@ -771,9 +746,6 @@ impl RuntimeClientProjection {
                         && instance.visit == Some(node.visit)
                 })
             {
-                // Correlation never interprets or changes native execution
-                // state. A queued older request cannot turn a settled node
-                // back into an actionable wait.
                 if instance.state
                     == (crate::runtime::workflow::read_model::WorkflowState::Waiting { reason })
                 {
@@ -789,7 +761,6 @@ impl RuntimeClientProjection {
         self.publish(RuntimeClientEvent::WorkflowsUpdated { workflows });
     }
 
-    /// The current revision of the domain owning `domain`.
     pub(super) fn domain_revision(&self, domain: &str) -> u64 {
         let owner = domain.split('.').next().unwrap_or(domain);
         self.domain_revisions.get(owner).copied().unwrap_or(0)

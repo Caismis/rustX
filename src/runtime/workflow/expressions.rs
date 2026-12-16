@@ -1,4 +1,3 @@
-//! Conservative typed construction and lexical reference resolution.
 use super::{
     BTreeMap, MAX_REFERENCE_COMPONENTS, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SchemaMap, Value,
     WorkflowCompileError, WorkflowPredicate, WorkflowRunError, WorkflowValue, schema_type,
@@ -24,7 +23,6 @@ pub(super) fn value_schema(
         .map_err(InferenceError::into_compile_error)
 }
 
-/// Resolve lexical references without copying their potentially large contract.
 fn reference_schema_with<'a, E: From<WorkflowCompileError>>(
     path: &[String],
     available: &'a SchemaMap,
@@ -106,7 +104,6 @@ fn json_type(value: &Value) -> &'static str {
     }
 }
 
-/// Constructor shape is known even while its fields/items are unfinished.
 pub(super) fn intrinsic_value_type(value: &WorkflowValue) -> Option<&'static str> {
     match value {
         WorkflowValue::Literal { value } => Some(json_type(value)),
@@ -250,8 +247,6 @@ pub(super) fn reference_value<'a>(
         .ok_or_else(|| WorkflowRunError::InvalidValue(format!("uncommitted reference {path:?}")))
 }
 
-/// Count the selected JSON before copying it. Rendered text is bounded when
-/// evaluated, so a template takes the entire inline allowance until commit.
 pub(super) fn construction_bytes(
     expression: &WorkflowValue,
     input: &Value,
@@ -325,8 +320,6 @@ pub(super) fn evaluate_value(
     Ok(value)
 }
 
-/// Construct one bounded object, stopping before retaining an overflowing field.
-/// Loop initializers and Object expressions share this construction boundary.
 pub(super) fn evaluate_object<'a>(
     fields: impl IntoIterator<Item = (&'a str, &'a WorkflowValue)>,
     input: &Value,
@@ -370,7 +363,6 @@ pub(super) fn bounded_value_bytes(value: &Value) -> Result<usize, WorkflowRunErr
     Ok(bytes)
 }
 
-/// Dify's explicit empty operator, separate from the strict boolean predicate.
 fn is_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -412,8 +404,6 @@ fn compare_numbers(
     })
 }
 
-/// Plain conditions borrow their producers. Computed operands coexist only
-/// within a comparison, and short-circuited terms never reserve or evaluate.
 pub(super) fn evaluate_condition<'a, T>(
     predicate: &'a WorkflowPredicate,
     input: &'a Value,
@@ -524,8 +514,6 @@ pub(super) fn evaluate_condition<'a, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Operators use Dify's type-specific vocabulary without string coercion or
-    /// rounding integers through f64. Compile and execution must agree.
     #[test]
     fn typed_conditions_compare_numbers_arrays_and_explicit_empty_values() {
         use serde_json::json;
@@ -633,8 +621,6 @@ mod tests {
         ));
     }
 
-    /// A template is one string: text as is, references as their string or
-    /// JSON text. Its parts are text or references only, in scope.
     #[test]
     fn templates_render_text_and_references_into_one_string() {
         let values = super::super::execution::test_variables(vec![(

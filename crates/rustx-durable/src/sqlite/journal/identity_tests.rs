@@ -1,4 +1,3 @@
-//! Public aliases retain exact identity while ordinary appends use sequence.
 use super::*;
 use crate::sqlite::test_support::{envelope, store};
 use crate::{ConversationStore, InboxStore, JournalStore};

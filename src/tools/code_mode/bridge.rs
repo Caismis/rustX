@@ -345,7 +345,6 @@ impl Vm {
     }
 }
 
-// These futures belong to the invocation. Releasing a VM never drops them.
 #[derive(Default)]
 struct Children<'a> {
     deadline: Option<Instant>,
@@ -356,8 +355,6 @@ struct Children<'a> {
 
 impl<'a> Children<'a> {
     fn admit(&mut self, run: &Run<'a>, vm: &mut Vm) -> Result<(), Stop> {
-        // Consume the finite recovery snapshot in receipt order, loading only
-        // one result at a time. Live calls remain held until it is exhausted.
         while let Some((_, id)) = vm.receipts.pop_first() {
             if let Some(request) = vm.pending.get(&id) {
                 return self.enqueue(run, id, request);
@@ -390,8 +387,6 @@ impl<'a> Children<'a> {
         let children = run.child_cancellation;
         let deadline = self.deadline;
         self.running.push(Box::pin(async move {
-            // A queued future can be polled for the first time by settlement.
-            // Never start its child after a terminal decision or expired lease.
             let response = if cancellation.is_cancelled() {
                 Response::Stop(Stop::Cancelled(cancellation.native_cause()))
             } else if children.is_cancelled() {
@@ -455,7 +450,6 @@ impl<'a> Children<'a> {
 }
 
 pub(super) fn bounded_reply(reply: Reply) -> Reply {
-    // Record the rejection itself, so recovery cannot replay an undeliverable value.
     let Reply::Fulfilled { value } = &reply else {
         return reply;
     };

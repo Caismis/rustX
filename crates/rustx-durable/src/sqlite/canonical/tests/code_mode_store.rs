@@ -1,5 +1,3 @@
-//! Code Mode commits private snapshots in the canonical Tool transaction.
-
 use crate::sqlite::test_support::{
     envelope, response_complete, response_start, store, success_result,
 };
@@ -160,7 +158,6 @@ fn reopen_and_forks_retain_only_their_own_prefix() {
     );
     assert!(parent.code_mode_store().unwrap().values.is_empty());
 
-    // Independent Session forks copy canonical entries under fresh identities.
     let seed = crate::lineage_remap::remap_seed(
         &ConversationId::generate(),
         &history.canonical[..2],

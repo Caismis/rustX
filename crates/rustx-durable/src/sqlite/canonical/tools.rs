@@ -1,5 +1,3 @@
-//! Tool occurrences belong to the assistant block and its matching result message.
-
 use rusqlite::{Connection, OptionalExtension, params};
 use rustx_types::{
     events::types::{RuntimeEvent, RuntimeEventEnvelope},
@@ -215,7 +213,6 @@ pub fn validate_message(
     Ok(())
 }
 
-/// Reads unresolved calls from canonical Assistants and explicit Tool ownership.
 const PENDING: &str = "
     SELECT a.message_ordinal,a.message_id,b.key,json_extract(b.value,'$.id')
     FROM conversation_entries a CROSS JOIN json_each(a.message_json,'$.content') b

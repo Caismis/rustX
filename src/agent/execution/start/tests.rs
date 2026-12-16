@@ -100,18 +100,9 @@ fn idempotent_start_receipt_does_not_republish_live_facts() {
     assert_eq!(observer.events(), expected);
 }
 
-/// A provider-reported measurement is evidence about the exact request
-/// the provider measured. The opaque provider continuation is part of
-/// that request and is invisible to the conversation projection, so a
-/// changed continuation withdraws the evidence instead of letting the
-/// context engine anchor a confident, provider-attributed number onto a
-/// request no provider ever measured.
 #[tokio::test]
 async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
     use crate::context::ProviderObservedInput;
-    // The continuation value comes from a scripted helper: this kernel
-    // treats continuation state as opaque and must never name a
-    // provider protocol, not even in a test.
     use crate::scripted_suites::support::model::scripted_continuation;
 
     let adapter = Arc::new(ScriptedAdapter::new(Vec::new()));
@@ -131,7 +122,6 @@ async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
     )
     .expect("execution construction");
 
-    // A request measured with no continuation at all.
     let measured_identity = Arc::new(RequestObservationIdentity {
         invocation: execution.request.model.primary().invocation_config(),
         continuation: None,
@@ -151,28 +141,19 @@ async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
         "the measurement applies to the request it was taken under"
     );
 
-    // The next request continues a stored provider generation. Its
-    // visible messages may still extend the measured ones, but the
-    // provider now bills the referenced generation as input too.
     execution.pending_continuation = Some(scripted_continuation("generation-1"));
     assert!(
         execution.reusable_observation().is_none(),
         "a measurement from a different continuation is not evidence about this request"
     );
 
-    // A different continued generation is just as foreign as the first.
     execution.pending_continuation = Some(scripted_continuation("generation-2"));
     assert!(execution.reusable_observation().is_none());
 
-    // Returning to the measured identity returns the evidence: the gate
-    // withholds a measurement, it does not destroy one.
     execution.pending_continuation = None;
     assert!(execution.reusable_observation().is_some());
 }
 
-/// The provider boundary is strictly after the durable request-start
-/// transaction. A deterministic request-start fault therefore leaves no
-/// started snapshot and the adapter is never called.
 #[tokio::test]
 async fn provider_is_not_invoked_before_durable_request_start_commit() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Completed {
@@ -233,8 +214,6 @@ async fn provider_is_not_invoked_before_durable_request_start_commit() {
     );
 }
 
-/// A request + context runtime with one counting test contributor that
-/// returns a single User-context proposal.
 fn counting_context_request(
     adapter: &Arc<ScriptedAdapter>,
 ) -> (
@@ -274,19 +253,6 @@ fn counting_context_request(
     (request, runtime, invocation_count)
 }
 
-/// Issue #12 (M9b), cancellation wins before start: Context Assembly is
-/// allowed to finish while cancellation is observable, but the one
-/// model-turn start gate is the linearization point. The execution parks
-/// immediately before the arbitration; the cancellation fully completes
-/// while parked (provably linearized first); the released arbitration
-/// observes it and discards the prepared turn: no provider request, no
-/// `ModelRequestStarted`, no started Request Snapshot, and no
-/// request-scoped context commit.
-///
-/// `TurnStarted` is present: it records that the loop began preparing
-/// the logical turn, which genuinely happened; it implies no request,
-/// no context commit, and no provider side effect. The attempt terminal
-/// is unique and last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_before_start_arbitration_commits_nothing() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Completed {
@@ -301,8 +267,6 @@ async fn cancellation_before_start_arbitration_commits_nothing() {
     let controller = tokio::spawn(async move {
         pre_start.await_park(1).await;
         controller_cancellation.cancel();
-        // The cancellation fully completed while the execution was
-        // parked before the arbitration: it provably linearized first.
         assert!(controller_cancellation.is_cancelled());
         pre_start.release();
     });
@@ -375,9 +339,6 @@ async fn cancellation_before_start_arbitration_commits_nothing() {
     );
 }
 
-/// Issue #129: a `FreshInbound` status prepared before the start gate is
-/// provisional. If cancellation wins that gate, neither its canonical
-/// User context message nor its structured observation is published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_before_model_start_publishes_no_agent_status() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Completed {
@@ -467,13 +428,6 @@ async fn cancellation_before_model_start_publishes_no_agent_status() {
     );
 }
 
-/// Issue #12 (M9b): the exact arbitration race, start winner. The
-/// execution is parked **inside** the arbitration — the start gate is
-/// held, the cancellation check has passed, and the durable commit is
-/// pending. A concurrent canceller's `cancel()` provably cannot complete
-/// while the gate is held; once the commit is released the start fact
-/// is durable, the provider request starts, and the late cancellation
-/// settles that started request as post-start cancellation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_commit_wins_the_arbitration_race_against_cancellation() {
     let adapter = Arc::new(ParkedUntilCancelledAdapter::default());
@@ -498,11 +452,6 @@ async fn start_commit_wins_the_arbitration_race_against_cancellation() {
     let canceller = cancellation.clone();
     let controller = tokio::spawn(async move {
         pre_commit.await_park(1).await;
-        // Release the parked commit, then cancel: the cancel can only
-        // complete after the gate is dropped at the end of the durable
-        // start commit, so cancellation provably linearizes after the
-        // start fact. The parked provider stream then makes the attempt
-        // outcome deterministic regardless of the post-commit schedule.
         pre_commit.release();
         canceller.cancel();
     });
@@ -555,7 +504,6 @@ async fn start_commit_wins_the_arbitration_race_against_cancellation() {
     );
 }
 
-/// A contributor returning one static User-context proposal.
 struct StaticContributor;
 
 impl crate::context::ContextContributor for StaticContributor {
@@ -578,11 +526,6 @@ impl crate::context::ContextContributor for StaticContributor {
     }
 }
 
-/// Issue #12 (M9b): a durable failure **inside** the fused start
-/// transaction — after the request-scoped context append — rolls the
-/// whole transaction back: no context, no snapshot, no
-/// `ModelRequestStarted`, no provider invocation. The attempt settles
-/// with the honest durable-store failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn failed_start_commit_after_context_append_rolls_back_everything() {
@@ -689,7 +632,6 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
     );
 }
 
-/// A pre-step policy that counts its evaluations, then always enters.
 struct CountingEnterPolicy {
     evaluations: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -705,10 +647,6 @@ impl crate::agent::PreStepPolicy for CountingEnterPolicy {
     }
 }
 
-/// Issue #12 (M9b): an inert lifecycle and an attached-but-empty
-/// lifecycle (a counting `AlwaysEnter` policy plus the native
-/// no-deferred-context observer) reach the same start boundary and
-/// produce the same never-started outcome.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inert_and_attached_lifecycles_share_the_start_boundary() {
     for attached in [false, true] {
@@ -719,8 +657,6 @@ async fn inert_and_attached_lifecycles_share_the_start_boundary() {
         let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
         let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
         let mut pre_start = pre_start.expect("pre-start phase installed");
-        // Each iteration gets its own in-memory durable authority; the
-        // default temp-dir store would be shared across iterations.
         let tool_runtime = tool_runtime_with_store(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
             Some(Arc::new(
@@ -1004,8 +940,6 @@ async fn issue383_native_start_wins_and_receipts_remain_truthful() {
     let canceller = cancellation.clone();
     let controller = tokio::spawn(async move {
         parked.await_park(1).await;
-        // Startup owns the cancellation gate. cancel() cannot complete until
-        // the durable transaction returns and releases that same gate.
         parked.release();
         canceller.cancel();
     });

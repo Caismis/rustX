@@ -1,6 +1,4 @@
-//! Desired-source generations of sessionless Workspaces after User commits,
-//! keeping the last good available binding when preparation fails.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -12,7 +10,6 @@ async fn issue385_user_commit_refreshes_desired_source_of_sessionless_workspace(
         let workspace = std::fs::canonicalize(&fixture.workspaces[0]).unwrap();
         write_guidance(&fixture, "available A".into()).await;
         source_settled(&fixture, &SourceTarget::User).await;
-        // Establish last-good A for the Workspace through a real Session.
         let first = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -85,8 +82,6 @@ async fn issue385_user_commit_refreshes_desired_source_of_sessionless_workspace(
             );
             assert!(applications.test_desired_source(&workspace).is_none());
         }
-        // A User commit with zero Sessions in the known Workspace refreshes
-        // only the retained desired source; it creates nothing.
         write_guidance(&fixture, "desired B".into()).await;
         source_settled(&fixture, &SourceTarget::User).await;
         assert_eq!(
@@ -131,8 +126,6 @@ async fn issue385_user_commit_refreshes_desired_source_of_sessionless_workspace(
             );
             desired.revision.clone()
         };
-        // A new Session binds last-good A while the newer desired B defers to
-        // natural residency; creation itself drives no preparation.
         let second = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -179,8 +172,6 @@ async fn issue385_user_commit_refreshes_desired_source_of_sessionless_workspace(
                 .all(|unit| matches!(unit, UnitApplication::Preparing))
         );
         fixture.manager.load(&second.id, None).await.unwrap();
-        // A cache-impacting instructions change needs no consent: residency
-        // prepares the desired source and commits it automatically.
         let adopted = session_applied(&fixture, &second.id).await;
         assert_eq!(
             adopted.units[&ApplyUnit::Instructions],
@@ -267,8 +258,6 @@ async fn issue385_failed_preparation_after_user_commit_keeps_last_good_available
                 .entries
                 .is_empty()
         );
-        // The new Session binds last-good A; the desired B waits for natural
-        // residency, where its preparation fails.
         let second = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -307,8 +296,6 @@ async fn issue385_failed_preparation_after_user_commit_keeps_last_good_available
                 .values()
                 .all(|unit| *unit != UnitApplication::Ready)
         );
-        // A remains the only available configuration; failed B is retained as
-        // desired source, never silently dropped or published.
         {
             let applications = fixture.manager.applications.lock();
             assert_eq!(
@@ -341,7 +328,6 @@ async fn issue385_failed_preparation_after_user_commit_keeps_last_good_available
             ),
             "available A"
         );
-        // A Session created after the failure still binds A, never invalid B.
         let third = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -394,7 +380,6 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
         let selected = |model: &crate::model::catalog::ModelRef| {
             Some(crate::model::session::SessionModelConfig::of(model.clone()))
         };
-        // Establish last-good A (default model local/a) through a real Session.
         let first = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -454,8 +439,6 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
                 .entries
                 .is_empty()
         );
-        // Typed model edits publish only the creation catalog, even with no
-        // Session to drive a preparation. An added model is immediately visible.
         let mut added = issue459_authored_a(&fixture).await;
         added.id = "c".into();
         write(
@@ -489,7 +472,6 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
                 .any(|entry| entry.model.as_str() == "local/c")
         );
 
-        // Changing the default is also effective for creation at commit.
         write(
             &fixture,
             0,
@@ -536,8 +518,6 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
             assert_ne!(available.source_revisions, context.source_revisions);
             context.source_revisions.clone()
         };
-        // The catalog gives the new Session local/b. The remaining source
-        // generation waits for residency, without preparing during creation.
         let second = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -585,8 +565,6 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
         assert!(fixture.manager.applications.is_deferred(second.id.as_str()));
         fixture.manager.load(&second.id, None).await.unwrap();
         let settled = session_settled(&fixture, &second.id).await;
-        // B is session-effectively identical to S2: publication applies every
-        // unit in place without a candidate and without any preparation.
         assert!(
             settled
                 .units
@@ -634,8 +612,6 @@ async fn issue385_future_default_source_generation_publishes_without_session_mut
             );
             assert_eq!(available.config.initial_model().model, model_b);
         }
-        // Sessions created after publication bind the new default; the resident
-        // Session keeps its own selection and registers no new work.
         let third = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -719,14 +695,11 @@ async fn issue385_failed_future_default_publication_keeps_last_good_available() 
                 .entries
                 .is_empty()
         );
-        // An external edit still goes through ordinary generation preparation.
         issue459_edit(&fixture, |document| {
             document["agent"]["model"]["model"] = "local/b".into();
         })
         .await;
         source_settled(&fixture, &SourceTarget::User).await;
-        // The joining Session binds last-good A while the unpublished
-        // generation B defers to natural residency.
         let second = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -760,8 +733,6 @@ async fn issue385_failed_future_default_publication_keeps_last_good_available() 
                 .all(|unit| *unit != UnitApplication::Ready)
         );
         assert!(fixture.manager.applications.is_deferred(second.id.as_str()));
-        // The Workspace source breaks before publication; the deferred capture
-        // fails and last-good A remains the only available configuration.
         std::fs::write(fixture.workspaces[0].join("rustx.toml"), "broken = [").unwrap();
         fixture
             .manager
@@ -803,7 +774,6 @@ async fn issue385_failed_future_default_publication_keeps_last_good_available() 
                 "the broken generation is retained as the failed desired source"
             );
         }
-        // A Session created before any retry still binds last-good A.
         let third = fixture
             .manager
             .create_session(SessionPersistentState {
@@ -826,8 +796,6 @@ async fn issue385_failed_future_default_publication_keeps_last_good_available() 
                 .model,
             selected(&model_a)
         );
-        // Repairing the source retries through the existing reconcile path; the
-        // retained generation publishes without any Session residency.
         std::fs::write(
             fixture.workspaces[0].join("rustx.toml"),
             "[environment]\nRESIDENCY_SESSION = \"A\"\n",

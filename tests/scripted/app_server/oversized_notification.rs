@@ -1,4 +1,3 @@
-//! Actual WS notification overflow preserves the native effect and requires CP repair.
 use super::super::{Fixture, app_server_conformance::AppServerConformanceDriver, bounded};
 use super::{call, connected, initialize};
 use crate::app_server::protocol::*;
@@ -7,7 +6,6 @@ use crate::runtime_client::{RuntimeClientCursor, event::RuntimeClientEvent};
 struct Following {
     target: AttachmentTarget,
     registration: String,
-    /// Complete decoded native records; this is not a client reducer's Applied cursor.
     received: RuntimeClientCursor,
 }
 

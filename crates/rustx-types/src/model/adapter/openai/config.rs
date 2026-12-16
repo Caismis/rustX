@@ -65,7 +65,6 @@ impl OpenAiAdapterConfig {
 }
 
 impl std::fmt::Debug for OpenAiAdapterConfig {
-    /// Redacted: the API key never appears in debug output.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenAiAdapterConfig")
             .field("api_key", &"<redacted>")

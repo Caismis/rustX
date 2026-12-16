@@ -32,18 +32,11 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 
-/// A call-site-local startup destination and a generation-checked publication plan.
-/// The target is never serialized. A composition may fail before publication;
-/// its private seed must not create visible catalog membership.
-/// Opening any existing node produces an unchanged plan and writes nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct PlannedCatalog {
     target: SessionId,
     target_node: SessionNodeId,
-    /// The complete document to persist.
     document: CatalogDocument,
-    /// Whether the plan differs from the catalog it was planned against.
-    /// An unchanged plan commits nothing.
     changed: bool,
 }
 
@@ -62,10 +55,6 @@ impl PlannedCatalog {
         Ok(())
     }
 
-    /// The explicit destination node of this startup plan, and its Session-local state.
-    ///
-    /// Read from the planned document, not from the catalog on disk: this is
-    /// the destination the caller must compose for.
     pub(crate) fn destination_lineage(
         &self,
     ) -> Result<(SessionId, SessionNode, SessionPersistentState), SessionError> {
@@ -74,10 +63,6 @@ impl PlannedCatalog {
 }
 
 impl SessionCatalog {
-    /// Prepare real benchmark databases, then publish the validated catalog once.
-    /// The caller holds the fixture catalog exclusively before starting measurement.
-    /// Database initialization, identity reservations and the final durable catalog
-    /// commit use their ordinary owners; no measured read path is replaced.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn seed_benchmark_sessions(
         &mut self,
@@ -105,12 +90,6 @@ impl SessionCatalog {
             .collect()
     }
 
-    /// A planned catalog transition that changes nothing.
-    ///
-    /// An unpublished catalog — a first launch, see
-    /// [`Self::create_unpublished`] — still has a pending first write, so
-    /// its "unchanged" plan commits the document it was built with. Every
-    /// other catalog commits nothing.
     #[must_use]
     pub(crate) fn plan_unchanged(&self, target: &SessionId) -> PlannedCatalog {
         PlannedCatalog {
@@ -121,8 +100,6 @@ impl SessionCatalog {
         }
     }
 
-    /// Plan a client routing target independently of the durable graph default.
-    /// Neither an explicit historical node nor the default node causes publication.
     pub(crate) fn plan_attachment(
         &self,
         session_id: &SessionId,
@@ -137,8 +114,6 @@ impl SessionCatalog {
         })
     }
 
-    /// Plans the publication of a prepared independent Session without
-    /// publishing it.
     pub(crate) fn plan_session(
         &self,
         prepared: &PreparedLineage,
@@ -152,10 +127,6 @@ impl SessionCatalog {
         })
     }
 
-    /// Commits one planned transition as a single catalog transaction.
-    ///
-    /// A plan that changes nothing writes nothing: an unchanged document is
-    /// not rewritten just because a launch looked at it.
     pub(crate) fn commit_planned(&mut self, planned: PlannedCatalog) -> Result<(), SessionError> {
         if !planned.changed {
             return Ok(());
@@ -251,10 +222,6 @@ impl SessionCatalog {
                 id: prepared.session_id.clone(),
                 name: prepared.name.clone(),
                 generated_title: prepared.generated_title.clone(),
-                // The projection of the frozen seed, persisted at the same
-                // visibility commit that publishes the lineage itself: a
-                // fork destination lists its first retained
-                // user message without ever opening its store.
                 display_preview: prepared.display_preview.clone(),
                 created_at: now,
                 last_prompt_at: None,
@@ -360,8 +327,6 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: "catalog generation exhausted".into(),
             })?;
-        // Assign the catalog commit identity only to newly admitted ownership.
-        // Metadata-only commits and repeated selection retain the old generation.
         let owners: Vec<_> = next
             .sessions
             .iter()
@@ -384,9 +349,6 @@ impl SessionCatalog {
                 .ownership_generation = generation;
         }
         validate_document(&next)?;
-        // Membership evidence belongs to the visibility commit, including
-        // uncertain directory durability. Cleanup/recovery commits with unchanged
-        // membership emit nothing. This covers creation, copies and deletion.
         let membership: Vec<_> =
             self.document
                 .sessions
@@ -451,7 +413,7 @@ impl SessionCatalog {
     }
 }
 
-#[allow(clippy::too_many_lines)] // One ordered audit of all durable catalog invariants.
+#[allow(clippy::too_many_lines)]
 pub(super) fn validate_document(document: &CatalogDocument) -> Result<(), SessionError> {
     for id in &document.private_sessions {
         validate_id(id.as_str(), "private Session")?;
@@ -609,9 +571,6 @@ pub(super) fn validate_id(value: &str, kind: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
-/// Normalizes one user-supplied Session name into the single bounded line a
-/// selector row can show. A name that survives this is exactly what the row
-/// displays, so no renderer has to defend itself against a name.
 pub(super) fn normalize_name(name: &str) -> Result<String, SessionError> {
     let name = single_line(name);
     if name.is_empty() || name.chars().count() > SESSION_NAME_LIMIT {
@@ -643,9 +602,6 @@ fn atomic_write(
             path: temporary.clone(),
             detail: error.to_string(),
         })?;
-    // Count the actual logical payload supplied to the catalog write, not a
-    // file length sampled before the write. `write_all` either writes every
-    // byte or errors, so the supplied payload is the full length.
     let write_result = file.write_all(bytes);
     write_result.map_err(|error| CatalogCommitError::NotCommitted {
         path: temporary.clone(),
@@ -676,8 +632,6 @@ fn atomic_write(
         path: path.to_path_buf(),
         detail: error.to_string(),
     })?;
-    // The rename above is the visibility commit point. Every error after it
-    // is therefore a different outcome from a pre-commit write failure.
     #[cfg(test)]
     if write_fault == Some(CatalogWriteFault::AfterRename) {
         return Err(CatalogCommitError::CommittedButDurabilityUncertain {
@@ -694,8 +648,6 @@ fn atomic_write(
     Ok(())
 }
 
-// Preserve fallible publication of the owned directory and post-rename error
-// classification. Ancestor power-loss persistence is outside this contract.
 pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
     crate::runtime::local_storage::logical_operations::record_catalog_directory_sync();
     File::open(path)?.sync_all()

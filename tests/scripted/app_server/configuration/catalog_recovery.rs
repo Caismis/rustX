@@ -1,17 +1,6 @@
-//! Mixed catalog publications that remove a selected model or profile:
-//! accepted inbound waits for explicit recovery, the rest of the generation
-//! commits automatically, and cold Sessions receive the publication on
-//! residency.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
-/// Issue #459: inbound accepted before a publication makes the selection
-/// unavailable is held, never run on the removed Profile and never dropped.
-/// The admission pass for it is parked before the coordinator lock while the
-/// publication commits, so it observes the unavailable selection. Held work
-/// does not make the Session busy for the explicit correction — otherwise the
-/// selection could never be fixed — and committing a valid selection admits
-/// it with exactly that selection's parameters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recovery() {
     use serde_json::json;
@@ -39,7 +28,6 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
         applied(&fixture, 0).await;
         fixture.gates[0].release();
 
-        // Accepted while `fast` is published; its admission pass parks.
         let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
         let release = gate.arm_scoped();
         runtime.install_configuration_admission_gate(gate.clone());
@@ -56,14 +44,10 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
             issue459_profiles(&authored, "deep", std::slice::from_ref(&deep)),
         )
         .await;
-        // Queued input owns no committed resource: the publication commits
-        // while it waits.
         applied(&fixture, 0).await;
         assert!(runtime.model_view().unavailable.is_some());
         drop(release);
 
-        // The held item is not run on the removed Profile, and it does not
-        // block the correction; committing the correction admits it.
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         fixture
             .manager
@@ -93,14 +77,7 @@ async fn issue459_inbound_accepted_before_publication_waits_for_explicit_recover
     .await;
 }
 
-/// Issue #459, the mixed-generation acceptance contract. One valid source
-/// generation removes the selected `local/a`, adds `local/c` as the new
-/// default and changes the root instructions. The idle Session commits the
-/// whole generation automatically: it discovers `local/c`, reports `local/a`
-/// unavailable without substituting anything, and refuses new work until
-/// `session/setModel(local/c)`; the next Attempt then sends `local/c` with
-/// the committed instructions.
-#[allow(clippy::too_many_lines)] // one ordered acceptance sequence
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_removed_model_with_instructions_change_commits_and_recovers_explicitly() {
     use crate::model::catalog::ModelRef;
@@ -149,12 +126,10 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
             "{application:?}"
         );
 
-        // Discovery agrees on both native surfaces: `local/c`, never `local/a`.
         let catalog =
             super::super::protocol::read_native_catalog_result(client.model_catalog().unwrap());
         assert_eq!(catalog, runtime.model_catalog());
         assert_eq!(issue459_model_refs(&runtime), ["local/b", "local/c"]);
-        // The Session keeps `local/a`, reported unavailable, nothing substituted.
         let view = runtime.model_view();
         assert_eq!(view.configured, model("local/a"));
         assert!(view.unavailable.as_deref().unwrap().contains("local/a"));
@@ -181,7 +156,6 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
             [] as [std::string::String; 0]
         );
 
-        // Explicit recovery keeps the committed instructions.
         let view = fixture
             .manager
             .set_model(&id, model("local/c"))
@@ -213,11 +187,6 @@ async fn issue459_removed_model_with_instructions_change_commits_and_recovers_ex
     .await;
 }
 
-/// Issue #459: the mixed contract on a cold Session. The generation that
-/// removes the selected `local/a` and changes the instructions arrives while
-/// the Session is not resident: nothing is composed for it and its retained
-/// binding is untouched. Natural residency publishes and commits it exactly
-/// as for a resident Session, and explicit recovery keeps the commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_cold_session_receives_mixed_publication_on_residency() {
     use crate::model::catalog::ModelRef;
@@ -258,7 +227,6 @@ async fn issue459_cold_session_receives_mixed_publication_on_residency() {
         while !fixture.manager.applications.is_deferred(id.as_str()) {
             changed.changed().await.unwrap();
         }
-        // Cold: nothing composed, the retained binding is exactly as it was.
         assert!(fixture.manager.configuration_runtime(&id).is_none());
         let cold = retained();
         assert_eq!(cold.binding_revision, before.binding_revision);
@@ -268,7 +236,6 @@ async fn issue459_cold_session_receives_mixed_publication_on_residency() {
             "issue459 adopted instructions"
         );
 
-        // Residency publishes the catalog and commits the generation.
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let application = applied(&fixture, 0).await;
@@ -292,7 +259,6 @@ async fn issue459_cold_session_receives_mixed_publication_on_residency() {
             Err(InboundAdmissionError::ModelUnavailable { .. })
         ));
 
-        // Explicit recovery keeps the committed generation.
         let view = fixture
             .manager
             .set_model(&id, model("local/c"))
@@ -326,13 +292,7 @@ fn issue459_replace_profile(document: &mut toml::Value, removed: &str, added: (&
     profiles.insert(added.0.into(), profile.into());
 }
 
-/// Issue #459: the removed-Profile form of the mixed contract. One source
-/// generation removes the pinned `fast`, adds `deep`, drops the admitted
-/// `find` tool and admits `reviewer`. The idle Session commits the
-/// complete capability closure automatically and reports `fast` unavailable;
-/// selecting `deep` then runs on the committed tools, and the replaced
-/// closure is retired once its leases settle.
-#[allow(clippy::too_many_lines)] // one ordered acceptance sequence
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue459_removed_profile_with_capability_change_commits_and_recovers_explicitly() {
     use serde_json::json;
@@ -389,7 +349,6 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
             "{application:?}"
         );
 
-        // Discoverable on both surfaces, the removed Profile explicit.
         let catalog =
             super::super::protocol::read_native_catalog_result(client.model_catalog().unwrap());
         assert_eq!(catalog, runtime.model_catalog());
@@ -407,7 +366,6 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
         assert_eq!(view.configured, issue459_pinned(Some("fast")));
         assert!(view.unavailable.as_deref().unwrap().contains("fast"));
         assert_eq!(view.effective, selected.effective);
-        // The complete capability closure was replaced.
         let committed = runtime.runtime_resources();
         assert!(!Arc::ptr_eq(
             capability.tool_registry(),
@@ -436,7 +394,6 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
         let change = configuration_changes(&runtime).pop().unwrap();
         assert!(change.tools.removed.names.contains(&"find".to_owned()));
 
-        // `deep` is selected against the committed capabilities.
         let view = fixture
             .manager
             .set_model(&id, issue459_pinned(Some("deep")))
@@ -454,7 +411,6 @@ async fn issue459_removed_profile_with_capability_change_commits_and_recovers_ex
             .unwrap()[&id]
             .clone();
         assert_eq!(binding.session_model(), &issue459_pinned(Some("deep")));
-        // The older closure is retired: no runtime owner holds its tools.
         let registry = capability.tool_registry().clone();
         drop((before, capability, committed));
         runtime.settle_configuration_resources().await;

@@ -1,10 +1,5 @@
-//! Attempt execution and settlement handoff, and explicit Attempt
-//! cancellation.
-
 use super::*;
 
-/// A read-only receipt of the coordinator's existing execution handoff.
-/// The ordinal is the already-admitted attempt count, not an observation cursor.
 #[derive(Debug, Clone)]
 pub(crate) struct NativeAttemptSettlement {
     pub ordinal: u64,
@@ -12,7 +7,6 @@ pub(crate) struct NativeAttemptSettlement {
     pub outcome: NativeAttemptOutcome,
 }
 
-/// Finite classification borrowed from the authoritative Agent execution result.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum NativeAttemptOutcome {
     Completed,
@@ -60,11 +54,8 @@ pub enum CancelAttemptError {
 }
 
 impl RuntimeInner {
-    /// Runs one attempt to settlement against the coordinator-owned
-    /// cancellation trigger (the same handle `cancel_current_attempt`
-    /// requests cancellation on).
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_lines)] // one ordered ownership transaction
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn run_attempt(
         self: &Arc<Self>,
         attempt_id: AttemptId,
@@ -84,9 +75,6 @@ impl RuntimeInner {
     ) -> crate::agent::AgentExecutionResult {
         let observer = RuntimeObserver::new(self);
         let monotonic_clock = Arc::clone(&self.monotonic_clock);
-        // The context runtime is derived from the frozen snapshot, so the
-        // attempt's window, output budget, and summary invocation all agree
-        // with the model it was admitted with.
         let context_runtime = self
             .context_runtime_with_assembly(
                 &model,
@@ -142,16 +130,6 @@ impl RuntimeInner {
             model_timeout_policy,
             tool_deadline_policy,
             monotonic_clock,
-            // The attempt-scoped subagent seam. It is derived from the very
-            // generation and model configuration this attempt was admitted
-            // with, under the same admission linearization, so a subagent
-            // invoked by this attempt resolves exactly that generation — not
-            // whatever generation happens to be runtime-current when the
-            // model issues the call.
-            // A runtime whose model authority is frozen (a subagent child)
-            // owns neither a subagent registry nor a catalog to resolve a
-            // named definition's explicit model against, so the seam is
-            // absent on both counts rather than half-present.
             subagent_context: self
                 .subagents
                 .is_some()
@@ -228,10 +206,6 @@ impl RuntimeInner {
             &self.tool_runtime,
             lifecycle,
         )
-        // Neither rejection is reachable: `conversation_id` *is* the tool
-        // runtime's own identity (the runtime has no independent
-        // conversation authority to disagree with it), and construction
-        // validated the coordinator against that same runtime.
         .expect("the conversation runtime derives its identity from this tool runtime");
         if let crate::runtime::recovery::ResumeDisposition::ResumeToolBatch(batch) =
             self.recovery.resume()
@@ -242,8 +216,6 @@ impl RuntimeInner {
         if let Some(goal) = goal_executor {
             execution.bind_goal_executor(goal);
         }
-        // Test-only: hand the armed M9b start-boundary pause to exactly this
-        // attempt's execution.
         #[cfg(test)]
         {
             let pause = self
@@ -288,13 +260,6 @@ impl RuntimeInner {
         settled.publish()
     }
 
-    /// The settlement path of one attempt: transfer the authoritative
-    /// conversation state back to the coordinator, clear the current-attempt
-    /// slot, then hand off to the next admission when the mailbox holds
-    /// pending work.
-    ///
-    /// The result is consumed by value: its `conversation` becomes the
-    /// coordinator's authoritative conversation state again.
     #[allow(clippy::needless_pass_by_value)]
     pub(super) fn finish_attempt(
         self: &Arc<Self>,
@@ -314,16 +279,6 @@ impl RuntimeInner {
         }
         {
             let mut state = self.lock_state();
-            // An active-attempt durable canonical-write failure means the
-            // durable authority rejected a required commit while the
-            // conversation's single mutable state was checked out: the
-            // runtime must not silently return to a false `Healthy` state
-            // and admit future work as though storage were fine (Issue
-            // #63). This is an already-terminal durable failure, so it
-            // enters the explicit `DurabilityFailed` state immediately;
-            // the settled attempt's conversation state is still restored
-            // (its in-memory content stayed consistent with the durable
-            // Ledger: the failed commit installed nothing).
             let durable_failure = result.durable_failure.clone();
             let ordinal = state.foreground.admitted_attempts;
             state.foreground.latest_settlement = Some(NativeAttemptSettlement {
@@ -358,13 +313,6 @@ impl RuntimeInner {
             }
             drop(finished);
             self.settlement.notify_waiters();
-            // Test-only gate: the conversation state is restored and the
-            // current-attempt slot is cleared, but the next-admission
-            // handoff has not run yet. An enqueue during this park
-            // deterministically races the settlement boundary. The gate
-            // parks only when armed and disarms after one park. The gate
-            // handle is extracted before the park so the probe mutex is not
-            // held while parked.
             #[cfg(test)]
             let settlement_gate = self
                 .probe
@@ -377,14 +325,7 @@ impl RuntimeInner {
                 gate.enter();
             }
         }
-        // The exact triggering Attempt has returned its capture future; if it
-        // never transferred that capture, no worker can now own the slot.
         self.settle_abandoned_async_capture(Some(&attempt_id));
-        // Test-only gate: the coordinator lock is released and the
-        // current-attempt slot is already clear, but this task has not run
-        // its final admission callback and has not returned, so it still
-        // holds the attempt-task admission. A drain that observed the empty
-        // slot must not be able to publish quiescence here.
         #[cfg(test)]
         let attempt_exit_gate = self
             .probe
@@ -496,9 +437,6 @@ impl ConversationRuntime {
         let pause = match &current.provenance {
             AttemptProvenance::GoalContinuation(expected)
             | AttemptProvenance::RecoveredGoalContinuation(expected) => {
-                // Composition gates future automation, not interrupt intent
-                // for already-admitted work. Recovery can retain exact Goal
-                // authority even when the reopened profile disables Goal.
                 self.inner.tool_runtime.goal().map(|domain| {
                     self.inner
                         .mailbox
@@ -509,8 +447,6 @@ impl ConversationRuntime {
         };
         let failure = match pause {
             None | Some(Ok(Ok(_))) => None,
-            // A genuine durable failure: fail closed through the existing
-            // absorbing runtime durability authority.
             Some(Ok(Err(error))) => {
                 let diagnostic = error.to_string();
                 self.inner.record_durability_failure(
@@ -520,13 +456,8 @@ impl ConversationRuntime {
                 );
                 Some(diagnostic)
             }
-            // The runtime no longer admits semantic commits, so it can no
-            // longer admit a Goal round either. This is a lifecycle refusal,
-            // not a storage fault, and earns no durability fact.
             Some(Err(error)) => Some(error.to_string()),
         };
-        // Containment is unconditional: the interrupted attempt is cancelled
-        // whether or not the durable pause committed.
         let _ = cancellation.request_cancel(CancellationReason::UserRequested);
         match failure {
             None => Ok(attempt_id),
@@ -534,28 +465,6 @@ impl ConversationRuntime {
         }
     }
 
-    /// Commits a one-shot child cancellation intent into the runtime-owned
-    /// cancellation state (Issue #60 child side).
-    ///
-    /// This is the subagent child control plane's `ParentFrame::Cancel`
-    /// sink: the cancellation never waits for an observation to be
-    /// delivered. Under the one coordinator lock that also owns attempt
-    /// admission:
-    ///
-    /// - a current attempt exists ⇒ its [`AgentCancellation`] receives the
-    ///   cancellation immediately, through the same M9b model-turn start
-    ///   gate as every other cancellation request;
-    /// - no attempt exists yet ⇒ the intent is retained as the coordinator's
-    ///   one-shot sticky cancellation and the next admission consumes it, so
-    ///   the admitted attempt starts already-cancelled and its first
-    ///   model-turn arbitration resolves `CancelledBeforeStart`.
-    ///
-    /// The intent is sticky but one-shot: the child is a one-shot runtime,
-    /// so at most one admission ever consumes it. The child control plane
-    /// is its only producer; a parent conversation never arms it.
-    ///
-    /// Returns the cancelled current attempt identity, or `None` when the
-    /// intent was retained for the next admission.
     pub(crate) fn cancel_current_or_next_attempt(
         &self,
         reason: CancellationReason,

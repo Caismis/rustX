@@ -1,5 +1,3 @@
-//! Real Client mount views and local User-root alias handling.
-
 use super::*;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -898,8 +896,6 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
                 .is::<rustx_execution_server::WriteOutcomeUnknown>()
         );
         assert!(endpoint.user_skill_flight_unsettled_for_test(&home));
-        // Client reset must release its physical authority lock while Host
-        // attachment work is still held inside the data checkout.
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
@@ -926,7 +922,6 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
         .unwrap();
         Fixture::admit_execution_pair(&endpoint).await;
         assert_eq!(client.id(), pid);
-        // Replaying the old timeout capability cannot affect the new pair.
         stale_timeout();
         assert!(endpoint.control().is_none());
         let current = fixture

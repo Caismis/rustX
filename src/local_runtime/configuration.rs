@@ -76,7 +76,6 @@ pub struct UserConfigManager {
     pub(super) sources: UserConfigSources,
     runtime_root_origin: Origin,
     pub(super) resource_io: crate::runtime::CancellationSignal,
-    /// Process-local automatic repair observations, shared by every clone.
     repairs: repair::RepairLedger,
     pub(super) plugin_index: std::sync::Arc<crate::plugins::PluginIndex>,
     #[cfg(test)]
@@ -108,11 +107,9 @@ impl ConfigurationHooks {
             hook();
         }
     }
-    /// Make the next I/O step named `point` fail, once.
     pub(crate) fn fail_once(&self, point: &'static str) {
         self.1.lock().unwrap().insert(point);
     }
-    /// Whether the I/O step named `point` is injected to fail now.
     pub(crate) fn fault(&self, point: &'static str) -> bool {
         self.1.lock().unwrap().remove(point)
     }
@@ -156,7 +153,6 @@ pub struct AdmittedSessionConfig {
     prospective: Box<ProspectiveSessionConfig>,
 }
 
-/// Shared authority, source overlay and path capture, before domain validation.
 #[derive(Clone)]
 struct LayerCapture {
     revisions: BTreeMap<PathBuf, String>,
@@ -164,14 +160,11 @@ struct LayerCapture {
     identity: String,
     merged: RuntimeLayer,
     provenance: BTreeMap<String, Origin>,
-    /// The `agent.workflows` of the User and the Workspace document: each
-    /// enables only its own scope's files.
     scoped_workflows: [Vec<crate::runtime::workflow::WorkflowId>; 2],
     scoped_plugins: [super::plugin_resources::PluginPackageLayers; 2],
     plugin_catalogs: super::plugin_resources::PluginCatalogs,
 }
 
-/// Canonical source/configuration capture before any launch resource preparation.
 pub(crate) struct SourceCapture {
     user_workflow_revision: super::resource_directory::WorkflowRevision,
     definitions: Vec<crate::runtime::capability_inspection::ResourceDefinition>,
@@ -189,7 +182,6 @@ pub(crate) struct SourceCapture {
     plugin_mcp_servers: crate::tools::mcp::McpServerBindings,
 }
 
-/// Physical identity of the Server-side authored Workspace resource root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkspaceResourceIdentity {
     device: u64,
@@ -235,8 +227,6 @@ pub struct ProspectiveSessionConfig {
     pub(crate) skill_sources: Vec<crate::skills::AutomaticSkillRoot>,
 }
 
-/// Captured authority for the two independent policy units, including when
-/// resource resolution fails. Both source and runtime composition consume it.
 #[derive(Clone)]
 pub(crate) struct IndependentPolicy {
     pub(crate) config: CurrentRuntimeConfig,

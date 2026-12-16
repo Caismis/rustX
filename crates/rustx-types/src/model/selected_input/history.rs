@@ -1,5 +1,3 @@
-//! Immutable canonical bodies beyond the hot selection live in an anonymous file.
-//! File offsets are append-only, including across clones of a warm frozen cut.
 use super::{Arc, FrozenModelInput, InputNode, MessageBlock, ModelInputMessage, Mutex, OnceLock};
 use crate::context::resources::COMPACTION_RESOURCE_BYTES_MAX;
 use sha2::{Digest, Sha256};
@@ -85,8 +83,6 @@ impl InputNode {
     }
 }
 
-/// Explicit borrowed access needs stable addresses until the caller releases
-/// its selection. Never pin those reads in the shared manifest or warm owner.
 #[derive(Default, Debug)]
 pub(super) struct BorrowedBodies(OnceLock<Box<[OnceLock<Arc<ModelInputMessage>>]>>);
 impl Clone for BorrowedBodies {

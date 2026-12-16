@@ -22,16 +22,10 @@ use crate::tools::types::ToolExecutionStatus;
 use super::child;
 use super::harness::{Durable, Lab};
 
-// ---------------------------------------------------------------------------
-// Shared assertions
-// ---------------------------------------------------------------------------
-
-/// Whether the durable authority holds the provider outcome P.
 fn has_p(durable: &Durable) -> bool {
     durable.has_event(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. }))
 }
 
-/// Whether the durable authority holds the canonical Assistant acceptance C.
 fn has_c(durable: &Durable) -> bool {
     durable.has_event(|event| {
         matches!(
@@ -41,7 +35,6 @@ fn has_c(durable: &Durable) -> bool {
     })
 }
 
-/// Whether any durable tool execution ever started.
 fn has_tool_start(durable: &Durable) -> bool {
     durable.has_event(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. }))
 }
@@ -75,7 +68,6 @@ fn assert_one_summary_with_retained_originals(durable: &Durable) {
     assert_eq!(projected.messages.len(), retained.len() + 1);
 }
 
-/// The canonical model-visible message shapes, in order.
 fn shapes(messages: &[MessageBlock]) -> Vec<&'static str> {
     messages
         .iter()
@@ -121,12 +113,6 @@ fn assert_publication_implication(durable: &Durable) {
     }
 }
 
-/// The whole canonical history of one lineage, rendered for identity search.
-///
-/// Deliberately a debug rendering of every block: what the cut rows need to
-/// see is that a *source* identity survives as text anywhere in the copied
-/// prefix — in a tool result payload, in an Agent Status footer, in a message
-/// source — without caring which shape carried it.
 fn canonical_text(messages: &[MessageBlock]) -> String {
     messages
         .iter()
@@ -135,8 +121,6 @@ fn canonical_text(messages: &[MessageBlock]) -> String {
         .join("\n")
 }
 
-/// The rendered text of every canonical Agent Status message, in canonical
-/// order.
 fn status_texts(messages: &[MessageBlock]) -> Vec<String> {
     messages
         .iter()
@@ -162,7 +146,6 @@ fn status_texts(messages: &[MessageBlock]) -> Vec<String> {
         .collect()
 }
 
-/// The number of canonical Agent Status messages carrying the Todo module.
 fn todo_status_count(durable: &Durable) -> usize {
     durable
         .canonical()
@@ -175,7 +158,6 @@ fn todo_status_count(durable: &Durable) -> usize {
         .count()
 }
 
-/// The number of durable Todo suppression facts.
 fn todo_emission_count(durable: &Durable) -> usize {
     durable.count_events(|event| {
         matches!(
@@ -186,12 +168,10 @@ fn todo_emission_count(durable: &Durable) -> usize {
     })
 }
 
-/// The number of durable model-request start facts.
 fn model_request_start_count(durable: &Durable) -> usize {
     durable.count_events(|event| matches!(event, RuntimeEvent::ModelRequestStarted { .. }))
 }
 
-/// The canonical tool results, by call id.
 fn tool_results(messages: &[MessageBlock]) -> Vec<(String, ToolExecutionStatus)> {
     messages
         .iter()
@@ -204,15 +184,6 @@ fn tool_results(messages: &[MessageBlock]) -> Vec<(String, ToolExecutionStatus)>
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Issue #130 — process-local PostToolBatch and durable Todo suppression
-// ---------------------------------------------------------------------------
-
-/// A settled tool batch leaves its `PostToolBatch` marker only in the dying
-/// attempt. Because the durable tool-start fact proves that external work
-/// happened, rustX intentionally terminalizes that attempt on recovery rather
-/// than replaying a post-tool continuation. The reopened runtime receives no
-/// inherited marker and recovery itself cannot create a model step from it.
 #[test]
 fn post_tool_batch_marker_is_not_recovered_after_external_side_effect_blocks_continuation() {
     let lab = Lab::new();
@@ -237,12 +208,6 @@ fn post_tool_batch_marker_is_not_recovered_after_external_side_effect_blocks_con
     assert_eq!(todo_emission_count(&durable), 0);
     let starts_before = model_request_start_count(&durable);
 
-    // This crash is before the attempt's next model step. The settled
-    // ToolResult does not erase the earlier ToolExecutionStarted evidence, so
-    // recovery classifies the dead attempt as an external-outcome-known
-    // attempt and terminalizes it. This is the external-side-effect recovery
-    // contract: no post-tool continuation is replayed, and the process-local
-    // marker is not reconstructed as a way around that decision.
     let mut resumed = lab.spawn(child::RESUME_IDLE, None);
     assert_eq!(
         resumed.wait_note_prefixed("recovery:"),
@@ -261,10 +226,6 @@ fn post_tool_batch_marker_is_not_recovered_after_external_side_effect_blocks_con
     assert_eq!(todo_emission_count(&durable), 0);
 }
 
-/// A Todo reminder committed with model-turn start remains the suppression
-/// authority after a real process death and reopen. A later `FreshInbound`
-/// opportunity evaluates normally but suppresses the identical semantic
-/// reminder through the bounded latest-emission head.
 #[test]
 fn committed_todo_suppression_survives_process_death() {
     let lab = Lab::new();
@@ -331,10 +292,6 @@ fn committed_todo_suppression_survives_process_death() {
     );
 }
 
-/// A prepared Todo candidate that loses before the model-turn-start commit
-/// leaves neither canonical status nor durable suppression. After recovery
-/// settles the dead continuation, a normal `FreshInbound` opportunity may emit
-/// the same reminder exactly once.
 #[test]
 fn uncommitted_todo_emission_does_not_survive_process_death() {
     let lab = Lab::new();
@@ -363,10 +320,6 @@ fn uncommitted_todo_emission_does_not_survive_process_death() {
         "the failed start has no durable suppression head"
     );
 
-    // Recovery intentionally creates no replacement continuation for this
-    // externally-started dead attempt. This idle process proves that recovery
-    // has no PostToolBatch marker or other work to consume before the
-    // independent FreshInbound case below.
     let mut recovered = lab.spawn(child::RESUME_IDLE, None);
     recovered.wait_note("idle");
     recovered.sigkill();
@@ -393,7 +346,6 @@ fn uncommitted_todo_emission_does_not_survive_process_death() {
     );
 }
 
-/// The exact rendered System authority of one persisted request.
 fn system_prompt(durable: &Durable, index: usize) -> String {
     durable
         .request_snapshots()
@@ -414,13 +366,6 @@ fn tool_names(durable: &Durable, index: usize) -> Vec<String> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// 1. Canonical history atomicity
-// ---------------------------------------------------------------------------
-
-/// Death inside the inbound acceptance transaction leaves no half-accepted
-/// message: nothing is pending, nothing is canonical, and the conversation
-/// reopens with no work at all.
 #[test]
 fn inbound_acceptance_is_atomic() {
     let lab = Lab::new();
@@ -451,7 +396,6 @@ fn goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work
         let mut process = lab.spawn(child::GOAL_ROUND, Some(gate));
         process.wait_reached(gate);
         process.sigkill();
-        // Repeated recovery observes the same accepted ordinary work, never a Goal replay.
         for _ in 0..2 {
             let durable = lab.durable();
             let goal = durable.store().load_goal().unwrap().unwrap();
@@ -489,8 +433,6 @@ fn goal84_process_death_cannot_split_round_accounting_from_ordinary_pending_work
     }
 }
 
-/// Once the acceptance transaction committed, the message is durably pending
-/// and nothing else: acceptance is not adoption.
 #[test]
 fn accepted_inbound_survives_as_pending_only() {
     let lab = Lab::new();
@@ -521,8 +463,6 @@ fn accepted_inbound_survives_as_pending_only() {
     assert_eq!(report.resume(), ResumeDisposition::PendingInboundOnly);
 }
 
-/// Accepted inbound that a process never activated to adopt stays exactly one
-/// pending item, whatever happens to that process.
 #[test]
 fn accepted_inbound_is_never_adopted_by_a_dead_process() {
     let lab = Lab::new();
@@ -539,7 +479,6 @@ fn accepted_inbound_is_never_adopted_by_a_dead_process() {
     assert_eq!(durable.recover().pending_inbound(), 1);
 }
 
-/// Death during idle adoption rolls back acceptance and canonical adoption together.
 #[test]
 fn idle_acceptance_and_adoption_roll_back_together() {
     let lab = Lab::new();
@@ -556,8 +495,6 @@ fn idle_acceptance_and_adoption_roll_back_together() {
     assert_eq!(durable.recover().pending_inbound(), 0);
 }
 
-/// After adoption commits, the message is canonical and no longer pending —
-/// never both, never neither.
 #[test]
 fn adopted_inbound_is_canonical_and_no_longer_pending() {
     let lab = Lab::new();
@@ -652,17 +589,9 @@ fn first_turn_admission_is_all_or_nothing_across_process_death() {
     }
 }
 
-/// The same window one turn later, in an ordinary multi-turn conversation.
-///
-/// Nothing about the canonical Surface distinguishes this trailing human
-/// message from the first turn's already-answered one, and the Event Journal
-/// now holds a complete settled attempt, so canonical shape plus "did any
-/// attempt ever exist" cannot tell the two apart. Only the durable answer
-/// obligation the adoption transaction committed can.
 #[test]
 fn a_turn_adopted_after_a_settled_attempt_continues() {
     let lab = Lab::new();
-    // The second occurrence of the boundary is the second turn's adoption.
     let mut process = lab.spawn_nth(child::SECOND_TURN, Some("after:adopt_pending_batch"), 2);
     process.wait_note("first-attempt-settled");
     process.resume();
@@ -691,14 +620,6 @@ fn a_turn_adopted_after_a_settled_attempt_continues() {
     );
 }
 
-/// A turn drained into a **live** attempt at a safe boundary, killed before
-/// the model request that would carry it.
-///
-/// The attempt is still durably non-terminal and its request plane reports the
-/// *previous* request's known outcome, so the attempt classification alone
-/// answers "an external outcome is known, nothing to continue". The obligation
-/// the drain's adoption transaction committed is what keeps the newly adopted
-/// message answerable.
 #[test]
 fn a_turn_drained_into_a_live_attempt_continues() {
     let lab = Lab::new();
@@ -738,29 +659,9 @@ fn a_turn_drained_into_a_live_attempt_continues() {
     );
 }
 
-/// The obligation must survive the recovery terminal that recovery itself
-/// writes — otherwise recovery destroys its own permission.
-///
-/// This is the only row where the *reconciliation* is part of the boundary.
-/// Recovery classifies the interrupted attempt, reports `ContinueAdoptedTurn`,
-/// and in the same pass durably terminalizes the dead attempt with
-/// `RestartInterrupted`. That terminal commits **before** the continuation it
-/// permitted can reach a `ModelRequestStarted`, so a process that dies in the
-/// new attempt-start window reopens onto a journal holding an adopted
-/// canonical turn, a terminal attempt, and — if a recovery terminal counted as
-/// a decision about the turn — no obligation. Nothing is pending, so nothing
-/// would ever re-admit the message: it would be accepted, canonical, and
-/// permanently unanswered.
-///
-/// A `RestartInterrupted` terminal is a statement about a dead attempt, not a
-/// decision about the turn, so the obligation transfers to the attempt that
-/// continues it. The chain is proven, not argued: kill, recover, reopen, kill
-/// again in the same window, recover again.
 #[test]
 fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
     let lab = Lab::new();
-    // Occurrence 2 is the second turn's own attempt start: adopted, admitted,
-    // and provably before any external start commit.
     let mut process = lab.spawn_nth(child::SECOND_TURN, Some("after:event:attempt_started"), 2);
     process.wait_note("first-attempt-settled");
     process.resume();
@@ -773,8 +674,6 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
         vec!["user", "context", "context", "assistant", "user"]
     );
 
-    // Recovery #1 permits the continuation and terminalizes the dead attempt
-    // in the same pass.
     let first = durable.recover();
     assert!(
         matches!(
@@ -790,7 +689,6 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
     );
     assert!(first.reconciliation().attempt_terminal.is_some());
 
-    // Reopening that same durable authority must reach the same verdict.
     let repeated = durable.recover();
     assert_eq!(
         repeated.attempt_class(),
@@ -803,9 +701,6 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
     );
     assert!(repeated.reconciliation().is_empty());
 
-    // The real second death: a reopened process that submits nothing, so the
-    // attempt it starts is the recovered continuation and nothing else. It
-    // dies in exactly the same window.
     let mut resumed = lab.spawn(child::RESUME_IDLE, Some("after:event:attempt_started"));
     resumed.wait_reached("after:event:attempt_started");
     resumed.sigkill();
@@ -826,7 +721,6 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
         "the turn is still owed an answer after a chain of deaths"
     );
 
-    // Nothing was re-adopted, duplicated, or sent along the way.
     assert_eq!(
         shapes(&durable.canonical()),
         vec!["user", "context", "context", "assistant", "user"],
@@ -848,8 +742,6 @@ fn an_adopted_turn_survives_the_recovery_terminal_of_a_second_death() {
     );
 }
 
-/// The obligation is consumed by the request start that carries the turn to
-/// the provider, so an answered conversation is never re-answered on reopen.
 #[test]
 fn an_answered_turn_is_not_continued_after_reopen() {
     let lab = Lab::new();
@@ -870,8 +762,6 @@ fn an_answered_turn_is_not_continued_after_reopen() {
     );
 }
 
-/// Death immediately before the canonical Assistant transaction leaves no
-/// Assistant message at all; death immediately after leaves exactly one.
 #[test]
 fn assistant_canonical_commit_is_atomic() {
     let before = Lab::new();
@@ -904,8 +794,6 @@ fn assistant_canonical_commit_is_atomic() {
     assert_publication_implication(&durable);
 }
 
-/// The canonical `ToolResult` batch is one transaction: before it, the tool
-/// turn has no result at all; after it, the result is canonical.
 #[test]
 fn tool_result_batch_commit_is_atomic() {
     let before = Lab::new();
@@ -944,9 +832,6 @@ fn tool_result_batch_commit_is_atomic() {
     );
 }
 
-/// The detached background terminal enters the conversation lineage through
-/// one durable transaction: before it, no terminal message exists, and
-/// recovery — not the dead process — publishes it exactly once.
 #[test]
 fn background_terminal_publication_is_atomic() {
     let lab = Lab::new();
@@ -975,11 +860,6 @@ fn background_terminal_publication_is_atomic() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 2. Provider / publication / conversation separation
-// ---------------------------------------------------------------------------
-
-/// A short stream can publish to watchers and die before its first checkpoint.
 #[test]
 fn kill_before_settlement_loses_only_the_held_prefix() {
     let lab = Lab::new();
@@ -999,7 +879,6 @@ fn kill_before_settlement_loses_only_the_held_prefix() {
     assert!(!has_c(&durable), "recovery never fabricates the Assistant");
 }
 
-/// A structural rejection before the first checkpoint leaves only the request start.
 #[test]
 fn structural_finish_failure_is_incomplete_without_p() {
     let lab = Lab::new();
@@ -1021,9 +900,6 @@ fn structural_finish_failure_is_incomplete_without_p() {
     );
 }
 
-/// P committed and U not: the provider finished, but rustX never committed the
-/// output for release, so the stream is Incomplete — Incomplete is defined on
-/// the publication boundary, never the provider boundary.
 #[test]
 fn p_committed_and_u_missing_is_incomplete() {
     let lab = Lab::new();
@@ -1055,8 +931,6 @@ fn p_committed_and_u_missing_is_incomplete() {
     );
 }
 
-/// U committed and C not: the released output was complete and was never
-/// accepted as conversation history.
 #[test]
 fn u_committed_and_c_missing_is_unaccepted() {
     let lab = Lab::new();
@@ -1084,8 +958,6 @@ fn u_committed_and_c_missing_is_unaccepted() {
     assert!(!has_c(&durable) && !has_tool_start(&durable));
 }
 
-/// A terminal-only turn commits provider outcome, frames, canonical acceptance
-/// and the empty-inbox Attempt terminal together, before any final publication.
 #[test]
 fn terminal_only_publication_settles_atomically() {
     let lab = Lab::new();
@@ -1112,9 +984,6 @@ fn terminal_only_publication_settles_atomically() {
     assert_eq!(report.publication_classes(), []);
 }
 
-/// First-write admission is part of its payload transaction. Neither an
-/// unfinished final settlement nor a killed initial live flush creates a
-/// durable empty stream that recovery could turn into a phantom audit.
 #[test]
 fn first_publication_write_killed_before_commit_leaves_no_empty_audit() {
     for (scenario, gate) in [
@@ -1159,8 +1028,6 @@ fn first_publication_write_killed_before_commit_leaves_no_empty_audit() {
     }
 }
 
-/// C committed: the Message Ledger is the authority, the stream settled
-/// canonically, and no audit is created.
 #[test]
 fn c_committed_settles_canonically_without_an_audit() {
     let lab = Lab::new();
@@ -1183,8 +1050,6 @@ fn c_committed_settles_canonically_without_an_audit() {
     );
 }
 
-/// No boundary of the streaming pipeline can create a durable `U` without `P`
-/// or a durable `C` without `U`.
 #[test]
 fn no_boundary_creates_u_without_p_or_c_without_u() {
     for gate in [
@@ -1210,20 +1075,11 @@ fn no_boundary_creates_u_without_p_or_c_without_u() {
             committed,
             "terminal at {gate}"
         );
-        // Recovery is the second chance to violate the implication, so it is
-        // re-checked after the audits terminalize.
         durable.recover();
         assert_publication_implication(&durable);
     }
 }
 
-// ---------------------------------------------------------------------------
-// 3. Model-proposed tool calls never become execution through audit
-// ---------------------------------------------------------------------------
-
-/// A proposal whose atomic final settlement never committed settles as
-/// Incomplete and never authorizes an execution — not before the crash, and
-/// not through recovery.
 #[test]
 fn an_uncommitted_proposal_never_becomes_an_execution() {
     let lab = Lab::new();
@@ -1248,11 +1104,6 @@ fn an_uncommitted_proposal_never_becomes_an_execution() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4. Tool external-outcome recovery
-// ---------------------------------------------------------------------------
-
-/// Death inside the start transaction rolls back the canonical proposal and tool intent.
 #[test]
 fn kill_before_tool_execution_start_authorizes_nothing() {
     let lab = Lab::new();
@@ -1272,9 +1123,6 @@ fn kill_before_tool_execution_start_authorizes_nothing() {
     assert!(!has_tool_start(&durable));
 }
 
-/// Killed after the execution start commit, the external outcome is unknown
-/// and stays unknown: continuation is blocked, the repaired result is
-/// `OutcomeUnknown`, and nothing is inferred from workspace state.
 #[test]
 fn started_tool_with_unknown_outcome_stays_unknown() {
     let lab = Lab::new();
@@ -1311,7 +1159,6 @@ fn started_tool_with_unknown_outcome_stays_unknown() {
     );
 }
 
-/// The last tool completion, canonical result and round handover survive together.
 #[test]
 fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
     let lab = Lab::new();
@@ -1348,12 +1195,6 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 5. Interaction ordering
-// ---------------------------------------------------------------------------
-
-/// A process that dies holding a pending waiter leaves only the requested
-/// audit: no settlement, no execution, and no recreated waiter after reopen.
 #[test]
 fn a_pending_interaction_leaves_a_requested_audit_and_nothing_else() {
     let lab = Lab::new();
@@ -1379,7 +1220,6 @@ fn a_pending_interaction_leaves_a_requested_audit_and_nothing_else() {
         "recovery never invents a settlement"
     );
 
-    // Reopening recreates no waiter and auto-executes nothing.
     let mut resumed = lab.spawn(child::COLD_RESUME, None);
     resumed.resume_until("settled");
     resumed.sigkill();
@@ -1402,9 +1242,6 @@ fn a_pending_interaction_leaves_a_requested_audit_and_nothing_else() {
     );
 }
 
-/// An approval that settled before the crash is historical audit evidence
-/// only: it never authorizes an execution in the reopened runtime, and the
-/// durable order `requested < settled < started` holds.
 #[test]
 fn a_settled_approval_never_authorizes_a_later_execution() {
     let lab = Lab::new();
@@ -1445,12 +1282,6 @@ fn a_settled_approval_never_authorizes_a_later_execution() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 6. Compaction
-// ---------------------------------------------------------------------------
-
-/// Killed while the compaction summary side request is in flight, nothing of
-/// the compaction is durable and the old Surface remains authoritative.
 #[test]
 fn kill_during_the_compaction_summary_keeps_the_old_surface() {
     let lab = Lab::new();
@@ -1472,8 +1303,6 @@ fn kill_during_the_compaction_summary_keeps_the_old_surface() {
     );
 }
 
-/// The shipped executor confirms starts before granting/entering the adapter.
-/// Death preserves unresolved historical facts; cold native recovery dispatches nothing.
 #[test]
 fn auxiliary_dispatch_crashes_preserve_uncertainty_without_cold_replay() {
     use crate::model::ModelRequestOwner;
@@ -1543,9 +1372,6 @@ fn auxiliary_dispatch_crashes_preserve_uncertainty_without_cold_replay() {
     }
 }
 
-/// Killed inside the Surface Replace transaction, the compaction is entirely
-/// absent; killed just after it, checkpoint content, activation, receipt and
-/// local completion are present together, while canonical history is intact.
 #[test]
 fn compaction_checkpoint_receipt_and_activation_are_atomic() {
     let before = Lab::new();
@@ -1604,10 +1430,6 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
     );
 }
 
-/// Compaction is not a configuration publication boundary: the request issued after a
-/// committed compaction still carries the generation the runtime loaded, even
-/// though the project instructions and the Skill catalog changed on disk in
-/// between.
 #[test]
 fn compaction_never_refreshes_resource_derived_authority() {
     let lab = Lab::new();
@@ -1644,13 +1466,6 @@ fn compaction_never_refreshes_resource_derived_authority() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 7. Context / System / resource / lineage authority
-// ---------------------------------------------------------------------------
-
-/// Editing every resource under a live runtime changes nothing about the
-/// generation that runtime already loaded — while an already-discovered
-/// Skill's *body* stays ordinary file content a later native Read observes.
 #[test]
 fn live_external_edits_never_expose_a_new_generation() {
     let lab = Lab::new();
@@ -1691,18 +1506,12 @@ fn live_external_edits_never_expose_a_new_generation() {
         );
     }
 
-    // Pi-style progressive disclosure: the catalog is frozen at R1, but the
-    // Skill body a native Read returns is the current file.
     assert!(
         format!("{:?}", durable.canonical()).contains("R2 alpha body"),
         "a later native Read observes the current SKILL.md body"
     );
 }
 
-/// Cold resume after external edits: the reopened runtime loads current
-/// resources once for its first new request, while every historical fact — the
-/// Ledger, the transcript, and the old `RequestSnapshot` — keeps its exact old
-/// value.
 #[test]
 fn cold_resume_uses_current_resources_and_preserves_history() {
     let lab = Lab::new();
@@ -1743,8 +1552,6 @@ fn cold_resume_uses_current_resources_and_preserves_history() {
     assert!(fresh.contains("R2 project instructions."));
     assert!(fresh.contains("R2 alpha summary"));
 
-    // The old snapshot still reconstructs its exact old authority without
-    // reading current disk.
     assert_eq!(
         snapshots[0].effective_system_prompt,
         historical_snapshot.effective_system_prompt
@@ -1754,7 +1561,6 @@ fn cold_resume_uses_current_resources_and_preserves_history() {
         historical_snapshot.tool_definitions
     );
 
-    // Historical conversation state is unchanged; only new turns are appended.
     let ledger = durable.canonical();
     assert_eq!(&ledger[..historical_ledger.len()], &historical_ledger[..]);
     let transcript = durable.transcript();
@@ -1769,16 +1575,12 @@ fn cold_resume_uses_current_resources_and_preserves_history() {
             .any(|message| format!("{message:?}").contains("project instructions")),
         "no synthetic R1-to-R2 replacement message is appended"
     );
-    // The Skill body entered history through a real native Read, by value.
     assert!(
         format!("{ledger:?}").contains("R2 alpha body"),
         "the new Read observed the current body"
     );
 }
 
-/// A native Read of a deleted, already-discovered Skill returns the normal read
-/// error, and the historical `ToolResult` that captured the old body keeps its
-/// exact old value.
 #[test]
 fn a_deleted_skill_leaves_history_by_value_and_reads_as_an_error() {
     let lab = Lab::new();
@@ -1814,8 +1616,6 @@ fn a_deleted_skill_leaves_history_by_value_and_reads_as_an_error() {
     );
 }
 
-/// Invalid current resources fail runtime creation explicitly instead of
-/// falling back to the historical generation as live authority.
 #[test]
 fn invalid_current_resources_fail_runtime_creation() {
     let lab = Lab::new();
@@ -1840,9 +1640,6 @@ fn invalid_current_resources_fail_runtime_creation() {
     );
 }
 
-/// A process that died before its first model request leaves no durable
-/// resource or Skill-guidance record at all; reopening simply loads current
-/// resources for the future request.
 #[test]
 fn death_before_the_first_request_leaves_no_resource_record() {
     let lab = Lab::new();
@@ -1872,39 +1669,16 @@ fn death_before_the_first_request_leaves_no_resource_record() {
     assert!(system_prompt(&lab.durable(), 0).contains("R2 project instructions."));
 }
 
-/// The `/fork` cut, proven across a real process death.
-///
-/// A cut is not a copy. The new lineage is seeded through `initialize` with
-/// the exact canonical prefix *before* the selected human message, and
-/// `initialize` is not an adoption: it commits no answer obligation, no
-/// attempt, and none of the source's durable ownership. So the one thing a
-/// naive implementation would get wrong — inheriting the source's live work
-/// along with its words — is exactly what this row forbids.
-///
-/// The source lineage owns a detached background execution and a subagent
-/// child when the cut is taken, and both are on the far side of the boundary.
 #[test]
 fn a_forked_lineage_cuts_the_history_and_inherits_no_durable_ownership() {
     assert_cut_lineage(child::SESSION_FORK);
 }
 
-/// The `/branch` cut of the same rule.
-///
-/// `/branch` publishes a new **node inside the active Session** rather than a
-/// new Session, and it is a different catalog transaction with a different
-/// parent linkage. It shares only `prepare`'s seed computation, so proving one
-/// does not prove the other: a cut that inherited ownership through the node
-/// path would be invisible to the fork row.
 #[test]
 fn a_branched_lineage_cuts_the_history_and_inherits_no_durable_ownership() {
     assert_cut_lineage(child::SESSION_BRANCH);
 }
 
-/// The shared body of the two cut rows.
-///
-/// Both operations must leave exactly the same durable world: the source
-/// lineage untouched and still solely responsible for its own ownership, and
-/// a new lineage holding the cut prefix by value and owning nothing at all.
 fn assert_cut_lineage(scenario: &str) {
     let lab = Lab::new();
     let mut process = lab.spawn(scenario, None);
@@ -1912,8 +1686,6 @@ fn assert_cut_lineage(scenario: &str) {
     assert_eq!(cut, "cut:ok", "the cut published: {cut}");
     process.sigkill();
 
-    // The catalog is the durable authority for *which* lineage is active. The
-    // cut made the new one active, and the source keeps its own identity.
     let catalog = lab.catalog();
     let active = usize::from(scenario == child::SESSION_FORK);
     let (active_session, active_node) = lab.session_node(&catalog.persisted_session_ids()[active]);
@@ -1926,7 +1698,6 @@ fn assert_cut_lineage(scenario: &str) {
     let source = lab.lineage(&source_session, &source_conversation);
     let cut_lineage = lab.lineage(&active_session, &active_node.conversation_id);
 
-    // ---- The source lineage is untouched by the cut. ----
     let source_shapes = shapes(&source.canonical());
     assert_eq!(
         source_shapes
@@ -1951,7 +1722,6 @@ fn assert_cut_lineage(scenario: &str) {
         "the source lineage owns its subagent child"
     );
 
-    // ---- The cut lineage holds the prefix, ownership words included. ----
     assert_eq!(
         shapes(&cut_lineage.canonical()),
         vec![
@@ -1995,9 +1765,6 @@ fn assert_cut_lineage(scenario: &str) {
     assert!(crate::tools::native::bash_operation_at(output_path).is_some());
     assert!(output_path.is_absolute());
 
-    // …and every one of those identities is inert. The destination Journal is
-    // empty, so nothing was resolved, adopted, reattached, relaunched, or
-    // cancelled on the strength of what the text says.
     assert!(
         cut_lineage.journal().is_empty(),
         "a seeded lineage inherits no durable runtime fact at all: {:?}",
@@ -2008,7 +1775,6 @@ fn assert_cut_lineage(scenario: &str) {
             .collect::<Vec<_>>()
     );
 
-    // ---- The cut lineage owes nothing and owns nothing. ----
     let report = cut_lineage.recover();
     assert_eq!(
         report.attempt_class(),
@@ -2031,9 +1797,6 @@ fn assert_cut_lineage(scenario: &str) {
         "recovering a freshly cut lineage commits nothing"
     );
 
-    // The source's own ownership settles in the source lineage and nowhere
-    // else — whether the cut's quiescence published the terminal or the
-    // source's own recovery did, it happens once, there.
     source.recover();
     assert_eq!(
         source.count_events(|event| matches!(
@@ -2088,9 +1851,6 @@ fn death_after_the_fork_visibility_commit_publishes_the_whole_lineage() {
     assert_publication_is_atomic(child::SESSION_FORK, "after:publish_session", true);
 }
 
-/// The branch-node publication is a **separate** catalog transaction with its
-/// own parent linkage and its own active-selection rule, so its atomicity does
-/// not follow from the Session one.
 #[test]
 fn death_before_the_branch_visibility_commit_keeps_the_source_active() {
     assert_publication_is_atomic(child::SESSION_BRANCH, "before:publish_node", false);
@@ -2101,12 +1861,6 @@ fn death_after_the_branch_visibility_commit_publishes_the_whole_lineage() {
     assert_publication_is_atomic(child::SESSION_BRANCH, "after:publish_node", true);
 }
 
-/// The shared body of the four publication-boundary rows.
-///
-/// `committed` is the durable world the boundary is on the far side of.
-/// `destination` is the `(Session, conversation)` the operation seeds: `/fork`
-/// creates a new Session, `/branch` adds a node under the active one, and the
-/// two allocate their identities from different domains.
 fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool) {
     let lab = Lab::new();
     let mut process = lab.spawn(scenario, Some(boundary));
@@ -2121,9 +1875,6 @@ fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool)
         &source_session
     });
 
-    // The destination database exists on **both** sides of the boundary:
-    // `prepare_*` seeds it before the catalog transaction opens. What the
-    // visibility commit decides is only whether the catalog names it.
     let seeded = lab.lineage(&destination_session, &destination_conversation);
     assert_eq!(
         shapes(&seeded.canonical()),
@@ -2167,18 +1918,12 @@ fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool)
             (source_session.clone(), source_conversation.clone()),
             "the catalog never named the destination, so the source is still active"
         );
-        // The seed is a complete conversation that nothing points at: an inert
-        // orphan, not a half-published lineage. The reopened world is exactly
-        // the pre-cut world.
         assert!(
             !lab.catalog_names(&destination_conversation),
             "an uncommitted destination is named by no Session and no node"
         );
     }
 
-    // The source lineage is intact and independently recoverable either way.
-    // The publication boundary is not a conversation-store boundary, and it
-    // never leaves the source half-written.
     let source = lab.lineage(&source_session, &source_conversation);
     assert_eq!(
         shapes(&source.canonical())
@@ -2207,8 +1952,6 @@ fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool)
     );
 }
 
-/// A copied Job handle and Agent task name remain historical text. Running
-/// a new turn on the destination must not adopt or settle the source work.
 #[test]
 fn a_cut_lineage_never_resolves_the_copied_source_identities() {
     let lab = Lab::new();
@@ -2226,12 +1969,10 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         source_subagents[0]
     );
 
-    // The copied prefix really does name the source's live work.
     let (active_session, active_node) = lab.session_node(&lab.catalog().persisted_session_ids()[1]);
     let seeded = lab.lineage(&active_session, &active_node.conversation_id);
     let job = assert_copied_references(&source, &seeded.canonical());
 
-    // Now let that lineage run a turn of its own.
     let mut resumed = lab.spawn(child::SESSION_RESUME, None);
     assert_eq!(
         resumed.wait_note_prefixed("recovery:"),
@@ -2243,8 +1984,6 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
 
     let cut_lineage = lab.lineage(&active_session, &active_node.conversation_id);
 
-    // Nothing in the copied history became live state. Every one of these is a
-    // distinct way a runtime could have resurrected the source's work.
     assert!(
         !cut_lineage
             .has_event(|event| matches!(event, RuntimeEvent::BackgroundExecutionCommitted { .. })),
@@ -2270,8 +2009,6 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         "recovery finds no ownership to reconcile in the cut lineage"
     );
 
-    // The Agent Status the cut lineage composed for its own turn is the
-    // sharpest evidence. Only the historical statuses name the source Job.
     let statuses = status_texts(&cut_lineage.canonical());
     assert_eq!(
         statuses.len(),
@@ -2285,8 +2022,6 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         "…while the copied historical statuses still name it, by value"
     );
 
-    // Identity domains: every copied `MessageId` was reissued, and the
-    // lineage's own attempt domain starts at its own ordinal zero.
     let source_ids = message_ids(&source.canonical());
     let cut_ids = message_ids(&cut_lineage.canonical());
     assert!(
@@ -2299,7 +2034,6 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         "exactly one attempt ran on the cut lineage, in its own ordinal domain"
     );
 
-    // And the source is untouched by everything the cut lineage did.
     assert_eq!(
         source.count_events(|event| matches!(
             event,
@@ -2311,7 +2045,6 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
     assert_eq!(owned_subagents(&source).len(), 1);
 }
 
-/// Compare the copied model references with the source's actual ownership facts.
 fn assert_copied_references(source: &Durable, history: &[MessageBlock]) -> String {
     let journal = source.journal();
     let job = journal
@@ -2357,7 +2090,6 @@ fn assert_copied_references(source: &Durable, history: &[MessageBlock]) -> Strin
     job
 }
 
-/// The durably owned subagent identities of one lineage.
 fn owned_subagents(durable: &Durable) -> Vec<String> {
     durable
         .journal()
@@ -2371,7 +2103,6 @@ fn owned_subagents(durable: &Durable) -> Vec<String> {
         .collect()
 }
 
-/// The canonical message identities of one lineage.
 fn message_ids(messages: &[MessageBlock]) -> Vec<String> {
     messages
         .iter()
@@ -2379,16 +2110,6 @@ fn message_ids(messages: &[MessageBlock]) -> Vec<String> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// 7b. Display projection publication (Issue #386)
-// ---------------------------------------------------------------------------
-
-// P10 (a): the canonical first boundary is committed, but the child is frozen
-// inside the adoption transition — still holding the store connection mutex —
-// so the one-shot publisher cannot have observed the commit. The projection
-// is provably absent, the adopted turn recovers exactly like the plain
-// `after:adopt_pending_batch` row, and the explicit repair seam derives and
-// publishes exactly the first line.
 #[tokio::test]
 async fn death_before_projection_observation_leaves_none_and_repairs_exactly() {
     let lab = Lab::new();
@@ -2498,13 +2219,6 @@ async fn death_inside_the_projection_commit_is_atomic_and_repairs_exactly() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 8. Background / subagent recovery
-// ---------------------------------------------------------------------------
-
-/// Ownership committed and the child still running at process death: recovery
-/// terminalizes the ownership exactly once, and repeating recovery changes
-/// nothing.
 #[test]
 fn committed_background_ownership_terminalizes_exactly_once() {
     let lab = Lab::new();
@@ -2527,7 +2241,6 @@ fn committed_background_ownership_terminalizes_exactly_once() {
     assert_eq!(report.background_classes().len(), 1);
     assert_eq!(report.reconciliation().background_terminals.len(), 1);
 
-    // Recovery is absorbing: a second restart adds no second terminal.
     let repeated = durable.recover();
     assert_eq!(
         repeated.reconciliation().background_terminals,
@@ -2542,8 +2255,6 @@ fn committed_background_ownership_terminalizes_exactly_once() {
     );
 }
 
-/// A reopened runtime never resurrects the dead process's background
-/// execution: no new ownership is committed and no old owner is reattached.
 #[test]
 fn a_reopened_runtime_never_relaunches_a_dead_background_execution() {
     let lab = Lab::new();
@@ -2577,22 +2288,6 @@ fn a_reopened_runtime_never_relaunches_a_dead_background_execution() {
     );
 }
 
-/// Neither the historical Agent Status text nor the canonical history ever
-/// revives background ownership across a process death.
-///
-/// The trap this row closes is specific. Agent Status is a **canonical
-/// message**: the status admitted for the second turn was composed while a
-/// real detached execution was live, so it literally says
-/// `Background jobs: tool exec_1 | bash | …`, and it stays in the Ledger
-/// forever. A reopened runtime reads that message back as ordinary history.
-/// If ownership were ever reconstructed from what history *says* — instead of
-/// from the durable ownership facts and the process-local registry — the
-/// reopened conversation would believe it still owns a process that died with
-/// its owner.
-///
-/// So the same rendered section is the evidence on both sides: the historical
-/// status keeps it by value, and the status composed after the reopen must not
-/// contain it at all.
 #[test]
 fn historical_status_and_history_never_revive_background_ownership() {
     let lab = Lab::new();
@@ -2642,8 +2337,6 @@ fn historical_status_and_history_never_revive_background_ownership() {
         before[1]
     );
 
-    // Reopen and answer one more turn. The dead process's `sleep 300` went
-    // with its process group; the reopened runtime owns nothing.
     let mut resumed = lab.spawn(child::COLD_RESUME, None);
     resumed.resume_until("settled");
     resumed.sigkill();
@@ -2725,8 +2418,6 @@ fn committed_subagent_ownership_terminalizes_exactly_once() {
         "the durable subagent ordinal domain is recovered for reseeding"
     );
 
-    // Recovery is absorbing: repeating it adds no second terminal, and the
-    // published terminal count stays at exactly one.
     let repeated = durable.recover();
     assert!(
         repeated.reconciliation().subagent_terminals.is_empty(),
@@ -2744,12 +2435,6 @@ fn committed_subagent_ownership_terminalizes_exactly_once() {
     );
 }
 
-/// Death immediately before the subagent terminal publication transaction.
-///
-/// The terminal candidate is durably known to the dead process only as
-/// process-local driver state; the durable authority still holds an owned,
-/// unpublished child. Recovery must publish exactly one terminal — never a
-/// half-published lineage terminal, and never a second one.
 #[test]
 fn subagent_terminal_publication_is_atomic() {
     let lab = Lab::new();
@@ -2796,13 +2481,6 @@ fn subagent_terminal_publication_is_atomic() {
     );
 }
 
-/// A reopened runtime never reattaches or relaunches the dead process's child,
-/// and never re-adopts its historical identity.
-///
-/// A v1 child is one-shot and process-local: there is no reattach by
-/// construction, and the durable proof is that a live reopened runtime commits
-/// no second ownership, starts no second child, and reseeds its ordinal
-/// allocator above every identity already in durable authority.
 #[test]
 fn a_reopened_runtime_never_readopts_a_dead_subagent() {
     let lab = Lab::new();
@@ -2839,16 +2517,8 @@ fn a_reopened_runtime_never_readopts_a_dead_subagent() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 9. Transcript recovery
-// ---------------------------------------------------------------------------
-
-/// After a real process death the derived transcript still pages canonical
-/// history, the interaction audit, the interrupted Assistant, and history retired
-/// from the current Surface by compaction.
 #[test]
 fn the_transcript_pages_every_durable_owner_after_process_death() {
-    // Canonical Assistant and ToolResult history.
     let tools = Lab::new();
     let mut process = tools.spawn(child::TOOL_TURN, None);
     process.wait_note("settled");
@@ -2883,7 +2553,6 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
         );
     }
 
-    // The interaction audit.
     let interaction = Lab::new();
     interaction.write_runtime_config(true);
     let mut process = interaction.spawn(child::TOOL_APPROVAL, None);
@@ -2901,7 +2570,6 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
             .any(|entry| matches!(entry.item, TranscriptItem::InteractionSettled { .. }))
     );
 
-    // History retired from the current Surface by compaction.
     let compacted = Lab::new();
     let mut process = compacted.spawn(child::COMPACTION, Some("after:commit_projection"));
     process.wait_note("settled");
@@ -2919,9 +2587,6 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
     );
 }
 
-/// Client presence at crash time is not part of the durable contract: a child
-/// with no observation bridge at all produces the same durable state as one
-/// with a client-facing consumer attached.
 #[test]
 fn client_presence_at_crash_time_changes_no_durable_result() {
     let recovered_view = |durable: Durable| {
@@ -2932,7 +2597,6 @@ fn client_presence_at_crash_time_changes_no_durable_result() {
                 message: MessageBlock::User(message),
             } = &mut entry.item
             {
-                // Independent submissions use the wall clock.
                 message.timestamp = None;
             }
         }
@@ -2948,11 +2612,6 @@ fn client_presence_at_crash_time_changes_no_durable_result() {
 
     let without_client = Lab::new();
     let mut process = without_client.spawn(child::TEXT_TURN_NO_CLIENT, Some(gate));
-    // The only rendezvous is the durable boundary itself. Waiting on the
-    // child's own "submitted" note first would race the boundary the admission
-    // worker reaches concurrently, and prove nothing extra: the child parks
-    // owning its runtime, so reaching the boundary is what says the submit
-    // travelled the whole real admission path.
     process.wait_reached(gate);
     process.sigkill();
     let detached = recovered_view(without_client.durable());
@@ -2960,13 +2619,6 @@ fn client_presence_at_crash_time_changes_no_durable_result() {
     assert_eq!(attached, detached);
 }
 
-// ---------------------------------------------------------------------------
-// Combination scenarios
-// ---------------------------------------------------------------------------
-
-/// A slow streaming model, a second inbound accepted while the stream is open,
-/// and process death before the provider outcome: the two planes stay
-/// independent and linearizable.
 #[test]
 fn streaming_output_and_pending_inbound_compose() {
     let lab = Lab::new();
@@ -2999,8 +2651,6 @@ fn streaming_output_and_pending_inbound_compose() {
     );
 }
 
-/// A background-capable turn killed before the canonical Assistant boundary:
-/// the short stream has no checkpoint or accepted background ownership.
 #[test]
 fn background_capable_turn_and_streaming_publication_compose() {
     let lab = Lab::new();
@@ -3022,17 +2672,9 @@ fn background_capable_turn_and_streaming_publication_compose() {
     );
 }
 
-/// A tool that already produced its canonical result, a continuation request in
-/// flight, and a second inbound accepted during it: process death leaves the
-/// settled tool result canonical, the continuation indeterminate, and the new
-/// inbound pending.
 #[test]
 fn settled_tool_result_and_new_inbound_compose_with_an_indeterminate_request() {
     let lab = Lab::new();
-    // The second acceptance is the inbound that arrives while the continuation
-    // request is in flight, so the child freezes with all three facts durable:
-    // the settled tool result, the started continuation request, and the newly
-    // accepted inbound.
     let mut process = lab.spawn_nth(
         child::TOOL_CONTINUATION_INBOUND,
         Some("after:accept_inbound"),
@@ -3061,10 +2703,6 @@ fn settled_tool_result_and_new_inbound_compose_with_an_indeterminate_request() {
     );
 }
 
-/// An approval settlement, the tool-start boundary, and a real process death
-/// compose exactly as their owners specify: the settlement precedes the
-/// external side effect, the outcome stays unknown, and the audit stays one
-/// historical fact.
 #[test]
 fn approval_settlement_and_the_tool_start_boundary_compose() {
     let lab = Lab::new();
@@ -3102,8 +2740,6 @@ fn approval_settlement_and_the_tool_start_boundary_compose() {
     );
 }
 
-/// Case B: the canonical adoption committed, but no request ever started.
-/// This differs from the existing accepted-but-still-pending recovery case.
 #[test]
 fn goal350_process_death_after_adoption_interrupt_pauses_without_refund() {
     recovered_adopted_interrupt(child::GOAL_ROUND, child::GOAL_RECOVER_INTERRUPT, false);
@@ -3162,8 +2798,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
         goal
     };
     if disable_on_reopen {
-        // The ordinary configuration composes no Goal extension. Durable
-        // history still proves that this already-adopted turn is Goal work.
         lab.write_runtime_config(false);
     }
     let mut process = lab.spawn(resumed, None);
@@ -3215,9 +2849,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
         assert_eq!(after.reference.revision, 1);
     }
     if disable_on_reopen {
-        // The interrupted child already completed ordinary runtime shutdown.
-        // Re-enable on the very same conversation: Paused must remain the
-        // reason no new work is admitted, rather than disabled composition.
         drop(durable);
         super::harness::write_runtime_config_with_goal(lab.root());
         let mut process = lab.spawn(child::GOAL_REOPEN_PAUSED, None);
@@ -3241,8 +2872,6 @@ fn recovered_adopted_interrupt(initial: &str, resumed: &str, disable_on_reopen: 
     }
 }
 
-/// The same accepted call has three different hook receipts across these cuts.
-/// Only native repair may produce the missing canonical tool result.
 #[test]
 fn hook_gate_crash_preserves_known_evidence_without_replaying_dispatch() {
     use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};

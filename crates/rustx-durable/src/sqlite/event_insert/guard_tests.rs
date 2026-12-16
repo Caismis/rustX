@@ -63,7 +63,6 @@ fn event_guard_observes_external_schema_changes_in_the_current_snapshot() {
             "CREATE TRIGGER external_observer AFTER INSERT ON target BEGIN SELECT NEW.value; END",
         )
         .unwrap();
-    // The existing snapshot has the old schema; the next one must observe DDL.
     assert!(guard.can_prepare(&transaction).unwrap());
     transaction.commit().unwrap();
     assert!(!guard.can_prepare(&connection).unwrap());

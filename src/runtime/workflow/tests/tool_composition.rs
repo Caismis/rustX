@@ -1,4 +1,3 @@
-//! Cross-owner WF-02 composition. Every wait below names an observed frontier.
 use super::*;
 use crate::durable::JournalStore;
 
@@ -43,8 +42,6 @@ async fn simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_t
         let (trigger, cancellation) = workflow_cancellation();
         let task = tokio::spawn(run_outer(runtime, program(), context, cancellation));
         started.wait_for(|count| *count == 1).await.unwrap();
-        // Current-thread runtime: no await between making every contender
-        // ready. The next poll must choose cancellation > hard > completion.
         release.notify_one();
         clock.advance(100);
         if cancel {
@@ -122,7 +119,6 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
     let (trigger, cancellation) = workflow_cancellation();
-    // The shared owner's narrow hook runs only AFTER physical completion won.
     let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         trigger.cancel();
         clock.advance(100);
@@ -166,7 +162,6 @@ fn projection_rejects_oversized_or_missing_parts_without_parsing_text() {
         schema: json!({"type":"string"}),
     };
     assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
-    // Exactly one structured part: none or two are both refused.
     result.content = Vec::new();
     assert!(super::super::tool::tool_result_project(&structured, &result, &node).is_err());
     result.content = vec![
@@ -222,7 +217,7 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
     ));
     started.wait_for(|count| *count == 1).await.unwrap();
     clock.advance(100);
-    cancelled.wait_for(|value| *value).await.unwrap(); // control guard armed with no delegated owners
+    cancelled.wait_for(|value| *value).await.unwrap();
     clock.advance(30_000);
     let (result, facts) = task.await.unwrap();
     assert!(matches!(
@@ -285,11 +280,6 @@ async fn every_native_non_success_survives_the_actual_outer_adapter_once() {
 #[tokio::test]
 async fn fixed_admission_rejects_orchestration_background_and_composite_leaves() {
     use crate::capabilities::selection::ExactToolSelector;
-    // `todo` is deliberately absent: it is no longer an ordinary Builtin
-    // capability, so a Workflow that names it is refused at compile time
-    // (see `ext259_a_workflow_cannot_admit_an_extension_tool`) rather than
-    // admitted and then rejected as ineligible here (Issue #259).
-    // Issue #462 A16: no Agent control is a Workflow Tool leaf.
     for name in [
         "subagent",
         "list_agents",
@@ -361,9 +351,6 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
     }
 }
 
-/// Issue #259 regression 3 (Workflow half): the extension-provided `todo`
-/// Tool is refused as an ordinary Workflow capability at compile time, with a
-/// diagnostic that names the plane it actually lives in.
 #[test]
 fn ext259_a_workflow_cannot_admit_an_extension_tool() {
     use crate::capabilities::selection::ExactToolSelector;
@@ -406,7 +393,7 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
     let runtime = workflow_runtime(&plane);
     let mut probe = Probe::new(ToolExecutionStatus::Success);
     Arc::get_mut(&mut probe).unwrap().release = Some(Arc::new(tokio::sync::Notify::new()));
-    Arc::get_mut(&mut probe).unwrap().settled = Some(Arc::new(tokio::sync::Notify::new())); // deliberately broken leaf settlement plane
+    Arc::get_mut(&mut probe).unwrap().settled = Some(Arc::new(tokio::sync::Notify::new()));
     let mut context = context(
         &plane,
         probe.clone(),
@@ -420,7 +407,7 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
     let task = tokio::spawn(run_outer(runtime, program(), context, cancellation));
     started.wait_for(|count| *count == 1).await.unwrap();
     clock.advance(100);
-    cancelled.wait_for(|value| *value).await.unwrap(); // leaf cancellation observed; settlement guard armed
+    cancelled.wait_for(|value| *value).await.unwrap();
     assert!(!task.is_finished());
     clock.advance(30_000);
     let (result, facts) = task.await.unwrap();
@@ -468,7 +455,7 @@ async fn leaf_deadline_remains_independent_of_composite_total() {
     let (_, cancellation) = workflow_cancellation();
     let task = tokio::spawn(run_outer(runtime, program(), context, cancellation));
     started.wait_for(|count| *count == 1).await.unwrap();
-    clock.advance(20); // outer still has 80ms left; leaf alone expires
+    clock.advance(20);
     let (result, facts) = task.await.unwrap();
     assert_eq!(result.status, ToolExecutionStatus::TimedOut);
     assert!(

@@ -150,8 +150,6 @@ fn state(
             })
         }
         ScheduledTargetReceipt::ConversationInbound { message_id, .. } => {
-            // Steering names the running Attempt. Idle adoption precedes its
-            // AttemptStarted in the same serialized Conversation admission lane.
             let status: String = tx.query_row("WITH owner AS (
                     SELECT m.header_journal AS adopted, coalesce(a.attempt_id,(
                         SELECT s.attempt_id FROM conversation_entries s

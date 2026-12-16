@@ -78,8 +78,6 @@ async fn attach_other_session(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_session_following() {
     Box::pin(bounded(async {
-        // The provider header gate proves the original Child Attempt remains
-        // physically running throughout the observation and unrelated traffic.
         let child = ChildDelivery::with_delivery(false).await;
         child.connection.close();
         let (client, serving) = transports::connected(&child.fixture, true).await;
@@ -226,8 +224,6 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
             }
             assert_eq!(consumed, cursor);
         }
-        // Replay has no "until" parameter; a complete batch may include
-        // further native facts published after the independently captured cut.
         assert!(saw_checkpoint_cursor);
         assert_eq!(consumed.agent_id, end.agent_id);
         assert_eq!(consumed.conversation_id, end.conversation_id);
@@ -253,8 +249,6 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
         };
         assert_eq!(page.read_cut, applied_cut);
         assert_eq!(page.items.len(), 1);
-        // The initial inbound at native sequence 1 was already adopted before
-        // the gated request. Pending continuations are exclusive native sequences.
         assert_eq!(page.items[0].offset, 2);
         assert_eq!(page.next_offset, Some(2));
         let MethodResult::CheckpointPage { page: next } = transports::call(
@@ -326,8 +320,6 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
             "bounded reads keep the carrier alive"
         );
         client.close().await;
-        // Driver::close aborts the physical pumps after the correlated reads;
-        // join server cleanup without requiring a graceful Close handshake.
         let _ = serving.await.unwrap();
         child.close().await;
     }))

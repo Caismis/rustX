@@ -209,7 +209,6 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     let path = directory.path().join("overflow.sqlite");
     let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
     let connection = store.conn.lock().unwrap();
-    // This only queries the connection's configured limit; it does not change it.
     let length_limit = unsafe {
         rusqlite::ffi::sqlite3_limit(connection.handle(), rusqlite::ffi::SQLITE_LIMIT_LENGTH, -1)
     };
@@ -421,7 +420,6 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
     }
 }
 
-/// A rejected open must not checkpoint the WAL it refuses to own.
 #[test]
 fn rejected_identity_does_not_checkpoint_on_close() {
     use rusqlite::config::DbConfig;

@@ -47,8 +47,6 @@ pub(crate) use remote::{BashCaptureOwner, BashOutputLocator, PreparedBash, opera
 /// The canonical model-facing name of the tool.
 pub const NAME: &str = "bash";
 
-/// The Workflow node contract. The native model projection keeps its own
-/// diagnostic previews, independent of this complete business value.
 #[must_use]
 pub(crate) fn workflow_output_schema() -> serde_json::Value {
     serde_json::json!({

@@ -27,12 +27,8 @@ fn committed_view(
     }
 }
 
-/// Manual compaction is a first-class idle maintenance operation: it
-/// uses the configured summary invocation, commits one Derived checkpoint summary
-/// without an attempt identity, and returns the conversation to the
-/// coordinator before reporting success.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one linear ownership scenario
+#[allow(clippy::too_many_lines)]
 async fn manual_compaction_commits_and_restores_the_idle_conversation() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (runtime, model) = headless_runtime(
@@ -308,7 +304,6 @@ async fn summary_only_manual_compaction_skips_and_publishes_receipt() {
         runtime.coordinator_active_ids().unwrap(),
         [] as [crate::runtime::identity::MessageId; 0]
     );
-    // The shortest Summary cannot make further historical progress.
     let skipped = runtime
         .compact_context(Some("summary-only".to_owned().try_into().unwrap()), None)
         .await
@@ -420,10 +415,6 @@ async fn manual_compaction_lost_commit_ack_publishes_the_original_receipt_after_
     runtime.shutdown().await.unwrap();
 }
 
-/// Manual admission accounts for the built-in System Prompt and frozen
-/// Skill guidance as non-retirable input. The same history can retire
-/// one message with only the baseline, but must retire two when the
-/// frozen catalog makes that candidate exceed the exact soft limit.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manual_compaction_exact_fit_includes_default_and_frozen_skill_guidance() {
@@ -541,8 +532,6 @@ async fn manual_compaction_exact_fit_includes_default_and_frozen_skill_guidance(
     );
 }
 
-/// An empty conversation returns a genuine no-op without a checkpoint;
-/// ordinary inbound remains admissible immediately afterward.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn empty_manual_compaction_skips_and_keeps_future_admission_available() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -584,9 +573,6 @@ async fn empty_manual_compaction_skips_and_keeps_future_admission_available() {
     assert!(!runtime.has_current_attempt());
 }
 
-/// Manual compaction never aborts or races an active Agent attempt. The
-/// caller receives a typed busy error and the provider turn keeps its
-/// original cancellation/settlement authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manual_compaction_rejects_a_running_attempt_without_cancelling_it() {
     use crate::model::event::ModelEvent;

@@ -332,10 +332,6 @@ pub struct PreToolView<'a> {
 }
 
 impl PreToolView<'_> {
-    /// Copies the immutable view into the coordinator's owned approval facts.
-    ///
-    /// The copy is made by the semantic owner, not by client input. The
-    /// response path has no corresponding arguments field.
     #[must_use]
     pub(crate) fn approval_facts(
         &self,
@@ -358,12 +354,6 @@ impl PreToolView<'_> {
     }
 }
 
-/// The only production interaction binding an attempt may carry.
-///
-/// `Native` is installed by `ConversationRuntime`, which owns the concrete
-/// coordinator.  The test-only variant exists only for deterministic Agent
-/// Loop fixtures; it is not compiled into production and cannot become a
-/// second runtime interaction authority.
 #[derive(Clone)]
 enum InteractionBinding {
     Unavailable,
@@ -454,13 +444,6 @@ pub trait PreToolPolicy: Send + Sync {
     ) -> BoxFuture<'a, Result<PreToolDecision, LifecycleError>>;
 }
 
-/// The runtime-owned effective permission evaluator (Issue #544).
-///
-/// Modes and resource overrides decide whether an already-preflighted
-/// invocation may start. Availability, arguments, execution ownership, and
-/// schema remain unchanged. Automatic-mode `Review` uses the optional
-/// Auxiliary permission-review port (#543 shared selection); absence fails
-/// closed unless `elevation_reason` requests human Ask.
 #[derive(Clone)]
 pub(crate) struct ConfiguredApprovalPolicy {
     mode: ApprovalMode,
@@ -502,9 +485,6 @@ impl ConfiguredApprovalPolicy {
             .filter(|_| view.tool_name == "bash");
         let hints = ClassificationHints {
             workspace_root: view.workspace_root,
-            // Use the native-owner bound target only. Do not re-resolve
-            // from arguments here: authorize and execute must share one
-            // held mutation target.
             mutation_target: view.mutation_target,
             bash_command,
             goal_action: view
@@ -784,7 +764,6 @@ impl RegisteredToolResultObserver {
 pub struct AttemptLifecycle {
     pre_step: Arc<dyn PreStepPolicy>,
     pre_tool: Arc<dyn PreToolPolicy>,
-    /// Frozen execution-permission mode for resource-override resolution.
     approval_mode: ApprovalMode,
     interaction: InteractionBinding,
     tool_results: Vec<RegisteredToolResultObserver>,
@@ -831,7 +810,6 @@ impl AttemptLifecycle {
         }
     }
 
-    /// The frozen execution-permission mode of this attempt lifecycle.
     #[must_use]
     pub(crate) fn approval_mode(&self) -> ApprovalMode {
         self.approval_mode
@@ -851,9 +829,6 @@ impl AttemptLifecycle {
         self
     }
 
-    /// Applies the runtime's effective approval mode to the built-in
-    /// pre-tool policy. Test/custom policies can still replace this seam
-    /// explicitly with [`Self::with_pre_tool_policy`].
     #[cfg(test)]
     pub(crate) fn with_approval_mode(mut self, mode: ApprovalMode) -> Self {
         self.approval_mode = mode;
@@ -861,7 +836,6 @@ impl AttemptLifecycle {
         self
     }
 
-    /// Applies the frozen mode together with the Auxiliary permission reviewer.
     pub(crate) fn with_approval_mode_and_reviewer(
         mut self,
         mode: ApprovalMode,
@@ -872,9 +846,6 @@ impl AttemptLifecycle {
         self
     }
 
-    /// Binds the conversation-owned native interaction coordinator used by an
-    /// `Ask` decision. Only the runtime owner can install this production
-    /// binding; callers cannot replace it with another rendezvous.
     pub(crate) fn with_native_interaction(
         mut self,
         coordinator: Arc<InteractionCoordinator>,
@@ -883,8 +854,6 @@ impl AttemptLifecycle {
         self
     }
 
-    /// Installs a test-only waiter seam for deterministic Agent Loop tests.
-    /// This is deliberately absent from production builds.
     #[cfg(test)]
     pub(crate) fn with_test_interaction_rendezvous(
         mut self,
@@ -894,7 +863,6 @@ impl AttemptLifecycle {
         self
     }
 
-    /// Requests approval through the attempt's runtime-owned binding.
     pub(crate) fn request_approval(
         &self,
         execution: crate::runtime::interaction::InteractionExecution,
@@ -914,9 +882,6 @@ impl AttemptLifecycle {
         }
     }
 
-    /// Binds the one native Questionnaire capability for a foreground invocation.
-    /// The returned value is crate-private and carries only a read-only
-    /// cancellation view; it never exposes the attempt cancellation owner.
     pub(crate) fn native_questionnaire_requester(
         &self,
         attempt_id: AttemptId,
@@ -983,13 +948,6 @@ impl AttemptLifecycle {
         )
     }
 
-    /// Binds one observer to one semantic owner.
-    ///
-    /// Deliberately private: a public generic binder taking an arbitrary
-    /// contributor identity would let a caller name any semantic owner, which
-    /// would read like a second registry even though Context Assembly still
-    /// has the final say. The two narrow constructors above are the whole
-    /// surface.
     pub(crate) fn bind_tool_result_observer(
         mut self,
         producer: DeferredContextProducer,
@@ -1006,8 +964,6 @@ impl AttemptLifecycle {
         }
         self.tool_results
             .push(RegisteredToolResultObserver { producer, observer });
-        // The bound set is kept in logical producer order, so the deferred
-        // ordering key never contains a registration-order term.
         self.tool_results
             .sort_by(|left, right| left.producer.cmp(&right.producer));
         Ok(self)
@@ -1075,7 +1031,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::too_many_lines)] // Compare all policy outcomes against the same prepared invocation.
+    #[allow(clippy::too_many_lines)]
     async fn permission_mode_changes_only_the_execution_decision() {
         let conversation_id = ConversationId::new("conv_6ae353db-f482-746d-8f8d-b42ad2fef7a7");
         let attempt_id = AttemptId::new("approval-policy-attempt");

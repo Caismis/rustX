@@ -169,7 +169,6 @@ fn parse_skill(bytes: &[u8], directory: &str) -> Result<PluginSkillFrontmatter, 
     let fields = value
         .as_mapping()
         .ok_or("Skill frontmatter must contain a YAML mapping")?;
-    // serde_yaml accepts some non-string scalars for String fields. Check the YAML types first.
     for (key, value) in fields {
         let valid = if key.as_str() == Some("metadata") {
             value.as_mapping().is_some_and(|metadata| {

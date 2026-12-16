@@ -1,5 +1,3 @@
-//! Bounded, best-effort invocation examples for model-facing diagnostics.
-
 use jsonschema::{ValidationError, Validator, error::ValidationErrorKind};
 use serde_json::{Map, Value, json};
 
@@ -177,7 +175,6 @@ impl Example {
 
     pub(super) fn render(mut self, detail: &str, reason: Option<&str>) -> String {
         if let Some(reason) = reason {
-            // Approval retains the complete reason. Diagnostics only need a bounded sample.
             self.insert(
                 ELEVATION_REASON_FIELD,
                 &Value::String(snippet(reason, MAX_STRING_BYTES)),

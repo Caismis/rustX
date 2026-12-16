@@ -1,4 +1,3 @@
-//! Skill content preparation must not hold the process-wide application lock.
 #![allow(clippy::large_futures)]
 use super::*;
 use crate::local_runtime::configuration::application::ApplicationRead;
@@ -195,8 +194,6 @@ fn same_effective(before: &EffectiveConfiguration, during: &EffectiveConfigurati
 async fn skill_content_preparation_lets_another_loaded_session_read_configuration() {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
-        // Provider replies are header-gated. Release them before load so
-        // session startup cannot park this regression on an unrelated gate.
         fixture.gates[0].release();
         fixture.gates[1].release();
         let loaded = fixture.load(0).await.unwrap().unwrap();
@@ -205,9 +202,6 @@ async fn skill_content_preparation_lets_another_loaded_session_read_configuratio
             fixture.manager.configuration_runtime(&session_id).is_some(),
             "the other session must already be loaded"
         );
-        // This fixture loads a runtime without publishing a session application
-        // view. The optional view that exists now is the baseline; do not wait
-        // for a configuration change this setup never initiates.
         let baseline_application = fixture.manager.configuration_application(&session_id);
         let baseline = fixture
             .manager

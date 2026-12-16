@@ -1,29 +1,10 @@
-//! Durable native child Agent activations end to end through the real
-//! `rustx` binary.
-//!
-//! The parent process is the real App Server (`rustx app-server --listen
-//! stdio`), driven over the one external product protocol. The deterministic provider fixture
-//! routes by request body: the parent's first turn answers with a `subagent`
-//! tool call, the child runtime (a real second `rustx` process in
-//! `--subagent-child` mode) asks the same fixture about its delegated task,
-//! and the parent's continuation turns answer with plain text.
-//!
-//! # No sleep-based readiness
-//!
-//! Every wait is a protocol round trip: the driver reads bounded authoritative
-//! checkpoints until the committed transcript shows the expected content. The
-//! child's own liveness is bounded by its startup and delegation envelopes,
-//! not by the test.
-
 use std::sync::Arc;
 
 use crate::parent::{Parent, ParentBindings};
 use rustx::app_server::protocol::{ErrorData, Method, MethodResult};
 
-/// The outer liveness guard of one process interaction.
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
 
-/// A catalog pointing at a local fixture server.
 fn models_json(base_url: &str) -> String {
     format!(
         r#"[providers.fixture]
@@ -100,19 +81,10 @@ native = {read = 'direct'}
 enabled = true
 "#;
 
-/// The `explore` agent's instruction document, written into the workspace so
-/// the parent generation can freeze it. It deliberately says nothing about
-/// the final handoff: that rule is runtime-owned subagent execution
-/// semantics (Issue #192), composed by the runtime rather than repeated by
-/// every user-authored role Markdown body.
 const EXPLORE_INSTRUCTIONS: &str = "You are a read-only exploration subagent of the rustX \
 runtime. Answer the delegated task by inspecting the shared workspace with the capabilities \
 your definition authorized.";
 
-/// Writes the parent's authored document and role resources, then launches
-/// the real App Server parent over its Session (a new one unless `resume`
-/// names it). The optional live-inspection bind fault reaches only the real
-/// child process: the parent itself never binds a child endpoint.
 async fn launch_parent(
     root: &std::path::Path,
     workspace: &std::path::Path,
@@ -162,7 +134,6 @@ fn write_parent_fixture(
     .expect("rustx.toml");
 }
 
-/// Launches a new parent Session over `<root>/workspace`.
 async fn spawn_parent(root: &std::path::Path, models: &str, session: &str, key: &str) -> Parent {
     launch_parent(
         root,
@@ -176,7 +147,6 @@ async fn spawn_parent(root: &std::path::Path, models: &str, session: &str, key: 
     .await
 }
 
-/// Reopens the explicitly identified Session in a new parent process.
 async fn reopen_parent(
     root: &std::path::Path,
     models: &str,
@@ -196,31 +166,18 @@ async fn reopen_parent(
     .await
 }
 
-/// Routes one provider request by body content. The parent and the child
-/// runtime share this fixture, so attempt order is NOT the routing key.
 fn route(body: &str) -> crate::common::FixtureReply {
     if body.contains("CHILD-ANSWER") {
-        // The parent's post-settlement turn: the child's answer arrived as a
-        // new inbound from the child agent.
         crate::common::sse_fixture("openai_chat", "subagent_parent_final.sse")
     } else if body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"") {
-        // The parent's delegation-acknowledgment turn, right after the
-        // `subagent` tool result committed.
         crate::common::sse_fixture("openai_chat", "plain_text.sse")
     } else if body.contains("count the workspace files") {
-        // The child runtime's own model call: the delegated task is its user
-        // message.
         crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
     } else {
-        // The parent's first turn.
         crate::common::sse_fixture("openai_chat", "subagent_tool_call.sse")
     }
 }
 
-/// Routes the Issue #462 shared-workspace real-child proof. The child can
-/// reach the final answer only after its real `read` tool resolves an
-/// uncommitted parent file against the frozen Session workspace binding
-/// carried over IPC and composed into its `ConversationToolRuntime`.
 fn shared_subdirectory_route(body: &str) -> crate::common::FixtureReply {
     let is_parent = body.contains("please delegate the shared scope");
     let has_tool_history =
@@ -238,10 +195,6 @@ fn shared_subdirectory_route(body: &str) -> crate::common::FixtureReply {
     }
 }
 
-/// The hard-parent-death fixture gates the child's provider response. The
-/// parent receives its delegation tool call normally; only the real child
-/// request is held, which makes the child nonterminal while the parent is
-/// killed abruptly.
 fn hard_parent_death_route(
     body: &str,
     gate: &Arc<crate::common::HeaderGate>,
@@ -254,9 +207,6 @@ fn hard_parent_death_route(
         crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
             .with_header_gate(Arc::clone(gate))
     } else {
-        // If recovery admits its Runtime-authored interruption, the model
-        // receives a harmless ordinary answer. It must never receive a new
-        // delegation tool call.
         crate::common::sse_fixture("openai_chat", "plain_text.sse")
     }
 }
@@ -342,12 +292,6 @@ fn has_runtime_interrupted_notice(message: &rustx::message::types::MessageBlock)
     )
 }
 
-/// Issue #462 (B01/B02/B05): the parent Session workspace is a repository
-/// subdirectory. A real child process receives that exact frozen binding over
-/// IPC, composes its tool runtime there (no worktree, no copy), and reads a
-/// file the parent has never committed. The Runtime Client projection names
-/// the same directory, the inactive Agent owns no workspace resource, and
-/// wider repository guidance outside the binding stays undiscovered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn a_real_child_shares_the_session_workspace_subdirectory() {
@@ -370,8 +314,6 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
         "ISSUE187_BACKEND_MARKER\n",
     )
     .expect("marker");
-    // The repository contains wider resources outside the Session binding.
-    // Neither parent nor child project guidance may discover them.
     std::fs::write(
         repository.join("AGENTS.md"),
         "CFG236_WIDER_INSTRUCTIONS_MUST_NOT_APPEAR",
@@ -393,7 +335,6 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
     let mut session: serde_json::Value =
         rustx::toml_authoring::parse(SHARED_SUBDIRECTORY_SESSION_TOML.as_bytes()).unwrap();
     crate::launch_fixture::write_roles(&logical_parent, &mut session["subagents"]);
-    // Uncommitted parent state: the child sees it in place (B02).
     std::fs::create_dir_all(logical_parent.join("local")).expect("overlay parent");
     std::fs::write(
         logical_parent.join("local/runtime.env"),
@@ -449,13 +390,6 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
         })
         .expect("the scoped real child must succeed");
 
-    // Protocol v15 is one contract, not two coexisting ones. The same real
-    // stdio/JSONL attachment that just carried the Issue #187 workspace
-    // authority projection also carries the Issue #194 Agent Status window:
-    // `statuses` is a list, and every composition in it publishes the
-    // placement fact it was established with. A regression that renumbered
-    // the protocol while dropping either half would fail here, at the real
-    // transport rather than on a locally constructed DTO.
     let status = snapshot
         .statuses
         .last()
@@ -485,9 +419,6 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
             .is_some_and(|id| !id.as_str().is_empty()),
         "the composition identity travels with it"
     );
-    // The retention bound is projection policy and is deliberately absent
-    // from the published API a client compiles against: this target sees the
-    // wire contract only, and it cannot name a window size.
     assert_eq!(
         subagent
             .workspace
@@ -529,7 +460,6 @@ async fn a_real_child_shares_the_session_workspace_subdirectory() {
     assert!(status.success(), "clean shutdown: {stderr}");
 }
 
-/// Read the advertised original message descriptors at the retained detail cut.
 async fn original_child_request_messages(
     parent: &mut Parent,
     agent: &rustx::runtime::identity::AgentId,
@@ -592,11 +522,6 @@ async fn original_child_request_messages(
     messages
 }
 
-/// The complete subagent lifecycle through the real binary: the parent's
-/// model delegates, the `subagent` intrinsic durably commits the child, a
-/// real second `rustx` process boots headlessly, asks the provider about its
-/// task, and its answer arrives in the parent's conversation as a new
-/// message authored by the child agent. The parent's next turn consumes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn a_subagent_child_runs_end_to_end_through_the_real_process_stack() {
@@ -665,11 +590,9 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     }
     let mut process = spawn_parent(root.path(), &models, &session, "subagent-secret").await;
 
-    // start -> initialize -> attach the parent Session
     let snapshot = process.attach().await;
     assert!(snapshot.agents.is_empty(), "no children at start");
 
-    // The composed tool surface includes the subagent intrinsic.
     let tools = process.capability_tools().await;
     assert!(
         tools.iter().any(|tool| tool.name.as_str() == "subagent"),
@@ -680,12 +603,8 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
             .collect::<Vec<_>>()
     );
 
-    // submit the delegating turn
     process.start_turn("please delegate").await;
 
-    // Poll the authoritative snapshot until the whole chain is visible:
-    // the tool call committed, the child settled, its answer arrived as an
-    // Agent-authored message, and the parent consumed it.
     let mut final_snapshot = None;
     let mut last_snapshot = None;
     let mut predicates = (false, false, false);
@@ -740,17 +659,7 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         );
     };
 
-    // Issue #192: the child's model request carries the definition's
-    // user-authored instructions composed with the runtime-owned
-    // final-report rule — the user-authored document itself never states
-    // the handoff rule.
     let bodies = server.request_bodies();
-    // The parent's continuation requests also carry the delegated task inside
-    // the tool-call history, and arrival order against the child's own model
-    // request is nondeterministic (the tool result commits at delegation,
-    // before the child runtime calls the provider). Select the child request
-    // by content — it is the one WITHOUT the parent's original user message —
-    // the same predicate the isolated-subdirectory regression uses below.
     let child_request = bodies
         .iter()
         .find(|body| {
@@ -799,10 +708,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
          user-authored repetition"
     );
 
-    // The registry surface is the authoritative lifecycle: one child,
-    // succeeded, with no result content on the live projection (Issue
-    // #178: `detail` is diagnostics-only; the answer arrived exactly once
-    // through the canonical Agent-authored inbound proven above).
     assert_eq!(snapshot.agents.len(), 1, "exactly one child was owned");
     let subagent = &snapshot.agents[0];
     assert_eq!(
@@ -825,7 +730,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         "the successful answer appears nowhere in the serialized client view: {subagent_wire}"
     );
 
-    // The dedicated status surface answers with the same snapshot.
     let response = process
         .call(Method::AgentStatus {
             target: process.target(),
@@ -850,7 +754,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     assert_eq!(status.activation_id, subagent.activation_id);
     assert_eq!(status.agent_id, subagent.agent_id);
 
-    // The model receives the task name. The native status above retains both IDs.
     let tool_message = snapshot
         .messages
         .iter()
@@ -865,11 +768,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     assert!(!text.contains(subagent.activation_id.as_str()));
     assert!(!text.contains(subagent.agent_id.as_str()));
 
-    // The child really called the provider: its request carried the task and
-    // the child's own requests never saw the parent's tool definitions. The
-    // parent's continuation requests also carry the task inside the tool-call
-    // history, so the child request is the one WITHOUT the parent's original
-    // user message.
     let bodies = (0..server.attempt_count())
         .map(|index| server.request_body(usize::try_from(index).expect("index fits usize")))
         .collect::<Vec<_>>();
@@ -891,7 +789,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     let child_conversation_id = subagent.child_conversation_id.clone();
     let agent_id = subagent.agent_id.clone();
 
-    // The owner's explicit shutdown and a clean exit.
     let session_id = process.session_id.clone();
     let (status, stderr) = process.shutdown().await;
     assert!(
@@ -900,11 +797,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     );
     let attempts_before_reopen = server.attempt_count();
 
-    // The parent and child runtime processes are both gone now. A new parent
-    // process reopens the Session and reads the child's history through the
-    // one external protocol (`agent/transcript`). This proves that the child
-    // conversation, rather than the parent observation surface or a live
-    // process, is the durable transcript authority, over the product surface.
     let mut reopened = reopen_parent(
         root.path(),
         &models,
@@ -1122,8 +1014,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
     let Ok(MethodResult::DomainPage { page: detail_page }) = detail else {
         panic!("child request detail: {detail:?}");
     };
-    // The bounded detail carries original content and collection sources on
-    // each request message; the full reconstruction oracle omits those fields.
     let detail = detail_page.items[0]
         .value
         .as_ref()
@@ -1163,8 +1053,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         let collections: Vec<rustx::observation::cut::CollectionFrontier> =
             rustx::observation::bounded::decode_domain_value(message["collections"].clone())
                 .expect("original canonical collection frontiers");
-        // Small original text is complete inline. Content bindings identify
-        // deferred fields; an empty binding list does not erase provenance.
         assert!(
             content
                 .iter()
@@ -1304,10 +1192,6 @@ fn request_kind(body: &str) -> &'static str {
     }
 }
 
-/// Serializes the parent's captured provider context while normalizing the
-/// runtime-generated clock reminder and exact fixture working directory. These
-/// vary between sequential matrix runs; every other provider-visible byte must
-/// stay identical when a child inspector is attached or detached.
 fn normalized_parent_context(body: &str, workspace: &std::path::Path) -> String {
     let mut body: serde_json::Value = serde_json::from_str(body).expect("provider request is JSON");
     let messages = body["messages"]
@@ -1318,7 +1202,6 @@ fn normalized_parent_context(body: &str, workspace: &std::path::Path) -> String 
         .find(|message| message["role"] == "system")
         .expect("parent request has its default system prompt");
     let text = system["content"].as_str().expect("system prompt is text");
-    // The runtime admits a canonical workspace before composing its prompt.
     let workspace = workspace
         .canonicalize()
         .expect("canonical fixture workspace");
@@ -1345,11 +1228,6 @@ fn normalized_parent_context(body: &str, workspace: &std::path::Path) -> String 
     serde_json::to_string(&body["messages"]).expect("parent provider messages serialize")
 }
 
-/// Runs the same gated child workload with each inspection lifetime. The
-/// provider gate is the deterministic attachment frontier: the child is known
-/// to be running, but no terminal response can arrive until the test releases
-/// it. The matrix also runs once with the child's live inspection bind
-/// deliberately rejected.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn running_child_inspection_is_execution_independent() {
@@ -1423,8 +1301,6 @@ async fn running_child_inspection_is_execution_independent() {
         })
         .await
         .expect("the parent continuation reaches its deterministic fixture");
-        // Live Trace belongs to the Child's own endpoint. Refusing that endpoint
-        // is explicit observation unavailability and never changes execution.
         let current_agent = tokio::time::timeout(LIVENESS, async {
             loop {
                 let snapshot = parent.snapshot().await;
@@ -1497,10 +1373,6 @@ async fn running_child_inspection_is_execution_independent() {
             "the gated workload has exactly parent, child, and parent-continuation requests"
         );
 
-        // The retained internal inspection route is the running child's own
-        // read-only socket; there is no inspector process. Its routing state
-        // is disposable: exactly one socket and one locked liveness lease exist
-        // while the child runs, unless its endpoint bind was refused.
         let runtime_root = root.path().join("private");
         let lease = liveness_lease(&runtime_root);
         assert_eq!(
@@ -1552,8 +1424,6 @@ async fn running_child_inspection_is_execution_independent() {
                 .expect("attach-then-detach keeps the inspection connection");
             inspector.detach().await;
             drop(inspector);
-            // Reconnecting attaches afresh; an abrupt disconnect (no detach)
-            // then cancels nothing.
             let mut reconnected = LiveInspector::connect(&socket).await;
             reconnected.initialize(&child_conversation_id).await;
             drop(reconnected);
@@ -1609,9 +1479,6 @@ async fn running_child_inspection_is_execution_independent() {
             .attempt_id
             .clone()
             .expect("exact native fixture attempt identity");
-        // Force both legal mailbox frontiers. Provider-request arrival alone
-        // does not prove the delegating attempt has settled: a pending child
-        // answer can be adopted by its next safe-boundary drain.
         if same_attempt {
             gate.release();
         } else {
@@ -1642,8 +1509,6 @@ async fn running_child_inspection_is_execution_independent() {
         tokio::time::timeout(LIVENESS, final_gate.wait_entered())
             .await
             .expect("the child answer reaches the parent's final provider request");
-        // The final response is held, so this snapshot names the actual
-        // answering attempt before its terminal event can race the reader.
         let snapshot = parent.snapshot().await;
         let final_attempt = snapshot
             .attempt
@@ -1656,8 +1521,6 @@ async fn running_child_inspection_is_execution_independent() {
             "the gates exercise both same-attempt drain and fresh-attempt admission"
         );
         final_gate.release();
-        // Neither an earlier settled attempt nor an assumed new identity is
-        // completion proof. Await this final request's native terminal event.
         tokio::time::timeout(LIVENESS, async {
             loop {
                 let event = parent.next_event().await;
@@ -1727,10 +1590,6 @@ async fn running_child_inspection_is_execution_independent() {
             parent_attempt_completed,
         };
 
-        // The owner's explicit drain waits for the settled child process, so
-        // afterwards the child's disposable routing state must be settled:
-        // no socket survives, the lease is released, and a held connection
-        // has been closed by the child's own shutdown.
         let (status, stderr) = parent.shutdown().await;
         assert!(
             status.success(),
@@ -1844,8 +1703,6 @@ async fn hard_parent_death_recovery(kill_child_without_drain: bool) {
         .start_turn("please delegate hard parent death gate")
         .await;
 
-    // The provider gate is reached only by the child's model request, so this
-    // is a deterministic nonterminal frontier rather than a timing guess.
     tokio::time::timeout(LIVENESS, gate.wait_entered())
         .await
         .expect("the child must reach the gated provider response");
@@ -1919,8 +1776,6 @@ async fn hard_parent_death_recovery(kill_child_without_drain: bool) {
     wait_for_no_running_processes(&child_pids).await;
     gate.release();
 
-    // Reopen the same durable conversation. Recovery has no child process to
-    // adopt and publishes one Runtime-authored Interrupted inbound.
     let mut recovered = reopen_parent(
         root.path(),
         &models,
@@ -2019,8 +1874,6 @@ async fn hard_parent_death_recovery(kill_child_without_drain: bool) {
     }
     assert_recovered_shutdown(recovered.shutdown().await, kill_child_without_drain);
 
-    // A second restart must observe the absorbing terminal identity and must
-    // not publish a second Runtime notice or relaunch anything.
     let mut repeated = reopen_parent(
         root.path(),
         &models,
@@ -2058,9 +1911,6 @@ async fn hard_parent_death_recovery(kill_child_without_drain: bool) {
     assert_recovered_shutdown(repeated.shutdown().await, kill_child_without_drain);
 }
 
-/// The owner's drain is the settlement boundary: missing physical proof
-/// fails closed (non-zero exit naming the unresolved settlement) instead of
-/// being reported as a graceful shutdown.
 #[cfg(unix)]
 fn assert_recovered_shutdown((status, stderr): (std::process::ExitStatus, String), unproven: bool) {
     if unproven {
@@ -2086,8 +1936,6 @@ fn is_agent_settlement(
     )
 }
 
-/// The running child's live inspection sockets under the parent runtime root:
-/// disposable routing state, observed from outside without deriving its name.
 fn live_sockets(runtime_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     std::fs::read_dir(runtime_root)
@@ -2098,7 +1946,6 @@ fn live_sockets(runtime_root: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// The single child liveness lease under the parent runtime root.
 fn liveness_lease(runtime_root: &std::path::Path) -> std::path::PathBuf {
     fn visit(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(directory).expect("read runtime directory") {
@@ -2123,8 +1970,6 @@ fn liveness_lease(runtime_root: &std::path::Path) -> std::path::PathBuf {
     found.pop().unwrap()
 }
 
-/// Whether some process holds the child liveness lease. The probe takes a
-/// shared non-blocking lock, which only an exclusive holder refuses.
 fn lease_is_held(path: &std::path::Path) -> Option<bool> {
     use nix::fcntl::{Flock, FlockArg};
     let file = std::fs::File::open(path).ok()?;
@@ -2138,8 +1983,6 @@ fn lease_is_held(path: &std::path::Path) -> Option<bool> {
     }
 }
 
-/// One read-only client of a running child's internal inspection socket,
-/// speaking the child's Runtime Client JSONL framing.
 struct LiveInspector {
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>,
     writer: tokio::net::unix::OwnedWriteHalf,
@@ -2196,7 +2039,6 @@ impl LiveInspector {
         .expect("the child inspection endpoint must answer")
     }
 
-    /// Attaches read-only to the exact running child.
     async fn initialize(
         &mut self,
         child: &rustx::runtime::identity::ConversationId,
@@ -2227,7 +2069,6 @@ impl LiveInspector {
         checkpoint.snapshot
     }
 
-    /// Mutation and new work are refused before dispatch.
     async fn assert_read_only(&mut self) {
         for response in [
             self.call(
@@ -2267,7 +2108,6 @@ impl LiveInspector {
         );
     }
 
-    /// Whether the child closed this connection.
     async fn closed(&mut self) -> bool {
         tokio::time::timeout(LIVENESS, self.lines.next_line())
             .await

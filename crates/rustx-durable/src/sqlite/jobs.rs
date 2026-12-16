@@ -1,14 +1,3 @@
-//! Session-wide model-facing Job handles.
-//!
-//! The Session database is the one allocator for every Conversation it
-//! stores, including supervised children and tree forks. A handle is
-//! assigned inside the transaction that appends its
-//! `BackgroundExecutionCommitted` fact, so a rolled-back dispatch publishes
-//! nothing and a committed handle is never reassigned. The unique journal
-//! index on the handle is the durable proof; restart continues from it.
-//! A copied lineage in a new Session reserves the inherited frontier, and
-//! those reservations have no owner to resolve.
-
 use super::{SqliteConversationStore, journal, sqlite_error, storage};
 use crate::{ConversationStoreError as Error, process_death, store::journal::BackgroundOwnership};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -54,7 +43,6 @@ fn next(connection: &Connection) -> Result<JobId, Error> {
     }
 }
 
-/// Resolve a handle only among the Jobs this Conversation owns.
 pub(super) fn execution_of(
     connection: &Connection,
     job: JobId,
@@ -74,9 +62,6 @@ pub(super) fn execution_of(
         .transpose()
 }
 
-/// A child may have exited before the supervisor restarted. Only the
-/// committed parent edge grants access, never a fork's lineage or a handle
-/// reservation. Match both the execution and the Conversation of the task.
 pub(super) fn published_child(
     connection: &Connection,
     job: JobId,

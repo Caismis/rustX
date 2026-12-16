@@ -146,18 +146,12 @@ pub fn task_observations(path: &Path) -> Vec<TaskObservation> {
         .collect()
 }
 
-/// The per-task server-side state of one fixture instance.
 #[derive(Debug, Default, Clone)]
 struct FixtureTask {
-    /// The unprefixed guard-tool name that created this task.
     scenario: String,
-    /// The model-facing tool name, for observations.
     tool: String,
-    /// How many `tasks/get` requests the fixture has answered for it.
     gets: usize,
-    /// The `inputResponses` maps the fixture has accepted, in order.
     updates: Vec<serde_json::Value>,
-    /// Whether a cooperative `tasks/cancel` arrived.
     cancelled: bool,
 }
 
@@ -224,7 +218,6 @@ fn base_task(task_id: &str, status: TaskStatus) -> Task {
     .with_poll_interval_ms(FIXTURE_POLL_INTERVAL_MS)
 }
 
-/// The answer one accepted `inputResponses` map gave for `key`/`property`.
 fn answered(update: &serde_json::Value, key: &str, property: &str) -> Option<String> {
     update
         .get(key)?
@@ -290,10 +283,6 @@ impl FixtureTaskRegistry {
             task.gets += 1;
             task.clone()
         };
-        // A cooperative cancellation is honoured on the next observation, so
-        // a client that asked for one and then polls sees the protocol's own
-        // terminal `cancelled` — which still proves nothing about whatever
-        // side effect the scenario would have had.
         if state.cancelled {
             return Ok(GetTaskResult::new(DetailedTask::new(
                 base_task(task_id, TaskStatus::Cancelled),
@@ -301,14 +290,10 @@ impl FixtureTaskRegistry {
             )));
         }
         let payload = Self::payload(&state)?;
-        // `DetailedTask::new` forces the base status to agree with the
-        // payload, so the fixture cannot emit a self-contradictory snapshot
-        // by accident — the deliberately malformed scenarios are explicit.
         let snapshot = DetailedTask::new(base_task(task_id, TaskStatus::Working), payload);
         Ok(GetTaskResult::new(snapshot))
     }
 
-    /// The scenario's next payload, as a pure function of what it has served.
     #[allow(
         clippy::too_many_lines,
         reason = "the guard-scenario family is one transition table"
@@ -370,9 +355,6 @@ impl FixtureTaskRegistry {
                         }))?,
                     });
                 }
-                // One `working` observation between the accepted update and
-                // the result, so the poll loop genuinely continues after an
-                // interaction rather than settling immediately.
                 if state.gets < 3 {
                     return Ok(TaskPayload::Working);
                 }
@@ -386,8 +368,6 @@ impl FixtureTaskRegistry {
                         }))?,
                     });
                 }
-                // The eventually-consistent repeat: the update was
-                // acknowledged, and this snapshot still shows the key.
                 if state.gets == 2 {
                     return Ok(TaskPayload::InputRequired {
                         input_requests: input_requests(serde_json::json!({
@@ -428,7 +408,6 @@ impl FixtureTaskRegistry {
                     });
                 }
                 if updates == 1 {
-                    // One already-answered key beside one genuinely new key.
                     return Ok(TaskPayload::InputRequired {
                         input_requests: input_requests(serde_json::json!({
                             "first": task_choice_request("Which channel?", "channel"),
@@ -442,11 +421,6 @@ impl FixtureTaskRegistry {
                     choice(1, "second", "fallback")
                 ))
             }
-            // `TASK_FOREVER_TOOL` never leaves `working`, for the
-            // cancellation frontiers. `TASK_FOREIGN_TOOL` is deliberately
-            // malformed: the snapshot the handler actually returns for it
-            // describes *another* task id entirely, so the payload it would
-            // otherwise carry is never observed.
             TASK_FOREVER_TOOL | TASK_FOREIGN_TOOL => Ok(TaskPayload::Working),
             other => Err(rmcp::ErrorData::internal_error(
                 format!("unknown fixture task scenario {other}"),

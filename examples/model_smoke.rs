@@ -194,7 +194,6 @@ fn build_request(protocol: &str, model: &str, prompt: &str) -> ModelRequest {
     }
 }
 
-/// The explicit provider endpoint of a smoke run.
 fn base_url(variable: &str, default: &str) -> String {
     std::env::var(variable).unwrap_or_else(|_| default.to_owned())
 }

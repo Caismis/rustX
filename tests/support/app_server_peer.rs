@@ -1,4 +1,3 @@
-//! Small public-protocol peer for real socket and process boundary scenarios.
 #![allow(dead_code)]
 use futures_util::{SinkExt, StreamExt};
 use rustx::{
@@ -185,8 +184,6 @@ pub(crate) fn settlement_outcome<'a>(
         } if attempt_id == expected => {
             return Some(outcome);
         }
-        // A bounded publication can carry the settlement in a replacement
-        // checkpoint, which may then be encoded relative to its baseline.
         RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
             checkpoint.snapshot.attempt.as_ref()
         }

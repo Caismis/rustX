@@ -1,4 +1,3 @@
-// Inspection consumes finite native heads; originals are read only by selected bounded gestures.
 use super::*;
 use crate::durable::{CanonicalStore, InboxStore, JournalStore, ObservationStore};
 use crate::observation::bounded::decode_domain_value;
@@ -712,7 +711,6 @@ fn t11_t19_trace_and_journal_sources_keep_native_sequence_above_safe_byte_coordi
         .join("native-large-journal-sequence.sqlite");
     let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
     store.initialize(&[]).unwrap();
-    // Start past the checkpoint boundary in this synthetic sparse Journal.
     let previous = 9_007_199_254_740_992_i64;
     rusqlite::Connection::open(&path)
         .unwrap()

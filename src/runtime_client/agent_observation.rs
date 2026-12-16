@@ -146,9 +146,6 @@ impl Peer {
             .await
             .map_err(failed)?;
         let record = self.record().await?;
-        // This protocol uses correlated finite EventBatch requests, so it does
-        // not install a push subscription. An unsolicited event is a protocol
-        // error, never ignored on the premise of later full-snapshot repair.
         if record.get("id").is_none() {
             return Err(failed(
                 "unexpected unsolicited native observation; continuity was not discarded",
@@ -572,8 +569,6 @@ pub(super) fn is_immutable_trace_domain(domain: &str) -> bool {
         || super::attempt_identity::selection(domain).is_some()
 }
 
-// Historical inspection owns an immutable cut authenticated by the Registry
-// activation, independently of the live Host's publication/cache cut.
 fn historical_selection(cut: &crate::observation::cut::CheckpointReadCut, domain: &str) -> bool {
     cut.source_cut.is_some() && is_immutable_trace_domain(domain)
 }
@@ -1213,9 +1208,6 @@ impl ClientInner {
             {
                 return Err(RuntimeClientError::ReadCutExpired);
             }
-            // Retained Trace keeps its own native source/revision/Journal cut.
-            // Bind only the Registry's authenticated Activation, as for the
-            // standalone cold Trace path. Empty unobserved heads inherit C.
             let trace = &mut checkpoint.snapshot.trace;
             if trace.read_cut.is_some() || !trace.records.is_empty() || !trace.updates.is_empty() {
                 bind_cold_agent_trace(trace, &captured)?;
@@ -1578,8 +1570,6 @@ impl ClientInner {
         id: &AgentId,
         after: Option<AgentObservationCursor>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
-        // One absolute budget covers Registry, IPC, initialization, checkpoint,
-        // event wait, and source transition. Nested steps never reset this deadline.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         self.agent_observe_with_deadline(id, after, deadline).await
     }

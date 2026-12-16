@@ -1,6 +1,3 @@
-//! Unload and replacement ordering: unload and load wait for each other,
-//! native admission winners, replacement waits for active attempts and
-//! revokes the old client and composition.
 #![allow(clippy::too_many_lines)]
 use super::*;
 
@@ -40,7 +37,6 @@ async fn unload_cancels_loading_then_reload_waits_for_unload() {
         probe.joined(3).await;
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 2);
         assert!(!reload.is_finished());
-        // Dropping the unload caller does not abandon its claimed transition.
         unload.abort();
         let _ = unload.await;
         probe.before_shutdown.release();
@@ -73,13 +69,12 @@ async fn unload_and_inbound_have_both_native_admission_winners() {
         });
         gate_entered(&submit_gate).await;
         let unload = unload_task(&f, managed.conversation_id().clone());
-        arrival.notified().await; // Shutdown has arrived, submit holds coordinator.
+        arrival.notified().await;
         assert!(!unload.is_finished());
         drop(release);
         assert_eq!(submit.await.unwrap().unwrap().inbound_sequence.get(), 1);
         unload.await.unwrap().unwrap();
         assert!(live.submit_inbound(input("late-A")).await.is_err());
-        // Opposite ordering: native drain CAS signals before inbound is released.
         let managed = f.load(0).await.unwrap().unwrap();
         let live = managed.inspect_runtime().unwrap();
         let drained = Arc::new(tokio::sync::Notify::new());
@@ -203,8 +198,6 @@ async fn replacement_failure_is_unloaded_and_retryable_but_shutdown_failure_reta
         f.gates[1].release();
         done.await;
         f.manager.unload(b.conversation_id()).await.unwrap();
-        // Native unproven settlement deliberately remains retained, not a fake
-        // successful unload. Process teardown is the terminal failure policy.
     })
     .await;
 }

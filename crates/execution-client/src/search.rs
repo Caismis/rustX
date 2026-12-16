@@ -1,6 +1,3 @@
-//! Descriptor-relative Client search. A query selects records exactly once,
-//! independently of the size of their display preview.
-
 mod ignores;
 mod traversal;
 
@@ -18,7 +15,6 @@ use crate::{read_error, relative_entry};
 use rustx_search::{Collector, Grep};
 use traversal::Filter;
 
-// Leave time inside the exchange deadline to verify and send partial results.
 pub(super) fn deadline() -> Instant {
     Instant::now() + PAGE_REQUEST_TIMEOUT.mul_f32(0.9)
 }
@@ -51,14 +47,11 @@ impl<R: Read> Read for DeadlineReader<R> {
     }
 }
 
-/// Verified records plus the reason for any interruption before publication.
 pub(super) struct Selection {
     page: Collector,
     incomplete: Option<SearchIncomplete>,
 }
 
-/// Saved outputs are searched under their owner's lock. Settle the new
-/// publication only after that read (and its lock) have been released.
 pub(super) fn reply(
     selection: Result<Selection, ReadError>,
     spec: &SearchSpec,
@@ -135,8 +128,6 @@ fn run(
         |suffix: &Path, display: &str, stamp: &FileMetadata| -> Result<bool, ReadError> {
             cutoff = deadline.min(file_deadline(suffix));
             check_deadline(cutoff)?;
-            // Apply the direct-file boundary before either opening a grep
-            // candidate or recording a name in Find or Ls.
             if let Source::Ordinary { target, temporary } = source
                 && suffix.extension().is_some_and(|ext| ext == "output")
             {
@@ -234,8 +225,6 @@ fn search_file(
         }
         Err(error) => return Err(read_error(&error)),
     }
-    // The same descriptor rewinds: the match reads the bytes the
-    // validation pass proved, bounded again at the stamped size.
     (&handle)
         .seek(SeekFrom::Start(0))
         .map_err(|error| read_error(&error))?;
@@ -244,11 +233,6 @@ fn search_file(
         deadline,
     };
     engine.scan(matching, display, collector).map_err(|error| {
-        // A deadline refusal surfaces as its own kind; the searcher
-        // routes its own internal failures — a line the heap bound
-        // cannot stage, a pattern budget the match engine exceeds —
-        // through the sink error without an OS cause; the wire
-        // reports them as the typed budget refusal they are.
         if error.kind() == std::io::ErrorKind::TimedOut {
             ReadError::Unavailable
         } else if error.raw_os_error().is_none() {
@@ -260,8 +244,6 @@ fn search_file(
     recheck(root, &handle, &before, real)
 }
 
-/// The descriptor and named-reopen stamp recheck every selected file —
-/// searched or skipped — answers to before its records publish.
 fn recheck(
     root: &PackageDirectory,
     handle: &std::fs::File,
@@ -411,7 +393,6 @@ mod tests {
             body,
             ".hidden.txt:1: needle\nkeep.tmp:1: needle\nnested/keep.log:1: needle\nsrc/finder.txt:1: needle"
         );
-        // An explicit subdirectory root still inherits ancestor ignore files.
         let body = page(search(
             &root,
             Path::new("src"),
@@ -712,7 +693,6 @@ mod tests {
             limit: DecimalU64::new(1),
         };
         let (body, matches, hit, byte, _short) = page(search(&root, Path::new(""), &spec, later()));
-        // The limit is a proof: one further match was seen and excluded.
         assert!(body.contains("a.txt-1- before"));
         assert!(body.contains("a.txt:2: hit"));
         assert!(body.contains("a.txt-3- after"));
@@ -739,8 +719,6 @@ mod tests {
     #[test]
     fn an_invalid_utf8_tail_excludes_the_whole_file() {
         let (dir, root) = workspace();
-        // The invalid byte sits after an apparent early match: the file
-        // still contributes nothing.
         std::fs::write(dir.path().join("tail.bin"), b"hit\nvalid\n\xff\xfe").unwrap();
         std::fs::write(dir.path().join("clean.txt"), "hit\n").unwrap();
         let (body, ..) = page(search(&root, Path::new(""), &grep_spec("hit", 10), later()));
@@ -774,10 +752,6 @@ mod tests {
 
     #[test]
     fn before_context_can_overflow_the_body_with_zero_shown_matches() {
-        // Deterministic: a ~600-byte display name prefixes 20 context
-        // rows of 500 four-byte scalars each — the context alone crosses
-        // MAX_TEXT_BYTES, so the matching line's own record never fits.
-        // The primary record is still selected even when only context fits.
         let (dir, root) = workspace();
         let nested = dir.path().join("x".repeat(250)).join("y".repeat(250));
         std::fs::create_dir_all(&nested).unwrap();
@@ -898,7 +872,6 @@ mod tests {
         let (dir, root) = workspace();
         let unrelated = dir.path().join("other".repeat(16));
         std::fs::create_dir(&unrelated).unwrap();
-        // Separate link sources keep the fixture below filesystem link limits.
         for group in 0..65 {
             let sub = unrelated.join(group.to_string());
             std::fs::create_dir(&sub).unwrap();
@@ -1080,8 +1053,6 @@ mod tests {
     #[test]
     fn a_line_beyond_the_working_buffer_is_a_budget_error_not_an_oom() {
         let (dir, root) = workspace();
-        // A single line larger than the grep working buffer: the typed
-        // budget refusal, never an allocation explosion.
         let mut file = Vec::with_capacity(MAX_SEARCH_BUFFER_BYTES + 16);
         file.extend_from_slice(&vec![b'x'; MAX_SEARCH_BUFFER_BYTES + 8]);
         file.extend_from_slice(b"needle\n");

@@ -31,8 +31,6 @@ thread_local! {
     static SOURCE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The source context of one parse, write, or schema generation. Restores the
-/// previous state on drop, so nested use is well defined.
 struct SourceContext(bool);
 impl SourceContext {
     fn enter() -> Self {
@@ -101,7 +99,6 @@ impl ParseFailure {
             column,
             syntax,
             path,
-            // Omit source excerpts, which may contain credentials.
             detail: format!(
                 "TOML error at line {}, column {}: {message}",
                 line.unwrap_or(1),
@@ -169,8 +166,6 @@ pub fn parse_detailed<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ParseFailu
     )
 }
 
-/// Marks a `request_params` failure; the parser joins the authoring path.
-/// Reasons name structure and locations only, never authored values.
 const PARAM_ERROR: &str = "\u{0}request_params: ";
 
 /// Provider-native request parameters of one authoring document field.
@@ -185,15 +180,11 @@ impl std::fmt::Debug for AuthoredRequestParams {
         f.write_str("AuthoredRequestParams(<opaque>)")
     }
 }
-/// Why structured parameters are refused at either representation boundary.
-/// Names the domain, never the value or its key.
 const INEXACT: &str =
     "has a JSON number that is not exactly representable as an IEEE 754 binary64 value";
 
 impl Serialize for AuthoredRequestParams {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Every representation carries only numbers every hop reads alike, so
-        // a native write can never emit a source its parser would refuse.
         if !numbers_are_exact(&self.0) {
             return Err(serde::ser::Error::custom(format!(
                 "request_params {INEXACT}"
@@ -252,8 +243,6 @@ impl schemars::JsonSchema for AuthoredRequestParams {
     }
 }
 
-/// Accepts only a string; every other source shape is rejected without
-/// echoing its value.
 struct JsonText;
 macro_rules! reject_non_string {
     ($($method:ident($($arg:ty)?)),* $(,)?) => {$(
@@ -379,7 +368,6 @@ pub fn parse_request_params_json(text: &str) -> Result<RequestParams, RequestPar
     Ok(map)
 }
 
-/// The byte ranges of every number literal of already valid JSON text.
 fn number_literals(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let bytes = text.as_bytes();
     let mut at = 0;
@@ -528,7 +516,6 @@ mod tests {
         let table = text.parse::<toml::Table>().unwrap();
         assert!(table["model"]["request_params"].is_str(), "{text}");
         assert_eq!(parse::<Document>(text.as_bytes()).unwrap(), document);
-        // An explicitly authored empty object stays present.
         let empty = Document {
             model: Params {
                 request_params: Some(AuthoredRequestParams::default()),
@@ -554,11 +541,9 @@ mod tests {
             json!({"model": {"request_params": {"value": null, "nested": {"k": [1]}}}})
         );
         assert_eq!(serde_json::from_value::<Document>(value).unwrap(), document);
-        // A JSON string is not the client representation.
         assert!(
             serde_json::from_value::<Document>(json!({"model": {"request_params": "{}"}})).is_err()
         );
-        // Leaving a source context restores the client representation.
         let _ = write(&document).unwrap();
         assert!(serde_json::to_value(&document).unwrap()["model"]["request_params"].is_object());
     }
@@ -593,8 +578,6 @@ mod tests {
             ("[]", "must encode a JSON object"),
             ("42", "must encode a JSON object"),
             ("\"SECRET_PROVIDER_VALUE\"", "must encode a JSON object"),
-            // Duplicate keys at every depth are located by position, never by
-            // key text: a key is as opaque as a value and may hold a secret.
             (
                 "{\"a\":1,\"a\":2}",
                 &format!("{dup} (at line 1, column 10 of the JSON text)"),
@@ -670,7 +653,6 @@ mod tests {
             let shown = format!("{error} {error:?}");
             assert!(!shown.contains("SECRET") && !shown.contains('"'), "{shown}");
         }
-        // The same key in sibling objects or as a string value is not a repeat.
         parse_request_params_json(r#"{"a":{"k":1},"b":{"k":1},"c":["a","a"],"d":"a"}"#).unwrap();
         parse_request_params_json(r#"{"s":"{\"a\":1,\"a\":2}"}"#).unwrap();
     }
@@ -706,10 +688,8 @@ mod tests {
         // Correctly rounded parsing: the binary64 a client prints is the one read.
         assert_eq!(params["o"].as_f64(), Some(5.357_830_195_732_913e-76));
         assert_eq!(params["p"].as_f64(), Some(1.603_964_615_428_183e143));
-        // A written and reread source carries exactly the same values.
         let written = serde_json::to_string(&params).unwrap();
         assert_eq!(parse_request_params_json(&written).unwrap(), params);
-        // Structured client JSON is held to the same domain.
         let layer = RequestParamsLayer::ModelProfile;
         assert_eq!(validate_request_params_numbers(&params, layer), Ok(()));
         for value in [

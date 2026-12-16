@@ -72,9 +72,6 @@ pub struct SkillSnapshot {
 }
 
 impl SkillSnapshot {
-    /// Install the selected metadata and proven bindings of a one-shot child.
-    /// Definitions and source bindings were validated and frozen by the parent.
-    /// No discovery, parsing, file validation, or resource copying occurs here.
     pub(crate) fn from_frozen(
         mut entries: Vec<(SkillCatalogEntry, SkillBinding, SkillProvenance)>,
         roots: Vec<crate::skills::AutomaticSkillRoot>,
@@ -83,7 +80,7 @@ impl SkillSnapshot {
         let bindings: Vec<_> = entries.iter().map(|entry| entry.1.clone()).collect();
         Self {
             roots,
-            packages: Vec::new(), // children cannot delegate or rediscover packages
+            packages: Vec::new(),
             catalog: entries.iter().map(|entry| entry.0.clone()).collect(),
             visible_bindings: bindings.clone(),
             bindings,
@@ -176,8 +173,6 @@ impl SkillSnapshot {
                 catalog
                     .iter()
                     .zip(packages.iter())
-                    // A plugin marker never declares an automatic native
-                    // collection: its directory belongs to the package.
                     .filter(|(_, package)| package.plugin().is_none())
                     .map(|(entry, package)| (entry, package.source())),
             ),
@@ -349,9 +344,6 @@ pub fn render_skill_catalog(entries: &[SkillCatalogEntry], reader: SkillReadTool
     out
 }
 
-/// Escapes text placed inside the compact XML-shaped catalog representation.
-/// Skill names and locations are validated/host-derived, but descriptions
-/// are accepted metadata and must not be able to change the catalog shape.
 fn escape_catalog_text(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -393,15 +385,9 @@ mod tests {
         }]
     }
 
-    /// #280: publication equivalence is strictly stronger than execution
-    /// equivalence. Provenance and diagnostics each independently make a
-    /// rediscovery a real publication, even when nothing an execution can
-    /// observe has changed.
     #[test]
     fn cfg280_provenance_and_diagnostics_each_defeat_a_publication_noop() {
         let base = snapshot(provenance(Vec::new()), Vec::new());
-        // Provenance only: the same winner now shadows a lower-precedence
-        // package. No binding, catalog entry, or location changes.
         let shadowing = snapshot(
             provenance(vec![ShadowedSkill {
                 source: SkillSource::User,
@@ -409,8 +395,6 @@ mod tests {
             }]),
             Vec::new(),
         );
-        // Diagnostics only: a newly added malformed package excludes itself,
-        // so the effective catalog is byte-identical.
         let diagnosed = snapshot(
             provenance(Vec::new()),
             vec![SkillDiagnostic::PackageInvalid {
@@ -433,7 +417,6 @@ mod tests {
             );
             assert!(!changed.publication_equivalent(&base), "symmetric");
         }
-        // A byte-for-byte identical generation stays a true no-op.
         assert!(base.publication_equivalent(&snapshot(provenance(Vec::new()), Vec::new())));
     }
 }

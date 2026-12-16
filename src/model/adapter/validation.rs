@@ -79,7 +79,6 @@ impl ValidatedTools {
         let raw = super::cache::encode_raw(&encode(), limit)?;
         #[cfg(test)]
         super::cache::work(|work| work.catalog_bytes += raw.get().len());
-        // Keep the exact owner certificate only after bounded encoding succeeds.
         self.table.definitions.get_or_init(|| definitions.to_vec());
         let _ = slot.set(raw);
         Ok(slot.get().cloned())
@@ -130,7 +129,6 @@ pub fn validate_request(
 
     super::structured::validate_request(request)?;
 
-    // Capability-independent certificates survive changes of model capabilities.
     let (required, images) = super::cache::admission(&request.messages);
     validate_required_modalities(&required, &request.invocation.capabilities)?;
     if images != 0 || !request.images.is_empty() {
@@ -142,8 +140,6 @@ pub fn validate_request(
         let _profile = super::profile::phase(super::profile::Phase::Continuation);
         validate_continuation(request, protocol)?;
     }
-    // Wire coverage/correlation is part of deterministic adapter admission,
-    // including accepted stored calls absent from this request's explicit input.
     let boundary = request.continuation_boundary().map_err(invalid_request)?;
     let correlation =
         super::correlation::request_plan(request, boundary).map_err(invalid_request)?;
@@ -672,7 +668,6 @@ mod tests {
             let mut definition = tool("lookup", "tool-lookup");
             definition.input_schema = json!({"type":"object", "$comment":text}).into();
             request.tools.push(definition);
-            // Verify complete wire bodies, including escaping and nested params.
             let legacy = if protocol == ModelProtocol::OpenAiChatCompletions {
                 let mut messages = vec![json!({"role":"system", "content":"system"})];
                 messages.extend(std::iter::repeat_n(
@@ -848,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One native/readable replay matrix shares coverage assertions.
+    #[allow(clippy::too_many_lines)]
     fn reconciled_coverage_replays_only_complete_native_units() {
         use crate::message::types::{
             AssistantContentBlock, AssistantMessageBlock, MessageBlock, ReasoningBlock,

@@ -1,7 +1,3 @@
-//! Issue #460: native preflight rejection survives the actual serialized
-//! request for every supported protocol. Only loopback fixture servers run;
-//! native registration supplies the schema and diagnostic without execution.
-
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
@@ -36,8 +32,6 @@ fn result(status: ToolExecutionStatus, content: Vec<ToolResultContent>) -> ToolE
 }
 
 fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
-    // This fixture registers the real native normalizer. It does not run a
-    // tool or Agent Loop; canonical settlement is covered by the Agent suite.
     let fixture = crate::common::native_fixture_without_extensions();
     let definitions = fixture.registry.model_definitions();
     let ask_user = definitions
@@ -459,8 +453,6 @@ fn argument_stream(protocol: ModelProtocol, fragments: &[String]) -> String {
 async fn assert_unicode_stream(protocol: ModelProtocol) {
     let original = unicode_questionnaire();
     let raw = serde_json::to_string(&original).unwrap();
-    // Single-character fragments deliberately split every multi-character
-    // Chinese field value and JSON escape; adapters must assemble them exactly.
     let fragments: Vec<String> = raw.chars().map(|character| character.to_string()).collect();
     let stream = argument_stream(protocol, &fragments);
     let server = crate::common::FixtureServer::start(move |_, _| {

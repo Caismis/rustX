@@ -156,9 +156,6 @@ async fn template_process_control_failure_preserves_its_diagnostic_and_outranks_
             )
             .await
         });
-        // The injected wait failure precedes AllChildrenReaped on the same
-        // control channel. Hold that authoritative physical-terminal event
-        // before the runner publishes its already-determined failure intent.
         tokio::time::timeout(Duration::from_secs(12), hold.await_held())
             .await
             .expect("the failed renderer must reach physical terminality");

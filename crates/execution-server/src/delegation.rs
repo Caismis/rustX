@@ -40,8 +40,6 @@ impl DelegatedWork {
     }
 
     pub(super) fn admit(&self, request: &ClientRequest) -> io::Result<()> {
-        // Only the relay's stateless reads can bypass this cut. A lost reply
-        // or a failed send after admission cannot erase potential work.
         if matches!(
             request,
             ClientRequest::ReadLines { .. }
@@ -264,8 +262,6 @@ impl LocalConnection {
             ClientRequest::PrepareWrite { expectation, .. }
             | ClientRequest::BeginWrite { expectation, .. }
             | ClientRequest::BeginEdit { expectation, .. } => {
-                // The child still validates and tracks the chunk stream. The
-                // parent must verify the ticket it will use for cleanup.
                 self.verify_write_prepared(reply.clone(), expectation)?;
             }
             ClientRequest::PrepareEdit {

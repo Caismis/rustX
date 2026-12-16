@@ -1,5 +1,3 @@
-//! One anonymous `SessionResources` JSON file per connection. Only thread/start
-//! and session/inputsWrite can consume it, through their usual validation.
 use super::AppServerConnection;
 use crate::app_server::protocol::{ErrorData, MethodResult, ResourceUpload, RpcError};
 use crate::app_server::rpc_error::{domain, session_input_error};

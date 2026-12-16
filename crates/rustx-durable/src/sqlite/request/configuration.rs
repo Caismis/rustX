@@ -17,7 +17,6 @@ const EMPTY_CONFIGURATION_BYTES: usize =
 
 const PROMPT: &str = "system-prompt";
 const CATALOG: &str = "tool-catalog";
-// ?3 supplies the normalization overhead. Size checks precede allocation.
 pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
 pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=rustx_conversation_row() AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3 ELSE octet_length(snapshot_json) END";
 
@@ -49,7 +48,6 @@ struct MetadataRef<'a> {
 impl Serialize for MetadataRef<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let s = self.snapshot;
-        // Every frozen fact must have an explicit storage decision.
         let RequestSnapshot {
             tool_mode: _,
             code_mode: _,
@@ -361,9 +359,6 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
         {
             return Ok(Arc::clone(&request.snapshot));
         }
-        // A changed cell gets the original bounded, digest-authenticated typed
-        // read. In particular, a coherently rehashed invalid JSON/type cannot
-        // inherit validation from the prior request or configuration digest.
         self.request = None;
         let (mut snapshot, configuration, _) = read(self.transaction, json, MAX_BYTES)?;
         decode_configuration(&mut snapshot, &configuration)?;
@@ -383,9 +378,6 @@ pub(super) struct StoredConfiguration {
     pub schema_digest: Option<[u8; 32]>,
 }
 
-/// Serializes borrowed data, stores a new configuration only on an exact-byte
-/// miss, and returns the small per-request metadata. The enclosing transaction
-/// owns rollback of both rows.
 pub(crate) fn persist_direct_catalog(
     transaction: &Transaction<'_>,
     scope: &str,
@@ -396,8 +388,6 @@ pub(crate) fn persist_direct_catalog(
     Ok(catalog.digest)
 }
 
-// A primary start already owns all three fields. Only a successful checkpoint
-// needs an inline presentation until the next primary start replaces it.
 fn presentation(connection: &Connection) -> Result<Option<Presentation>, ConversationStoreError> {
     let (has_owner, fields): (bool, Option<String>) = connection.query_row_cached(
         "WITH active AS (SELECT record->>'$.tools' AS owner FROM conversations WHERE rowid=rustx_conversation_row())

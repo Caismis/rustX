@@ -1,4 +1,3 @@
-//! Explicit frozen authority for durable native Agent boundary fixtures.
 use rustx::model::catalog::{
     CredentialSource, ModelCapabilities, ModelCompat, ModelRef, ProviderId, ResolvedCredential,
 };

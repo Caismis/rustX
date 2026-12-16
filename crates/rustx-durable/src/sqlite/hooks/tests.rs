@@ -295,8 +295,6 @@ fn recovered_readiness_budget_uses_monotonic_time_after_wall_clock_step() {
             .unwrap(),
         20
     );
-    // Readiness uses real monotonic time. Even a wall-clock rollback below the
-    // original runnable instant cannot give those 25 ms back to the phase.
     std::thread::sleep(std::time::Duration::from_millis(25));
     let claim = recovered
         .claim_hook_run(

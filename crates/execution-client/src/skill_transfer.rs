@@ -1,10 +1,3 @@
-//! Staged, bounded copies into an ownership-marked User Skill cache.
-//!
-//! Published versions are immutable so replacing a Skill never removes a
-//! directory still referenced by another bound session. The cache is an
-//! isolated child of the official collection; cleanup touches private stages
-//! only, never the standing User root or an unmarked directory.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -64,7 +57,6 @@ struct Stage {
     file: Option<PendingFile>,
     bytes: u64,
     entries: usize,
-    // An applied batch prefix must be aborted before this stage can be reused.
     failed: bool,
     lease: File,
 }
@@ -126,16 +118,12 @@ impl Transfer {
         Ok((directory, root.join(path), pin))
     }
 
-    /// Give up only the in-memory owner when no terminal worker remains.
-    /// The owned stage and journal remain for next-bind recovery;
-    /// ordinary Drop still cleans stages while this explicit path performs no I/O.
     pub(super) fn abandon(&mut self) {
         self.sync = None;
         self.leases.lock().expect("Package leases").clear();
         self.shared_leases.clear();
     }
 
-    /// Terminal teardown also releases leases retained across lane recovery.
     pub(super) fn close(&mut self) -> io::Result<()> {
         let cleanup = self.lane_lost();
         self.leases.lock().expect("Package leases").clear();
@@ -143,7 +131,6 @@ impl Transfer {
         cleanup
     }
 
-    /// Discard unfinished work and keep leases held by catalog readers.
     pub(super) fn lane_lost(&mut self) -> io::Result<()> {
         let cleanup = self.abort();
         self.sync = None;
@@ -286,8 +273,6 @@ impl Transfer {
         collection: &PackageDirectory,
         authority: &str,
     ) -> io::Result<Reply> {
-        // Serialize creation and marker verification across Client processes.
-        // Never truncate or unlink an existing file at this reserved name.
         let initializer = File::from(rustix::fs::openat(
             collection.descriptor(),
             CACHE_LOCK,
@@ -548,8 +533,6 @@ impl Transfer {
                 return Err(error);
             }
         };
-        // Reserve room for a whole package before opening its transfer window.
-        // Rolling bytes never drops a lease or publishes a partial stage.
         if MAX_SYNC_BYTES - sync.bytes < MAX_SKILL_BYTES {
             sync.bytes = 0;
         }
@@ -663,7 +646,6 @@ impl Transfer {
                 }
             });
         }
-        // All structural/content checks and aggregate quotas precede any write.
         let sync = self.sync.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
         let stage = sync.stage.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
         if stage.failed {
@@ -705,8 +687,6 @@ impl Transfer {
         if result.is_err()
             && let Some(stage) = self.sync.as_mut().and_then(|sync| sync.stage.as_mut())
         {
-            // A failed prefix remains private and owned until ordinary abort
-            // or lane cleanup removes it. It can never become a published version.
             stage.failed = true;
         }
         result
@@ -886,9 +866,6 @@ impl Transfer {
         });
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let moved: io::Result<()> = Err(io::ErrorKind::Unsupported.into());
-        // Cleanup can be slow, so it stays outside the grant. A committed
-        // replacement is retained for the rest of this sync, and the next
-        // sync recovers pending journals before it can retire that proof.
         if !rollback_failed {
             for (_, retired) in &reservations {
                 if moved.is_ok() {
@@ -901,8 +878,6 @@ impl Transfer {
         match moved {
             Ok(()) => {
                 let stage = sync.stage.take().expect("stage is present");
-                // The published version is already visible. A leftover intent
-                // is harmless and will be removed on the next sync.
                 let _ = remove_intent(&sync.owner, &stage.name);
                 let lease = Arc::new(stage.lease);
                 self.shared_leases.insert(
@@ -974,7 +949,6 @@ pub(super) fn ensure_directory(
     Ok((parent.child(name)?, created))
 }
 
-/// Move the matching package out of view. The caller owns cleanup and the intent.
 pub(super) fn retire_package(
     collection: &PackageDirectory,
     leaf: &OsStr,
@@ -1061,16 +1035,12 @@ fn ensure_selected_collection(path: &Path) -> io::Result<PackageDirectory> {
     Ok(directory)
 }
 
-// The collection initializer lock serializes this protocol for both levels.
-// The intent is created before the stage and survives until after publication.
 fn ensure_owned(parent: &PackageDirectory, name: &OsStr) -> io::Result<PackageDirectory> {
     let name_text = name.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let stage = format!(".init-{name_text}");
     let intent = format!("{stage}{INTENT_SUFFIX}");
     match parent.child(name) {
         Ok(directory) => {
-            // A final name is never recovered based on an intent: it must
-            // already have its complete marker before it became visible.
             verify_marker(&directory, MARKER)?;
             match verify_intent(parent, &intent) {
                 Ok(()) => cleanup_work_item(parent, &stage)?,
@@ -1084,8 +1054,6 @@ fn ensure_owned(parent: &PackageDirectory, name: &OsStr) -> io::Result<PackageDi
     }
     match verify_intent(parent, &intent) {
         Ok(()) => {
-            // An incomplete marker or directory is safe to discard only
-            // because the preexisting intent owns this private stage.
             cleanup_work_item(parent, &stage)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1146,14 +1114,11 @@ fn visit_cache_names(
     }
 }
 
-// Interrupted initializations for a different authority must not accumulate
-// indefinitely when later syncs choose other authorities.
 fn cleanup_owner_initializations(cache: &PackageDirectory) -> io::Result<()> {
     visit_cache_names(cache, |text| {
         if let Some(stage) = text.strip_suffix(INTENT_SUFFIX)
             && stage.strip_prefix(".init-").is_some_and(valid_cache_id)
         {
-            // cleanup_work_item verifies the complete intent before deletion.
             cleanup_work_item(cache, stage)?;
         }
         Ok(())
@@ -1229,8 +1194,6 @@ fn lock_authority(owner: &PackageDirectory) -> io::Result<Option<File>> {
     }
 }
 
-// The collection initializer stays locked through eviction and new-owner
-// creation. A resumed sync cannot reopen an authority while it is retired.
 fn make_authority_room(cache: &PackageDirectory, requested: &str, limit: usize) -> io::Result<()> {
     let mut remaining = 0usize;
     let mut present = false;
@@ -1295,8 +1258,6 @@ fn retire_inactive_authority(cache: &PackageDirectory, name: &OsStr) -> io::Resu
             let Ok(lease) = open_existing(&directory, LEASE) else {
                 return Ok(false);
             };
-            // Retain and Publish both require the authority lock. Until we
-            // drop it, a version that has no lease cannot acquire one.
             match rustix::fs::flock(&lease, FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => {}
                 Err(rustix::io::Errno::AGAIN) => return Ok(false),
@@ -1352,8 +1313,6 @@ fn cleanup_retired_authority(cache: &PackageDirectory, name: &OsStr) -> io::Resu
                         rustix::fs::unlinkat(retired.descriptor(), text, AtFlags::empty())?;
                     }
                     _ if valid_cache_id(text) || stage_name(text) => {
-                        // A prior cleanup may have removed a child marker.
-                        // The enclosing authority's marker owns the retirement.
                         remove_tree(&retired, child.as_os_str(), &mut (MAX_PACKAGE_ENTRIES + 5))?;
                     }
                     _ => return Err(io::ErrorKind::PermissionDenied.into()),
@@ -1362,8 +1321,6 @@ fn cleanup_retired_authority(cache: &PackageDirectory, name: &OsStr) -> io::Resu
             retired.verify()?;
             rustix::fs::unlinkat(retired.descriptor(), MARKER, AtFlags::empty())?;
         }
-        // The last step of an interrupted cleanup can leave an empty
-        // reserved directory. No child is removed without an ownership marker.
         Err(error) if error.kind() == io::ErrorKind::NotFound && children.is_empty() => {}
         Err(error) => return Err(error),
     }
@@ -1372,9 +1329,6 @@ fn cleanup_retired_authority(cache: &PackageDirectory, name: &OsStr) -> io::Resu
     Ok(())
 }
 
-/// Plan eviction of oldest unleased versions when a package would exceed the
-/// per-authority retention bound. The caller holds the authority lock, so a
-/// version found unleased cannot acquire a new lease during publication.
 fn plan_prune(
     owner: &PackageDirectory,
     stage: &PackageDirectory,
@@ -1422,7 +1376,6 @@ fn plan_prune(
             "live User Skill versions exhaust the cache bound",
         ));
     }
-    // Reserve every cleanup intent before retiring any version.
     let mut reservations = Vec::new();
     let (_, stage_inode) = directory_identity(stage)?;
     verify_intent(stage, &publication_name(stage_name)?)?;
@@ -1445,8 +1398,6 @@ fn plan_prune(
     Ok(selected.into_iter().zip(reservations).collect())
 }
 
-// The caller holds the mutation grant across these namespace transitions and
-// the new version's publication; recursive cleanup happens afterward.
 fn retire_versions(
     owner: &PackageDirectory,
     reservations: &[(PathBuf, String)],
@@ -1492,8 +1443,6 @@ fn prune(owner: &PackageDirectory, incoming: u64, byte_limit: u64) -> io::Result
     result
 }
 
-// The reserved name and zero-length regular file form an atomic journal
-// intent; stage publication is proved separately by its publication ID.
 fn reserve_prune(
     owner: &PackageDirectory,
     stage: &PackageDirectory,
@@ -1510,8 +1459,6 @@ fn reserve_prune(
     Ok(name.to_owned())
 }
 
-// Reserve a random work name with an ownership intent before creating or
-// moving any directory there. Only complete intents authorize cleanup.
 fn reserve_work(owner: &PackageDirectory, prefix: &str) -> io::Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -1526,8 +1473,6 @@ fn reserve_work(owner: &PackageDirectory, prefix: &str) -> io::Result<String> {
         Err(rustix::io::Errno::NOENT) => {}
         Err(error) => return Err(error.into()),
     }
-    // Creation itself is the complete intent, so a crash cannot leave a
-    // partially written reservation that recovery cannot recognize.
     open_new(owner, &format!("{name}{INTENT_SUFFIX}"))?;
     Ok(name)
 }
@@ -1570,7 +1515,6 @@ fn cleanup_stages(owner: &PackageDirectory) -> io::Result<()> {
         if !stage_name(work) {
             continue;
         }
-        // Do not claim unmarked files or directories left by another actor.
         if verify_intent(owner, text).is_ok() {
             cleanup_work_item(owner, work)?;
         }
@@ -1594,13 +1538,10 @@ fn directory_identity(directory: &PackageDirectory) -> io::Result<(u64, u64)> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
-// Device IDs can change between mounts. The journal and replacement must
-// share their current device; only the staged inode persists across reopen.
 fn same_stage_directory(stage_inode: u64, directory: (u64, u64), journal_device: u64) -> bool {
     directory == (journal_device, stage_inode)
 }
 
-// Decode only the names that this implementation can have reserved.
 fn prune_parts(name: &str) -> Option<(&str, &str, &str, u64)> {
     let mut parts = name.strip_prefix(".prune-")?.split('-');
     let token = parts.next()?;
@@ -1627,8 +1568,6 @@ fn cleanup_prune_item(owner: &PackageDirectory, name: &str) -> io::Result<()> {
     let children = directory.names(MAX_PACKAGE_ENTRIES + 4)?;
     match verify_marker(&directory, VERSION_MARKER) {
         Ok(()) => {
-            // Keep the ownership marker until all other entries are gone.
-            // An interrupted cleanup can then safely resume.
             let mut remaining = MAX_PACKAGE_ENTRIES + 4;
             for entry in children {
                 if entry == Path::new(VERSION_MARKER) {
@@ -1666,8 +1605,6 @@ fn cleanup_prune_item(owner: &PackageDirectory, name: &str) -> io::Result<()> {
     remove_intent(owner, name)
 }
 
-// Resolve every retirement before deleting any unfinished stage or considering
-// authority retirement. Publication evidence moves with the staged directory.
 fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
     for entry in owner.names(MAX_CACHE_VERSIONS * 2 + 4)? {
         let Some(intent) = entry.to_str() else {
@@ -1681,8 +1618,6 @@ fn recover_pruning(owner: &PackageDirectory) -> io::Result<()> {
         };
         verify_intent(owner, intent)?;
         let journal = owner.file(Path::new(intent))?.metadata()?;
-        // A destination may collide while the staged inode still exists.
-        // Only the stage-to-final rename removes the authorized stage name.
         let stage_absent = match rustix::fs::statat(
             owner.descriptor(),
             format!(".stage-{token}").as_str(),
@@ -2953,8 +2888,6 @@ mod tests {
                     barrier.wait();
                 })
             });
-            // The worker has finished a feasible eviction plan and reserved
-            // the intent, but has yet to request the publication grant.
             barrier.wait();
             arbitration.revoke();
             barrier.wait();
@@ -3396,8 +3329,6 @@ mod tests {
             let directory = sync.owner.child(OsStr::new(&stage.name)).unwrap();
             let reservations =
                 plan_prune(&sync.owner, &directory, &stage.name, &replacement, 1, 1).unwrap();
-            // A regular intent and publication ID have independent inodes;
-            // no hard link is needed to persist the pre-publication cut.
             let journal = sync
                 .owner
                 .file(Path::new(&format!("{}{INTENT_SUFFIX}", reservations[0].1)))
@@ -3416,15 +3347,11 @@ mod tests {
             let owner_path = collection.join(CACHE).join(&authority);
             assert!(!owner_path.join(&original).exists());
             if cut == 1 {
-                // A copied publication ID in another directory is not a
-                // commit, even if the stage name is subsequently removed.
                 let collision = ensure_directory(&sync.owner, OsStr::new(&replacement))
                     .unwrap()
                     .0;
                 write_new(&collision, VERSION_MARKER, MARKER_CONTENT).unwrap();
                 open_new(&collision, &publication_name(&stage.name).unwrap()).unwrap();
-                // Even after the stage is removed, the collided directory's
-                // inode differs from the staged directory.
                 remove_tree(
                     &sync.owner,
                     OsStr::new(&stage.name),
@@ -3434,8 +3361,6 @@ mod tests {
             } else if cut == 3 {
                 fs::write(owner_path.join(&replacement), b"personal").unwrap();
             } else if cut == 2 {
-                // Recovery itself can stop after restoring the name but
-                // before removing its intent.
                 rustix::fs::renameat_with(
                     sync.owner.descriptor(),
                     reservations[0].1.as_str(),
@@ -3445,7 +3370,6 @@ mod tests {
                 )
                 .unwrap();
             }
-            // Persist the exact cut without running stage cleanup.
             drop(stage);
             drop(transfer);
             let mut resumed = Transfer::default();
@@ -4109,8 +4033,6 @@ mod tests {
         assert!(!first.join(".rustx-sync").exists());
         assert!(!second.join(".rustx-sync").exists());
 
-        // Once a stage was authorized, a later alias change must not move
-        // its cleanup to a different collection.
         fs::remove_file(&link).unwrap();
         symlink(&first, &link).unwrap();
         let mut transfer = Transfer::default();

@@ -1,24 +1,3 @@
-//! Issue #37: one `ConversationToolRuntime` identity is bound to at most
-//! one `RuntimeClientHost`, structurally.
-//!
-//! A Runtime Client host is the conversation coordinator over one runtime
-//! identity: it owns canonical history, the current-attempt slot, the
-//! projection and its cursor domain, attachment state, and the inbound and
-//! attempt identity counters. Two hosts over one runtime identity would be
-//! two coordinators over one authoritative runtime, and — because each
-//! subsystem has one observer slot — the second would silently unhook the
-//! first. These tests prove the binding rejects that, that a rejected
-//! construction leaves no trace, and that the binding is a lifetime
-//! binding rather than a lease.
-//!
-//! They also pin the companion ownership invariant: the
-//! `ConversationToolRuntime` is the *one* conversation authority at this
-//! boundary. `RuntimeClientHostConfig` has no conversation id field, so the
-//! host derives its identity from the runtime it coordinates and cannot be
-//! configured to name a different conversation.
-//!
-//! All synchronization is exact; no sleep participates in any proof.
-
 use super::super::support;
 
 use std::sync::Arc;
@@ -41,8 +20,6 @@ use rustx::tools::runtime::ConversationToolRuntime;
 
 use support::fake::{FakeModel, FakeStep};
 
-/// One independently constructed runtime bundle: a fresh runtime identity
-/// with its own workspace, plus a coordinator over it.
 struct Bundle {
     _dir: tempfile::TempDir,
     runtime: ConversationToolRuntime,
@@ -86,14 +63,6 @@ async fn new_bundle(conversation: &str) -> Bundle {
     }
 }
 
-/// Builds the conversation runtime coordinator and the host config over the
-/// given runtime bundle handles.
-///
-/// The one-time **coordinator** binding is claimed by `ConversationRuntime`
-/// construction, so a second runtime over any handle of the same identity
-/// is rejected with the typed already-bound error. The one-time **client**
-/// binding is claimed by host construction, so a second host over the same
-/// runtime is rejected with [`HostConstructionError::RuntimeClientAlreadyBound`].
 fn try_config(
     runtime: ConversationToolRuntime,
     coordinator: CapabilityCoordinator,
@@ -105,8 +74,6 @@ fn try_config(
         explicit_model: true,
         agent_id: AgentId::new("agent-a"),
         model: support::model::scripted_session_model(model),
-        // Binding proofs do not exercise Ask; Full Access keeps an accidental
-        // tool call from parking the runtime on elevation.
         approval_mode: rustx::runtime::ApprovalMode::FullAccess,
         model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
@@ -138,8 +105,6 @@ fn try_config(
     ))
 }
 
-/// Infallible construction; panics when the runtime identity is already
-/// bound to a conversation runtime.
 fn config(
     runtime: ConversationToolRuntime,
     coordinator: CapabilityCoordinator,
@@ -231,8 +196,6 @@ async fn withdrawn_prompt_displaces_the_inflight_gate() {
     );
 }
 
-/// Cloning a `ConversationToolRuntime` shares one binding identity: the
-/// clone is not a second bindable runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cloning_a_tool_runtime_does_not_create_a_new_binding_identity() {
     let bundle = new_bundle("conv_978c7a00-2dc9-77bb-883d-e0ffc411cb3c").await;
@@ -251,8 +214,6 @@ async fn cloning_a_tool_runtime_does_not_create_a_new_binding_identity() {
         RuntimeClientHost::new(host_config).expect("the first host binds the runtime identity");
     runtime.activate();
 
-    // Every handle of the same identity observes both bindings — including
-    // clones taken before the coordinator existed and clones of clones.
     assert!(bundle.runtime.is_conversation_runtime_bound());
     assert!(clone.is_conversation_runtime_bound());
     assert!(second_clone.is_conversation_runtime_bound());
@@ -266,9 +227,6 @@ async fn cloning_a_tool_runtime_does_not_create_a_new_binding_identity() {
     );
 }
 
-/// The binding is a lifetime binding, not a lease: dropping the bound host
-/// never makes the same runtime identity bindable again. A genuinely fresh
-/// runtime identity is required — and is accepted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dropping_the_host_never_rebinds_the_runtime_identity() {
     let bundle = new_bundle("conv_a84801f6-efc4-7057-a622-44f40e7c36b0").await;
@@ -289,9 +247,6 @@ async fn dropping_the_host_never_rebinds_the_runtime_identity() {
         "the coordinator binding outlives the runtime it bound"
     );
 
-    // A fresh coordinator over a surviving runtime bundle is rejected at
-    // Coordinator construction owns no generic recovery policy; that
-    // evidence is retained for the later recovery/supervision milestone.
     let rebind = try_config(
         bundle.runtime.clone(),
         bundle.coordinator.clone(),
@@ -307,8 +262,6 @@ async fn dropping_the_host_never_rebinds_the_runtime_identity() {
         "a surviving runtime bundle is never rebound: recovery policy is not a host-binding concern"
     );
 
-    // A genuinely fresh runtime identity binds normally, even under the
-    // same conversation id.
     let fresh = new_bundle("conv_a84801f6-efc4-7057-a622-44f40e7c36b0").await;
     assert!(!fresh.runtime.is_runtime_client_bound());
     let (fresh_runtime, fresh_host_config) = config(
@@ -325,8 +278,6 @@ async fn dropping_the_host_never_rebinds_the_runtime_identity() {
     assert!(fresh.runtime.is_runtime_client_bound());
 }
 
-/// Host lifetime is not attachment lifetime: reconnect replaces the
-/// attachment on the same host, and yields a fresh attachment identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reconnect_replaces_the_attachment_not_the_host() {
     let bundle = new_bundle("conv_090b02e3-c92a-7a0d-a2ef-7550fd8604bb").await;
@@ -351,8 +302,6 @@ async fn reconnect_replaces_the_attachment_not_the_host() {
         panic!("initialized");
     };
 
-    // Dropping the endpoint detaches; the host is untouched and is not
-    // rebindable-through-the-back-door either.
     drop(first);
     assert!(
         bundle.runtime.is_runtime_client_bound(),
@@ -380,16 +329,6 @@ async fn reconnect_replaces_the_attachment_not_the_host() {
         .expect("the host served both attachments");
 }
 
-/// The `ConversationToolRuntime` is the one conversation authority at the
-/// Runtime Client host boundary.
-///
-/// `RuntimeClientHostConfig` carries no conversation id of its own — the
-/// field this test would otherwise have to set to a *different* conversation
-/// does not exist — so the host derives its identity from the runtime it
-/// coordinates. This test pins the runtime consequence of that structural
-/// absence: everything the host reports, publishes, or generates names the
-/// runtime's conversation, including the `AgentExecutionRequest` of an
-/// admitted attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
     let bundle = new_bundle("conv_8be1e7cd-b2fb-777b-9ef7-7c224acce42c").await;
@@ -403,11 +342,8 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
     runtime.activate();
     let authority = bundle.runtime.conversation_id().clone();
 
-    // The host reports exactly the tool runtime's conversation.
     assert_eq!(host.conversation_id(), &authority);
 
-    // `initialize` publishes that same identity, over the protocol path a
-    // transport uses.
     let endpoint = host.endpoint();
     let response = endpoint.handle_request(RuntimeClientRequest::Initialize {
         id: rustx::runtime_client::RequestId::new(1),
@@ -423,7 +359,6 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
         conversation_id, authority,
         "initialize reports the tool runtime's conversation"
     );
-    // Detach, so the attachment below is admitted on the same host.
     drop(endpoint);
 
     let (attachment, _) = host
@@ -442,8 +377,6 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
         "the projection read model carries the tool runtime's conversation"
     );
 
-    // A client-submitted inbound message is allocated in that identity
-    // domain.
     let response = attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: rustx::runtime_client::RequestId::new(2),
@@ -459,13 +392,7 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
         "generated inbound message ids are scoped to the one conversation"
     );
 
-    // The attempt admitted for it is allocated in the same domain, and it
-    // reaches settlement: `AgentExecution::new` is handed the very runtime
-    // the request's conversation came from, so it cannot reject the request
-    // with `MailboxError::ConversationMismatch` and the spawned attempt task
-    // cannot panic after admission.
     let settled_attempt = loop {
-        // Liveness guard only: the delivery wait itself is exact.
         let delivery = tokio::time::timeout(std::time::Duration::from_mins(2), subscription.next())
             .await
             .expect("the stream must not stall");

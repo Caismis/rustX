@@ -1,8 +1,3 @@
-//! Creates a durable child Agent with one first activation. The conversation
-//! registry owns identity, frozen authority, workspace and later activations.
-//! This adapter resolves creation authority once; it never decides whether a
-//! later message steers or resumes. Final reports use canonical parent inbound.
-
 use crate::runtime::subagent::catalog::{AgentCatalog, AgentTaskName, SubagentName};
 use crate::runtime::subagent::resolver::render_agent_routing;
 use crate::runtime::subagent::{
@@ -20,8 +15,6 @@ use crate::tools::types::{
 use super::input::decode;
 use super::support::{failed_result, success_json};
 
-/// The model-facing Agent reference is its task name. Reports are published
-/// canonically later, never returned through a parallel result channel.
 fn accepted_result(accepted: &SubagentAccepted) -> ToolExecutionResult {
     success_json(serde_json::json!({
         "agent_id": accepted
@@ -32,8 +25,6 @@ fn accepted_result(accepted: &SubagentAccepted) -> ToolExecutionResult {
     }))
 }
 
-/// The model-facing projection of a failed subagent start: its own bounded
-/// runtime diagnostic.
 fn start_failure_result(error: &SubagentStartError) -> ToolExecutionResult {
     failed_result(error.to_string())
 }
@@ -44,10 +35,6 @@ fn tool_id() -> crate::runtime::identity::ToolId {
     super::agent_control_tool_id(SUBAGENT_TOOL_NAME)
 }
 
-/// The tool-owned registration of the `subagent` runtime intrinsic.
-///
-/// The intrinsic owns its own fixed policies (foreground-only, sequential):
-/// the async boundary is the child runtime, not the tool execution.
 #[must_use]
 pub(super) fn registration(
     subagents: SubagentRegistry,
@@ -62,12 +49,6 @@ pub(super) fn registration(
     )
 }
 
-/// The canonical schema of the `subagent` intrinsic for one nonempty
-/// admitted catalog.
-///
-/// The Agent control composition never calls this for an empty catalog:
-/// capability composition must never expose a model-facing Tool which every
-/// possible invocation is guaranteed to reject.
 pub(super) fn definition(catalog: &AgentCatalog) -> ToolDefinition {
     debug_assert!(!catalog.is_empty(), "an empty catalog composes no controls");
     ToolDefinition {
@@ -145,7 +126,6 @@ impl SubagentInput {
     }
 }
 
-/// The executor of the `subagent` intrinsic.
 struct SubagentExecutor {
     subagents: SubagentRegistry,
 }
@@ -156,9 +136,6 @@ impl ToolExecutor for SubagentExecutor {
         invocation: ToolInvocation,
         context: ToolExecutionContext<'a>,
     ) -> ToolExecutionHandle<'a> {
-        // The Issue #191 staged-lifecycle settlement machinery stays inside
-        // the operation future: the settlement plane drives that same
-        // operation to its proven terminal end.
         let cancellation = context.cancellation.clone();
         ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
@@ -166,9 +143,6 @@ impl ToolExecutor for SubagentExecutor {
                     Ok(input) => input,
                     Err(error) => return failed_result(error),
                 };
-                // Without an attempt-scoped view there is no generation to
-                // resolve against, and guessing one would be exactly the
-                // tearing this seam exists to prevent.
                 let Some(subagent_context) = context.subagent_context() else {
                     return failed_result(
                         "the subagent capability is not available outside an agent attempt",
@@ -207,19 +181,9 @@ impl ToolExecutor for SubagentExecutor {
                     ),
                     task_name,
                 };
-                // One attempt-derived cancellation authority owns the whole
-                // pre-commit lifecycle: preparation (identity, spawn, startup
-                // handshake, child external capability composition) AND the
-                // commit decision. There is no second, unrelated cancellation
-                // model for the same staged lifecycle.
                 let mut prepared = match self.subagents.prepare(&spec, &child_cancellation).await {
                     Ok(prepared) => prepared,
                     Err(SubagentStartError::Cancelled) => {
-                        // The attempt cancellation won while the child was
-                        // still staging: nothing was published, every staged
-                        // physical resource settled before the error returned,
-                        // and the tool result is the absorbing cancellation
-                        // outcome.
                         return ToolExecutionResult {
                             todo_effects: Vec::new(),
                             deliveries: Vec::new(),
@@ -244,10 +208,6 @@ impl ToolExecutor for SubagentExecutor {
                     .native_route("read");
                 match self.subagents.commit(prepared, &child_cancellation).await {
                     Ok(SubagentStartOutcome::Accepted(accepted)) => accepted_result(&accepted),
-                    // The attempt cancellation won the race against the
-                    // ownership commit: nothing was published, the staged child
-                    // is already torn down, and the tool result is the
-                    // absorbing cancellation outcome.
                     Ok(SubagentStartOutcome::RolledBack) => ToolExecutionResult {
                         todo_effects: Vec::new(),
                         deliveries: Vec::new(),
@@ -273,8 +233,6 @@ impl ToolExecutor for SubagentExecutor {
         )
     }
 
-    // Dispatch only: the executor returns `Accepted` immediately after the
-    // ownership commit, so it has no progress protocol of its own.
     fn progress_capability(&self) -> ToolProgressCapability {
         ToolProgressCapability::None
     }
@@ -428,13 +386,6 @@ output_modalities = ["text"]
 chat_reasoning_replay = "omit"
 "#;
 
-    /// The real collaborators needed to prove that an unauthorized override
-    /// is refused *before* anything physical is staged (Issue #258).
-    ///
-    /// The spawn program is deliberately a path that does not exist: if the
-    /// rejection ever moved behind child staging, the failure would be a
-    /// spawn error rather than the authority verdict, and the assertion below
-    /// would fail loudly instead of silently passing.
     #[cfg(unix)]
     struct DelegationPlane {
         _dir: tempfile::TempDir,
@@ -449,7 +400,7 @@ chat_reasoning_replay = "omit"
     }
 
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // one cohesive real-collaborator fixture
+    #[allow(clippy::too_many_lines)]
     fn delegation_plane() -> DelegationPlane {
         use std::collections::BTreeSet;
         use std::sync::Arc;
@@ -563,9 +514,6 @@ chat_reasoning_replay = "omit"
         )
         .expect("model bindings");
 
-        // The generation knows read, grep, and write; the invoking model was
-        // admitted with read and grep only. `write` is therefore
-        // generation-only authority.
         let available = crate::capabilities::AvailableToolCatalog::new(
             ToolRegistry::from_registrations(["read", "grep", "write"].into_iter().map(|name| {
                 ToolRegistration::plain(capability_definition(name), Arc::new(NeverRuns))
@@ -630,8 +578,6 @@ chat_reasoning_replay = "omit"
         }
     }
 
-    /// Drives the real `subagent` intrinsic against a real registry and
-    /// returns the model-facing result.
     #[cfg(unix)]
     async fn invoke_subagent(
         plane: &DelegationPlane,
@@ -772,8 +718,6 @@ chat_reasoning_replay = "omit"
         }
     }
 
-    /// T02: registry publication precedes the model-created delegation, but
-    /// the actual intrinsic forwards the admitting Attempt's immutable policy.
     #[cfg(unix)]
     #[tokio::test]
     async fn t02_subagent_created_after_publication_inherits_admitted_policy() {

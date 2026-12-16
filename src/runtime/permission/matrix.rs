@@ -1,5 +1,3 @@
-//! Built-in permission matrix for Plan / Automatic / Full Access.
-
 use super::mode::ExecutionPermissionMode;
 
 /// Built-in mode-default action before resource overrides and elevation.

@@ -18,8 +18,6 @@ use std::sync::Arc;
 mod prepared_trace;
 pub(super) use prepared_trace::PreparedTraceHead;
 
-/// Each indexed native row includes bodies and locator metadata within16KiB.
-/// Separate8-row current heads reserve256KiB before other domains/annotations.
 pub(crate) const CHECKPOINT_NATIVE_HEAD_ITEMS: usize = 8;
 pub const CHECKPOINT_ATTEMPTS: usize = 2;
 pub const CHECKPOINT_MATERIALIZATION_SECONDS: u64 = 5;
@@ -52,10 +50,6 @@ pub(super) fn fit_checkpoint_with_budget(
         #[cfg(test)]
         record_capture_work(3);
         let limit = CHECKPOINT_TARGET_BYTES - CHECKPOINT_ITEM_BYTES;
-        // The raw admission charges 24 bytes per number. Safe integers can
-        // gain at most two quotes in the structural codec (at most 18 bytes),
-        // with every other token unchanged. Ambiguous keys and wide native
-        // quantities still require the existing structural admission below.
         if crate::observation::preflight::bounded_safe_integer_fit(checkpoint, limit) == Some(true)
         {
             return true;
@@ -139,8 +133,6 @@ pub(super) fn fit_checkpoint_with_budget(
             .is_none_or(|domain| domain != "transcript")
             || binding.path.get(1).is_none_or(|domain| domain != "entries")
     });
-    // Zero means the newest page at this captured cut. A positive offset is
-    // an exclusive transcript cursor and would skip the newest evicted item.
     loaded(checkpoint, "transcript.entries", 0, Some(0));
     if fits(checkpoint) {
         return Ok(true);
@@ -151,20 +143,13 @@ pub(super) fn fit_checkpoint_with_budget(
     })
 }
 
-/// Final complete checkpoint budget, after off-lock source enrichment. Only
-/// loaded read caches are evicted; authoritative cuts, descriptors, current
-/// execution and interaction authority remain in the candidate.
 pub(crate) fn fit_checkpoint(
     checkpoint: &mut RuntimeClientCheckpoint,
 ) -> Result<bool, super::types::RuntimeClientError> {
     fit_checkpoint_with_budget(checkpoint, None)
 }
 
-/// Evict optional body caches while retaining every native decision header.
 fn defer_pending_bodies(checkpoint: &mut RuntimeClientCheckpoint) {
-    // Headers keep every actionable identity and native source ordinal. Only
-    // the optional loaded request body is evicted; the exact captured domain
-    // remains readable with the same interaction/cut evidence.
     let mut deferred = Vec::new();
     for (index, interaction) in checkpoint
         .snapshot
@@ -319,8 +304,6 @@ pub(crate) fn page<T: Serialize + schemars::JsonSchema>(
     })
 }
 
-/// Fixed-size source metadata is fetched before the Projection lock is taken.
-/// Lookup reads indexes only; it never reads or serializes canonical bodies.
 pub(crate) fn message_metadata(
     store: &dyn crate::durable::ObservationStore,
     message: &crate::message::types::MessageBlock,
@@ -431,7 +414,6 @@ pub(crate) fn observation_metadata(
         .collect()
 }
 
-/// Finite native frame read evidence; computed before acquiring Projection synchronization.
 #[derive(Clone)]
 pub(crate) struct PreparedPublicationContent {
     pub suffix: bool,
@@ -583,7 +565,6 @@ fn publication_frame_evidence(
     evidence
 }
 
-/// Copies only the finite display prefix, leaving native Frame bodies source-owned.
 pub(crate) fn bounded_publication_frame(
     frame: &crate::publication::PublicationFrame,
 ) -> crate::publication::PublicationFrame {

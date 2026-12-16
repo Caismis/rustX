@@ -50,8 +50,7 @@ impl RuntimeClientMessageDescriptor {
 /// One bounded newest-or-older page of derived transcript history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-#[derive(schemars :: JsonSchema)] // Loaded arrays share immutable owners across published cuts. Mutation detaches
-// the changed array; serialization remains the same bounded transcript page.
+#[derive(schemars :: JsonSchema)]
 pub struct RuntimeClientTranscriptPage {
     /// Logical model steps and retained drafts at the page Journal cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -529,8 +528,6 @@ pub fn interaction_settled_view(
         settlement,
     })
 }
-// This validates display metadata from the required native journal; it grants
-// no execution or response authority. Scheduled requests own their reserved ID.
 fn validate_interaction_audit_scope(
     id: &InteractionId,
     attempt: Option<&AttemptId>,

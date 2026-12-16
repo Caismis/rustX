@@ -34,7 +34,6 @@ impl CaptureHold {
         }
     }
 
-    /// Returns the reader-side handle.
     pub(super) fn reader(&self) -> CaptureHoldReader {
         CaptureHoldReader {
             parked: self.parked_tx.clone(),
@@ -50,29 +49,24 @@ impl CaptureHold {
     }
 }
 
-/// Reader-side capture-hold handle.
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct CaptureHoldReader {
     parked: tokio::sync::watch::Sender<bool>,
 }
 
-/// Test-only reader parking seam.
 #[cfg(test)]
 pub(super) type CapturePark = Option<CaptureHoldReader>;
 #[cfg(not(test))]
 pub(super) type CapturePark = Option<std::convert::Infallible>;
 
-/// Test-only observation seam for committed background appends.
 #[cfg(test)]
 pub(super) type AppendWatch = Option<tokio::sync::watch::Sender<u64>>;
 #[cfg(not(test))]
 pub(super) type AppendWatch = Option<std::convert::Infallible>;
 
-/// A Bash-local capture settlement failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BashProcessControlError {
-    /// Capture did not settle within the bounded confirmation window.
     CaptureTimeout,
 }
 
@@ -87,12 +81,10 @@ impl core::fmt::Display for BashProcessControlError {
     }
 }
 
-/// Failures retain their owning boundary until every capture task settles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CaptureFailure {
     Read(String),
     Combined(String),
-    /// A downstream symptom: the combined consumer stopped accepting chunks.
     ConsumerClosed(&'static str),
     Task(String),
 }
@@ -110,7 +102,6 @@ impl core::fmt::Display for CaptureFailure {
     }
 }
 
-/// One reader or combined-consumer task handle.
 pub(super) type StreamHandle = tokio::task::JoinHandle<Result<(), CaptureFailure>>;
 
 /// Streams one child pipe through an incremental UTF-8 decoder into its
@@ -174,7 +165,6 @@ where
     Ok(())
 }
 
-/// Consumes the combined multiplex of one foreground Bash invocation.
 pub(super) async fn consume_combined(
     mut receiver: tokio::sync::mpsc::Receiver<(u8, String)>,
     store: ManagedToolOutput,
@@ -190,7 +180,6 @@ pub(super) async fn consume_combined(
     Ok(())
 }
 
-/// Consumes the combined multiplex of one background Bash invocation.
 pub(super) async fn consume_background(
     mut receiver: tokio::sync::mpsc::Receiver<(u8, String)>,
     capture: Arc<Mutex<BackgroundOutputCapture>>,
@@ -205,21 +194,14 @@ pub(super) async fn consume_background(
     Ok(())
 }
 
-/// Awaits every output reader task and the combined capture consumer.
 pub(super) async fn await_drain(
     stdout_task: &mut Option<StreamHandle>,
     stderr_task: &mut Option<StreamHandle>,
     combined_task: &mut Option<StreamHandle>,
 ) -> Result<(), String> {
-    // A failed reader does not release ownership of its siblings. Join all
-    // three before returning any error or publishing terminal output.
     let stdout = await_handle(stdout_task).await;
     let stderr = await_handle(stderr_task).await;
     let combined = await_handle(combined_task).await;
-    // Semantic owner order, not completion/join order: combined storage
-    // first, then independent stdout/stderr failures. Preserve all genuine
-    // failures; a closed consumer is useful only when no owner reported why
-    // it stopped. In particular it can never mask a native storage error.
     let failures: Vec<_> = [combined, stdout, stderr]
         .into_iter()
         .filter_map(Result::err)
@@ -247,7 +229,6 @@ async fn await_handle(handle: &mut Option<StreamHandle>) -> Result<(), CaptureFa
             .and_then(std::convert::identity),
         None => return Ok(()),
     };
-    // A timeout may resume draining. Never poll a joined task twice.
     handle.take();
     result
 }
@@ -282,7 +263,6 @@ mod settlement_tests {
                 let result =
                     consume_combined(rx, store, Arc::new(Mutex::new(SpillCapture::with_limit(1))))
                         .await;
-                // consume_combined has returned its native error and dropped rx.
                 failed.send(result.clone()).unwrap();
                 wait_combined.await.unwrap();
                 result
@@ -371,8 +351,6 @@ mod settlement_tests {
         assert!(stdout.is_none());
     }
 
-    /// A reader panic or abort is a joined failure; siblings must still
-    /// finish before the caller can publish terminal output.
     #[tokio::test]
     async fn issue206_reader_task_failure_drains_every_sibling() {
         for abort in [false, true] {

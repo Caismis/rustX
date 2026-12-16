@@ -214,7 +214,7 @@ struct CancellationState {
     cancellation: CancellationSignal,
 }
 
-#[allow(clippy::large_enum_variant)] // Private bounded test channel owns complete write inputs.
+#[allow(clippy::large_enum_variant)]
 enum WriterRequest {
     CallStart {
         start: AuxiliaryCallStart,
@@ -452,7 +452,7 @@ impl SupervisedFixture {
     }
 }
 
-#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)] // Transfer shared ownership to the supervised fixture.
+#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
 fn spawn_supervised(
     store: Arc<SqliteConversationStore>,
     script: AdapterScript,
@@ -608,8 +608,6 @@ async fn run_operation(
         let mut model_stream =
             adapter.stream(adapter_request(&request_start), cancellation.clone());
         let mut terminal = None;
-        // Trusted scripted cumulative updates exercise the Store handoff only.
-        // General provider stream-integrity validation belongs to AUX-02.
         let mut observed_usage = None;
         while let Some(item) = model_stream.next().await {
             if terminal.is_some() {

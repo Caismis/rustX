@@ -72,9 +72,6 @@ impl rustx_process_supervisor::process_runner::SupervisedProcessRunner for Recor
             .expect("commands")
             .push(spec.command.clone());
         if spec.command.contains(" sync ") {
-            // The stub is deliberately non-executable: the candidate's
-            // generic MCP connect fails at exec, so no real stdio boundary
-            // is ever crossed in this deterministic suite.
             let program = spec.cwd.join("venv").join(if cfg!(windows) {
                 "Scripts/python.exe"
             } else {
@@ -120,8 +117,6 @@ struct Fixture {
     /// The canonical managed-package store root
     /// (`<environment store>/python-tools`).
     store_root: PathBuf,
-    /// The storage-root owner, declared LAST: fields drop in declaration
-    /// order, so the coordinator drops before the directory goes away.
     _dir: tempfile::TempDir,
 }
 
@@ -250,9 +245,6 @@ fn fixture_with_selection(
         environment_store_root: dir.path().join("skill-env"),
     })
     .expect("coordinator");
-    // The coordinator canonicalizes the environment store root while
-    // establishing it; the managed-package store must be installed at that
-    // exact location so on-disk assertions observe its writes.
     let store_root = std::fs::canonicalize(dir.path().join("skill-env"))
         .expect("environment store root")
         .join("python-tools");
@@ -274,7 +266,6 @@ fn fixture_with_selection(
     }
 }
 
-/// The fingerprint-keyed published state directories of the store.
 fn state_dirs(store_root: &Path) -> Vec<PathBuf> {
     let mut dirs = std::fs::read_dir(store_root.join("packages"))
         .expect("packages directory")
@@ -293,8 +284,6 @@ fn demo_source() -> ToolSourceId {
     ToolSourceId::ManagedPython("demo".into())
 }
 
-/// The package compiled into the generic MCP source plane and failed its
-/// (scripted, non-executable) connect: the source is observably unavailable.
 fn assert_demo_connect_failed(candidate: &rustx::capabilities::PreparedCapabilityCandidate) {
     let Some(CapabilitySourceState::Unavailable { reason }) =
         candidate.availability().get(&demo_source())
@@ -310,7 +299,6 @@ fn assert_demo_connect_failed(candidate: &rustx::capabilities::PreparedCapabilit
     );
 }
 
-/// Immutable resource capture: the already-published candidate never rereads files itself.
 fn reread_demo(fixture: &Fixture) -> rustx::capabilities::CapabilityResourceInputs {
     rustx::capabilities::CapabilityResourceInputs {
         source_demand: common::source_demand(&fixture.workspace_root, ["python:demo"]),
@@ -322,10 +310,6 @@ fn reread_demo(fixture: &Fixture) -> rustx::capabilities::CapabilityResourceInpu
     }
 }
 
-/// An unchanged package is prepared exactly once across repeated
-/// activations: the second preparation reuses the validated published state
-/// (no second uv build), the coordinator keeps one stable store identity,
-/// and the identical rediscovery is a commit no-op.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unchanged_package_is_prepared_once_across_activations() {
     let fixture = fixture();
@@ -346,8 +330,6 @@ async fn an_unchanged_package_is_prepared_once_across_activations() {
     let first = fixture.coordinator.commit(candidate).expect("first commit");
     let first_revision = first.revision();
 
-    // Reload/activation with unchanged package bytes: the validated state is
-    // reused verbatim, no uv lock runs again, and the commit is a no-op.
     let candidate = fixture
         .coordinator
         .prepare_candidate()
@@ -376,9 +358,6 @@ async fn an_unchanged_package_is_prepared_once_across_activations() {
     );
 }
 
-/// A source edit is a new preparation identity: the next activation builds a
-/// new fingerprint-keyed state, and the previously published state is left
-/// byte-identical — filesystem edits never mutate prepared state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_source_edit_prepares_anew_and_preserves_the_prior_state() {
     let fixture = fixture();
@@ -431,10 +410,6 @@ async fn a_source_edit_prepares_anew_and_preserves_the_prior_state() {
     );
 }
 
-/// A failed build never replaces previously valid prepared state: the
-/// failure lands on the package's own source availability, the staging
-/// scratch is removed, the prior state directory is untouched, and reverting
-/// the source reuses the prior state without another build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_build_preserves_the_prior_published_state() {
     let fixture = fixture();
@@ -451,7 +426,6 @@ async fn a_failed_build_preserves_the_prior_published_state() {
     };
     let frozen_manifest = std::fs::read(state_v1.join("manifest.json")).expect("frozen manifest");
 
-    // The next build of the edited package fails before publication.
     fixture.runner.fail_builds();
     std::fs::write(
         fixture.workspace_root.join(".agents/tools/demo/server.py"),
@@ -496,9 +470,6 @@ async fn a_failed_build_preserves_the_prior_published_state() {
         "the prior state is never mutated by a failed rebuild"
     );
 
-    // Reverting the source reuses the still-valid prior state: no third
-    // build, and the package's source recovers to the (scripted) connect
-    // failure rather than the build failure.
     fixture.runner.stop_failing_builds();
     std::fs::write(
         fixture.workspace_root.join(".agents/tools/demo/server.py"),
@@ -565,11 +536,6 @@ async fn a_configured_python_identity_collision_is_an_internal_invariant_violati
     );
 }
 
-/// Blocker 1 environment identity through the real coordinator: two distinct
-/// folders with **byte-identical** package contents prepare two distinct
-/// fingerprint-keyed state directories. The package/folder identity is an
-/// environment identity input, so identical bytes never collapse two
-/// folders into one prepared environment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn byte_identical_folders_never_share_a_prepared_environment() {
     let fixture = fixture_with_packages(
@@ -603,10 +569,6 @@ async fn byte_identical_folders_never_share_a_prepared_environment() {
         2,
         "byte-identical folders never share one prepared environment: {states:?}"
     );
-    // Each state carries its own package identity in its frozen manifest.
-    // The states are keyed by fingerprint, so their directory order is a
-    // hash order, not the package order: assert the *set* of identities, the
-    // property the invariant is actually about.
     let mut manifests = states
         .iter()
         .map(|state| {
@@ -624,9 +586,6 @@ async fn byte_identical_folders_never_share_a_prepared_environment() {
     assert_eq!(manifests, ["alpha", "beta"]);
 }
 
-/// A `requirements.txt` edit is a new environment identity: the same folder
-/// with the same `server.py` but a different dependency manifest prepares a
-/// new fingerprint-keyed state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_requirements_edit_prepares_a_new_environment() {
     let fixture = fixture();
@@ -692,7 +651,6 @@ async fn child_source_admission_begins_python_preparation_using_the_frozen_packa
     )
     .with_managed_python_catalog(captured);
     assert!(fixture.runner.commands.lock().unwrap().is_empty());
-    // A later edit cannot replace the generation's captured child package.
     std::fs::write(
         fixture
             .workspace_root
@@ -714,8 +672,6 @@ async fn child_source_admission_begins_python_preparation_using_the_frozen_packa
         .unwrap();
     assert_eq!(fixture.runner.lock_command_count(), 1);
     assert_eq!(state_dirs(&fixture.store_root).len(), 1);
-    // The recorded backend deliberately refuses MCP execution after preparation.
-    // Its failure stays off-side and never changes the Root published capability.
     assert!(matches!(
         admitted
             .availability()

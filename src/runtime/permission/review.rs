@@ -1,9 +1,3 @@
-//! Bounded Auxiliary permission-review consumer (Issue #544 §7).
-//!
-//! Uses the shared #543 Auxiliary model selection. Strict allow/deny JSON;
-//! fail closed on unavailable/invalid output. Elevation with a nonblank
-//! reason may escalate a review denial or reviewer failure to human Ask.
-
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -33,7 +27,6 @@ pub enum PermissionReviewVerdict {
     Failed { explanation: String },
 }
 
-/// Port used by the built-in approval policy for Automatic-mode Review.
 pub(crate) trait PermissionReviewPort: Send + Sync {
     fn review<'a>(
         &'a self,
@@ -43,23 +36,18 @@ pub(crate) trait PermissionReviewPort: Send + Sync {
     ) -> BoxFuture<'a, PermissionReviewVerdict>;
 }
 
-/// Conversation-general Auxiliary capacity available to concurrent reviews.
 const PERMISSION_REVIEW_SLOTS: usize = 3;
 
-/// Production reviewer: one general Auxiliary Call per prepared invocation.
 pub(crate) struct AuxiliaryPermissionReviewer {
     executor: AuxiliaryExecutor,
     invocation: ResolvedModelInvocation,
     timeout: ModelTimeoutPolicy,
     resource_revision: u64,
     cancellation: CancellationSignal,
-    /// Caps in-flight reviews to conversation-general capacity so concurrent
-    /// Authorize batches queue instead of hard-denying on Busy.
     review_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AuxiliaryPermissionReviewer {
-    /// Freeze the shared Auxiliary selection for this admitted execution.
     pub(crate) fn new(
         executor: AuxiliaryExecutor,
         invocation: ResolvedModelInvocation,
@@ -91,7 +79,6 @@ impl PermissionReviewPort for AuxiliaryPermissionReviewer {
     }
 }
 
-/// Test/scripted judgments without a live model.
 #[cfg(test)]
 pub(crate) struct ScriptedPermissionReviewer {
     pub verdict: PermissionReviewVerdict,
@@ -183,13 +170,9 @@ fn review_schema() -> Result<ResponseSchema, crate::model::ModelError> {
     )
 }
 
-/// Maximum serialized business-argument bytes the reviewer may inspect.
-/// Exceeding this budget is a native authorization failure: an Allow must
-/// never be inferred from a truncated prefix of the invocation that will run.
 const REVIEW_ARGUMENTS_BUDGET: usize = 8_192;
 
 pub(crate) const LARGE_ARGUMENTS_BUDGET: usize = 64 * 1024;
-// Leave room for the task, native findings and reviewer instructions.
 const REVIEW_PROMPT_OVERHEAD: usize = 24 * 1024;
 
 fn is_builtin_write(view: &PreToolView<'_>) -> bool {
@@ -201,7 +184,6 @@ fn is_builtin_write(view: &PreToolView<'_>) -> bool {
             .starts_with(crate::runtime::workflow::WORKFLOW_TOOL_ID_PREFIX)
 }
 
-/// A write that cannot be inspected in full needs the ordinary human approval gate.
 pub(crate) fn oversized_write_approval(view: &PreToolView<'_>) -> Option<String> {
     if is_builtin_write(view)
         && (view.arguments["content"].is_object()
@@ -343,9 +325,6 @@ async fn review_with_auxiliary(
             explanation: "permission review cancelled before start".into(),
         };
     }
-    // Queue behind sibling reviews before touching conversation-general
-    // capacity so a concurrent Authorize batch does not fail closed merely
-    // because more than three slots decided Review at once.
     let review_slot = tokio::select! {
         biased;
         () = cancellation.cancelled() => {
@@ -377,8 +356,6 @@ async fn review_with_auxiliary(
             };
         }
     };
-    // Keep the queue slot until physical Auxiliary settlement finishes so
-    // aborted reviews do not release conversation-general capacity early.
     let _review_slot = review_slot;
     let prompt = match complete_review_prompt(view, matrix_reason) {
         Ok(prompt) => prompt,
@@ -462,7 +439,6 @@ async fn review_with_auxiliary(
     let mut join = match reservation.with_consumer(consumer).submit(FrozenCall {
         start,
         request,
-        // Allow wire escaping and schema metadata while bounding the full request.
         provider_body_limit: Some(256 * 1024),
         invocation: reviewer.invocation.clone(),
         timeout: reviewer.timeout,
@@ -485,8 +461,6 @@ async fn review_with_auxiliary(
         completed = &mut join => Some(completed),
     };
     let Some(completed) = completed else {
-        // Slot/attempt cancellation already reached the Auxiliary scope child.
-        // Await physical settlement before dropping the review queue permit.
         let _ = join.await;
         return PermissionReviewVerdict::Failed {
             explanation: "permission review cancelled".into(),
@@ -548,7 +522,6 @@ impl AuxiliaryConsumer for ReviewConsumer {
     fn retired(&self, _: &Result<ConfirmedExecution, ContextError>) {}
 }
 
-/// Maps a review verdict into Allow / Deny / Ask using `elevation_reason`.
 pub(crate) fn decision_after_review(
     verdict: PermissionReviewVerdict,
     elevation_reason: Option<&str>,

@@ -72,10 +72,6 @@ use support::fake::{
 const CONVERSATION: &str = "conv_2478d054-bec9-70c5-a4d2-7571989fe1a7";
 const MALFORMED_MARKER: &str = "no usable invocation id";
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
 fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
     AgentExecutionRequest {
         agent_id: AgentId::new("agent-201"),
@@ -98,8 +94,6 @@ fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
     }
 }
 
-/// A context runtime whose window is small enough that one compaction
-/// actually runs, so the overflow recovery path can be driven end to end.
 fn compacting_runtime() -> ContextRuntime {
     let engine = ContextEngine::new(
         ContextConfig {
@@ -167,8 +161,6 @@ async fn run(
     common::durable_agent_result(result, store.as_ref())
 }
 
-/// One refused tool proposal, exactly as an adapter reports it: a normalized
-/// model failure carrying the provider-independent class and provenance.
 fn malformed(source: MalformedToolProposalSource, message: &str) -> ModelEvent {
     ModelEvent::Failed {
         error: ModelError::malformed_tool_proposal(source, message.to_owned()),
@@ -181,9 +173,6 @@ fn transient(message: &str) -> ModelEvent {
             kind: ModelErrorKind::RateLimit,
             message: message.to_owned(),
             retry_disposition: ModelRetryDisposition::Transient,
-            // Zero delay keeps the transient path deterministic without a
-            // manual clock; the backoff schedule itself is owned by
-            // `scripted_suites::agent::retry`.
             retry_after_ms: Some(0),
             provider_code: Some("rate_limit_error".to_owned()),
             context_overflow: None,
@@ -194,9 +183,6 @@ fn transient(message: &str) -> ModelEvent {
     }
 }
 
-/// A provider rejection of the request as too large for the context window.
-/// It is a rejected *actual request*, not a model generation, so it recovers
-/// through compaction inside whatever generation it interrupted.
 fn overflow(message: &str) -> ModelEvent {
     ModelEvent::Failed {
         error: ModelError {
@@ -216,9 +202,6 @@ fn overflow(message: &str) -> ModelEvent {
     }
 }
 
-/// The physical generation that leaked reserved markup instead of emitting a
-/// structured call: provisional assistant text, then the refusal. The text is
-/// what must never reach canonical history.
 fn leaking_generation() -> Vec<FakeStep> {
     vec![
         FakeStep::Emit(ModelEvent::Started),
@@ -267,8 +250,6 @@ fn tool_generation(call: &ScriptedCall) -> Vec<FakeStep> {
     steps
 }
 
-/// The canonical turn of two declared calls, so a length-truncated batch has
-/// only the truncation as its defect.
 fn two_call_generation_with_finish(
     first: &ScriptedCall,
     second: &ScriptedCall,
@@ -306,8 +287,6 @@ fn call_start(call: &ToolCall) -> ToolCallStart {
     }
 }
 
-/// One complete canonical call at `block_index`, with the exact argument text
-/// the adapter would have streamed.
 fn call_at(block_index: u32, call: &ToolCall, argument_text: &str) -> Vec<ModelEvent> {
     vec![
         ModelEvent::ToolCallStarted {
@@ -336,8 +315,6 @@ fn generation(finish: ModelFinishReason, calls: Vec<Vec<ModelEvent>>) -> Vec<Fak
     steps
 }
 
-/// The real acceptance result of malformed argument text, so the test asserts
-/// the parser's own reason rather than a hand-written approximation.
 fn malformed_arguments_call(id: &'static str, raw: &str) -> ToolCall {
     let start = ToolCallStart {
         id: ToolCallId::new(id),
@@ -373,10 +350,6 @@ fn write_tool_definition() -> rustx::tools::types::ToolDefinition {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Assertions
-// ---------------------------------------------------------------------------
-
 fn tool_messages(audit: &common::DurableExecutionAudit) -> Vec<&ToolMessageBlock> {
     audit
         .messages()
@@ -395,7 +368,6 @@ fn retry_schedules(events: &[RuntimeEvent]) -> usize {
         .count()
 }
 
-/// Every canonical history text of the attempt, as one haystack.
 fn canonical_text(audit: &common::DurableExecutionAudit) -> String {
     audit
         .messages()
@@ -404,11 +376,8 @@ fn canonical_text(audit: &common::DurableExecutionAudit) -> String {
         .collect()
 }
 
-/// The corrective-context marker of the malformed-proposal regeneration, as
-/// it appears in a request's request-only tail.
 const CORRECTIVE_MARKER: &str = "[runtime generation feedback]";
 
-/// Which actual requests carried the corrective hint, by ordinal.
 fn corrective_requests(model: &Arc<FakeModel>) -> Vec<usize> {
     model
         .requests()
@@ -421,8 +390,6 @@ fn corrective_requests(model: &Arc<FakeModel>) -> Vec<usize> {
         .collect()
 }
 
-/// Runtime feedback is request-only: every request keeps the first request's
-/// cacheable Effective System Prompt byte for byte.
 fn assert_prompt_stable(model: &Arc<FakeModel>) {
     let requests = model.requests();
     let first = &requests
@@ -471,23 +438,11 @@ fn assert_nothing_executed(audit: &common::DurableExecutionAudit) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-/// The observed vLLM/Qwen class, seen from the Agent Loop: a generation that
-/// leaked reserved tool markup cannot settle as a successful assistant turn.
-/// It enters the bounded recovery, and a second malformed generation
-/// terminates the attempt explicitly — with exactly two physical
-/// generations, never a third.
 #[tokio::test]
 async fn two_malformed_generations_terminate_without_a_third() {
     let model = fake_model(vec![
         leaking_generation(),
         refused_generation(MalformedToolProposalSource::StreamAssembly),
-        // A third script exists deliberately: if the loop ever regenerated
-        // again, the request count below would catch it instead of the model
-        // failing on an exhausted script.
         stop_generation("this generation must never be requested"),
     ]);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -539,9 +494,6 @@ async fn two_malformed_generations_terminate_without_a_third() {
     );
 }
 
-/// A provider that *declares* the call malformed enters exactly the same
-/// generic recovery as an adapter-detected structural refusal: the runtime
-/// path is keyed on the provider-independent class, not on the provenance.
 #[tokio::test]
 async fn a_provider_declared_malformed_call_enters_the_same_recovery() {
     let call = write_call(serde_json::json!({"path": "notes.txt"}));
@@ -573,10 +525,6 @@ async fn a_provider_declared_malformed_call_enters_the_same_recovery() {
     assert_eq!(tool_messages(&audit).len(), 1);
 }
 
-/// A proposal refused before acceptance produces no canonical `ToolCall`, so
-/// there is nothing to preflight, nothing to execute, and nothing to settle.
-/// The regeneration's valid call then crosses the ordinary Tool path exactly
-/// once, and the discarded generation is absent from canonical history.
 #[tokio::test]
 async fn malformed_then_valid_executes_the_tool_exactly_once() {
     let call = write_call(serde_json::json!({"path": "notes.txt"}));
@@ -598,14 +546,11 @@ async fn malformed_then_valid_executes_the_tool_exactly_once() {
             finish_reason: ModelFinishReason::Stop
         }
     ));
-    // Two physical generations for the first logical step, then the ordinary
-    // tool→model continuation.
     assert_eq!(model.requests().len(), 3);
     assert_prompt_stable(&model);
     assert_eq!(corrective_requests(&model), vec![1]);
     assert_eq!(retry_schedules(&audit.event_history), 1);
 
-    // The tool executed exactly once, through the ordinary path.
     assert_eq!(
         calls_seen.borrow_and_update().len(),
         1,
@@ -626,7 +571,6 @@ async fn malformed_then_valid_executes_the_tool_exactly_once() {
         1
     );
 
-    // The discarded generation left nothing canonical behind.
     assert_eq!(
         assistant_texts(&audit),
         vec![String::new(), "written".to_owned()],
@@ -635,18 +579,6 @@ async fn malformed_then_valid_executes_the_tool_exactly_once() {
     assert!(!canonical_text(&audit).contains("<parameter="));
 }
 
-/// The discarded physical generation must not reappear in the *reconstructed*
-/// conversation any later request receives. Both the malformed assistant
-/// output and the corrective hint are checked: the first must never exist at
-/// all, and the second must be carried by exactly the corrective generation
-/// and by no request after it resolves.
-///
-/// The hint is noncanonical request-only context, which is not the same as
-/// unpersisted context: the `RequestSnapshot` of the corrective request does
-/// freeze the exact prompt that was sent, hint included, because audit
-/// evidence must reproduce the real request. What must never happen is the
-/// hint becoming *conversation* — a canonical message, or context for a
-/// later step.
 #[tokio::test]
 async fn the_discarded_generation_never_reaches_a_later_request() {
     let call = write_call(serde_json::json!({"path": "notes.txt"}));
@@ -667,9 +599,6 @@ async fn the_discarded_generation_never_reaches_a_later_request() {
     );
     assert!(!canonical_text(&audit).contains("<parameter="));
 
-    // The corrective context is owned by the corrective generation: the one
-    // request realizing it carries the hint, and the tool→model continuation
-    // that follows, being a new semantic generation, does not.
     let requests = model.requests();
     assert_eq!(requests.len(), 3);
     assert_prompt_stable(&model);
@@ -686,16 +615,9 @@ async fn the_discarded_generation_never_reaches_a_later_request() {
         runtime_feedback(&requests[2]).is_none(),
         "the corrective hint does not survive its generation into later requests"
     );
-    // The corrective hint is provider-independent guidance plus a bounded
-    // reason; it never carries the malformed output itself as an example.
     assert!(!corrective.contains("notes.txt\n</parameter>"));
 }
 
-/// A structurally valid canonical `ToolCall` whose JSON violates the declared
-/// Tool schema is Tool business, not model-generation business: it crosses
-/// acceptance, is rejected by preflight, and settles as a failed
-/// `ToolResult`. It must not consume the malformed-generation budget or
-/// cause any regeneration.
 #[tokio::test]
 async fn schema_rejection_stays_on_the_tool_path() {
     let call = write_call(serde_json::json!({"unexpected": true}));
@@ -741,7 +663,6 @@ async fn schema_rejection_stays_on_the_tool_path() {
         "the generation itself succeeded"
     );
 
-    // The call crossed acceptance and settled through the ordinary contract.
     let settled = tool_messages(&audit);
     assert_eq!(settled.len(), 1);
     assert!(matches!(
@@ -756,11 +677,6 @@ async fn schema_rejection_stays_on_the_tool_path() {
     assert_eq!(corrective_requests(&model), [] as [usize; 0]);
 }
 
-/// The malformed-proposal budget composes additively with the transient
-/// budget and is never reset by it. A transient retry between two malformed
-/// generations does not restore the spent regeneration, so the second
-/// malformed generation terminates the attempt at three physical
-/// generations rather than starting a fourth.
 #[tokio::test]
 async fn a_transient_retry_does_not_restore_the_malformed_budget() {
     let model = fake_model(vec![
@@ -798,10 +714,6 @@ async fn a_transient_retry_does_not_restore_the_malformed_budget() {
     assert_nothing_executed(&audit);
 }
 
-/// The inverse composition: a malformed generation does not consume, extend,
-/// or multiply the transient budget. The transient budget still allows its
-/// full three retries afterwards, and the attempt then fails on the
-/// transient error rather than looping.
 #[tokio::test]
 async fn a_malformed_regeneration_does_not_multiply_the_transient_budget() {
     let mut scripts = vec![refused_generation(
@@ -846,14 +758,6 @@ async fn a_malformed_regeneration_does_not_multiply_the_transient_budget() {
     assert_nothing_executed(&audit);
 }
 
-/// Cancellation observed before the corrective generation begins wins: a
-/// remaining regeneration budget never authorizes another provider request
-/// after cancellation is observable.
-///
-/// The cut is exact. The first stream parks *after* yielding its malformed
-/// terminal, so the loop has already captured that terminal when the
-/// controller cancels; the loop therefore reaches the malformed-recovery
-/// branch with a full budget and with cancellation already observable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_before_the_regeneration_wins_over_the_budget() {
     let (release, release_rx) = support::fake::model_release();
@@ -936,8 +840,6 @@ async fn the_corrective_hint_survives_a_transient_actual_request_failure() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let audit = run(&model, tools, &cancellation).await;
 
-    // Both actual requests of the corrective generation carry the hint; the
-    // malformed generation before it and the continuation after it do not.
     assert_eq!(model.requests().len(), 4);
     assert_prompt_stable(&model);
     assert_eq!(
@@ -946,21 +848,14 @@ async fn the_corrective_hint_survives_a_transient_actual_request_failure() {
         "every actual request realizing the corrective generation carries the hint"
     );
 
-    // Exactly one semantic regeneration was authorized: the transient retry
-    // is one more attempt at it, never a second corrective generation, so
-    // the step settled in four actual requests rather than looping.
     assert_eq!(model.requests().len(), 4);
 
-    // The discarded malformed output never became context, in either
-    // direction.
     assert!(!reconstructed_request_text(&model).contains("<parameter=path>"));
     assert!(!canonical_text(&audit).contains("<parameter="));
     let hint = runtime_feedback(&model.requests()[2]).expect("the corrective hint is the tail");
     assert!(!hint.contains("notes.txt\n</parameter>"));
     assert!(runtime_feedback(&model.requests()[3]).is_none());
 
-    // The corrective generation's valid call settles exactly once through
-    // the ordinary Tool path.
     assert_eq!(
         calls_seen.borrow_and_update().len(),
         1,
@@ -1028,15 +923,6 @@ async fn the_corrective_hint_survives_context_overflow_recovery() {
     );
 }
 
-/// The other end of the lifetime: the hint is cleared the moment the
-/// corrective generation reaches a canonical model outcome.
-///
-/// The corrective generation here answers with a valid tool call, so it
-/// resolves. Everything after that — the tool-result continuation, and the
-/// next logical model step it starts — is ordinary work that must not be
-/// told to regenerate anything. A hint that is merely "one request old"
-/// would survive into the continuation; one owned by the resolved generation
-/// cannot.
 #[tokio::test]
 async fn the_corrective_hint_is_cleared_when_its_generation_resolves() {
     let call = write_call(serde_json::json!({"path": "notes.txt"}));
@@ -1075,10 +961,6 @@ async fn the_corrective_hint_is_cleared_when_its_generation_resolves() {
     );
 }
 
-/// Unusable argument text on a declared tool is attributable: it crosses
-/// acceptance as the `{}` placeholder plus a recorded reason, settles as one
-/// failed result, executes nothing, and is replayed to the provider as a
-/// valid empty argument object.
 #[tokio::test]
 async fn bad_json_arguments_settle_failed_and_replay_the_placeholder() {
     let raw = "{\"path\":\"notes.txt\"";
@@ -1163,8 +1045,6 @@ async fn bad_json_arguments_settle_failed_and_replay_the_placeholder() {
     );
 }
 
-/// An undeclared name is attributable too: the model's name and the reserved
-/// identity settle as a failed result, and the next model turn reads why.
 #[tokio::test]
 async fn an_undeclared_tool_settles_failed_and_the_model_continues() {
     let call = undeclared_call("call-undeclared", "write_fil");
@@ -1196,9 +1076,6 @@ async fn an_undeclared_tool_settles_failed_and_the_model_continues() {
     );
 }
 
-/// A batch is malformed only when every call is unusable. A good sibling
-/// executes exactly once while its bad sibling settles failed, and both
-/// results enter canonical history in call order.
 #[tokio::test]
 async fn a_mixed_batch_executes_the_good_call_and_fails_the_bad_one() {
     let raw = "{\"path\":\"notes.txt\"";
@@ -1261,9 +1138,6 @@ async fn a_mixed_batch_executes_the_good_call_and_fails_the_bad_one() {
     ));
 }
 
-/// A provider that stopped at its output limit states that the whole turn is
-/// incomplete. Complete calls still commit, but every one settles failed
-/// unexecuted so a truncated prefix can never become a real side effect.
 #[tokio::test]
 async fn length_truncated_tool_calls_settle_failed_without_execution() {
     let first = write_call(serde_json::json!({"path": "first.txt"}));
@@ -1308,9 +1182,6 @@ async fn length_truncated_tool_calls_settle_failed_without_execution() {
     }
 }
 
-/// Three consecutive malformed batches exhaust the model's ability to correct
-/// itself. The third batch still settles all of its results before the
-/// attempt fails with the typed limit.
 #[tokio::test]
 async fn three_consecutive_malformed_batches_terminate_with_the_limit() {
     let model = fake_model(vec![
@@ -1361,9 +1232,6 @@ async fn three_consecutive_malformed_batches_terminate_with_the_limit() {
     }
 }
 
-/// A usable batch resets the consecutive-malformed counter. Two bad batches,
-/// one good batch, then two more bad batches complete normally; without the
-/// reset the fifth batch would have exhausted the limit.
 #[tokio::test]
 async fn a_good_batch_resets_the_malformed_batch_count() {
     let good = write_call(serde_json::json!({"path": "notes.txt"}));
@@ -1416,8 +1284,6 @@ async fn a_good_batch_resets_the_malformed_batch_count() {
     );
 }
 
-/// The non-attributable class still regenerates exactly once, but the hint is
-/// now the last request-only message and never touches the prompt.
 #[tokio::test]
 async fn a_missing_call_id_regenerates_with_the_hint_in_the_request_tail() {
     let model = fake_model(vec![

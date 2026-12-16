@@ -1,7 +1,3 @@
-//! The App Server's one mapping from native failures to JSON-RPC errors.
-//!
-//! Every request family and the transports map owner failures here, so a
-//! native refusal keeps one typed wire classification wherever it surfaces.
 use super::host::HostAdmissionError;
 use super::protocol::{ErrorData, Failure, JsonRpcVersion, RequestId, Response, RpcError};
 use crate::local_runtime::session_runtime_manager::RuntimeManagerError;
@@ -44,9 +40,6 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
         RuntimeClientError::AgentSettlement { agent_id } => ErrorData::AgentSettlement { agent_id },
         RuntimeClientError::UnknownAgent { agent_id } => ErrorData::UnknownAgent { agent_id },
         RuntimeClientError::ModelSelectionConflict => ErrorData::ModelSelectionConflict,
-        // The App Server selects models through `session/setModel`; a Runtime
-        // Client model refusal here is a turn or compaction refused because
-        // the published catalog no longer admits the configured selection.
         RuntimeClientError::InvalidModelConfiguration { message } => ErrorData::ModelUnavailable {
             diagnostic: message,
         },
@@ -77,8 +70,6 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
         _ => ErrorData::InvalidState,
     })
 }
-/// Goal conflicts include the observed state in the native diagnostic. Send
-/// only the reason here. Clients reread the current Goal through its domain.
 pub(super) fn goal_refusal(message: &str) -> RpcError {
     #[derive(serde::Deserialize)]
     struct Refusal {

@@ -1,4 +1,3 @@
-//! Native observers bind retained descriptors, never mutable registration paths.
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -131,7 +130,7 @@ impl SharedWatcher {
 pub(super) struct Watcher {
     shared: std::sync::Arc<SharedWatcher>,
     descriptor_path: PathBuf,
-    #[allow(dead_code)] // retains the watched inode until the unwatch in Drop
+    #[allow(dead_code)]
     source: File,
 }
 #[cfg(target_os = "linux")]
@@ -225,8 +224,6 @@ mod macos {
             | FilterFlag::NOTE_RENAME
             | FilterFlag::NOTE_DELETE
             | FilterFlag::NOTE_REVOKE;
-        // Child directories contribute their own metadata changes, never
-        // namespace changes to grandchildren. The root owns namespace hints.
         if !child || !file.metadata()?.is_dir() {
             flags |= FilterFlag::NOTE_WRITE | FilterFlag::NOTE_EXTEND | FilterFlag::NOTE_LINK;
         }
@@ -263,8 +260,6 @@ mod macos {
             }
             names.insert(std::ffi::OsStr::from_bytes(name).to_os_string());
         }
-        // Closing an old child removes its vnode filter before its descriptor
-        // can be reused. Never retain a moved child as a new namespace member.
         children.retain(|name, child| {
             names.contains(name)
                 && rustix::fs::statat(source, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
@@ -400,8 +395,6 @@ mod macos {
                 }
             }
         }
-        // Release all physical resources before the handler's retained
-        // observer capacity proves native settlement to Host shutdown.
         drop(children);
         drop(queue);
         drop(source);

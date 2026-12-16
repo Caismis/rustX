@@ -1,4 +1,3 @@
-//! Detached Summary generation continues across real provider and Attempt boundaries.
 use super::*;
 use rustx::context::operation::{CompactionOperationPhase as Phase, CompactionOperationStatus};
 use rustx::events::types::RuntimeEvent as E;
@@ -11,7 +10,6 @@ use rustx::runtime::identity::{AttemptId, CompactionOperationId};
 const NEXT_TURN: &str = "async: cancelled later user tail";
 const FINAL_TURN: &str = "async: fresh final user tail";
 
-/// Observe actual App Server notifications while retaining Driver's cursor fence.
 pub(super) async fn next_status(
     driver: &Driver,
     phase: Phase,
@@ -127,7 +125,7 @@ fn assert_terminal_is_last_owned(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One real provider and durable lifecycle proof.
+#[allow(clippy::too_many_lines)]
 async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
     let Some(emulator) = ProviderEmulator::start("asynchronous_compaction").await else {
         return;

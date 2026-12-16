@@ -85,8 +85,6 @@ pub fn bounded_structural_len_with_budget<T: Serialize + schemars::JsonSchema>(
     Some(length.bytes)
 }
 
-// The caller just admitted this same immutable value. Only that repeated walk
-// is omitted: the capped writer, JSON parse and every container limit remain.
 pub fn bounded_item_admitted(
     value: &impl Serialize,
     limit: usize,
@@ -111,8 +109,6 @@ pub fn bounded_item_admitted(
     bounded(&value).then_some((bytes, value))
 }
 
-// Admission already parses the capped bytes to check every container's item
-// count. Callers needing JSON retain that same value instead of parsing twice.
 pub fn bounded_item(value: &impl Serialize, limit: usize) -> Option<(Vec<u8>, serde_json::Value)> {
     if !rustx_types::observation::preflight::fits(value, limit) {
         return None;

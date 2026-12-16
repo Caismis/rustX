@@ -1,5 +1,3 @@
-//! Durable admission fence for a physical binding which might outlive Server
-//! memory. Only exact, confirmed binding settlement may remove this record.
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -19,7 +17,6 @@ pub use domain::LocalDomainGrant;
 
 const DIRECTORY: &str = "execution-pending";
 const MAX_MARKER_BYTES: usize = 8192;
-// A cancellation checkpoint at most every 1 MiB of valid marker payload.
 const INVENTORY_BATCH_ENTRIES: usize = 128;
 const STAGED_OWNER: &str = ".staged-owner";
 const PUBLICATION_LOCK: &str = ".publication-lock";
@@ -103,7 +100,6 @@ fn publish_marker(
         file.sync_all()?;
         #[cfg(test)]
         before_publish()?;
-        // Publish the complete record without replacing an admitted owner.
         let _writer = inventory_writer(directory)?;
         linkat(
             directory,
@@ -146,7 +142,6 @@ fn marker_matches(
             "invalid execution recovery owner",
         )
     };
-    // A committed name cannot legitimately disappear under the shared lock.
     let file = domain::private_file(directory, name)?.ok_or_else(invalid)?;
     let mut bytes = Vec::new();
     (&file)
@@ -165,8 +160,6 @@ fn marker_matches(
         && !machine_owners.contains(&owner.session.as_str()))
 }
 
-// Keep one live iterator across checkpoints. A full batch says nothing about
-// absence, even when every entry in it was a non-marker.
 fn scan_inventory(
     mut entries: impl Iterator<Item = io::Result<bool>>,
     mut check: impl FnMut() -> io::Result<()>,
@@ -253,8 +246,6 @@ impl RecoveryFence {
             }
             Err(error) => return Err(error),
         };
-        // A writer can be waiting on durable I/O. Keep cancellation live
-        // during contention as well as between batches.
         loop {
             match directory.try_lock_shared() {
                 Ok(()) => break,
@@ -490,8 +481,6 @@ mod tests {
             .kind(),
             io::ErrorKind::Interrupted
         );
-        // Simulate a crash leaving a partial staging file and opening a
-        // fresh descriptor, with no admission ever exposed by that writer.
         std::fs::write(root.path().join(DIRECTORY).join(STAGED_OWNER), b"{").unwrap();
         RecoveryFence::require_session_settled(root.path(), &admission.session).unwrap();
         assert!(!RecoveryFence::workspace_pending(root.path(), &other).unwrap());

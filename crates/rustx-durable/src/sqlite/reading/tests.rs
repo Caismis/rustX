@@ -1,5 +1,3 @@
-//! Bounded reading projection regressions.
-
 use crate::{
     CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
 };
@@ -19,8 +17,6 @@ use crate::SqliteConversationStore;
 use crate::reading::*;
 use crate::sqlite::seq_to_i64;
 mod turn;
-/// The exact transcript entry at a turn's native location, read as the page
-/// before the position just after it.
 pub fn located(store: &SqliteConversationStore, turn: &ConversationTurn) -> crate::TranscriptEntry {
     let cursor = turn.cursor.expect("located turn");
     let window = store
@@ -246,7 +242,6 @@ pub fn commit_text(store: &SqliteConversationStore, attempt: &str, id: &str, tex
         )
         .unwrap();
 }
-/// Accepts and adopts one inbound message, idle (`None`) or into `attempt`.
 pub fn adopt(
     store: &SqliteConversationStore,
     source: UserSource,
@@ -271,13 +266,11 @@ pub fn adopt(
 #[test]
 fn turn_previews_are_the_opening_human_prompt_and_the_settled_final_response() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-    // Turn one opens from an idle adoption; a steer adopted into it is not its prompt.
     adopt(&store, UserSource::Human, "Open   turn\none", None);
     start(&store, "a1");
     commit_text(&store, "a1", "a1-first", "First answer");
     adopt(&store, UserSource::Human, "Steer turn one", Some("a1"));
     commit_text(&store, "a1", "a1-final", "Final answer one");
-    // A queued message adopted after the steer still belongs to turn two.
     adopt(&store, UserSource::Human, "Queued for two", None);
     let running = store.conversation_turns(0, 64).unwrap();
     assert_eq!(
@@ -292,7 +285,6 @@ fn turn_previews_are_the_opening_human_prompt_and_the_settled_final_response() {
     start(&store, "a2");
     commit_text(&store, "a2", "a2-final", "Answer two");
     timeout(&store, "a2");
-    // Runtime/external notices never open a prompt; continuation from them has none.
     adopt(&store, UserSource::ExternalSystem, "System notice", None);
     start(&store, "a3");
     timeout(&store, "a3");
@@ -310,7 +302,6 @@ fn turn_previews_are_the_opening_human_prompt_and_the_settled_final_response() {
             ("", ""),
         ]
     );
-    // An idle adoption without a new Attempt opens no turn and moves no preview.
     adopt(&store, UserSource::Human, "Later", None);
     assert_eq!(
         store.conversation_turns(0, 64).unwrap().turns,
@@ -360,7 +351,6 @@ fn delegated_tasks_open_turn_previews_without_reclassifying_the_source() {
     assert!(
         matches!(source, Some(UserSource::Agent { agent_id }) if agent_id.as_str() == "parent")
     );
-    // Fork uses the same native remapping as Session lineage publication.
     let frozen = store
         .read_lineage_cut(store.load_head().unwrap().revision)
         .unwrap();
@@ -398,7 +388,6 @@ fn distant_turn_locations_are_exact_bounded_and_read_only() {
     let outline = store.conversation_turns(0, 64).unwrap();
     assert_eq!(outline.total, 600);
     assert_eq!(outline.turns.len(), 64);
-    // One rail-card line of prompt, three of response: bounded and marked clipped.
     assert_eq!(outline.turns[0].prompt, "");
     assert_eq!(outline.turns[0].response.chars().count(), 120);
     assert!(outline.turns[0].response.ends_with('…'));
@@ -410,7 +399,6 @@ fn distant_turn_locations_are_exact_bounded_and_read_only() {
     assert!(
         matches!(&located(&store, target).item,crate::TranscriptItem::Message{message:MessageBlock::Assistant(message)} if message.id.as_str()=="m0")
     );
-    // Older pages continue strictly before the page already read.
     let older = store
         .conversation_window(
             &ConversationWindowAt::Older {
@@ -515,8 +503,6 @@ fn copied_turns_preserve_origin_and_use_destination_locations() {
     assert_eq!(outline.total, 2);
     assert_eq!(outline.turns[0].id.conversation_id, source);
     assert_eq!(outline.turns[0].cursor.unwrap().get(), 3);
-    // Inherited previews come from immutable provenance: its prompt and its
-    // newest text-bearing member. The new local turn has neither.
     assert_eq!(
         (
             outline.turns[0].prompt.as_str(),
@@ -946,7 +932,6 @@ fn inherited_boundary_query_work_is_independent_of_seed_size() {
             let boundary: i64 = query.query_row([], |row| row.get(0)).unwrap();
             assert_eq!(boundary, i64::try_from(size).unwrap());
             measurements.push(query.get_status(StatementStatus::VmStep));
-            // Negative control: the previous aggregate consumes the inherited prefix.
             let mut aggregate = connection.prepare(
                 "SELECT COALESCE(MAX(position),0) FROM (
                  SELECT t.position FROM entries m
@@ -1004,7 +989,7 @@ fn inherited_boundary_survives_reopen_and_identical_reinitialization() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One linear, deterministic query-work comparison with a negative control.
+#[allow(clippy::too_many_lines)]
 fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
     use rusqlite::StatementStatus;
     let mut evidence = Vec::new();
@@ -1196,7 +1181,6 @@ fn inherited_context_and_invalid_opening_owners_never_supply_a_prompt() {
         assert_eq!(page.turns[0].prompt, "");
         assert_eq!(page.turns[0].response, "Retained answer");
         assert_eq!(page.turns[0].id, turn.id);
-        // The hidden context entry leaves a gap before the retained answer.
         assert_eq!(page.turns[0].cursor.unwrap().get(), 3);
         assert_eq!(
             store

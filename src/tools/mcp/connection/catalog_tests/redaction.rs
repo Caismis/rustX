@@ -1,4 +1,3 @@
-//! Credential-bearing malformed stdio output never reaches canonical results.
 use super::*;
 use crate::credentials::{CredentialSnapshot, SourceCredentials};
 use crate::tools::mcp::fixture::{fixture_spawn_args, raw};
@@ -123,7 +122,7 @@ async fn malformed_stdio_redacts_long_credentials_before_truncating_the_wire_pre
     .await;
 }
 
-#[allow(clippy::too_many_lines)] // One real stdio validation/retirement boundary.
+#[allow(clippy::too_many_lines)]
 async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path().join("workspace");
@@ -264,8 +263,6 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
     .unwrap();
     pause.release();
     let result = tokio::time::timeout(WAIT, execution).await.unwrap();
-    // Capture the production rejection cut before any test cleanup can
-    // poison, close, retire or reacquire the failed transport.
     let closed_by_validation = runtime.closed.load(Ordering::Acquire);
     let settled_by_validation = if closed_by_validation {
         tokio::time::timeout(WAIT, async {
@@ -335,7 +332,6 @@ async fn assert_malformed_stdio_redaction(secret: &str, test_name: &str) {
         panic!("the invalid frame must fail before dispatch");
     };
     assert!(error.contains("MCP protocol violation"));
-    // The literal selector "invalid" does not alter native diagnosis text.
     assert!(error.contains("structurally invalid stdio"), "{error}");
     assert!(error.contains("method"));
     let projection = result.model_facing_projection().as_text();

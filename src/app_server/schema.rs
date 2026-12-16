@@ -18,7 +18,7 @@ pub fn numeric_codec_assets() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 #[must_use]
-#[allow(clippy::too_many_lines)] // Typed fixture constructors, not protocol logic.
+#[allow(clippy::too_many_lines)]
 /// Construct canonical wire fixtures without environment-dependent values.
 /// # Panics
 /// Panics if a constant fixture violates its native value constructor.
@@ -357,7 +357,6 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             },
         }))),
     ];
-    // The same serialized bounded Tool contract is consumed by Web and TUI.
     fixtures.push(
         serde_json::from_value(serde_json::json!({
             "jsonrpc": "2.0", "id": "trace-tool-summary", "result": {
@@ -990,10 +989,7 @@ fn reasoning_order_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     }
 }
 
-/// The six native Workflow examples as exact scoped authoring messages
-/// (Issue #491): parsed, compiled and explained by the native owner, never
-/// by a client.
-#[allow(clippy::too_many_lines)] // Typed fixture constructors, not protocol logic.
+#[allow(clippy::too_many_lines)]
 fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     use crate::local_runtime::configuration::settings::{SourceMutation, SourceTarget};
     use crate::local_runtime::workflow_authoring::{
@@ -1257,8 +1253,6 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             ),
         },
     ));
-    // Partial output contracts cross the same generated protocol. In particular,
-    // unknown is an explicit null schema, not a fabricated empty schema object.
     let (incomplete_id, incomplete_base, _, _) = &examples[5];
     let mut incomplete = incomplete_base.clone();
     let crate::runtime::workflow::WorkflowNodeDefinition::Model { output, .. } = incomplete
@@ -1310,7 +1304,6 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             ),
         },
     ));
-    // The wire omits the local report's runtime requirements.
     let mut explanation = program.inspect();
     explanation.runtime_requirements.clear();
     fixtures.push(success(
@@ -1538,7 +1531,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     ));
 }
 
-#[allow(clippy::too_many_lines)] // Native Scheduler wire examples include exact integer domains.
+#[allow(clippy::too_many_lines)]
 fn schedule_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     use crate::scheduler::{
         ScheduleAction, ScheduleCommand, ScheduleCommandResult, ScheduleCreate, ScheduleEdit,
@@ -1751,7 +1744,7 @@ fn report_reference(
     }
 }
 
-#[allow(clippy::too_many_lines)] // Canonical constructors exercise every new method family.
+#[allow(clippy::too_many_lines)]
 fn environment_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     let source = crate::local_runtime::configuration::settings::SourceTarget::Workspace {
         directory: "/workspace".into(),
@@ -2100,7 +2093,6 @@ mod tests {
             scalar_agrees::<ExactInteger>(&validator, text, false);
             assert!(ExactInteger::parse(text).is_err());
         }
-        // Probe both sides of every decimal-prefix boundary in both signs.
         for bound in [i128::from(i64::MIN), i128::from(i64::MAX)] {
             for digits in 0..19 {
                 let scale = 10_i128.pow(digits);

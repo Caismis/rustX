@@ -39,16 +39,12 @@ use support::fake::{
 };
 use support::model::{FixtureModel, MappedAdapterFactory, fixture_catalog};
 
-/// The outer liveness guard: waiting is exact (watch channels and the
-/// observation stream), so this only bounds a pathological stall.
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
 
-/// The three fixture providers of this file.
 const ALPHA: &str = "alpha";
 const BETA: &str = "beta";
 const SUMMARY: &str = "summary";
 
-/// One scripted provider binding of the fixture catalog.
 struct Provider {
     id: &'static str,
     model: &'static str,
@@ -72,8 +68,6 @@ impl Provider {
         }
     }
 
-    /// Declares complete Model Profiles; the Model then declares no
-    /// model-level parameters.
     fn profiles(mut self, default: &'static str, profiles: serde_json::Value) -> Self {
         self.profiles = Some((default, profiles));
         self
@@ -112,12 +106,6 @@ impl Provider {
     }
 }
 
-/// Builds the session model authority over a multi-provider fixture catalog,
-/// binding each provider to its own scripted adapter.
-///
-/// The catalog goes through the ordinary validating load and credential
-/// resolution, so endpoint and credential requirements are exercised exactly
-/// as in production; only the adapter behind each binding is scripted.
 fn session_model(providers: &[&Provider], initial: SessionModelConfig) -> SessionModelState {
     let models: Vec<FixtureModel> = providers.iter().map(|p| p.fixture_model()).collect();
     let bindings: Vec<(ProviderId, Arc<dyn ModelAdapter>)> = providers
@@ -143,7 +131,6 @@ fn session_model(providers: &[&Provider], initial: SessionModelConfig) -> Sessio
     SessionModelState::new(registry, initial).expect("the initial selection resolves")
 }
 
-/// Waits until the scripted model reports it parked inside a turn.
 async fn await_parked(model: &Arc<FakeModel>) {
     let mut parked = model.parked();
     tokio::time::timeout(LIVENESS, parked.wait_for(|parked| *parked))
@@ -152,7 +139,6 @@ async fn await_parked(model: &Arc<FakeModel>) {
         .expect("the park watch stays open");
 }
 
-/// Receives from the observation stream until the predicate matches.
 async fn receive_until(
     host: &RuntimeClientHost,
     subscription: &EventSubscription,
@@ -184,7 +170,6 @@ fn text(value: &str) -> Vec<UserContentBlock> {
     })]
 }
 
-/// A schema-valid Summary response with the goal retained as fixture evidence.
 fn summary_json(goal: &str) -> String {
     serde_json::json!({
         "goal": goal,
@@ -197,7 +182,6 @@ fn summary_json(goal: &str) -> String {
     .to_string()
 }
 
-/// A turn that assembles one tool call, parks, and only then completes.
 fn parked_tool_turn(
     call: &ScriptedCall,
     release: tokio::sync::watch::Receiver<bool>,
@@ -225,7 +209,6 @@ fn alpha_call() -> ScriptedCall {
     }
 }
 
-/// Builds the runtime under test over an explicit session model authority.
 async fn runtime(model: SessionModelState) -> RuntimeClientHost {
     let mut tools = ToolRegistry::new();
     FakeTool::new(common::tool("alpha", "tool-alpha"), success_result("ok")).register(&mut tools);
@@ -240,8 +223,6 @@ async fn runtime(model: SessionModelState) -> RuntimeClientHost {
     .1
 }
 
-/// Submits one inbound message and returns the attachment/subscription pair
-/// used to observe the runtime.
 fn attach(
     host: &RuntimeClientHost,
 ) -> (rustx::runtime_client::RuntimeAttachment, EventSubscription) {
@@ -268,16 +249,6 @@ async fn submit(attachment: &rustx::runtime_client::RuntimeAttachment, id: u64, 
     );
 }
 
-/// **The linearization test.**
-///
-/// An attempt is admitted with model A and parked at a deterministic barrier
-/// inside its first model turn, with its tool call already assembled. A valid
-/// `model_set` to B then linearizes *after* that admission. The attempt is
-/// released and runs its tool result → model continuation.
-///
-/// Every provider request of the attempt must still use A's binding, model,
-/// effective request parameters, and output budget. The next admitted attempt
-/// must use B.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_model_update_after_admission_affects_only_future_attempts() {
     let (release, receiver) = support::fake::model_release();
@@ -300,11 +271,8 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     let (attachment, subscription) = attach(&host);
 
     submit(&attachment, 1, "first").await;
-    // The attempt is now provably inside its first model turn, with the tool
-    // call assembled and not yet settled.
     await_parked(&alpha.handle).await;
 
-    // The update linearizes strictly after the attempt's admission.
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
         config: Box::new(SessionModelConfig::of(beta.reference())),
@@ -314,8 +282,6 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
         "active Session commits model selection: {response:?}"
     );
 
-    // The runtime can truthfully report both facts at once, so a client never
-    // has to infer them from event ordering.
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -342,8 +308,6 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     })
     .await;
 
-    // Attempt 1 issued its first turn and its tool→model continuation, both
-    // against A's frozen snapshot.
     let alpha_requests = alpha.handle.requests();
     assert_eq!(
         alpha_requests.len(),
@@ -367,7 +331,6 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
         "B's binding was never used by the already-admitted attempt"
     );
 
-    // No second mutation is needed: the next independent Attempt snapshots B.
     submit(&attachment, 3, "second").await;
     receive_until(&host, &subscription, |event| {
         event
@@ -392,8 +355,6 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     );
 }
 
-/// The inverse ordering: an update that linearizes **before** admission is
-/// observed by that attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_model_update_before_admission_is_observed_by_that_attempt() {
     let alpha = Provider::new(ALPHA, "model-a", vec![one_turn_stop()]);
@@ -406,7 +367,6 @@ async fn a_model_update_before_admission_is_observed_by_that_attempt() {
     .await;
     let (attachment, subscription) = attach(&host);
 
-    // No attempt exists yet, so this update strictly precedes any admission.
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(1),
         config: Box::new(SessionModelConfig::of(beta.reference())),
@@ -433,8 +393,6 @@ async fn a_model_update_before_admission_is_observed_by_that_attempt() {
     assert_eq!(requests[0].max_output_tokens(), 2048);
 }
 
-/// The provider fails only after the live selection committed. The Agent
-/// Loop's ordinary transient retry still uses the original resolved binding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() {
     let (release, receiver) = support::fake::model_release();
@@ -521,21 +479,11 @@ async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() 
     );
 }
 
-/// An attempt's compaction decision uses **its own** model's context window.
-///
-/// The same canonical history is presented to two models: A's window
-/// comfortably holds it, B's does not. The attempt on A performs exactly one
-/// provider request; the attempt on B performs a summary request *and* the
-/// turn, proving the second attempt planned against B's 8 000-token window
-/// and not against A's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_attempt_plans_compaction_with_its_own_model_window() {
-    // Attempt 1 on A: one turn, no compaction.
     let alpha = Provider::new(ALPHA, "model-a", vec![one_turn_stop()])
         .window(1_000_000)
         .output(256);
-    // Attempt 2 on B: the summary one-off first, then the turn. In `session`
-    // summary mode the summary goes to B's own binding.
     let beta = Provider::new(
         BETA,
         "model-b",
@@ -564,9 +512,6 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     .await;
     let (attachment, subscription) = attach(&host);
 
-    // Each inbound plus the compiled tool schemas fits B's window;
-    // two inbound turns exceed it. Compaction can therefore retain the fresh
-    // turn and summarize prior history, rather than reject uncompactable input.
     let long = "compaction pressure ".repeat(1_000);
     submit(&attachment, 1, &long).await;
     receive_until(&host, &subscription, |event| {
@@ -630,18 +575,13 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     );
 }
 
-/// `auxiliary.mode = "session"` sends the summary to the admitted
-/// attempt's primary Model with independent Model-default Profile resolution
-/// and the automatically derived Summary output allowance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     let alpha = Provider::new(
         ALPHA,
         "model-a",
         vec![
-            // Attempt 1: fits, one turn.
             one_turn_stop(),
-            // Attempt 2: the summary one-off, then the turn.
             vec![
                 FakeStep::Emit(ModelEvent::Started),
                 FakeStep::Emit(ModelEvent::TextDelta {
@@ -666,9 +606,6 @@ async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     ))
     .await;
     let (attachment, subscription) = attach(&host);
-    // One turn plus the compiled tool schemas fits the 8 000-token
-    // window. The second pushes accumulated history past the soft input limit,
-    // while leaving enough room for the fresh turn after exactly one compaction.
     let long = "compaction pressure ".repeat(1_000);
     submit(&attachment, 1, &long).await;
     receive_until(&host, &subscription, |event| {
@@ -721,15 +658,9 @@ async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     assert_eq!(requests[2].max_output_tokens(), 300);
 }
 
-/// `auxiliary.mode = "explicit"` resolves a different catalog
-/// model/provider/profile through the same resolution path, and the
-/// resolution is **frozen at admission**: mutating live session state during
-/// the attempt cannot change that attempt's summary model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
     let (release, receiver) = support::fake::model_release();
-    // The attempt: a parked tool turn, then a continuation that overflows and
-    // triggers compaction, then the retry.
     let alpha = Provider::new(
         ALPHA,
         "model-a",
@@ -755,7 +686,6 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
         ],
     )
     .output(300);
-    // The frozen explicit summary model.
     let summary = Provider::new(
         SUMMARY,
         "summary-model",
@@ -773,8 +703,6 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
     )
     .output(512)
     .params(serde_json::json!({"temperature": 0.05, "provider_tag": "summary"}));
-    // A decoy the session is switched to mid-attempt; it must stay unused by
-    // the already-admitted attempt.
     let decoy = Provider::new(BETA, "decoy-summary", vec![one_turn_stop()]);
 
     let initial = SessionModelConfig {
@@ -789,12 +717,9 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
     let host = runtime(session_model(&[&alpha, &summary, &decoy], initial)).await;
     let (attachment, subscription) = attach(&host);
 
-    // A structured Summary must genuinely reduce the retained source; enough
-    // original facts keep this binding-freeze scenario to one Summary request.
     submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
     await_parked(&alpha.handle).await;
 
-    // Mutate the live session's explicit summary model while the attempt runs.
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
         config: Box::new(SessionModelConfig {
@@ -839,18 +764,13 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
         decoy.handle.requests().is_empty(),
         "the live session mutation never reached the already-admitted attempt"
     );
-    // Ordinary attempt traffic stayed on the primary model throughout.
     assert!(alpha.handle.requests().len() >= 2);
     for request in alpha.handle.requests() {
         assert_eq!(request.model(), "model-a");
     }
 }
 
-/// Issues #456 and #468: complete primary and Summary Model Profiles freeze
-/// at admission. A live selection commits immediately, while tool continuation,
-/// compaction and retry keep the admitted invocation. The next independent
-/// Attempt uses the committed replacement.
-#[allow(clippy::too_many_lines)] // one complete freeze interleaving
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry() {
     let (release, receiver) = support::fake::model_release();
@@ -935,11 +855,8 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
     .await;
     let (attachment, subscription) = attach(&host);
 
-    // A real structured Summary has a nontrivial minimum rendered size;
-    // retain enough source content for the committed replacement to shrink.
     submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
     await_parked(&alpha.handle).await;
-    // Session selection commits, while the running Attempt retains High.
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
         config: Box::new(selected("low", "long")),
@@ -968,8 +885,6 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
     })
     .await;
 
-    // First turn, tool continuation (overflowing) and the post-compaction
-    // retry: every primary request carries the admitted profile exactly.
     let primary = alpha.handle.requests();
     assert_eq!(primary.len(), 3, "turn, continuation, retry");
     for request in &primary {
@@ -979,7 +894,6 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
             serde_json::json!({"reasoning_effort": "high", "temperature": 0.1, "stop": [null], "seed": null})
         );
     }
-    // The compaction summary used the admitted Summary profile.
     let summaries = summary.handle.requests();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].max_output_tokens(), 256);
@@ -988,7 +902,6 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
         serde_json::json!({"summary_tag": "brief", "summary_seed": [null]})
     );
 
-    // The next Attempt uses the already committed selection without replay.
     submit(&attachment, 4, "next").await;
     receive_until(&host, &subscription, |event| {
         event
@@ -1017,10 +930,6 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
     }
 }
 
-/// A Model Profile selection resolves through the catalog and reaches the
-/// wire as exactly its own complete preset; the runtime assigns no meaning to
-/// the profile name, and nothing is inherited from the Model or another
-/// profile.
 #[test]
 fn model_profiles_resolve_to_their_exact_complete_presets() {
     let reasoner = FixtureModel::text("anthropic/reasoner", ModelProtocol::AnthropicMessages)
@@ -1044,7 +953,6 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
                 }
             }),
         );
-    // Sampling presets use exactly their own parameters.
     let sampler = FixtureModel::text("p/sampler", ModelProtocol::OpenAiResponses).with_profiles(
         "precise",
         serde_json::json!({
@@ -1066,8 +974,6 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
         serde_json::Value::Object(invocation.request_params().clone())
     };
 
-    // The declared default is selected when the selection names none; without
-    // a profile budget the Model hard maximum is the default.
     let default = registry
         .resolve(&selection("anthropic/reasoner", None))
         .expect("default profile resolves");
@@ -1082,8 +988,6 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
         "the effective parameters are exactly the profile preset"
     );
 
-    // Selecting `off` yields exactly the off preset — a completely different
-    // provider shape, not a remapped enum value — and its budget default.
     let off = registry
         .resolve(&selection("anthropic/reasoner", Some("off")))
         .expect("off profile resolves");
@@ -1093,15 +997,12 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
         serde_json::json!({"thinking": {"type": "disabled"}, "temperature": 0.7})
     );
 
-    // A model-specific profile name carries no runtime meaning, and a profile
-    // never inherits a key another profile declares.
     let named = registry
         .resolve(&selection("anthropic/reasoner", Some("thinking-32k")))
         .expect("named profile resolves");
     assert_eq!(named.max_output_tokens(), 48_000);
     assert!(!named.request_params().contains_key("temperature"));
 
-    // An explicit budget replaces the profile default but never the hard cap.
     let mut explicit = selection("anthropic/reasoner", Some("off"));
     explicit.max_output_tokens = Some(60_000);
     assert_eq!(
@@ -1119,7 +1020,6 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
         ));
     }
 
-    // Non-reasoning presets carry their own sampling shape, null included.
     let precise = registry
         .resolve(&selection("p/sampler", None))
         .expect("precise");
@@ -1136,15 +1036,12 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
         serde_json::json!({"temperature": 1.3, "stop": ["\n\n", null], "metadata": null})
     );
 
-    // A Model without profiles supplies its own native object.
     let plain = registry
         .resolve(&selection("p/plain", None))
         .expect("plain");
     assert_eq!(plain.profile(), None);
     assert_eq!(params(&plain), serde_json::json!({"temperature": 0.4}));
 
-    // Explicit unknown or inapplicable selections fail; nothing falls back
-    // and no profile is ever synthesized.
     assert!(
         matches!(
             registry.resolve(&selection("anthropic/reasoner", Some("medium"))),
@@ -1158,11 +1055,6 @@ fn model_profiles_resolve_to_their_exact_complete_presets() {
     ));
 }
 
-/// The selected profile owns every top-level key it declares: an override
-/// that also declares one fails deterministically instead of being resolved
-/// by merge order, whatever the override's value type. The contested key is
-/// authored content as opaque as a value: it stays typed for comparisons and
-/// is never rendered. Overrides are one shallow overlay.
 #[test]
 fn a_session_override_may_not_claim_a_profile_owned_key() {
     use rustx::model::invocation::RequestParamsLayer;
@@ -1216,7 +1108,6 @@ fn a_session_override_may_not_claim_a_profile_owned_key() {
             else {
                 panic!("{error:?}")
             };
-            // The first contested key in authored order, every time.
             assert_eq!(key.as_str(), expected);
             assert_eq!((profile.as_str(), *reported), ("on", layer));
             assert_eq!(
@@ -1240,7 +1131,6 @@ fn a_session_override_may_not_claim_a_profile_owned_key() {
         }
     }
 
-    // Unrelated keys are accepted; nested values and null overlay atomically.
     let ok = registry
         .resolve(&rustx::model::ModelSelection {
             request_params: common::request_params(
@@ -1258,8 +1148,6 @@ fn a_session_override_may_not_claim_a_profile_owned_key() {
     );
 }
 
-/// A failed `model_set` is transactional: the session keeps its previous
-/// configuration and nothing is published.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rejected_model_update_changes_nothing() {
     let alpha = Provider::new(ALPHA, "model-a", vec![one_turn_stop()]);
@@ -1281,21 +1169,16 @@ async fn a_rejected_model_update_changes_nothing() {
         .expect("snapshot");
 
     for invalid in [
-        // An unknown model.
         SessionModelConfig::of(ModelRef::parse("alpha/missing").expect("reference")),
-        // An unknown provider.
         SessionModelConfig::of(ModelRef::parse("nowhere/model-a").expect("reference")),
-        // An impossible output budget.
         SessionModelConfig {
             max_output_tokens: Some(u32::MAX),
             ..SessionModelConfig::of(alpha.reference())
         },
-        // A protected wire key in the session overrides.
         SessionModelConfig {
             request_params: common::request_params(serde_json::json!({"messages": []})),
             ..SessionModelConfig::of(alpha.reference())
         },
-        // An unresolvable explicit summary model.
         SessionModelConfig {
             auxiliary: AuxiliaryModelPolicy::Explicit {
                 model: ModelRef::parse("alpha/missing").expect("reference"),
@@ -1305,7 +1188,6 @@ async fn a_rejected_model_update_changes_nothing() {
             },
             ..SessionModelConfig::of(alpha.reference())
         },
-        // A protected wire key in the explicit summary overrides.
         SessionModelConfig {
             auxiliary: AuxiliaryModelPolicy::Explicit {
                 model: alpha.reference(),
@@ -1354,8 +1236,6 @@ async fn a_rejected_model_update_changes_nothing() {
     assert_eq!(model.configured, SessionModelConfig::of(alpha.reference()));
 }
 
-/// A model without profiles keeps provider parameters without synthesizing
-/// a profile or a reasoning-state declaration.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_model_without_profiles_keeps_its_provider_parameters() {
     let always_on = Provider::new(ALPHA, "always-on", vec![one_turn_stop()])

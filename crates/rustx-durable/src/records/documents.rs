@@ -44,8 +44,6 @@ pub fn put_document_current(
     due_at: Option<&str>,
     content: &str,
 ) -> Result<(), ConversationStoreError> {
-    // The head row is written only when it is missing or retired, so a
-    // replacement mutates the one base row and nothing else.
     transaction
         .execute(
             "INSERT INTO documents(kind,scope_kind,owner_id,family,key_value,created_at,record)
@@ -239,7 +237,6 @@ pub fn read_positioned_document(
         .map_err(|error| sql_error("read positioned document", &error))
 }
 
-/// Advance an existing document and return its row ID and new revision.
 fn advance_revision(
     connection: &rusqlite::Connection,
     scope: &str,
@@ -256,7 +253,6 @@ fn advance_revision(
         .map_err(|error| sql_error("advance document revision", &error))
 }
 
-/// The newest revision of a live document, or `None` when it is absent or retired.
 pub(crate) fn live_revision(
     connection: &rusqlite::Connection,
     scope: &str,
@@ -349,7 +345,6 @@ mod tests {
         assert_eq!(value.content, "{\"v\":1}");
         assert_eq!(value.appends, ["{\"v\":2}"]);
 
-        // A current-only base replaces the slot and drops every append.
         put_document_current(&tx, CONVERSATION, "goal", "", None, None, "{\"v\":3}")
             .expect("rebase");
         let value = read_document(&tx, CONVERSATION, "goal", "")
@@ -374,7 +369,6 @@ mod tests {
             None
         );
         assert!(append_document_revision(&tx, CONVERSATION, "authority", "agent-1", "{}").is_err());
-        // A retired key can be stored again.
         put_document_current(&tx, CONVERSATION, "authority", "agent-1", None, None, "{}")
             .expect("recreate");
         assert_eq!(
@@ -384,7 +378,6 @@ mod tests {
                 .content,
             "{}"
         );
-        // Retiring an absent key is a no-op, not a new row.
         retire_document(&tx, CONVERSATION, "authority", "agent-2").expect("absent retire");
         assert_eq!(
             read_document(&tx, CONVERSATION, "authority", "agent-2").expect("read"),

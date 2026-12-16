@@ -211,9 +211,6 @@ impl SupervisedProcessRunner for RunnerBackedProcessRunner {
         control: Option<RunnerTestControl>,
     ) -> BoxFuture<'_, Result<CapturedProcessResult, String>> {
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-        // The driver is the physical invocation owner. Dropping the JoinHandle
-        // detaches this task; dropping `result_rx` later therefore only loses
-        // result delivery and cannot drop `SupervisedCommandRunner` mid-settle.
         std::mem::drop(tokio::spawn(async move {
             let result = run_supervised_command(spec, control).await;
             let _ = result_tx.send(result);
@@ -267,7 +264,7 @@ pub enum RunnerSpawnError {
     /// The supervisor unit spawn failed.
     SupervisorSpawn(String),
     /// The test seam injected a supervisor spawn failure.
-    #[cfg_attr(not(test), allow(dead_code))] // test-only failure injection
+    #[cfg_attr(not(test), allow(dead_code))]
     InjectedSupervisorSpawn,
 }
 
@@ -341,7 +338,7 @@ pub struct RecordedSignal {
 
 /// The exact command-exit lifecycle boundary of one invocation, observable
 /// only by in-crate tests.
-#[cfg_attr(not(test), allow(dead_code))] // empty in non-test builds
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone)]
 pub struct RunnerLifecycleHook {
     #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
@@ -366,7 +363,7 @@ pub struct RunnerLifecycleHook {
 
 #[cfg(any(test, feature = "test-support"))]
 impl RunnerLifecycleHook {
-    #[allow(clippy::new_without_default)] // test-seam construction
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
         let (shell_exit_tx, _) = tokio::sync::watch::channel(false);
@@ -391,8 +388,6 @@ impl RunnerLifecycleHook {
         }
     }
 
-    /// Runner side: signals the exact shell-exit boundary and parks until
-    /// the test releases the runner.
     #[cfg(target_os = "linux")]
     async fn pause_after_shell_exit(&self) {
         let _ = self.shell_exit_tx.send(true);
@@ -416,17 +411,14 @@ impl RunnerLifecycleHook {
         let _ = self.proceed_tx.send(true);
     }
 
-    /// Runner side: records the supervisor's ownership commit.
     fn mark_ownership_established(&self) {
         let _ = self.ownership_tx.send(true);
     }
 
-    /// Runner side: records the authoritative group terminal event.
     fn mark_terminal(&self) {
         let _ = self.terminal_tx.send(true);
     }
 
-    /// Runner side: records the direct supervisor-child reap.
     fn mark_direct_child_reaped(&self) {
         let _ = self.direct_child_reaped_tx.send(true);
     }
@@ -480,7 +472,7 @@ pub struct RunnerStartHold {
 }
 #[cfg(any(test, feature = "test-support"))]
 impl RunnerStartHold {
-    #[allow(clippy::new_without_default)] // test-seam construction
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
             entered: tokio::sync::watch::channel(false).0,
@@ -509,7 +501,7 @@ impl RunnerStartHold {
 
 #[cfg(any(test, feature = "test-support"))]
 impl RunnerTerminalHold {
-    #[allow(clippy::new_without_default)] // test-seam construction
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let (held_tx, held_rx) = tokio::sync::watch::channel(false);
         let (watchdog_tx, watchdog_rx) = tokio::sync::watch::channel(false);
@@ -566,7 +558,7 @@ pub struct RunnerChannelEofHook {
 
 #[cfg(any(test, feature = "test-support"))]
 impl RunnerChannelEofHook {
-    #[allow(clippy::new_without_default)] // test-seam construction
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let (seen_tx, seen_rx) = tokio::sync::watch::channel(false);
         let (proceed_tx, proceed_rx) = tokio::sync::watch::channel(false);
@@ -643,9 +635,6 @@ async fn wait_for_terminal_release(_control: Option<&RunnerTestControl>) {
     std::future::pending::<()>().await;
 }
 
-// The frame protocol constants come from the shared supervisor-unit core
-// (`crate::supervised_unit`), so the runner and both supervisor
-// units share one wire protocol.
 #[cfg(unix)]
 pub use crate::supervised_unit::MSG_ALL_CHILDREN_REAPED;
 #[cfg(unix)]
@@ -667,7 +656,7 @@ pub use crate::supervised_unit::{
 #[cfg_attr(
     any(test, feature = "test-support"),
     allow(clippy::struct_excessive_bools)
-)] // a bounded test-seam bundle
+)]
 #[derive(Clone)]
 pub struct RunnerTestControl {
     #[cfg(any(test, feature = "test-support"))]
@@ -726,7 +715,7 @@ impl RunnerTestControl {
     /// A control bundle without failures.
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
-    #[allow(clippy::new_without_default)] // test-seam construction
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
             anchor_stop_socket: None,
@@ -755,10 +744,10 @@ impl RunnerTestControl {
     }
 
     /// A control bundle with external diagnostics disabled.
-    #[cfg_attr(not(test), allow(dead_code))] // test-only seams
+    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     #[cfg(not(any(test, feature = "test-support")))]
-    #[allow(clippy::new_without_default)] // test-seam construction
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
             diagnostics: crate::bash_supervisor::diagnostics::FixtureControl::default(),
@@ -797,7 +786,6 @@ pub struct SupervisedCommandRunner {
     incoming: tokio::net::unix::OwnedReadHalf,
     event_reader: SupervisorEventReader,
     cancellation: ProcessSignal,
-    /// A separate native authority, such as the standalone command's root.
     start_guard: Option<ProcessSignal>,
     start_write: StartWrite,
     timeout: Option<Duration>,
@@ -844,7 +832,6 @@ pub struct ProcessWitness {
 struct WitnessState {
     start_crossed: std::sync::atomic::AtomicBool,
     exited: std::sync::atomic::AtomicBool,
-    /// -1 = no code observed (signal or unset), otherwise the exit code.
     exit_code: std::sync::atomic::AtomicI64,
     progress: tokio::sync::Notify,
 }
@@ -914,8 +901,6 @@ impl SupervisedCommandRunner {
             self.cancellation.with_active(|| {
                 let written = self.stream.try_write(&frame[..count]);
                 if matches!(written, Ok(5)) {
-                    // The crossing observation shares the START grant:
-                    // a concurrent `cancel_with` sees exactly one side.
                     witness
                         .inner
                         .start_crossed
@@ -925,8 +910,6 @@ impl SupervisedCommandRunner {
                 written
             })
         };
-        // Root and invocation are distinct native owners. No registry, Host
-        // or environment-I/O lock is acquired under these short grants.
         match &self.start_guard {
             Some(authority) => authority.with_active(write).flatten(),
             None => write(),
@@ -965,7 +948,7 @@ impl SupervisedCommandRunner {
     /// owned command's streams); the caller owns their capture. The runner
     /// owns the supervisor child.
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // one coherent spawn/settle pipeline
+    #[allow(clippy::too_many_lines)]
     pub fn spawn(
         spec: &SupervisedCommandSpec,
         control: Option<RunnerTestControl>,
@@ -981,7 +964,7 @@ impl SupervisedCommandRunner {
     }
 
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // The single shared supervisor spawn boundary.
+    #[allow(clippy::too_many_lines)]
     pub fn spawn_program(
         spec: &SupervisedCommandSpec,
         control: Option<RunnerTestControl>,
@@ -1015,10 +998,6 @@ impl SupervisedCommandRunner {
             crate::invocation::private_stdin::send(&stream_a, input)
                 .map_err(|error| RunnerSpawnError::ControlChannel(error.to_string()))?;
         }
-        // Complete every control-transport operation before the supervisor
-        // exists. Once `spawn()` succeeds, ownership transfers directly
-        // into the returned runner; no post-spawn setup error can strand an
-        // unreaped child.
         nix::fcntl::fcntl(
             &stream_a,
             nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
@@ -1157,7 +1136,7 @@ impl SupervisedCommandRunner {
     /// failure: owned work must be contained and terminal before any
     /// outcome — success, failure, cancelled, or timed out — is produced.
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // one coherent spawn/settle pipeline
+    #[allow(clippy::too_many_lines)]
     pub async fn settle(&mut self) -> ProcessTermination {
         loop {
             let outcome_intent =
@@ -1209,14 +1188,6 @@ impl SupervisedCommandRunner {
                             self.failure = Some("invalid Bash ownership anchor transition".to_owned());
                         } else {
                             self.lifecycle = ProcessLifecycle::OwnershipPossible { pgid };
-                            // START is NOT sent here. The nested containment
-                            // gate is opened first; in the top-level runtime
-                            // it resolves immediately, and inside a subagent
-                            // child it resolves only when the top-level
-                            // parent has acknowledged retention of this exact
-                            // anchor. The offer is polled as its own select
-                            // arm so cancellation and the invocation deadline
-                            // stay authoritative while the parent decides.
                             #[cfg(any(test, feature = "test-support"))]
                             let authority = self
                                 .control
@@ -1270,9 +1241,6 @@ impl SupervisedCommandRunner {
                         }
                     }
                     Ok(Some(SupervisorEvent::AllChildrenReaped)) => {
-                        // Physical containment can outlive an abnormally lost
-                        // inner supervisor. Missing shell status is a control
-                        // failure, never a reason to wait for the run deadline.
                         if self.failure.is_none() && self.settled.is_none() && self.exit_status.is_none() {
                             self.failure = Some(ProcessControlError::UnexpectedSupervisorExit.to_string());
                         }
@@ -1375,11 +1343,6 @@ impl SupervisedCommandRunner {
                             self.start_write = StartWrite::Pending;
                         }
                         Err(error) => {
-                            // The unit never crossed its START gate, so no
-                            // semantic command was ever spawned. The
-                            // supervisor is told to terminate and the
-                            // ordinary settlement proves the empty unit
-                            // terminal.
                             self.failure = Some(error.to_string());
                             if !self.terminate_sent {
                                 let sent = send_terminate(&mut self.stream).await;
@@ -1435,18 +1398,8 @@ impl SupervisedCommandRunner {
             }
         }
 
-        // The unit is terminal: release the parent's retained anchor for
-        // exactly this unit. Releasing here — after the loop proved the
-        // unit's own physical terminality and never earlier — is what makes
-        // the parent's retention correct: an anchor is dropped only against
-        // proof, never because some other part of the tree exited. The
-        // release awaits its bounded delivery: while the parent control
-        // plane is alive a proven-terminal release is never dropped.
         self.anchor_gate.release().await;
 
-        // Process terminality was proven by the outer supervisor before this
-        // point. Reaping the already-terminal direct child is semantically
-        // required; it is never abandoned.
         if !self.direct_child_reaped {
             let wait = loop {
                 #[cfg(any(test, feature = "test-support"))]
@@ -1467,8 +1420,6 @@ impl SupervisedCommandRunner {
                     result => break result,
                 }
             };
-            // Reap the actual helper in the fixture, then exercise the
-            // same non-Interrupted wait failure branch without a leaked child.
             #[cfg(any(test, feature = "test-support"))]
             let wait = if wait.is_ok()
                 && self
@@ -1515,11 +1466,6 @@ impl SupervisedCommandRunner {
         }
     }
 
-    /// The catastrophic emergency path of an owned invocation whose
-    /// supervisor unit was lost: reaps the lost outer supervisor and runs
-    /// the adopted-anchor containment.
-    ///
-    /// Returns whether the direct outer supervisor was reaped.
     #[cfg(unix)]
     async fn emergency_containment_after_supervisor_loss(&mut self, pgid: i32) -> bool {
         #[cfg(any(test, feature = "test-support"))]
@@ -1558,12 +1504,7 @@ impl SupervisedCommandRunner {
             Ok(Ok(EmergencyContainment::TerminalProven)) => {
                 self.lifecycle = ProcessLifecycle::Terminal;
             }
-            Ok(Ok(EmergencyContainment::AnchorUnavailable)) => {
-                // Anchor loss is never itself a terminal process-group
-                // proof: the owned group may still exist. The lifecycle
-                // remains non-terminal and the already-recorded failure
-                // intent cannot commit an outcome.
-            }
+            Ok(Ok(EmergencyContainment::AnchorUnavailable)) => {}
             Ok(Err(error)) => self.failure = Some(error),
             Err(error) => {
                 self.failure = Some(format!("emergency containment task failed: {error}"));
@@ -1573,10 +1514,6 @@ impl SupervisedCommandRunner {
     }
 }
 
-/// The bounded confirmation window of the owned process tree.
-///
-/// Mirrors `the root Bash termination-confirmation bound`; the
-/// runner lives below the tools layer, so the value is mirrored here.
 #[cfg(unix)]
 const BASH_TERMINATION_CONFIRMATION: Duration = Duration::from_secs(6);
 
@@ -1649,41 +1586,26 @@ fn decode_supervisor_event(frame: &[u8]) -> Result<Option<SupervisorEvent>, Stri
             }))
         }
         MSG_OWNERSHIP_ESTABLISHED => Ok(Some(SupervisorEvent::OwnershipEstablished)),
-        MSG_NO_OWNERSHIP => {
-            // `NoOwnership` is terminal evidence, so its grammar is strict
-            // and fails closed:
-            //
-            //   payload length 0             -> no pre-anchor child was
-            //                                   ever created;
-            //   payload length 4, pid > 0    -> that direct child pid was
-            //                                   provably reaped;
-            //   anything else                -> protocol error.
-            //
-            // A malformed length or a non-positive pid is never silently
-            // mapped to `None`: that would manufacture a vacuous terminal
-            // proof ("no child existed") out of an unparseable frame.
-            match payload.len() {
-                0 => Ok(Some(SupervisorEvent::NoOwnership { reaped_child: None })),
-                4 => {
-                    let pid = i32::from_le_bytes(payload.try_into().expect("four bytes"));
-                    if pid > 0 {
-                        Ok(Some(SupervisorEvent::NoOwnership {
-                            reaped_child: Some(pid),
-                        }))
-                    } else {
-                        Err(format!(
-                            "the supervisor no-ownership frame carries the non-positive reaped \
+        MSG_NO_OWNERSHIP => match payload.len() {
+            0 => Ok(Some(SupervisorEvent::NoOwnership { reaped_child: None })),
+            4 => {
+                let pid = i32::from_le_bytes(payload.try_into().expect("four bytes"));
+                if pid > 0 {
+                    Ok(Some(SupervisorEvent::NoOwnership {
+                        reaped_child: Some(pid),
+                    }))
+                } else {
+                    Err(format!(
+                        "the supervisor no-ownership frame carries the non-positive reaped \
                              child pid {pid}"
-                        ))
-                    }
+                    ))
                 }
-                length => Err(format!(
-                    "malformed supervisor no-ownership frame: {length} payload bytes"
-                )),
             }
-        }
+            length => Err(format!(
+                "malformed supervisor no-ownership frame: {length} payload bytes"
+            )),
+        },
         MSG_SHELL_EXITED => {
-            // { exit_code: i32 LE, signaled: u8, signal: i32 LE }
             if payload.len() != 9 {
                 return Err("malformed supervisor shell-exit frame".to_owned());
             }
@@ -1809,8 +1731,6 @@ pub async fn run_supervised_program(
     })
 }
 
-/// Reads one child pipe up to the bounded capture limit, retaining a
-/// deterministic truncation marker when the stream exceeds it.
 #[cfg(unix)]
 async fn capture_bounded<R>(mut pipe: R) -> Vec<u8>
 where
@@ -1926,16 +1846,6 @@ mod tests {
     // through. Each consumer then only has to be shown
     // to enter this path, rather than re-running the whole race matrix.
 
-    /// A recording nested anchor authority whose acknowledgement the test
-    /// releases explicitly. No sleep establishes any ordering here: the
-    /// offer channel and the release gate are the synchronization.
-    ///
-    /// The gate is a **level-triggered** `watch` rather than a `Notify`, and
-    /// the subscription is taken synchronously inside `offer` — before the
-    /// test can observe the offer at all. An edge-triggered notification
-    /// would be lost whenever the returned future had not been polled yet,
-    /// which is a scheduling accident rather than a property of the gate
-    /// under test.
     #[cfg(unix)]
     #[derive(Debug)]
     struct GatedAuthority {
@@ -1990,7 +1900,6 @@ mod tests {
         gate: tokio::sync::watch::Sender<bool>,
     }
 
-    /// Scopes a recording nested anchor authority to exactly one invocation.
     #[cfg(unix)]
     fn gated_authority(accept: bool) -> GatedHarness {
         let (offers_tx, offers) = tokio::sync::mpsc::unbounded_channel();
@@ -2011,16 +1920,6 @@ mod tests {
         }
     }
 
-    /// **The core #145 invariant.** A nested supervised unit may not cross
-    /// its local `START` gate until the parent has acknowledged retention of
-    /// that exact containment anchor.
-    ///
-    /// The proof is structural, not timed. The supervisor announces
-    /// `AnchorReady` strictly before it spawns anything, and the runner now
-    /// answers that with an offer instead of `START`. So at the instant the
-    /// offer is observed, the command provably has not run — asserted by the
-    /// absence of the marker it would create. Releasing the acknowledgement
-    /// is the only thing that lets it run, and the marker then exists.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_nested_unit_cannot_start_before_the_parent_acknowledges_its_anchor() {
@@ -2071,8 +1970,6 @@ mod tests {
         assert_eq!(result.intent, ProcessOutcomeIntent::Completed);
         assert!(marker.exists(), "the acknowledged unit ran its command");
 
-        // Release happens only against the unit's own proven physical
-        // terminality, and it names exactly the unit that was offered.
         let (released, released_pgid) =
             tokio::time::timeout(Duration::from_secs(15), harness.releases.recv())
                 .await
@@ -2086,8 +1983,6 @@ mod tests {
         );
     }
 
-    /// A parent that disappears while the offer is outstanding leaves no
-    /// started nested command: the unit is settled instead.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_anchor_never_starts_the_nested_command() {
@@ -2143,10 +2038,8 @@ mod tests {
         );
     }
 
-    /// The offer and ownership watches select the two native orderings. No
-    /// scheduling delay decides whether cancellation precedes START.
     #[cfg(unix)]
-    #[allow(clippy::too_many_lines)] // One native cancellation/readiness ordering proof.
+    #[allow(clippy::too_many_lines)]
     async fn cancel_at_nested_readiness(acknowledge_first: bool) {
         use crate::bash_supervisor::diagnostics::{Entry, Event};
 
@@ -2240,7 +2133,6 @@ mod tests {
                 harness.control.recorded_signals(),
                 [] as [crate::process_runner::RecordedSignal; 0]
             );
-            // A late parent acknowledgement cannot replay START after settlement.
             harness.gate.send_replace(true);
         }
         assert!(
@@ -2322,8 +2214,6 @@ mod tests {
         cancel_at_nested_readiness(true).await;
     }
 
-    /// The top-level runtime installs no authority, so the gate resolves
-    /// immediately and the single-level lifecycle is unchanged.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_top_level_runtime_runs_units_without_any_anchor_handshake() {
@@ -2349,10 +2239,6 @@ mod tests {
         assert!(marker.exists());
     }
 
-    /// The result waiter is not the physical process owner. Aborting the
-    /// waiter after the ownership commit leaves the detached driver alive;
-    /// explicit cancellation then drives the normal group terminal proof and
-    /// direct supervisor-child reap.
     #[cfg(unix)]
     #[tokio::test]
     async fn dropping_runner_waiter_does_not_abandon_owned_invocation() {
@@ -2385,8 +2271,6 @@ mod tests {
         await_lifecycle_settlement(&control).await;
     }
 
-    /// Explicit cancellation remains an invocation lifecycle control when a
-    /// live waiter is still observing the result.
     #[cfg(unix)]
     #[tokio::test]
     async fn explicit_cancellation_still_settles_through_the_driver() {
@@ -2416,8 +2300,6 @@ mod tests {
         await_lifecycle_settlement(&control).await;
     }
 
-    /// A live waiter still receives the ordinary bounded captured result from
-    /// the runner-owned driver.
     #[cfg(unix)]
     #[tokio::test]
     async fn live_runner_waiter_receives_the_terminal_captured_result() {
@@ -2463,8 +2345,6 @@ mod tests {
             {
                 let reading = decoder.read(&mut input);
                 tokio::pin!(reading);
-                // This poll consumes exactly the available prefix and then
-                // waits for the suffix. Cancellation drops that pending read.
                 assert!(futures_util::poll!(reading.as_mut()).is_pending());
                 let cancellation = ProcessSignal::new();
                 cancellation.cancel();
@@ -2542,22 +2422,12 @@ mod tests {
         }
     }
 
-    /// The strict, fail-closed `NoOwnership` payload grammar.
-    ///
-    /// `NoOwnership` is terminal evidence — rustX publishes physical
-    /// settlement on it — so exactly two payload shapes are valid: an empty
-    /// payload (no pre-anchor child was ever created) and a four-byte
-    /// positive pid (that direct child was provably reaped). Every other
-    /// shape is a protocol error and must never be downgraded to the
-    /// vacuous `None` proof.
     #[cfg(unix)]
     mod strict_no_ownership {
         use tokio::io::AsyncWriteExt;
 
         use crate::process_runner::{MSG_NO_OWNERSHIP, SupervisorEvent, SupervisorEventReader};
 
-        /// Parses one hand-written `MSG_NO_OWNERSHIP` frame with the given
-        /// payload: `[u32 LE length][kind][payload]`.
         async fn parse(payload: &[u8]) -> Result<Option<SupervisorEvent>, String> {
             let (mut writer, mut reader) = tokio::net::UnixStream::pair().expect("socket pair");
             let length = u32::try_from(1 + payload.len()).expect("frame length fits u32");
@@ -2569,8 +2439,6 @@ mod tests {
             SupervisorEventReader::default().read(&mut reader).await
         }
 
-        /// The M5 Bash contract: an empty payload is the vacuous proof that
-        /// no pre-anchor child was ever created.
         #[tokio::test]
         async fn empty_payload_is_accepted_as_no_child_created() {
             assert_eq!(
@@ -2579,7 +2447,6 @@ mod tests {
             );
         }
 
-        /// A four-byte positive pid is the proof-carrying form.
         #[tokio::test]
         async fn positive_four_byte_pid_is_accepted_as_the_reaped_child() {
             assert_eq!(
@@ -2590,8 +2457,6 @@ mod tests {
             );
         }
 
-        /// A truncated pid is a protocol error, never `None`: a short
-        /// payload must not be read as "no child ever existed".
         #[tokio::test]
         async fn truncated_pid_payloads_are_rejected() {
             for length in 1..4usize {
@@ -2604,8 +2469,6 @@ mod tests {
             }
         }
 
-        /// A payload longer than the four-byte pid is a protocol error: the
-        /// grammar admits exactly length 0 and length 4.
         #[tokio::test]
         async fn overlong_payloads_are_rejected() {
             for length in 5..8usize {
@@ -2618,8 +2481,6 @@ mod tests {
             }
         }
 
-        /// A four-byte payload whose pid is not positive is a protocol
-        /// error: no pid was proven reaped, so no terminal evidence exists.
         #[tokio::test]
         async fn zero_and_negative_pids_are_rejected() {
             for pid in [0i32, -1, i32::MIN] {
@@ -2668,8 +2529,6 @@ mod tests {
             std::fs::write(path, value).expect("write witness");
         }
 
-        /// Proves `companion_binary` obeys one explicit executable-sibling
-        /// contract without walking ancestors or falling back to older layouts.
         #[tokio::test]
         async fn relocated_executable_uses_only_sibling_supervisor() {
             match std::env::var(MODE_ENV).ok().as_deref() {
@@ -2724,8 +2583,6 @@ mod tests {
             let root = tempfile::tempdir().expect("relocated root");
             let witness_dir = tempfile::tempdir().expect("witness");
 
-            // Place a decoy supervisor at an ancestor `<profile>/bash-supervisor`
-            // while locating the relocated harness at `<profile>/build/rustx/hash/out/`.
             stage_executable(&prepared_supervisor, &root.path().join("bash-supervisor"));
             let out_dir = root.path().join("build/rustx/deadbeef/out");
             std::fs::create_dir_all(&out_dir).expect("nested out dir");
@@ -2750,8 +2607,6 @@ mod tests {
                 "missing-ok"
             );
 
-            // Now physically stage `bash-supervisor` beside the relocated test
-            // harness and confirm execution succeeds under the same contract.
             stage_executable(&prepared_supervisor, &out_dir.join("bash-supervisor"));
             let staged_witness = witness_dir.path().join("staged.witness");
             let staged_out = std::process::Command::new(&relocated_exe)

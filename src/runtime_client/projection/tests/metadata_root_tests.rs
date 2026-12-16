@@ -89,8 +89,6 @@ fn issued_metadata_roots_do_not_clone_historical_leaves_and_survive_working_evic
     let first = projection.content_metadata.keys().next().unwrap().clone();
     let evicted = Arc::downgrade(projection.content_metadata.get(&first).unwrap());
     let baseline = leaf_pins(&projection.content_metadata);
-    // Independent linear-copy oracle measures the old operation on actual
-    // metadata pins, rather than using elapsed time or a simulated Clone.
     let linear: std::collections::BTreeMap<_, _> = projection
         .content_metadata
         .iter()
@@ -242,8 +240,6 @@ fn metadata_root_updates_clone_and_release_only_changed_paths() {
             clones: Arc::clone(&clones),
             drops: Arc::clone(&drops),
         };
-        // This is the exact persistent collection used by both production
-        // metadata roots, with counters on every value Clone/Drop callback.
         let mut working = imbl::OrdMap::new();
         for index in 0..size {
             working.insert(index, value(index));
@@ -368,7 +364,6 @@ fn auxiliary_metadata_seed_maps_share_roots_and_keep_issued_cuts() {
         999
     );
     assert_eq!(serde_json::to_vec(&seed.read_cut).unwrap(), old_wire);
-    // Replacing a current owner must not change an issued root either.
     projection.collection_cuts = MetadataFragment::default();
     assert_eq!(serde_json::to_vec(&seed.read_cut).unwrap(), old_wire);
 }
@@ -402,7 +397,6 @@ fn indexed_source_frontier_merge_preserves_linear_oracle_with_duplicate_domains(
                 })
                 .collect();
             let mut expected = current.clone();
-            // Original ordered, first-match implementation is the oracle.
             for original in sources.values() {
                 if let Some(frontier) = expected.iter_mut().find(|f| f.domain == original.domain) {
                     frontier.total = original.total;

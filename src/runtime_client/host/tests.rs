@@ -114,20 +114,12 @@ fn request_snapshots(history: &RequestHistory) -> Vec<crate::model::RequestSnaps
     snapshots
 }
 
-/// One scripted step of the gated adapter.
 enum GatedStep {
-    /// Yield one canonical model event.
     Emit(ModelEvent),
-    /// Acknowledge that the consumer finished the preceding stream item.
     Signal(tokio::sync::oneshot::Sender<()>),
-    /// Wait until the shared watch releases, then continue without
-    /// yielding; if the attempt cancellation fires first, fail with a
-    /// cancelled model error like a real adapter.
     ParkUntilReleased(watch::Receiver<bool>),
 }
 
-/// A scripted cancellation-aware model adapter: one script per
-/// invocation, with deterministic park points.
 struct GatedAdapter {
     scripts: Mutex<VecDeque<VecDeque<GatedStep>>>,
     requests: Arc<Mutex<Vec<ModelRequest>>>,
@@ -222,10 +214,8 @@ fn model_release() -> (watch::Sender<bool>, watch::Receiver<bool>) {
     watch::channel(false)
 }
 
-/// A parking background executor: its returned future reports entry,
-/// waits on a durable release state, then settles with a fixed result.
 struct ParkingBackgroundTool {
-    #[allow(dead_code)] // the definition documents the tool identity
+    #[allow(dead_code)]
     definition: ToolDefinition,
     started: watch::Sender<bool>,
     release: watch::Sender<bool>,
@@ -329,10 +319,6 @@ impl ToolExecutor for ParkingBackgroundTool {
     }
 }
 
-/// Bounds only the terminal wait in background-runtime tests. The
-/// release and start orderings are established by watch state; this is
-/// fail-fast containment for a broken fixture or registry invariant, not
-/// a synchronization primitive.
 const BACKGROUND_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_secs(45);
 
 async fn await_background_started(started: &mut watch::Receiver<bool>, description: &'static str) {
@@ -359,7 +345,6 @@ async fn await_background_terminal(
     .unwrap_or_else(|error| panic!("{description}: Job wait failed: {error:?}"))
 }
 
-/// A fixed deterministic status clock.
 #[derive(Debug, Clone, Copy)]
 struct FixedStatusClock;
 
@@ -371,7 +356,6 @@ impl AgentStatusClock for FixedStatusClock {
     }
 }
 
-/// A fixed deterministic runtime clock.
 #[derive(Debug, Clone, Copy)]
 struct FixedRuntimeClock;
 
@@ -383,9 +367,6 @@ impl RuntimeClock for FixedRuntimeClock {
     }
 }
 
-/// A fixture over one conversation: the conversation runtime
-/// coordinator, its Runtime Client host adapter, and the scripted
-/// adapter driving attempts.
 struct HostFixture {
     directory: tempfile::TempDir,
     host: RuntimeClientHost,
@@ -416,8 +397,6 @@ async fn child_reading_invalid_limits_precede_ownership_resolution() {
             Err(RuntimeClientError::InvalidRequest { .. })
         ));
     }
-    // This fixture intentionally has no Agent registry. Valid bounds enter
-    // ownership resolution; invalid bounds above never reach it.
     for limit in [1, crate::durable::TRANSCRIPT_PAGE_LIMIT_MAX] {
         assert!(matches!(
             fixture.host.inner.agent_transcript_window(&id, &crate::durable::reading::ConversationWindowAt::Latest, limit),
@@ -430,8 +409,6 @@ async fn await_fixture_activation(host: &RuntimeClientHost) {
     host.projection_settled().await;
 }
 
-/// Builds the conversation runtime + host over one conversation with
-/// the given adapter scripts and tool registry.
 async fn host_fixture(
     scripts: Vec<Vec<GatedStep>>,
     tools: ToolRegistry,
@@ -440,10 +417,6 @@ async fn host_fixture(
     host_fixture_with_native_tools(scripts, tools, status_engine, false).await
 }
 
-/// Builds the conversation runtime + host, optionally activating the
-/// real native tool plane. Skill projection tests opt into this variant
-/// so the fixture exercises the normal native composition and its
-/// default-enabled Read capability.
 async fn host_fixture_with_native_tools(
     scripts: Vec<Vec<GatedStep>>,
     tools: ToolRegistry,
@@ -501,14 +474,6 @@ async fn host_fixture_before_activation(
                 dir.path().join("artifacts"),
             )
         }
-        // These Runtime Client fixtures compose Agent Status and nothing
-        // else: the composition must match the status engine below and
-        // the extension Tool plane the coordinator is given, because
-        // `ConversationRuntime` construction now proves all three follow
-        // from one frozen decision (Issue #259). The Todo extension has
-        // its own suites; composing it here would only add an unrelated
-        // Tool and an unrelated conversation-owned resource to every
-        // host contract.
         .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
             crate::context::AgentStatusConfig::default(),
         )),
@@ -602,8 +567,6 @@ async fn host_fixture_before_activation(
     )
 }
 
-/// Builds a fixture whose conversation runtime carries the given
-/// coordinator synchronization hooks.
 async fn host_fixture_with_runtime_probe(
     scripts: Vec<Vec<GatedStep>>,
     probe: CoordinatorProbe,
@@ -620,14 +583,6 @@ async fn host_fixture_with_runtime_probe(
             &workspace,
             dir.path().join("artifacts"),
         )
-        // These Runtime Client fixtures compose Agent Status and nothing
-        // else: the composition must match the status engine below and
-        // the extension Tool plane the coordinator is given, because
-        // `ConversationRuntime` construction now proves all three follow
-        // from one frozen decision (Issue #259). The Todo extension has
-        // its own suites; composing it here would only add an unrelated
-        // Tool and an unrelated conversation-owned resource to every
-        // host contract.
         .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
             crate::context::AgentStatusConfig::default(),
         )),
@@ -686,8 +641,6 @@ async fn host_fixture_with_runtime_probe(
         None => RuntimeClientHost::new(config),
     }
     .expect("runtime client host");
-    // The explicit lifecycle boundary: the host bound over the inert
-    // runtime, so semantic execution may begin now.
     runtime.activate();
     (
         adapter,
@@ -701,7 +654,6 @@ async fn host_fixture_with_runtime_probe(
     )
 }
 
-/// The default status engine over the fixed clock.
 fn status_engine() -> AgentStatusEngine {
     AgentStatusEngine::new(AgentStatusConfig::default(), Arc::new(FixedStatusClock))
 }
@@ -989,15 +941,6 @@ fn append_durable_history(
         .expect("attempt completion");
 }
 
-/// The outer liveness guard of the event-stream helpers.
-///
-/// Waiting for an event is exact: the subscription wakes on
-/// publication. This bounds only the total wall time of one
-/// `receive_until` call, so a genuine regression fails with a message
-/// instead of hanging. It is deliberately far larger than any
-/// scheduling delay a loaded runner can produce, and it is a whole-call
-/// budget rather than a per-event bound — a single scheduling stall can
-/// never fail a correct run.
 const STREAM_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_secs(45);
 
 fn complete_transition(event: &RuntimeClientEvent) -> &RuntimeClientEvent {
@@ -1010,7 +953,6 @@ fn complete_transition(event: &RuntimeClientEvent) -> &RuntimeClientEvent {
     }
 }
 
-/// Receives events until the predicate matches.
 async fn receive_until(
     subscription: &EventSubscription,
     mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
@@ -1103,8 +1045,6 @@ fn append_auxiliary_test_primary_facts(store: &SqliteConversationStore, ordinal:
     }
 }
 
-/// A cold durable checkpoint discovers audit rows from the Store at its
-/// exact captured Journal cut, without waiting for a live auxiliary event.
 #[test]
 fn cold_checkpoint_discovers_existing_auxiliary_audit_with_dense_paging() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
@@ -1280,10 +1220,6 @@ fn auxiliary_checkpoint_page_retains_its_exact_target_and_read_cut() {
     ));
 }
 
-/// A durable attachment reads the child's canonical Ledger and Event
-/// Journal through the ordinary Runtime Client snapshot. It has no live
-/// runtime to mutate, and detaching it leaves both authorities byte-for-
-/// byte semantically unchanged.
 #[tokio::test]
 async fn durable_attachment_replays_child_history_without_writing_or_copying() {
     let fixture = durable_history_fixture();
@@ -1387,8 +1323,6 @@ async fn durable_attachment_replays_child_history_without_writing_or_copying() {
     );
 }
 
-/// A new durable owner captures a later original terminal. Reads on the
-/// existing owner retain its constructor cut and subscription unchanged.
 #[test]
 fn durable_attachment_resyncs_cancelled_child_after_runtime_disappears() {
     let conversation_id = ConversationId::new("conv_ef919f28-b766-7227-8980-3d65cbf34ff6");
@@ -1459,19 +1393,6 @@ fn durable_attachment_resyncs_cancelled_child_after_runtime_disappears() {
     attachment.detach();
 }
 
-/// Issue #256 regression 9: historical-only inspection reports no
-/// effective native Agent Extension composition, and never fabricates
-/// one.
-///
-/// There is no live Agent behind a durable projection, so there is no
-/// authoritative composition to project. The history seeded here
-/// deliberately *does* contain Agent Status evidence — a canonical Agent
-/// Status context message, with its durable generation identity, exactly
-/// as a runtime that once ran the extension would have left behind.
-/// That evidence is not allowed to become extension configuration: it
-/// describes a step that happened, not the composition of an Agent that
-/// is running now. Neither is today's configuration document, which
-/// describes a prospective next launch.
 #[test]
 fn ext256_historical_inspection_reports_no_effective_extension_composition() {
     let conversation_id = ConversationId::new("conv_576d0fd2-f9b2-75ce-8187-0c2ca5bbfe62");
@@ -1482,9 +1403,6 @@ fn ext256_historical_inspection_reports_no_effective_extension_composition() {
         "historical-user",
         "this turn is only durable history now",
     ));
-    // Canonical Agent Status evidence in the very history being
-    // inspected: a projection that inferred the extension set from what
-    // it can see would report the extension as composed here.
     let mut status = inbound_text("historical-status", "<system-reminder>\n</system-reminder>");
     status.source = UserSource::Runtime;
     status.kind = crate::message::types::InboundKind::Context(
@@ -1538,8 +1456,6 @@ fn ext256_historical_inspection_reports_no_effective_extension_composition() {
         "the Agent Status evidence really is in the inspected history"
     );
 
-    // A durable resync is the other read path into this projection, and
-    // it must stay just as honest.
     let (resynced, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -1565,8 +1481,6 @@ fn install_publication_encoding_probe(
     encode_release_rx: std::sync::mpsc::Receiver<()>,
 ) {
     *inner.publication_gate.encoding_hook.lock().unwrap() = Some(Box::new(move || {
-        // Encoding is parked with the CPU publication gate held;
-        // the raw state boundary must remain usable at C.
         let state = owner
             .state
             .try_lock()
@@ -1669,9 +1583,6 @@ fn install_staged_frame_probe(inner: &Arc<super::ClientInner>) -> StagedFramePro
     }
 }
 
-/// T19: the real Agent stages P, then its native observer commits C before
-/// returning to User Release. The worker is fenced so a later reader cannot
-/// accidentally repair the missing synchronous transition for this proof.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t19_staged_frame_is_projected_before_observer_returns_to_release() {
     let (start_tx, start_rx) = model_release();
@@ -1713,8 +1624,6 @@ async fn t19_staged_frame_is_projected_before_observer_returns_to_release() {
     let probe = install_staged_frame_probe(&inner);
     start_tx.send(true).unwrap();
     probe.staged.recv().unwrap();
-    // The model task is parked after native durable P and before display C.
-    // It cannot return through its observer or release the frame yet.
     assert!(probe.committed.try_recv().is_err());
     probe.proceed.send(()).unwrap();
     probe.encoding.recv().unwrap();
@@ -1960,10 +1869,6 @@ async fn t06_t14_many_live_blocks_keep_every_descriptor_after_inline_budget_exha
     inner.unpark_projection_worker();
 }
 
-/// T16: identity and registration commit only bookkeeping under Projection.
-/// Holding the source-preparation gate must not prevent any registration
-/// linearization or its cleanup. The channel proves completion while the
-/// gate remains held; no schedule-dependent delay is used.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn t16_registration_and_identity_do_not_acquire_source_preparation() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -1998,10 +1903,6 @@ async fn t16_registration_and_identity_do_not_acquire_source_preparation() {
     task.await.unwrap();
 }
 
-/// First attachment succeeds, the second concurrent attachment is
-/// rejected deterministically without evicting the first, detach
-/// permits a later attachment with a distinct identity, and request
-/// ids are attachment-scoped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachment_lifecycle_and_request_id_scope() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -2013,7 +1914,6 @@ async fn attachment_lifecycle_and_request_id_scope() {
         panic!("initialized result");
     };
     let first_id = attachment_id.clone();
-    // Activation of an idle runtime publishes nothing of its own.
     assert_eq!(
         fixture
             .host
@@ -2030,8 +1930,6 @@ async fn attachment_lifecycle_and_request_id_scope() {
     let (second, _) = second.expect("shared attachment");
     assert_ne!(second.attachment_id(), &first_id);
 
-    // The rejection never evicts the first attachment: its requests
-    // still work.
     let response = first.handle_request(RuntimeClientRequest::CheckpointGet {
         id: crate::runtime_client::RequestId::new(1),
     });
@@ -2042,7 +1940,6 @@ async fn attachment_lifecycle_and_request_id_scope() {
         Some(RuntimeClientResult::Checkpoint { .. })
     ));
 
-    // Incompatible protocol version fails explicitly.
     let bad = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION + 1);
@@ -2054,8 +1951,6 @@ async fn attachment_lifecycle_and_request_id_scope() {
         }) if requested == crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION + 1
     ));
 
-    // Explicit detach releases the attachment; a fresh attachment has
-    // a distinct identity and a fresh request-id scope.
     first.detach();
     let (second_attachment, initialized) = fixture
         .host
@@ -2076,8 +1971,6 @@ async fn attachment_lifecycle_and_request_id_scope() {
     assert!(response.error.is_none());
 }
 
-/// Read-only inspection attachments share the live projection without
-/// competing with the one control owner or changing provider admission.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn read_only_attachments_coexist_with_the_control_attachment() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -2125,7 +2018,6 @@ async fn read_only_attachments_coexist_with_the_control_attachment() {
     );
 }
 
-/// Dropping the attachment releases it (RAII detach semantics).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dropping_the_attachment_detaches_it() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -2148,7 +2040,6 @@ async fn dropping_the_attachment_detaches_it() {
     );
 }
 
-/// A detached handle rejects requests deterministically.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detached_handle_rejects_requests() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -2235,11 +2126,8 @@ async fn checkpoint_epoch_retry_respects_deadline_and_closed_owner_on_current_th
     inner.drain_projection().await.unwrap();
 }
 
-/// Captures real native authority on both sides of a contiguous stream.
-/// The TypeScript regression consumes this wire capture; its expected state
-/// is produced only by an independent native snapshot read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One end-to-end capture keeps the independent authorities visible.
+#[allow(clippy::too_many_lines)]
 async fn incremental_projection_independent_snapshot_capture() {
     use crate::app_server::protocol::{
         AttachmentTarget, JsonRpcVersion, MethodResult, Notification, NotificationMethod,
@@ -2320,10 +2208,6 @@ async fn incremental_projection_independent_snapshot_capture() {
         .submit_inbound(submit_content("projection equivalence"))
         .await
         .unwrap();
-    // Hold provider completion until an actual nonempty LiveRef has been
-    // committed and published. The tiny stream must not depend on beating
-    // the production coalescer deadline; preserve the original live/expiry
-    // assertions and the exact response bytes consumed by the client oracle.
     let mut events =
         receive_until(&subscription, |event| {
             complete_transition(&event.event).facts().iter().any(|fact| {
@@ -2349,9 +2233,6 @@ async fn incremental_projection_independent_snapshot_capture() {
         })
         .await,
     );
-    // Attempt settlement is a semantic event, not completion of the
-    // independently owned presentation read. Capture the equivalence cut
-    // only after the terminal response's decorated domain was published.
     let terminal_read = |event: &RuntimeClientProtocolEvent| {
         complete_transition(&event.event)
             .facts()
@@ -2392,8 +2273,6 @@ async fn incremental_projection_independent_snapshot_capture() {
             })
         })
         .expect("actual released nonempty LiveRef in the original native stream");
-    // Canonical acceptance has expired this untouched original Live source.
-    // Neither Replay retention nor a later read can redirect it to C/Audit.
     assert!(matches!(
         fixture
             .store
@@ -2406,8 +2285,6 @@ async fn incremental_projection_independent_snapshot_capture() {
         fixture.host.inner.content_read(&expired_reference, 0, 1),
         Err(RuntimeClientError::ContentSourceUnavailable)
     ));
-    // Subscribe only after expiry. These are retained native records, not
-    // the already-consumed live delivery vector or a synthetic replay.
     let replay = attachment.subscribe_events(c).unwrap();
     let mut replayed = Vec::with_capacity(events.len());
     for original in &events {
@@ -2475,12 +2352,8 @@ async fn incremental_projection_independent_snapshot_capture() {
     }
 }
 
-/// Submitting while idle admits and runs the attempt through the
-/// conversation runtime's single admission path; the admission response
-/// is accepted, not finished; the attempt settles and the canonical
-/// history is committed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Compare admission, canonical publication, and reconstruction for the same request.
+#[allow(clippy::too_many_lines)]
 async fn submit_when_idle_admits_and_runs_the_attempt() {
     let (adapter, fixture) =
         host_fixture(vec![one_turn_stop()], ToolRegistry::new(), status_engine()).await;
@@ -2511,8 +2384,6 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
         "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-inbound-1"
     );
 
-    // The attempt settles asynchronously; the subscription observes the
-    // terminal settlement exactly once.
     let mut settled = 0;
     let events = receive_until(&subscription, |event| {
         if event
@@ -2557,14 +2428,10 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
         "expected one positioned commit for the adopted user, got {commits:?}"
     );
 
-    // The first model request observed the admitted Runtime Agent Status
-    // fact through canonical history.
     let requests = adapter.requests();
     assert_eq!(requests.len(), 1);
     assert_adopted_input(&requests[0], &message_id);
 
-    // The snapshot carries the committed canonical history and the
-    // settled attempt.
     let (snapshot, _) = checkpoint_state(&fixture.host);
     assert_eq!(
         snapshot.messages.len(),
@@ -2580,17 +2447,8 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
         snapshot.attempt.expect("attempt view").phase,
         RuntimeClientAttemptPhase::Settled { .. }
     ));
-    // The terminal settlement event is emitted by the loop, and the
-    // authoritative canonical history is committed by the runtime's
-    // settlement path immediately afterwards. Observing the commit is a
-    // wait on that exact condition, never a delay.
     await_canonical_history(&fixture.host, &snapshot.messages).await;
 
-    // Request facts remain in the durable ConversationStore after the
-    // AgentExecutionResult transfer. Mutate the live session
-    // configuration after settlement and reconstruct from the durable
-    // snapshot plus its historical Surface; neither current
-    // configuration nor a live contributor is consulted.
     let requests = adapter.requests();
     let history = fixture.host.request_history();
     let snapshots = request_snapshots(&history);
@@ -2617,13 +2475,8 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
     );
 }
 
-/// A composed runtime keeps every actual primary request, including an
-/// overflow retry, reconstructable in the durable `ConversationStore`
-/// after the `AgentExecutionResult` has been transferred and dropped. The
-/// retry keeps the pending fresh inbound visible while both request facts
-/// remain reconstructable from their own Surface revisions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one durable overflow/retry scenario
+#[allow(clippy::too_many_lines)]
 async fn settled_host_retains_distinct_overflow_request_snapshots() {
     let (adapter, fixture) = host_fixture(
         vec![
@@ -2845,8 +2698,6 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
     );
 }
 
-/// Waits until the runtime owns the conversation state again and its
-/// Message Ledger equals the expected records.
 async fn await_canonical_history(host: &RuntimeClientHost, expected: &[MessageBlock]) {
     tokio::time::timeout(std::time::Duration::from_mins(2), async {
         loop {
@@ -2860,7 +2711,6 @@ async fn await_canonical_history(host: &RuntimeClientHost, expected: &[MessageBl
     .expect("the projection mirrors the authoritative canonical history");
 }
 
-/// Waits for the durable request-fact read to expose the expected count.
 async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
     tokio::time::timeout(std::time::Duration::from_mins(2), async {
         loop {
@@ -2874,10 +2724,6 @@ async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
     .expect("request history transfer must settle");
 }
 
-/// Waits until the fake provider has actually received the expected
-/// number of provider-neutral requests. Request snapshots are durable
-/// before adapter invocation, so request-history visibility alone is not
-/// a sufficient synchronization point for provider-side assertions.
 async fn await_adapter_request_count(adapter: &GatedAdapter, expected: usize) {
     let mut count = adapter.request_count();
     tokio::time::timeout(
@@ -2889,18 +2735,11 @@ async fn await_adapter_request_count(adapter: &GatedAdapter, expected: usize) {
     .expect("provider request-count signal must stay open");
 }
 
-/// Submitting while an attempt is running queues the message in the
-/// authoritative mailbox; the running attempt drains it at its next
-/// safe boundary. An enqueue during an active attempt never creates a
-/// second `AgentExecution`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submit_while_busy_queues_for_the_next_drain() {
     let (release_tx, release_rx) = model_release();
     let (adapter, fixture) = host_fixture(
         vec![
-            // Turn 1 parks in its stream; after release it completes
-            // with Stop and the safe boundary drains the queued
-            // message into a second turn.
             vec![
                 GatedStep::Emit(ModelEvent::Started),
                 GatedStep::Emit(ModelEvent::TextDelta {
@@ -2938,8 +2777,6 @@ async fn submit_while_busy_queues_for_the_next_drain() {
         Some(RuntimeClientResult::InboundAccepted { .. })
     ));
 
-    // Wait until the first request is in flight (the adapter has been
-    // asked) so the second submit provably arrives while busy.
     receive_until(&subscription, |event| {
         complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))
     })
@@ -2962,9 +2799,6 @@ async fn submit_while_busy_queues_for_the_next_drain() {
     };
     assert_eq!(inbound_sequence.get(), 2);
 
-    // While the attempt is parked, the second message remains pending
-    // in the authoritative mailbox diagnostics, and no second
-    // AgentExecution exists.
     let (snapshot, _) = fixture
         .host
         .checkpoint()
@@ -2974,8 +2808,6 @@ async fn submit_while_busy_queues_for_the_next_drain() {
     assert_eq!(snapshot.inbound.pending[0].message.id, second_id);
     assert_eq!(adapter.requests().len(), 1, "no second AgentExecution yet");
 
-    // Release the parked turn: the safe boundary drains the queued
-    // message and a second turn observes it within the SAME attempt.
     release_tx.send(true).expect("release");
     receive_until(&subscription, |event| {
         event
@@ -3011,9 +2843,6 @@ async fn submit_while_busy_queues_for_the_next_drain() {
     );
 }
 
-/// Cancelling the current attempt: the acceptance response is not
-/// terminal settlement; the actual runtime settlement is observed
-/// exactly once after the model releases.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_current_attempt_acceptance_is_not_settlement() {
     let (release_tx, release_rx) = model_release();
@@ -3053,7 +2882,6 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
     })
     .await;
 
-    // The cancel response is acceptance, never terminal settlement.
     let response = attachment.handle_request(RuntimeClientRequest::CancelCurrentAttempt {
         id: crate::runtime_client::RequestId::new(2),
     });
@@ -3076,7 +2904,6 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
         "an accepted cancellation leaves the attempt running or already settled"
     );
 
-    // A second cancel is idempotent at the signal level.
     let second_cancel = attachment.handle_request(RuntimeClientRequest::CancelCurrentAttempt {
         id: crate::runtime_client::RequestId::new(3),
     });
@@ -3089,7 +2916,6 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
         "a second cancel is accepted or reports no cancellable attempt, got {second_cancel:?}"
     );
 
-    // Release the parked model so it can finish.
     let _ = release_tx.send(true);
     let events = receive_until(&subscription, |event| {
         event
@@ -3122,8 +2948,6 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
     ));
 }
 
-/// With no attempt running, cancel returns a deterministic typed
-/// error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_with_no_attempt_fails_typed() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -3140,9 +2964,6 @@ async fn cancel_with_no_attempt_fails_typed() {
     ));
 }
 
-/// Detaching an attachment never cancels the active attempt: the
-/// attempt continues to settlement after detach, and a reattached
-/// client observes the terminal settlement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_is_not_cancellation() {
     let (release_tx, release_rx) = model_release();
@@ -3172,9 +2993,7 @@ async fn detach_is_not_cancellation() {
     // Native request-start publication precedes provider invocation. Use
     // that exact signal instead of polling snapshots through moving cuts.
     await_adapter_request_count(&adapter, 1).await;
-    // Detach while the attempt is parked.
     attachment.detach();
-    // A reattached client sees the attempt still running.
     let (second, _) = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -3191,7 +3010,6 @@ async fn detach_is_not_cancellation() {
         ),
         "detach never cancels the attempt"
     );
-    // The attempt completes normally after release.
     release_tx.send(true).expect("release");
     let subscription = second
         .subscribe_events(cursor)
@@ -3431,8 +3249,6 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
         sequence,
         revision: 0,
     };
-    // The durable mutation precedes its exact mailbox-owner receipt.
-    // Published state remains frozen until that native owner installs it.
     let edited = store.edit_pending(&expected, "committed edit").unwrap();
     let (published_cursor, published_inbound) = {
         let published = inner.lock_published_state();
@@ -3463,8 +3279,6 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
         })
         .unwrap();
     publish_pending_mutation(&inner, removed);
-    // The existing source worker installs the completed read-domain
-    // result before the reconnect baseline; public reads remain pure.
     await_pending_fixture_publication(&fixture.host).await;
     assert_native_pending_removal_wakes_worker(&fixture, &held_attempt).await;
     attachment.detach();
@@ -3498,11 +3312,7 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
     finish_pending_fixture(&fixture, &adapter, &release_tx, &held_attempt).await;
 }
 
-/// Detaching never cancels conversation-owned background work and
-/// never drains mailbox contents: the mailbox is drained only by the
-/// conversation runtime's admission/safe-boundary authority, never by
-/// the client boundary (Test 2).
-#[allow(clippy::too_many_lines)] // one complete detach lifecycle
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_never_mutates_background_or_mailbox_state() {
     let (release_tx, release_rx) = model_release();
@@ -3522,8 +3332,6 @@ async fn detach_never_mutates_background_or_mailbox_state() {
         status_engine(),
     )
     .await;
-    // Dispatch one detached background execution directly through the
-    // authoritative registry.
     let (tool, mut started, release) = ParkingBackgroundTool::new();
     let executor: Arc<dyn ToolExecutor> = Arc::new(tool);
     let prepared = fixture
@@ -3563,8 +3371,6 @@ async fn detach_never_mutates_background_or_mailbox_state() {
         .enqueue(inbound_text("msg-first", "admitted"))
         .expect("enqueue");
     await_adapter_request_count(&adapter, 1).await;
-    // Exact pending removal cannot cancel the parked attempt or the
-    // independently committed background execution.
     let mailbox = fixture.runtime.tool_runtime().mailbox();
     let sequence = mailbox
         .enqueue(inbound_text("msg-remove", "remove only this occurrence"))
@@ -3592,7 +3398,6 @@ async fn detach_never_mutates_background_or_mailbox_state() {
         before_background
     );
     assert!(fixture.runtime.has_current_attempt());
-    // A second mailbox item stays pending while the attempt runs.
     fixture
         .runtime
         .tool_runtime()
@@ -3615,8 +3420,6 @@ async fn detach_never_mutates_background_or_mailbox_state() {
     assert_eq!(before.inbound.pending[0].message.id.as_str(), "msg-pending");
     attachment.detach();
 
-    // After detach the background execution still runs and the mailbox
-    // item still pends; the running attempt is untouched.
     let (after, _) = fixture
         .host
         .checkpoint()
@@ -3649,9 +3452,6 @@ async fn detach_never_mutates_background_or_mailbox_state() {
     drained.as_mut().enable();
     release_tx.send(true).expect("release");
     await_request_history_len(&fixture.host, 2).await;
-    // Request facts commit before their owner's semantic publication. The
-    // native attempt completion, not durable visibility, proves the drain
-    // observations have been published and may be folded by this snapshot.
     drained.await;
     let (settled, _) = fixture
         .host
@@ -3687,9 +3487,6 @@ async fn detach_never_mutates_background_or_mailbox_state() {
     ));
 }
 
-/// Detach never changes canonical conversation state, and a detached
-/// conversation keeps admitting asynchronous inbound through the one
-/// coordinator path (Test 2).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_does_not_affect_conversation_or_future_async_admission() {
     let (adapter, fixture) =
@@ -3730,7 +3527,6 @@ async fn detach_does_not_affect_conversation_or_future_async_admission() {
         .coordinator_ledger()
         .expect("settled ledger");
 
-    // Detach: nothing semantic changes.
     attachment.detach();
     let (after_detach, _) = fixture
         .host
@@ -3774,19 +3570,9 @@ async fn detach_does_not_affect_conversation_or_future_async_admission() {
     );
 }
 
-/// There is exactly one authoritative mutable conversation-state owner
-/// at a time, and ownership transfers at the attempt boundaries.
-///
-/// Since Issue #54 the ownership is *structural*: admission moves the
-/// one `ConversationState` out of the coordinator, so while an attempt
-/// runs the coordinator holds nothing at all and physically cannot
-/// mutate a competing copy.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn canonical_history_has_one_owner_at_a_time() {
-    // Turn 1 calls a tool that parks. The loop therefore commits the
-    // Assistant message (the model stream ended) and then blocks in tool
-    // execution: exactly the "running, history already grown" window.
     let (tool, mut tool_started, release) = ParkingBackgroundTool::new();
     let definition = ToolDefinition {
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
@@ -3841,8 +3627,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    // Idle: the runtime owns the conversation state, and it is the
-    // projection's only source.
     assert_eq!(
         fixture.host.host_ledger(),
         Some(Vec::new()),
@@ -3866,9 +3650,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
         })
         .await;
 
-    // Running: the loop committed the Assistant message (observable on the
-    // stream) and is now parked inside tool execution, so the attempt
-    // provably has not settled.
     receive_until(&subscription, |event| {
         complete_transition(&event.event)
             .facts()
@@ -3901,8 +3682,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
     let reminder_id = assert_permission_reminder(&mirror.messages).id.clone();
     assert!(fixture.host.has_current_attempt());
 
-    // An inbound message arriving now stays mailbox-owned: the runtime
-    // does not append it to a competing history.
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(2),
@@ -3914,10 +3693,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
         "a busy-path submission never gives the runtime a competing conversation state"
     );
 
-    // Releasing the tool lets the attempt finish its tool turn and then
-    // drain the mailbox at its safe boundary. The drained message joins
-    // the *execution's* history — the loop commits it — and the attempt
-    // continues rather than settling.
     release.send_replace(true);
     let settlement = receive_until(&subscription, |event| {
         event
@@ -3948,11 +3723,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
         "the safe-boundary drain committed the queued inbound message into the attempt"
     );
 
-    // A third submission while idle: its admission is the deterministic
-    // proof that settlement transferred the execution's final
-    // conversation state back to the runtime — admission only happens
-    // once `finish_attempt` restored the state and cleared the attempt
-    // slot.
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(3),
@@ -3968,8 +3738,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
     })
     .await;
 
-    // The next attempt's first request began from exactly the previous
-    // attempt's committed history.
     let requests = adapter.requests();
     assert_eq!(
         requests.len(),
@@ -3984,8 +3752,6 @@ async fn canonical_history_has_one_owner_at_a_time() {
         requests[2].messages.len()
     );
 
-    // The externally visible history is one coherent sequence across
-    // the tool turn, the safe-boundary drain, and both attempts.
     let (final_snapshot, _) = fixture
         .host
         .checkpoint()
@@ -4033,8 +3799,6 @@ async fn await_worker_exit(receiver: std::sync::mpsc::Receiver<()>) {
     .expect("worker exit task");
 }
 
-/// Writes one discoverable Skill package, making the next capability
-/// candidate a real (non-no-op) commit.
 fn write_probe_skill(workspace: &std::path::Path, name: &str) {
     let skill = workspace.join(".agents").join("skills").join(name);
     std::fs::create_dir_all(&skill).expect("skill dir");
@@ -4045,7 +3809,6 @@ fn write_probe_skill(workspace: &std::path::Path, name: &str) {
     .expect("SKILL.md");
 }
 
-/// Uses the public bounded checkpoint path and retains its exact cursor.
 fn checkpoint_state(
     host: &RuntimeClientHost,
 ) -> (
@@ -4056,8 +3819,6 @@ fn checkpoint_state(
     (checkpoint.snapshot, checkpoint.cursor)
 }
 
-/// Reads the projection without draining the pending queue, so a test
-/// can look at the state a consumer would see at an exact cut.
 fn host_projection_snapshot(
     inner: &Arc<super::ClientInner>,
 ) -> (
@@ -4073,9 +3834,6 @@ fn host_projection_snapshot(
         .expect("projection is live")
 }
 
-/// A surviving authoritative subsystem handle neither retains nor
-/// resurrects the runtime: its observer no-ops, and its own transitions
-/// still succeed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_surviving_subsystem_handle_never_retains_the_host() {
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -4096,8 +3854,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
         store: _,
     } = fixture;
 
-    // Clone subsystem handles out of the runtime, exactly as an embedder
-    // legitimately may.
     let mailbox = runtime.tool_runtime().mailbox();
     let registry = runtime.tool_runtime().background().clone();
     let weak = host.weak_inner();
@@ -4107,8 +3863,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
     let (admission_exit_tx, admission_exit_rx) = std::sync::mpsc::channel();
     runtime.install_worker_exit_probe(admission_exit_tx);
 
-    // Force the independent admission worker to retain its ordinary temporary
-    // upgrade, without enqueuing a business message or retaining the host.
     let _release_admission = admission_gate.arm_scoped();
     mailbox.wake().notify_one();
     tokio::task::spawn_blocking({
@@ -4125,8 +3879,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
         weak_runtime.upgrade().is_some(),
         "the parked admission pass still owns its temporary runtime upgrade"
     );
-    // Admission may still hold its temporary runtime upgrade after projection
-    // exits; both independent owners must release before testing weak lifetime.
     admission_gate.release();
     await_worker_exit(admission_exit_rx).await;
     assert!(
@@ -4134,8 +3886,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
         "the conversation runtime is gone"
     );
 
-    // Authoritative mailbox transition: the observer's upgrade fails and
-    // the seam no-ops, but the mailbox is unaffected.
     let sequence = mailbox
         .enqueue(inbound_text("msg-after", "still authoritative"))
         .expect("the mailbox remains authoritative without a runtime");
@@ -4146,7 +3896,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
         .expect("the select still works");
     assert_eq!(batch.items().len(), 1);
 
-    // Authoritative background transition: same.
     let (tool, mut started, release) = ParkingBackgroundTool::new();
     let executor: Arc<dyn ToolExecutor> = Arc::new(tool);
     let prepared = registry
@@ -4179,9 +3928,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
     )
     .await;
 
-    // A claimed coordinator remains runtime-owned even after the runtime
-    // and host are dropped; a surviving clone cannot bypass the resource
-    // publication owner.
     write_probe_skill(&dir.path().join("workspace"), "after-skill");
     let candidate = coordinator.prepare_candidate().await.expect("prepare");
     assert_eq!(
@@ -4190,7 +3936,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
         "a claimed coordinator cannot publish outside its runtime owner"
     );
 
-    // None of those transitions resurrected the runtime or the host.
     assert_eq!(weak.strong_count(), 0);
     assert_eq!(weak_runtime.strong_count(), 0);
     assert!(
@@ -4199,8 +3944,6 @@ async fn a_surviving_subsystem_handle_never_retains_the_host() {
     );
 }
 
-/// Attachment detach is not host destruction: the host survives, the
-/// attachment slot is released, and a fresh endpoint initializes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_releases_the_attachment_but_never_the_host() {
     let (_adapter, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -4213,14 +3956,12 @@ async fn detach_releases_the_attachment_but_never_the_host() {
     });
     assert!(response.error.is_none());
 
-    // Dropping the endpoint detaches only that attachment.
     drop(endpoint);
     assert!(
         weak.upgrade().is_some(),
         "detach is not host destruction while a semantic owner remains"
     );
 
-    // The host is still usable and the slot is free.
     fixture
         .host
         .checkpoint()
@@ -4239,15 +3980,11 @@ async fn detach_releases_the_attachment_but_never_the_host() {
         "reconnect remains possible while the host is owned"
     );
 
-    // Only releasing the host itself ends its lifetime.
     drop(reconnected);
     drop(fixture);
     assert!(weak.upgrade().is_none(), "the host ends with its owner");
 }
 
-/// A pure checkpoint capture and the native cancellation callback have
-/// one lock order: capture completes, then the finite callback installs.
-/// Neither read-side preparation nor Registry re-entry is required.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_background_transition_and_checkpoint_capture_have_one_lock_order() {
     let probe = Arc::new(crate::runtime_client::test_sync::ProjectionProbe::default());
@@ -4284,7 +4021,6 @@ async fn a_background_transition_and_checkpoint_capture_have_one_lock_order() {
     };
     await_background_started(&mut started, "background runner started").await;
 
-    // T1 takes the host lock and parks inside it.
     probe.arm_snapshot();
     let parked_host = fixture.host.clone();
     let snapshot_task = tokio::task::spawn_blocking(move || {
@@ -4294,8 +4030,6 @@ async fn a_background_transition_and_checkpoint_capture_have_one_lock_order() {
     });
     probe.wait_snapshot_entered();
 
-    // T2 enters actual cancellation concurrently with the parked
-    // capture. Its callback may wait for the finite raw capture.
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let registry = fixture.runtime.tool_runtime().background().clone();
     let cancel_id = execution_id.clone();
@@ -4324,8 +4058,6 @@ async fn a_background_transition_and_checkpoint_capture_have_one_lock_order() {
         "snapshot-fold background execution",
     )
     .await;
-    // The terminal notice has its own root attempt; settle that finite
-    // transition before asking for the final authoritative cut.
     fixture.runtime.attempt_settlement(0).await;
     let (snapshot, _) = fixture
         .host
@@ -4388,8 +4120,6 @@ async fn checkpoint_retry_waits_for_the_native_mutation_owner() {
         steps.recv_timeout(STREAM_LIVENESS_GUARD).unwrap(),
         CheckpointRetryStep::Waiting
     ));
-    // An unrelated display publication is real progress, but does
-    // not install the edited pending owner's replacement Source epoch.
     super::commit_display(&inner.state, &inner.publication_gate, |projection| {
         projection.apply(ConversationObservation::Event {
             attempt_id: AttemptId::new("unrelated-publication"),
@@ -4398,8 +4128,6 @@ async fn checkpoint_retry_waits_for_the_native_mutation_owner() {
     });
     release.send(()).unwrap();
     let second = steps.recv_timeout(STREAM_LIVENESS_GUARD).unwrap();
-    // Release the actual owner even on the red path, then assert the
-    // observed ordering after physical cleanup rather than leaking a gate.
     publish_pending_mutation(&inner, edited);
     let _ = release.send(());
     if matches!(second, CheckpointRetryStep::Waiting) {
@@ -4466,7 +4194,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
             .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
             .unwrap()
     });
-    entered_rx.recv().unwrap(); // Cursor and Journal prefix captured; host lock released.
+    entered_rx.recv().unwrap();
     let committed = inner
         .store
         .append_event(crate::events::RuntimeEventEnvelope {
@@ -4489,7 +4217,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
     let (before, returned) = task.await.unwrap();
     assert_eq!(returned, cursor);
     assert_eq!(before.trace, baseline.trace);
-    assert!(matches!(subscription.try_next(), EventDelivery::Pending)); // Historical reads have their own frontier, but never fold the queue or move C.
+    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
     let _ = inner.trace_page(None, 32, Vec::new()).unwrap();
     assert_eq!(host_projection_snapshot(&inner).1, cursor);
     let sink = super::NativePublicationProjection {
@@ -4504,8 +4232,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
     );
     let (continuous, after_cursor) = checkpoint_state(&fixture.host);
     assert!(after_cursor > cursor);
-    let id = format!("trace:{}", committed.sequence); // Default checkpoints preserve their published bounded read cache.
-    // The read-only native Trace page discovers the newly represented J.
+    let id = format!("trace:{}", committed.sequence);
     let RuntimeClientResult::TracePage { page, .. } =
         inner.trace_page(None, 32, Vec::new()).unwrap()
     else {
@@ -4686,7 +4413,6 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
     assert!(
         expected_text.contains("unobserved first") && expected_text.contains("unobserved second")
     );
-    // A later authoritative append cannot enter the frozen shutdown view.
     inner
         .store
         .append_canonical(&MessageBlock::User(inbound_text(
@@ -4735,7 +4461,7 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Hold the same job across dispatch and terminal publication.
+#[allow(clippy::too_many_lines)]
 async fn background_commits_are_readable_before_registry_publication() {
     struct ReleaseOnDrop(Arc<crate::tools::background::test_sync::CommitBoundaryHook>);
     impl Drop for ReleaseOnDrop {
@@ -4773,8 +4499,6 @@ async fn background_commits_are_readable_before_registry_publication() {
             .commit_dispatch(prepared, &CancellationSignal::new())
             .unwrap()
     });
-    // Condvar waits belong to the blocking pool, including during failure
-    // teardown. The guards release parked producers if an assertion panics.
     tokio::task::spawn_blocking({
         let hook = hook.clone();
         move || hook.wait_entered()
@@ -4835,9 +4559,6 @@ async fn background_commits_are_readable_before_registry_publication() {
         crate::observation::trace::TraceState::Running
     );
     let position = running.position.clone();
-    // Isolate native terminal publication from the separate root-attempt
-    // admission. Adopting the terminal notice removes Pending Inbox rows
-    // and invalidates the historical cut this test deliberately holds.
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
     fixture
         .runtime
@@ -4901,8 +4622,6 @@ fn assert_source_failure_preserves_retained_cut(
         )
     };
     assert_eq!(cursor, retained.cursor);
-    // Current checkpoint reads reject without clearing the failure;
-    // the retained historical cut remains independently readable.
     assert!(matches!(
         host.checkpoint(),
         Err(RuntimeClientError::ObservationUnavailable { .. })
@@ -5054,8 +4773,6 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
         &retained,
     );
     assert_eq!(inner.store.presentation_frontier().unwrap(), journal);
-    // The source worker's existing owner reads outside the raw lock and
-    // installs one successful result at the exact failed fence.
     source_fault.repair();
     let read = cut.read(inner.store.as_ref());
     super::publication::commit_display(&inner.state, &inner.publication_gate, |projection| {
@@ -5274,7 +4991,6 @@ async fn dormant_display_waits_for_checkpoint_demand_and_preserves_replay() {
     *inner.checkpoint_read_hook.lock().unwrap() = Some(Box::new(move || {
         read_calls.fetch_add(1, Ordering::SeqCst);
         let _ = entered.send(());
-        // Sender ownership makes panic unwinding release this gate as well.
         let _ = release_rx.recv();
     }));
     super::commit_display(&inner.state, &inner.publication_gate, |projection| {
@@ -5391,7 +5107,7 @@ fn fold_captured_snapshot_fact(
         RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
             snapshot.clone_from(&checkpoint.snapshot);
         }
-        RuntimeClientEvent::TraceChanged => {} // Independent read domain.
+        RuntimeClientEvent::TraceChanged => {}
         _ => panic!("unexpected captured-cut fact"),
     }
 }
@@ -5564,7 +5280,6 @@ async fn blocked_read_materialization_does_not_own_shutdown_or_projection_drain(
         reader.park_presentation_read_until_cancelled(entered);
         Ok(())
     }));
-    // This fixture explicitly observes a physical read to test its lifetime.
     inner
         .lock_state()
         .projection
@@ -5573,14 +5288,14 @@ async fn blocked_read_materialization_does_not_own_shutdown_or_projection_drain(
         attempt_id: AttemptId::new("read-cut"),
         event: RuntimeEvent::TurnStarted,
     });
-    entered_rx.await.unwrap(); // The derived read is blocked, with one Tokio worker.
+    entered_rx.await.unwrap();
     inner.pending.push(ConversationObservation::Shutdown);
     assert!(inner.lock_state().projection.snapshot_ref().shutting_down);
     assert!(matches!(
         inner.shutdown().await.unwrap(),
         RuntimeClientResult::ShutdownCompleted
     ));
-    inner.drain_projection().await.unwrap(); // Joins the cancelled read; no test release.
+    inner.drain_projection().await.unwrap();
     assert!(inner.pending.is_closed());
 }
 
@@ -5603,12 +5318,9 @@ async fn projection_drain_retry_retains_the_original_worker_after_waiter_cancell
     *inner.read_domain_hook.lock().unwrap() = Some(Box::new(move || {
         reader.park_presentation_read_until_cancelled(entered);
         cancelled.send(()).unwrap();
-        // This is the actual blocking Source task, after cancellation;
-        // it cannot release its original ownership until the gate opens.
         release_rx.recv().unwrap();
         Ok(())
     }));
-    // This fixture explicitly observes a physical read to test its lifetime.
     inner
         .lock_state()
         .projection
@@ -5670,7 +5382,6 @@ async fn failed_projection_worker_keeps_its_physical_read(abort: bool) {
         release_rx.recv().unwrap();
         Ok(())
     }));
-    // This fixture explicitly observes a physical read to test its lifetime.
     inner
         .lock_state()
         .projection
@@ -5687,8 +5398,6 @@ async fn failed_projection_worker_keeps_its_physical_read(abort: bool) {
         };
         task.abort();
     } else {
-        // This is the real production panic boundary while a Source task
-        // remains outstanding, rather than a replacement worker fixture.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = inner.observation_preparation.lock().unwrap();
             panic!("poison preparation before the worker's next turn");
@@ -5738,7 +5447,7 @@ async fn failed_projection_worker_keeps_its_physical_read(abort: bool) {
     assert_eq!(error.is_panic(), !abort);
     assert_eq!(capacity.available_permits(), 1);
     assert!(inner.projection_read.try_lock().unwrap().is_none());
-    inner.drain_projection().await.unwrap(); // Both physical tasks are now joined.
+    inner.drain_projection().await.unwrap();
     drop(release_on_unwind);
 }
 
@@ -5764,7 +5473,7 @@ async fn a_parked_projection_fold_cannot_retain_the_host_or_storage_authority() 
     pending.push(ConversationObservation::GoalChanged(
         crate::observation::goal::RuntimeClientGoalView { current: None },
     ));
-    probe.wait_publish_entered(); // Worker holds the projection mutex inside a fold.
+    probe.wait_publish_entered();
     drop(fixture.host);
     let host_released = weak.upgrade().is_none();
     probe.release_publish();
@@ -5775,13 +5484,6 @@ async fn a_parked_projection_fold_cannot_retain_the_host_or_storage_authority() 
     );
 }
 
-/// The exact snapshot/cursor race, interleaving A (snapshot wins): the
-/// snapshot linearizes first and the concurrent transition is observed
-/// by a resume after the snapshot's cursor.
-///
-/// The runtime admission gate makes the interleaving exact: the parked
-/// snapshot captures the immutable published seed before the submit, and the
-/// admission commit is released only after the snapshot returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_cursor_race_snapshot_wins() {
     let probe = Arc::new(crate::runtime_client::test_sync::ProjectionProbe::default());
@@ -5828,16 +5530,12 @@ async fn snapshot_cursor_race_snapshot_wins() {
     });
     snapshot_probe.wait_snapshot_entered();
 
-    // The concurrent transition: a submit whose admission is gated
-    // until after the snapshot returns.
     let submitting = fixture.host.clone();
     let submit_task = tokio::task::spawn_blocking(move || {
         tokio::runtime::Handle::current()
             .block_on(submitting.submit_inbound(submit_content("racing")))
             .expect("accepted")
     });
-    // The native submit entered while capture owns raw. Its finite
-    // pending callback can finish only after that capture releases raw.
     submit_arrival.notified().await;
     snapshot_probe.release_snapshot();
     let (snapshot, cursor) = snapshot_task
@@ -5851,8 +5549,6 @@ async fn snapshot_cursor_race_snapshot_wins() {
     submit_task.await.expect("submit task");
     admission_gate.wait_entered();
 
-    // Release the admission: the transition commits and is observed
-    // after C. Resume and receive the admission events, never a gap.
     admission_gate.release();
     let subscription = attachment
         .subscribe_events(cursor)
@@ -5876,7 +5572,6 @@ async fn snapshot_cursor_race_snapshot_wins() {
             .iter()
             .any(|fact| matches!(fact, RuntimeClientEvent::InboundEnqueued { .. }))
     }));
-    // Drain the attempt so the fixture settles cleanly.
     receive_until(&subscription, |event| {
         event
             .event
@@ -5887,14 +5582,6 @@ async fn snapshot_cursor_race_snapshot_wins() {
     .await;
 }
 
-/// The exact snapshot/cursor race, interleaving B (publish wins): the
-/// concurrent transition linearizes before the snapshot, so the
-/// snapshot at its cursor already reflects it.
-///
-/// The runtime admission gate and the projection publish gate make the
-/// interleaving exact: the admission commits while the publish of its
-/// observations is parked, and the snapshot acquires the projection
-/// lock only after the fold completed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_cursor_race_publish_wins() {
     let (pause, control, _) =
@@ -5913,14 +5600,12 @@ async fn snapshot_cursor_race_publish_wins() {
     )
     .await;
     await_fixture_activation(&fixture.host).await;
-    // Baseline: an idle host at some cursor C.
     let (before, cursor) = checkpoint_state(&fixture.host);
     assert_eq!(
         before.inbound.pending,
         [] as [crate::runtime_client::snapshot::InboundItemView; 0]
     );
 
-    // Submit; the admission parks at the runtime gate before committing.
     admission_gate.arm();
     let submitting = fixture.host.clone();
     let submit_task = tokio::task::spawn_blocking(move || {
@@ -5931,19 +5616,12 @@ async fn snapshot_cursor_race_publish_wins() {
     let _accepted = submit_task.await.expect("submit task");
     admission_gate.wait_entered();
 
-    // Submit's exact pending receipt has already published. The gate
-    // below therefore parks the later admission transition.
     let (folded, _) = checkpoint_state(&fixture.host);
     assert_eq!(folded.inbound.pending.len(), 1);
 
-    // Release the admission while the projection publish gate is armed:
-    // the fold of the commit observations parks at the gate.
     probe.arm_publish();
     admission_gate.release();
     probe.wait_publish_entered();
-    // Admission publication completes before the Agent can reach its
-    // request-start gate. Release the earlier owner before awaiting that
-    // next durable boundary, then capture the completed admission cut.
     probe.release_publish();
     control.await_park(1).await;
     let snapshot_host = fixture.host.clone();
@@ -5952,7 +5630,6 @@ async fn snapshot_cursor_race_publish_wins() {
             .checkpoint()
             .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
     });
-    // The pure snapshot reads the admission cut already installed above.
     let (after_snapshot, after_cursor) = snapshot_task
         .await
         .expect("snapshot task")
@@ -6014,9 +5691,6 @@ async fn resubscription_is_superseded_before_local_handle_publication() {
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .unwrap();
     let old = attachment.subscribe_events(cursor).unwrap();
-    // Split the native transaction from local handle publication, exactly
-    // the interval in which a waiting notification consumer can wake. No
-    // timer or scheduler race is needed to hold this boundary open.
     let (new, _) = fixture
         .host
         .subscribe_events(attachment.attachment_id(), cursor)
@@ -6039,10 +5713,6 @@ async fn resubscription_is_superseded_before_local_handle_publication() {
     assert!(matches!(new.try_next(), EventDelivery::Closed));
 }
 
-/// The bounded replay/resync contract: a serviceable resume has no
-/// gap, an expired cursor returns `resync_required`, and a fresh
-/// snapshot repairs all state. The cursor survives detach (it belongs
-/// to the observation stream, not the attachment).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replay_resync_and_cursor_survival() {
     let (_, fixture) =
@@ -6070,7 +5740,6 @@ async fn replay_resync_and_cursor_survival() {
     .await;
     let terminal_cursor = events.last().expect("terminal event").cursor;
 
-    // Detach: the cursor is stream-owned and survives.
     attachment.detach();
     let (second, _) = fixture
         .host
@@ -6094,7 +5763,6 @@ async fn replay_resync_and_cursor_survival() {
             .all(|pair| pair[0].cursor < pair[1].cursor)
     );
 
-    // A cursor ahead of the stream is unserviceable.
     let error = second
         .subscribe_events(RuntimeClientCursor::new(terminal_cursor.get() + 100))
         .expect_err("ahead of the stream");
@@ -6207,7 +5875,6 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
     let Some(RuntimeClientResult::JobKill { result }) = settled.result else {
         panic!("settled job")
     };
-    // The parked executor completed successfully despite accepting cancellation.
     assert_eq!(result.outcome, JobKillOutcome::AlreadyFinished);
     assert_eq!(result.job.status, JobStatus::Completed);
     let output = attachment.job_output(job, false, None).await.unwrap();
@@ -6220,10 +5887,6 @@ async fn supervised_job_reads_are_repeatable_and_kill_waits_for_the_real_outcome
     );
 }
 
-/// The background lifecycle projection: Starting/Running/Cancelling/
-/// terminal transitions project from the authoritative registry, the
-/// protocol cancel is acceptance-not-settlement, and terminal records
-/// stay visible after detach.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn background_lifecycle_projection_and_protocol_cancel() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
@@ -6246,7 +5909,6 @@ async fn background_lifecycle_projection_and_protocol_cancel() {
         BackgroundLifecycle::Running
     ));
 
-    // Intent commits synchronously; the independent wait still owns physical settlement.
     let receipt = attachment
         .job_cancel(&execution_id)
         .expect("accepted intent");
@@ -6298,8 +5960,6 @@ async fn background_lifecycle_projection_and_protocol_cancel() {
     )
     .await;
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
-    // The background notice also starts a root attempt. Its settlement is
-    // the exact authoritative boundary for the final snapshot.
     receive_until(&subscription, |event| {
         event
             .event
@@ -6477,8 +6137,6 @@ async fn job_list_preserves_domain_bound_order_and_omission_metadata() {
     );
 }
 
-/// Detached background work stays visible after the originating
-/// attempt terminates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn background_survives_attempt_termination() {
     let (_, fixture) =
@@ -6514,7 +6172,6 @@ async fn background_survives_attempt_termination() {
     };
     await_background_started(&mut started, "runner started").await;
 
-    // Run one attempt to completion.
     let (attachment, _) = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -6537,8 +6194,6 @@ async fn background_survives_attempt_termination() {
     })
     .await;
 
-    // The detached execution remains visible after the attempt
-    // terminated and settles on its own schedule.
     let (snapshot, _) = fixture
         .host
         .checkpoint()
@@ -6563,9 +6218,6 @@ async fn background_survives_attempt_termination() {
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
 }
 
-/// Agent Status is admitted from the exact same composition the model
-/// path consumes: the client event's rendered text equals the canonical
-/// Runtime context fact sent in the model request.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_status_projection_shares_one_composition() {
@@ -6627,9 +6279,6 @@ async fn agent_status_projection_shares_one_composition() {
             _ => None,
         })
         .expect("status event");
-    // The model request is recorded slightly after the status
-    // observation; wait for the attempt to settle so the request is
-    // provably recorded.
     receive_until(&subscription, |event| {
         event
             .event
@@ -6722,10 +6371,8 @@ async fn agent_status_projection_shares_one_composition() {
     );
 }
 
-/// Shutdown is distinct from detach: it drains the current attempt to
-/// quiescence, and detach remains available afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one complete shutdown lifecycle
+#[allow(clippy::too_many_lines)]
 async fn shutdown_is_not_detach_and_reaches_quiescence() {
     let (release_tx, release_rx) = model_release();
     let (_, fixture) = host_fixture(
@@ -6836,7 +6483,6 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
     };
     assert!(checkpoint.snapshot.shutting_down);
 
-    // Further admission fails explicitly.
     let submit = attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(3),
@@ -6848,8 +6494,6 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
         Some(RuntimeClientError::RuntimeShutdown)
     ));
 
-    // The current attempt settled before shutdown completed; detach still
-    // works independently of runtime lifetime.
     attachment.detach();
     let (reattached, initialized) = fixture
         .host
@@ -6883,14 +6527,6 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
     );
 }
 
-/// One human inbound through the Runtime Client and one Runtime/Agent
-/// inbound through the native publisher reach the same coordinator
-/// admission path: one finite batch, mailbox order preserved, exactly
-/// one attempt (Test 3).
-///
-/// The admission gate makes the interleaving exact: the async enqueue
-/// starts an admission that parks before the coordinator lock, so the
-/// human submit provably lands in the mailbox before the finite drain.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn human_and_runtime_inbound_share_one_admission_path() {
@@ -6930,10 +6566,6 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
         .subscribe_events(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
-    // The native Runtime producer publishes first (a background-style
-    // terminal notification), waking the admission worker; the worker
-    // parks at the runtime gate before the coordinator lock, so the
-    // human submit below provably lands before the finite drain.
     fixture
         .runtime
         .tool_runtime()
@@ -6951,7 +6583,6 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
         })
         .await;
 
-    // Release: one admission drains both messages in mailbox order.
     admission_gate.release();
     receive_until(&subscription, |event| {
         event
@@ -6962,7 +6593,6 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
     })
     .await;
 
-    // Exactly one attempt observed both messages in mailbox order.
     let requests = adapter.requests();
     assert_eq!(requests.len(), 1, "one admission, one attempt");
     let inbound_ids: Vec<&str> = requests[0]
@@ -6996,13 +6626,6 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
     );
 }
 
-/// An enqueue racing attempt settlement loses nothing and creates at
-/// most one next attempt (Test 6).
-///
-/// The settlement gate parks `finish_attempt` after the conversation
-/// state is restored and the current-attempt slot is cleared, before
-/// the next-admission handoff; the enqueue during that park provably
-/// races the settlement boundary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
     let settlement_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -7037,8 +6660,6 @@ async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
 
-    // Run the first attempt; its settlement handoff parks at the gate
-    // after the conversation restore and the slot clear.
     settlement_gate.arm();
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -7048,10 +6669,6 @@ async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
         .await;
     settlement_gate.wait_entered();
 
-    // An ordinary async enqueue lands while the settlement handoff is
-    // parked (the gate holds the coordinator lock after the
-    // conversation restore and the slot clear, so the test never reads
-    // coordinator state while it is parked).
     fixture
         .runtime
         .tool_runtime()
@@ -7062,10 +6679,6 @@ async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
         ))
         .expect("async enqueue");
 
-    // Release the handoff: exactly one next attempt consumes the
-    // inbound; the settlement path never consumes it again. Waiting on
-    // the request-history transfer makes both settlements provable
-    // before the assertions below.
     settlement_gate.release();
     await_request_history_len(&fixture.host, 2).await;
     await_adapter_request_count(&adapter, 2).await;
@@ -7094,11 +6707,7 @@ async fn enqueue_racing_settlement_admits_exactly_one_next_attempt() {
     );
 }
 
-/// The safe-boundary tool-batch invariant (Test 8): with sibling tool
-/// calls A and B, an async inbound arriving while A executes is never
-/// interleaved between the tool results — the full sibling structural
-/// settlement lands before the inbound enters model-visible context.
-#[allow(clippy::too_many_lines)] // one complete tool-batch lifecycle
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn safe_boundary_keeps_sibling_tool_results_together() {
     use crate::runtime::identity::ToolCallId;
@@ -7196,12 +6805,9 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
             content: submit_content("go"),
         })
         .await;
-    // Both sibling tool calls start (the loop executes the batch); A
-    // parks.
     await_background_started(&mut a_started, "tool A started").await;
     await_background_started(&mut b_started, "tool B started").await;
 
-    // An async inbound arrives while the sibling batch is in flight.
     fixture
         .runtime
         .tool_runtime()
@@ -7212,8 +6818,6 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
         ))
         .expect("async enqueue");
 
-    // Release both tools; the batch settles structurally, the safe
-    // boundary drains the inbound into the next turn.
     a_release.send_replace(true);
     b_release.send_replace(true);
     receive_until(&subscription, |event| {
@@ -7226,10 +6830,6 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
     .await;
     let requests = adapter.requests();
     assert_eq!(requests.len(), 2, "tool turn + drained-inbound turn");
-    // The second request replays the whole conversation; the model-
-    // visible tail must be ToolResult A, ToolResult B, then the drained
-    // inbound — the sibling structural settlement always lands before
-    // the inbound enters model-visible context.
     let roles: Vec<&str> = requests[1]
         .messages
         .iter()
@@ -7257,14 +6857,9 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
     );
 }
 
-/// Model configuration freezes at the admission boundary (Test 10):
-/// an update that linearizes before admission is observed by the
-/// admitted attempt; one that linearizes after admission affects only
-/// future attempts.
-#[allow(clippy::too_many_lines)] // two full freeze interleavings
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_update_freezes_at_admission() {
-    // Interleaving B: the update linearizes after the admission.
     let (release_b_tx, release_b_rx) = model_release();
     let (adapter_b, fixture_b) = host_fixture(
         vec![vec![
@@ -7292,7 +6887,6 @@ async fn model_update_freezes_at_admission() {
             content: submit_content("first"),
         })
         .await;
-    // The attempt is provably admitted (its model stream is parked).
     receive_until(&subscription_b, |event| {
         event
             .event
@@ -7302,8 +6896,6 @@ async fn model_update_freezes_at_admission() {
     })
     .await;
 
-    // The update lands mid-attempt: the running attempt keeps its
-    // frozen snapshot.
     let mut updated = fixture_b.runtime.model_config();
     updated.request_params.insert(
         "frozen_probe".to_owned(),
@@ -7329,7 +6921,6 @@ async fn model_update_freezes_at_admission() {
         "the admitted attempt never observes the post-admission update"
     );
 
-    // A later attempt observes the selection already committed while active.
     attachment_b
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(2),
@@ -7353,7 +6944,6 @@ async fn model_update_freezes_at_admission() {
     );
 }
 
-/// Builds a host with the projection linearization probe installed.
 async fn host_fixture_probe(
     probe: Arc<crate::runtime_client::test_sync::ProjectionProbe>,
     scripts: Vec<Vec<GatedStep>>,
@@ -7361,7 +6951,6 @@ async fn host_fixture_probe(
     host_fixture_probe_with_native_tools(probe, scripts, false).await
 }
 
-/// Probe fixture variant with the real native tool plane activated.
 #[allow(
     clippy::too_many_lines,
     reason = "one complete deterministic fixture boundary"
@@ -7382,14 +6971,6 @@ async fn host_fixture_probe_with_native_tools(
             &workspace,
             dir.path().join("artifacts"),
         )
-        // These Runtime Client fixtures compose Agent Status and nothing
-        // else: the composition must match the status engine below and
-        // the extension Tool plane the coordinator is given, because
-        // `ConversationRuntime` construction now proves all three follow
-        // from one frozen decision (Issue #259). The Todo extension has
-        // its own suites; composing it here would only add an unrelated
-        // Tool and an unrelated conversation-owned resource to every
-        // host contract.
         .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
             crate::context::AgentStatusConfig::default(),
         )),
@@ -7481,16 +7062,11 @@ async fn host_fixture_probe_with_native_tools(
     )
 }
 
-/// A fixture over one conversation runtime **without** a Runtime
-/// Client host, so a test controls host construction itself (the
-/// Issue #61 bootstrap regressions).
 struct RuntimeOnlyFixture {
     _dir: tempfile::TempDir,
     runtime: ConversationRuntime,
 }
 
-/// Builds the conversation runtime alone (no host), with the given
-/// scripts, tool registry, and optional coordinator probe.
 async fn runtime_only_fixture(
     scripts: Vec<Vec<GatedStep>>,
     tools: ToolRegistry,
@@ -7507,14 +7083,6 @@ async fn runtime_only_fixture(
             &workspace,
             dir.path().join("artifacts"),
         )
-        // These Runtime Client fixtures compose Agent Status and nothing
-        // else: the composition must match the status engine below and
-        // the extension Tool plane the coordinator is given, because
-        // `ConversationRuntime` construction now proves all three follow
-        // from one frozen decision (Issue #259). The Todo extension has
-        // its own suites; composing it here would only add an unrelated
-        // Tool and an unrelated conversation-owned resource to every
-        // host contract.
         .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
             crate::context::AgentStatusConfig::default(),
         )),
@@ -7578,7 +7146,6 @@ async fn runtime_only_fixture(
     (adapter, RuntimeOnlyFixture { _dir: dir, runtime })
 }
 
-/// A marker-bearing alternate session model configuration.
 fn marked_model_config(
     runtime: &ConversationRuntime,
     marker: &str,
@@ -7590,9 +7157,6 @@ fn marked_model_config(
     config
 }
 
-/// Test B1 — the interactive composition: construct the runtime, bind
-/// the Runtime Client host over the inert runtime, activate, and run a
-/// real turn end to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn interactive_pre_activation_bind_runs_a_real_turn() {
     let (adapter, fixture) =
@@ -7649,8 +7213,6 @@ async fn interactive_pre_activation_bind_runs_a_real_turn() {
     assert_eq!(adapter.requests().len(), 1, "the real provider path ran");
 }
 
-/// Test B2 — the headless composition: construct the runtime, bind no
-/// host at all, activate, and run a real turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn headless_activation_runs_without_any_client_host() {
     let (adapter, fixture) =
@@ -7674,9 +7236,6 @@ async fn headless_activation_runs_without_any_client_host() {
     );
 }
 
-/// Test B3 — a Runtime Client host bind after activation is refused
-/// with the explicit lifecycle error: no panic, no partial bridge, and
-/// the one-time client binding claim is not consumed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn late_host_bind_after_activation_is_rejected_typed() {
     let (adapter, fixture) = runtime_only_fixture(
@@ -7712,8 +7271,6 @@ async fn late_host_bind_after_activation_is_rejected_typed() {
         }
         _ => panic!("a post-activation host bind must fail typed"),
     }
-    // Transactional: the rejected construction consumed no binding
-    // claim and installed no bridge.
     assert!(
         !fixture.runtime.tool_runtime().is_runtime_client_bound(),
         "the tool runtime binding claim was not consumed"
@@ -7740,9 +7297,6 @@ async fn late_host_bind_after_activation_is_rejected_typed() {
     );
 }
 
-/// Test B4 — attachments stay dynamic after activation: attach, detach
-/// while an attempt is running, and reattach, without ever affecting
-/// semantic execution.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attachments_remain_dynamic_after_activation() {
@@ -7790,8 +7344,6 @@ async fn attachments_remain_dynamic_after_activation() {
         .await
         .result
         .expect("accepted");
-    // Wait for a real in-flight streaming fact through the client
-    // projection, then detach mid-attempt.
     receive_until(&subscription, |event| {
         complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))
     })
@@ -7807,9 +7359,6 @@ async fn attachments_remain_dynamic_after_activation() {
     settled.await;
     assert_eq!(adapter.requests().len(), 1, "the attempt ran to settlement");
 
-    // Reattach: a fresh attachment over the same host and the same
-    // semantic owners, and the projection observed the settlement it
-    // was detached for.
     let (second, _) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("reattach");
@@ -7890,9 +7439,6 @@ async fn background_release_before_future_wait_cannot_be_lost() {
     );
 }
 
-/// The standalone pre-runtime pieces of one ownership-transfer test:
-/// the tool runtime and the capability coordinator exist over one
-/// conversation, but no `ConversationRuntime` owns them yet.
 struct OwnershipFixture {
     _dir: tempfile::TempDir,
     adapter: Arc<GatedAdapter>,
@@ -7900,8 +7446,6 @@ struct OwnershipFixture {
     coordinator: crate::capabilities::CapabilityCoordinator,
 }
 
-/// Builds the standalone pieces exactly like the runtime fixtures, but
-/// stops before the `ConversationRuntime` construction.
 async fn ownership_fixture(scripts: Vec<Vec<GatedStep>>, tools: ToolRegistry) -> OwnershipFixture {
     let adapter = Arc::new(GatedAdapter::new(scripts));
     let dir = tempfile::tempdir().expect("temp dir");
@@ -7914,14 +7458,6 @@ async fn ownership_fixture(scripts: Vec<Vec<GatedStep>>, tools: ToolRegistry) ->
             &workspace,
             dir.path().join("artifacts"),
         )
-        // These Runtime Client fixtures compose Agent Status and nothing
-        // else: the composition must match the status engine below and
-        // the extension Tool plane the coordinator is given, because
-        // `ConversationRuntime` construction now proves all three follow
-        // from one frozen decision (Issue #259). The Todo extension has
-        // its own suites; composing it here would only add an unrelated
-        // Tool and an unrelated conversation-owned resource to every
-        // host contract.
         .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
             crate::context::AgentStatusConfig::default(),
         )),
@@ -7965,7 +7501,6 @@ async fn ownership_fixture(scripts: Vec<Vec<GatedStep>>, tools: ToolRegistry) ->
     }
 }
 
-/// The `RuntimeConversationConfig` over one ownership fixture.
 fn claim_config(fixture: &OwnershipFixture) -> RuntimeConversationConfig {
     RuntimeConversationConfig {
         explicit_model: true,
@@ -7989,7 +7524,6 @@ fn claim_config(fixture: &OwnershipFixture) -> RuntimeConversationConfig {
     }
 }
 
-/// A background invocation for the ownership-transfer tests.
 fn claim_background_invocation(call_id: &str) -> ToolInvocation {
     ToolInvocation {
         id: crate::tools::types::ToolInvocationId::Agent {
@@ -8002,11 +7536,6 @@ fn claim_background_invocation(call_id: &str) -> ToolInvocation {
     }
 }
 
-/// The ownership transfer rejects a tool runtime whose background plane
-/// already holds a **committed** standalone execution: typed
-/// `ToolRuntimeNotQuiescent`, no coordinator claim consumed, no
-/// capability claim consumed, the mailbox stays standalone/unbound, and
-/// the detached execution continues under standalone semantics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn conversation_runtime_claim_rejects_committed_standalone_background_work() {
     let fixture = ownership_fixture(Vec::new(), ToolRegistry::new()).await;
@@ -8033,7 +7562,6 @@ async fn conversation_runtime_claim_rejects_committed_standalone_background_work
         "the standalone execution is committed and running"
     );
 
-    // The ownership transfer is refused typed...
     let refused = ConversationRuntime::new(claim_config(&fixture))
         .expect_err("a tool runtime with committed background work is not claimable");
     assert_eq!(
@@ -8043,8 +7571,6 @@ async fn conversation_runtime_claim_rejects_committed_standalone_background_work
         }
     );
 
-    // ...and consumed nothing: no coordinator claim, no capability
-    // claim, and the mailbox remains standalone.
     assert!(
         !fixture.tool_runtime.is_conversation_runtime_bound(),
         "the failed claim consumed no tool-runtime ownership"
@@ -8059,8 +7585,6 @@ async fn conversation_runtime_claim_rejects_committed_standalone_background_work
         .enqueue(inbound_text("standalone-1", "still standalone"))
         .expect("the mailbox remains standalone/unbound");
 
-    // The detached execution keeps its standalone semantics and
-    // settles normally.
     release.send_replace(true);
     let terminal =
         await_background_terminal(&registry, &execution_id, "standalone background execution")
@@ -8072,13 +7596,6 @@ async fn conversation_runtime_claim_rejects_committed_standalone_background_work
     );
 }
 
-/// The ownership transfer rejects a tool runtime with a **prepared but
-/// not committed** dispatch: typed `ToolRuntimeNotQuiescent`, no claim
-/// consumed, the mailbox stays standalone, and the prepared handle
-/// keeps its standalone semantics — dropping it rolls the dispatch back
-/// with no fabricated record. Once the background plane is pristine
-/// again, a fresh construction of the same identity succeeds, proving
-/// the failed claim did not consume the one-time ownership.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn conversation_runtime_claim_rejects_a_prepared_standalone_dispatch() {
     let fixture = ownership_fixture(Vec::new(), ToolRegistry::new()).await;
@@ -8097,7 +7614,6 @@ async fn conversation_runtime_claim_rejects_a_prepared_standalone_dispatch() {
         "preparation publishes no record"
     );
 
-    // The ownership transfer is refused typed and consumes nothing.
     let refused = ConversationRuntime::new(claim_config(&fixture))
         .expect_err("a staged dispatch makes the background plane non-quiescent");
     assert_eq!(
@@ -8114,8 +7630,6 @@ async fn conversation_runtime_claim_rejects_a_prepared_standalone_dispatch() {
         .enqueue(inbound_text("standalone-2", "still standalone"))
         .expect("the mailbox remains standalone/unbound");
 
-    // The prepared handle stays valid under standalone semantics:
-    // dropping it rolls the dispatch back and fabricates no record.
     drop(prepared);
     assert!(
         registry.all_snapshots().is_empty(),
@@ -8123,9 +7637,6 @@ async fn conversation_runtime_claim_rejects_a_prepared_standalone_dispatch() {
     );
     assert!(!*started.borrow(), "the rolled-back runner never begins");
 
-    // The one-time claim was not consumed by the failed construction:
-    // a fresh claim of the same identity succeeds once the background
-    // plane is pristine again.
     let runtime = ConversationRuntime::new(claim_config(&fixture))
         .expect("a fresh claim succeeds after the prepared dispatch rolled back");
     assert!(
@@ -8136,13 +7647,6 @@ async fn conversation_runtime_claim_rejects_a_prepared_standalone_dispatch() {
     runtime.activate();
 }
 
-/// Interleaving A of the ownership-transfer race: a standalone
-/// background commit parked exactly at its ownership-commit boundary
-/// (holding the registry synchronization lock) beats the racing
-/// `ConversationRuntime::new`. The claim provably linearizes after the
-/// committed record, fails typed `ToolRuntimeNotQuiescent`, and
-/// consumes nothing — the mailbox stays standalone and the detached
-/// execution stays valid.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn background_commit_racing_the_runtime_claim_wins_and_construction_fails_typed() {
     let fixture = ownership_fixture(Vec::new(), ToolRegistry::new()).await;
@@ -8159,8 +7663,6 @@ async fn background_commit_racing_the_runtime_claim_wins_and_construction_fails_
     let hook = Arc::new(crate::tools::background::test_sync::CommitBoundaryHook::default());
     registry.install_commit_boundary_hook(hook.clone());
 
-    // The commit enters its critical section and parks there, holding
-    // the registry lock at the ownership-commit boundary.
     let commit_registry = registry.clone();
     let commit_task = tokio::task::spawn_blocking(move || {
         commit_registry.commit_dispatch(prepared, &CancellationSignal::new())
@@ -8172,11 +7674,6 @@ async fn background_commit_racing_the_runtime_claim_wins_and_construction_fails_
             .expect("the commit entered the ownership boundary");
     }
 
-    // Race the runtime claim: the rendezvous marker proves the claim
-    // thread is in flight while the commit is parked, and because the
-    // commit holds the registry lock, the claim's quiescence
-    // observation necessarily linearizes *after* the commit's record
-    // publication.
     let (marker_tx, marker_rx) = std::sync::mpsc::sync_channel(0);
     let claim_config = claim_config(&fixture);
     let claim_task = tokio::task::spawn_blocking(move || {
@@ -8187,8 +7684,6 @@ async fn background_commit_racing_the_runtime_claim_wins_and_construction_fails_
         .recv()
         .expect("the claim thread started while the commit was parked");
 
-    // Release the boundary: the commit wins, publishes the record, and
-    // only then may the claim acquire the registry lock.
     {
         let hook = hook.clone();
         tokio::task::spawn_blocking(move || hook.proceed())
@@ -8236,20 +7731,11 @@ async fn background_commit_racing_the_runtime_claim_wins_and_construction_fails_
     );
 }
 
-/// Interleaving B of the ownership-transfer race: the runtime ownership
-/// transfer linearizes first, and a background commit that arrives
-/// afterwards fails typed `ConversationInactive` — no record published,
-/// the prepared runner rolls back, and the runtime remains inert until
-/// `activate()`. Ordinary capability commits are independently rejected
-/// because live publication belongs to native configuration coordination; after activation,
-/// a fresh background dispatch commits normally.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_claim_racing_the_background_commit_wins_and_commit_fails_inactive() {
     let fixture = ownership_fixture(Vec::new(), ToolRegistry::new()).await;
     let registry = fixture.tool_runtime.background().clone();
 
-    // The ownership transfer completes first: the runtime exists,
-    // inactive, with its mailbox bound inactive.
     let runtime = ConversationRuntime::new(claim_config(&fixture))
         .expect("the ownership transfer wins the race");
     assert!(
@@ -8262,9 +7748,6 @@ async fn runtime_claim_racing_the_background_commit_wins_and_commit_fails_inacti
     );
     assert!(!runtime.is_activated(), "the runtime is still inactive");
 
-    // A background commit that linearizes after the transfer is refused
-    // typed: no record, no runner start, the prepared dispatch rolls
-    // back completely.
     let (tool, mut started, release) = ParkingBackgroundTool::new();
     let executor: Arc<dyn ToolExecutor> = Arc::new(tool);
     let prepared = registry
@@ -8289,8 +7772,6 @@ async fn runtime_claim_racing_the_background_commit_wins_and_commit_fails_inacti
     );
     assert!(!*started.borrow(), "the rolled-back runner never begins");
 
-    // Activation is the single semantic-open boundary: a fresh dispatch
-    // commits normally afterwards.
     runtime.activate();
     let prepared = registry
         .prepare_dispatch(
@@ -8320,16 +7801,9 @@ async fn runtime_claim_racing_the_background_commit_wins_and_commit_fails_inacti
     );
 }
 
-/// Transactional construction: when the capability claim fails after
-/// the tool-runtime ownership transfer, the transfer is rolled back to
-/// its exact previous standalone state — the coordinator claim is
-/// cleared and the mailbox is unbound again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_capability_claim_rolls_back_the_tool_runtime_ownership_transfer() {
     let fixture = ownership_fixture(Vec::new(), ToolRegistry::new()).await;
-    // Consume the capability identity's one-time claim *before*
-    // construction, so the capability claim inside `new` fails after
-    // the tool-runtime transfer already succeeded.
     assert!(
         fixture
             .coordinator
@@ -8356,15 +7830,6 @@ async fn failed_capability_claim_rolls_back_the_tool_runtime_ownership_transfer(
         .expect("the rolled-back mailbox accepts standalone inbound");
 }
 
-/// The host-binding vs activation race: `RuntimeClientHost::new` and
-/// `ConversationRuntime::activate` race against the same lifecycle
-/// transition, serialized by the one coordinator lock the transition
-/// commits under. This interleaving proves "host wins": the host
-/// binds while `activate` is parked before the lifecycle transition,
-/// completes with the bootstrap seed at cursor 0, and the transition
-/// then commits — the first cursor belongs to a real post-activation
-/// transition. The activation-wins interleaving is proven by
-/// `late_host_bind_after_activation_is_rejected_typed`.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn host_bind_racing_activation_has_one_clean_linearization() {
@@ -8397,9 +7862,6 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
     .await;
     gate.arm();
 
-    // Park `activate` before the lifecycle transition: the
-    // conversation is provably still Inactive, so the host bind wins
-    // the race and completes with the full bootstrap seed.
     let runtime = fixture.runtime.clone();
     let activate_task = tokio::task::spawn_blocking(move || runtime.activate());
     {
@@ -8427,8 +7889,6 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
         "the inert runtime contributes no background seed"
     );
 
-    // Release the transition: activation commits and the one-time
-    // post-activation kick runs.
     {
         let gate = gate.clone();
         tokio::task::spawn_blocking(move || gate.release())
@@ -8438,7 +7898,6 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
     activate_task.await.expect("activate completes");
     assert!(fixture.runtime.is_activated());
 
-    // The first cursor belongs to a real post-activation transition.
     let (attachment, _) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
@@ -8463,12 +7922,6 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
     );
 }
 
-/// Concurrent `activate` calls are idempotent: exactly one call
-/// commits the lifecycle transition (`Inactive -> Running` CAS) and
-/// performs the one-time post-transition work — worker spawn and the
-/// admission kick — and every other call observes `Running` and returns
-/// without changing anything. A single inbound item therefore admits
-/// exactly one attempt, never two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_activation_is_idempotent_and_creates_one_worker() {
     let (adapter, fixture) =
@@ -8517,11 +7970,6 @@ async fn concurrent_activation_is_idempotent_and_creates_one_worker() {
     );
 }
 
-/// Test A — a model mutation while the runtime is inactive is rejected
-/// typed and consumes nothing: the model is unchanged, the host
-/// snapshot stays at cursor 0, and no `SessionModelChanged` event
-/// exists. After activation the same update succeeds and is delivered
-/// exactly once with the first real cursor.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
@@ -8533,15 +7981,12 @@ async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
     })
     .expect("host construction");
 
-    // The live mutation is refused typed while inactive...
     let refused = fixture
         .runtime
         .model_set(marked_model_config(&fixture.runtime, "early"))
         .expect_err("a model update while inactive is refused");
     assert_eq!(refused, ModelUpdateError::Inactive);
 
-    // ...consumes nothing: the model is unchanged, the snapshot is the
-    // bootstrap state at cursor 0, and no event exists.
     let (snapshot, cursor) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -8569,8 +8014,6 @@ async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
         "the rejected update published no event"
     );
 
-    // After activation the same update succeeds and receives the first
-    // real cursor, exactly once.
     fixture.runtime.activate();
     fixture
         .runtime
@@ -8603,10 +8046,6 @@ async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
     );
 }
 
-/// Test B — a shutdown while the runtime is inactive is rejected typed
-/// and is non-semantic: the runtime is not marked shutting down, the
-/// snapshot stays at cursor 0, and no `RuntimeShutdown` event exists.
-/// After activation shutdown retains the existing runtime semantics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
     let (_adapter, fixture) =
@@ -8642,9 +8081,6 @@ async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
         "the refused shutdown published no event"
     );
 
-    // After activation shutdown completes its one semantic drain,
-    // publishes the drain observation exactly once, and gates inbound
-    // afterwards.
     fixture.runtime.activate();
     fixture
         .runtime
@@ -8677,9 +8113,6 @@ async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
     );
 }
 
-/// A model update that linearizes after activation — that is, after
-/// the bootstrap cut — arrives through the live observation stream
-/// exactly once and is never lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn post_activation_model_transition_is_delivered_exactly_once() {
     let (_adapter, fixture) =
@@ -8741,14 +8174,9 @@ async fn post_activation_model_transition_is_delivered_exactly_once() {
     );
 }
 
-/// Failed host construction never leaves a claimed-but-invalid
-/// binding: when the observation bridge handshake fails (a previous
-/// headless bridge exists), the one-time client binding claim is
-/// released again and the failure is typed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_host_construction_releases_the_client_binding() {
     let (_adapter, fixture) = runtime_only_fixture(Vec::new(), ToolRegistry::new(), None).await;
-    // A headless observation bridge already exists over the runtime.
     let queue = Arc::new(crate::runtime::observation::PendingObservations::new());
     fixture
         .runtime
@@ -8768,8 +8196,6 @@ async fn failed_host_construction_releases_the_client_binding() {
         }
         _ => panic!("the bridge conflict must fail typed"),
     }
-    // The failed construction released the binding claim: no
-    // claimed-but-invalid binding remains.
     assert!(
         !fixture.runtime.tool_runtime().is_runtime_client_bound(),
         "the tool runtime binding was released"

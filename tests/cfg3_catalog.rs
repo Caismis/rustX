@@ -1,4 +1,3 @@
-//! Contracts at the real CFG3 source resolution and frozen invocation boundaries.
 use rustx::local_runtime::launch::{HostEnvironment, LaunchRequest, analyze};
 use rustx::model::catalog::{MapCredentialEnvironment, ModelCatalog, ModelRef};
 use rustx::model::invocation::{ModelBindingRegistry, ModelSelection};
@@ -106,8 +105,6 @@ fn workflow_shadowing_preserves_the_complete_winning_identity_and_native_origin(
         "[agent]\nworkflows = ['helper']\n",
     )
     .unwrap();
-    // An enabled malformed Workspace Workflow stays off, and never exposes
-    // the valid User program it shadows.
     let captured = analyze(&request, &host).unwrap();
     assert!(
         !captured
@@ -502,8 +499,6 @@ fn competing_native_writers_have_exactly_one_commit_winner() {
             .into_iter()
             .map(|worker| worker.join().unwrap())
             .collect();
-        // Both outcomes, and whether a fresh capture succeeds, so a failure
-        // says which writer step failed rather than only a count.
         let outcomes = results
             .iter()
             .map(|result| result.as_ref().map(|_| ()))
@@ -1212,7 +1207,6 @@ fn each_scope_enables_only_the_workflow_files_it_owns() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, WORKFLOW).unwrap();
     }
-    // What the root Agent of a Session in this Workspace may invoke.
     let enabled = || {
         analyze(&request, &host)
             .unwrap()
@@ -1223,8 +1217,6 @@ fn each_scope_enables_only_the_workflow_files_it_owns() {
             .workflows
             .contains(&rustx::runtime::workflow::WorkflowId::parse("helper").unwrap())
     };
-    // The Global entry names the Global file; the Workspace file shadowing
-    // it is not enabled by it.
     assert!(!enabled());
     std::fs::remove_file(&workspace).unwrap();
     assert!(enabled(), "the Global file is enabled in every Workspace");
@@ -1326,7 +1318,6 @@ fn provider_display_metadata_round_trips_without_changing_model_resolution_or_ex
         );
         assert_eq!(std::fs::read(input.cwd.join("rustx.toml")).unwrap(), bytes);
     }
-    // Manual source edits obey the same native validation as managed writes.
     std::fs::write(
         input.cwd.join("rustx.toml"),
         format!("{PROVIDER}icon = '../openai'\n"),

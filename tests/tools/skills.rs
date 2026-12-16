@@ -1,9 +1,3 @@
-//! Deterministic tests: Skill discovery, parsing, version identity, and the
-//! compact model-visible catalog.
-//!
-//! Every test is local: no public package registry, no network, and no
-//! package-manager subprocess. Dependency-looking metadata is ordinary text.
-
 use std::path::Path;
 
 use rustx::runtime::identity::SkillVersionId;
@@ -11,7 +5,6 @@ use rustx::skills::{
     SkillDiagnostic, SkillDiscovery, SkillDiscoveryConfig, SkillPackageError, render_skill_catalog,
 };
 use rustx::tools::workspace::Workspace;
-/// Writes one valid Skill package into the workspace.
 fn write_skill(
     workspace: &Path,
     name: &str,
@@ -33,7 +26,6 @@ fn write_skill(
     std::fs::write(root.join("SKILL.md"), format!("{frontmatter}{body}")).expect("SKILL.md");
 }
 
-/// A workspace fixture: canonical root plus the skills directory.
 fn fixture() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace = Workspace::new(dir.path()).expect("workspace");
@@ -44,11 +36,6 @@ fn discover(workspace: &Workspace) -> Vec<rustx::skills::SkillPackage> {
     project_discovery(workspace).discover().packages
 }
 
-/// The single typed exclusion cause of a workspace root holding exactly one
-/// malformed candidate.
-///
-/// A malformed package is never a discovery failure (#280): it is excluded
-/// with a typed generation diagnostic at the package boundary that owns it.
 fn invalid_cause(workspace: &Workspace) -> SkillPackageError {
     let outcome = project_discovery(workspace).discover();
     assert!(
@@ -69,15 +56,12 @@ fn invalid_cause(workspace: &Workspace) -> SkillPackageError {
     cause.clone()
 }
 
-/// Isolates the project-root tests from the developer's User Skill roots.
 fn project_discovery(workspace: &Workspace) -> SkillDiscovery {
     SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(
         workspace.root().join(".agents/skills"),
     ))
 }
 
-/// A missing `.agents/skills/` directory means an empty Skill set, not an
-/// error.
 #[test]
 fn missing_skill_root_is_an_empty_skill_set() {
     let (_dir, workspace) = fixture();
@@ -85,12 +69,9 @@ fn missing_skill_root_is_an_empty_skill_set() {
     assert_eq!(outcome.packages, [] as [rustx::skills::SkillPackage; 0]);
 }
 
-/// Valid Skills are discovered with deterministic ordering independent of
-/// filesystem enumeration order.
 #[test]
 fn discovery_is_deterministic_and_sorted() {
     let (dir, workspace) = fixture();
-    // Create in reverse order; discovery must still sort by name.
     for name in ["zebra", "alpha", "mid"] {
         write_skill(dir.path(), name, &format!("Does {name}."), &[], "body\n");
     }
@@ -102,8 +83,6 @@ fn discovery_is_deterministic_and_sorted() {
     assert_eq!(names, ["alpha", "mid", "zebra"]);
 }
 
-/// Hidden root entries never become Skills; ordinary files directly under
-/// the Skill root are ignored.
 #[test]
 fn hidden_entries_and_unrelated_files_are_ignored() {
     let (dir, workspace) = fixture();
@@ -123,7 +102,6 @@ fn hidden_entries_and_unrelated_files_are_ignored() {
     assert_eq!(names, ["visible"]);
 }
 
-/// The declared name is authoritative even if its folder has another name.
 #[test]
 fn declared_name_can_differ_from_the_parent_directory() {
     let (dir, workspace) = fixture();
@@ -137,7 +115,6 @@ fn declared_name_can_differ_from_the_parent_directory() {
     assert_eq!(discover(&workspace)[0].name(), "documents");
 }
 
-/// Nonstandard names load with a warning, as in Pi.
 #[test]
 fn invalid_standard_names_warn_without_hiding_the_skill() {
     for bad in ["PDF", "-pdf", "pdf--x", "pdf-", &"p".repeat(65)] {
@@ -158,7 +135,6 @@ fn invalid_standard_names_warn_without_hiding_the_skill() {
     }
 }
 
-/// A description is required. The length recommendation only produces a warning.
 #[test]
 fn empty_descriptions_are_rejected_and_oversized_ones_warn() {
     let (dir, workspace) = fixture();
@@ -203,7 +179,6 @@ fn malformed_yaml_is_rejected() {
         invalid_cause(&workspace),
         SkillPackageError::MalformedFrontmatter { .. }
     ));
-    // A missing closing delimiter is malformed too.
     std::fs::write(
         dir.path().join(".agents/skills/skill/SKILL.md"),
         "---\nname: skill\ndescription: A skill.\nbody without close\n",
@@ -215,7 +190,6 @@ fn malformed_yaml_is_rejected() {
     ));
 }
 
-/// Optional fields are accepted without strict shape validation.
 #[test]
 fn optional_frontmatter_fields_do_not_gate_discovery() {
     let (dir, workspace) = fixture();
@@ -235,7 +209,6 @@ fn optional_frontmatter_fields_do_not_gate_discovery() {
     assert_eq!(outcome.packages[0].metadata()["version"], 1.0);
 }
 
-/// A grouping directory without any definitions is an empty branch.
 #[test]
 fn empty_grouping_directory_is_ignored() {
     let (dir, workspace) = fixture();
@@ -248,14 +221,11 @@ fn empty_grouping_directory_is_ignored() {
     );
 }
 
-/// Nested packages are never discovered recursively: a subdirectory of a
-/// package does not become a Skill.
 #[test]
 fn nested_packages_are_not_recursively_discovered() {
     let (dir, workspace) = fixture();
     write_skill(dir.path(), "outer", "Outer skill.", &[], "body\n");
     write_skill(dir.path(), "outer", "Outer skill.", &[], "body\n");
-    // A nested package-looking directory inside the outer package.
     let nested = dir.path().join(".agents/skills/outer/nested");
     std::fs::create_dir_all(&nested).expect("nested dir");
     std::fs::write(
@@ -271,7 +241,6 @@ fn nested_packages_are_not_recursively_discovered() {
     assert_eq!(names, ["outer"], "nested packages are never discovered");
 }
 
-/// Contained package aliases are deduplicated; internal resources belong to Tools.
 #[test]
 fn package_symlinks_are_deduplicated() {
     let (dir, workspace) = fixture();
@@ -282,7 +251,6 @@ fn package_symlinks_are_deduplicated() {
     )
     .expect("symlink root");
     let outcome = project_discovery(&workspace).discover();
-    // Both spellings name the same physical file.
     assert_eq!(
         outcome
             .packages
@@ -311,18 +279,8 @@ fn package_symlinks_are_deduplicated() {
     );
 }
 
-/// Discovery accepts a non-canonical package root but publishes a canonical
-/// absolute one.
-///
-/// This boundary owns the invariant on its own, for any caller. Publishing a
-/// non-canonical spelling verbatim would break the whole point of a host
-/// path: Read resolves a relative model path against the canonical Workspace
-/// root and Bash runs with that root as its cwd, so both would re-prefix it
-/// and open the wrong file (or nothing).
 #[test]
 fn a_non_canonical_package_root_is_published_canonically() {
-    // Created under the process cwd so a genuinely relative candidate path
-    // exists without any test mutating the shared process cwd.
     let dir = tempfile::tempdir_in(".").expect("temporary root under cwd");
     let relative_root = std::path::PathBuf::from(dir.path().file_name().expect("temporary name"));
     let workspace_root = dir.path().join("work");
@@ -331,12 +289,7 @@ fn a_non_canonical_package_root_is_published_canonically() {
     let workspace = Workspace::new(&workspace_root).expect("workspace");
 
     for explicit in [
-        // Relative input from a low-level discovery caller. Production binds
-        // the fixed User/Workspace collections before this boundary. Discovery
-        // preserves canonical package identity for every caller.
         relative_root.join("work/.agents/skills/deck"),
-        // Absolute but non-canonical: an embedded `..` is a different
-        // spelling of the same package.
         workspace_root.join("../work/.agents/skills/deck"),
     ] {
         let outcome = SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(
@@ -359,8 +312,6 @@ fn a_non_canonical_package_root_is_published_canonically() {
                 .as_path(),
             "every spelling of one package publishes the same canonical location"
         );
-        // The decisive property: re-resolving the published path against the
-        // execution cwd — what Read and Bash both do — reaches the same file.
         assert_eq!(
             workspace.root().join(published),
             published.to_path_buf(),
@@ -421,12 +372,6 @@ fn a_non_utf8_package_root_is_rejected_rather_than_published_lossily() {
     );
 }
 
-/// A Skill's supporting files are reachable from Bash, not just Read.
-///
-/// `SKILL.md` refers to its own assets relatively; the model resolves those
-/// against the published package directory and runs an ordinary shell
-/// command. This is the whole reason the catalog publishes a host path: a
-/// namespace only Read understood would fail every Bash-executed Skill step.
 #[cfg(unix)]
 #[tokio::test]
 async fn bash_reaches_skill_assets_through_the_published_location() {
@@ -473,8 +418,6 @@ async fn bash_reaches_skill_assets_through_the_published_location() {
     );
 }
 
-/// Bash `cd` cannot redefine the canonical Skill root: the root is
-/// anchored to the Workspace, and Bash has no persistent cwd.
 #[cfg(unix)]
 #[tokio::test]
 async fn bash_cd_cannot_redefine_the_skill_root() {
@@ -499,10 +442,6 @@ async fn bash_cd_cannot_redefine_the_skill_root() {
     assert_eq!(names, ["pdf"]);
 }
 
-// ---------------------------------------------------------------------------
-// Package/version identity
-// ---------------------------------------------------------------------------
-
 fn version_id(workspace: &Workspace, name: &str) -> SkillVersionId {
     discover(workspace)
         .into_iter()
@@ -512,8 +451,6 @@ fn version_id(workspace: &Workspace, name: &str) -> SkillVersionId {
         .clone()
 }
 
-/// Same package bytes produce the same version identity; host workspace
-/// location does not affect it.
 #[test]
 fn same_bytes_same_version_identity_across_workspaces() {
     let (dir_a, workspace_a) = fixture();
@@ -527,9 +464,6 @@ fn same_bytes_same_version_identity_across_workspaces() {
     assert_eq!(version_id(&workspace_a, "pdf").as_str().len(), 7 + 64);
 }
 
-/// Filesystem enumeration order never enters the digest: two packages
-/// with identical content created in different orders produce the same
-/// identity.
 #[test]
 fn filesystem_enumeration_order_does_not_affect_the_digest() {
     let (dir_a, workspace_a) = fixture();
@@ -552,7 +486,6 @@ fn filesystem_enumeration_order_does_not_affect_the_digest() {
     );
 }
 
-/// File mtimes never enter the digest.
 #[test]
 fn file_mtime_does_not_affect_the_digest() {
     let (dir, workspace) = fixture();
@@ -570,7 +503,6 @@ fn file_mtime_does_not_affect_the_digest() {
     assert_eq!(before, after);
 }
 
-/// Runtime body edits preserve the definition version.
 #[test]
 fn body_change_preserves_the_version_identity() {
     let (dir, workspace) = fixture();
@@ -580,7 +512,6 @@ fn body_change_preserves_the_version_identity() {
     assert_eq!(before, version_id(&workspace, "pdf"));
 }
 
-/// Runtime script edits preserve the definition version.
 #[test]
 fn script_change_preserves_the_version_identity() {
     let (dir, workspace) = fixture();
@@ -593,7 +524,6 @@ fn script_change_preserves_the_version_identity() {
     assert_eq!(before, version_id(&workspace, "pdf"));
 }
 
-/// Binary assets do not participate in discovery identity.
 #[test]
 fn binary_asset_change_preserves_the_version_identity() {
     let (dir, workspace) = fixture();
@@ -606,7 +536,6 @@ fn binary_asset_change_preserves_the_version_identity() {
     assert_eq!(before, version_id(&workspace, "pdf"));
 }
 
-/// A description-only change changes the version identity.
 #[test]
 fn description_change_changes_the_version_identity() {
     let (dir, workspace) = fixture();
@@ -616,8 +545,6 @@ fn description_change_changes_the_version_identity() {
     assert_ne!(before, version_id(&workspace, "pdf"));
 }
 
-/// Literal dependency metadata participates in the definition identity and is
-/// not normalized into pins.
 #[test]
 fn dependency_metadata_text_changes_the_version_identity() {
     let (dir, workspace) = fixture();
@@ -644,11 +571,6 @@ fn dependency_metadata_text_changes_the_version_identity() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Uninterpreted dependency metadata
-// ---------------------------------------------------------------------------
-
-/// Malformed dependency-looking metadata does not hide the Skill or warn.
 #[test]
 fn malformed_dependency_metadata_stays_on_the_skill() {
     let (dir, workspace) = fixture();
@@ -690,13 +612,6 @@ fn malformed_dependency_metadata_stays_on_the_skill() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Model-visible catalog
-// ---------------------------------------------------------------------------
-
-/// The exact compact `## Skills` catalog form: deterministic ordering, name +
-/// description + the host `SKILL.md` location; no SKILL.md body and no
-/// dependency metadata.
 #[test]
 fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
     let (dir, workspace) = fixture();
@@ -739,8 +654,6 @@ fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
     assert_eq!(snapshot.catalog_entries()[0].location, pdf);
     assert_eq!(snapshot.catalog_entries()[1].location, slides);
 
-    // The empty snapshot has no entries; CapabilitySnapshot consequently
-    // omits the entire system section.
     let empty = rustx::skills::SkillSnapshot::new(Vec::new());
     assert_eq!(empty.catalog_entries(), []);
 }

@@ -1,5 +1,3 @@
-//! Structured output admission and exact wire contracts through production adapters.
-
 use rustx::model::structured::{PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy};
 use rustx::model::{
     AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelErrorKind, ModelEvent,
@@ -138,8 +136,6 @@ async fn prompt_strategy_is_an_ordinary_text_wire_request() {
     for protocol in PROTOCOLS {
         let server = server(protocol).await;
         let mut structured = request(protocol, false);
-        // Auxiliary owns preparation; the adapter carries the already frozen
-        // trusted instruction unchanged and adds no native format parameter.
         structured.effective_system_prompt =
             "Return exactly one JSON object matching the caller's schema.".to_owned();
         structured.invocation.request_params =
@@ -403,8 +399,6 @@ async fn assert_format_error(
     .await;
     let mut inputs = vec![request(protocol, native)];
     if !native {
-        // Capability alone never authorizes feature-error classification for
-        // an ordinary request without a prepared native response schema.
         let mut plain = request(protocol, true);
         plain.response_schema = None;
         inputs.push(plain);
@@ -500,7 +494,7 @@ async fn anthropic_whole_format_extra_inputs_rejection_is_narrowly_typed() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // One cross-protocol matrix keeps positive and exclusion evidence adjacent.
+#[allow(clippy::too_many_lines)]
 async fn native_format_rejections_accept_only_complete_protocol_field_diagnostics() {
     for protocol in PROTOCOLS {
         let field = format_field(protocol);
@@ -545,8 +539,6 @@ async fn native_format_rejections_accept_only_complete_protocol_field_diagnostic
                     .await;
             }
         }
-        // Optional structured fields cannot contradict the prose. A nested
-        // schema field, schema defect or unrelated request error stays fatal.
         let explicit = format!(
             "'{type_field}' : value is not one of the allowed values ['text','json_object']"
         );

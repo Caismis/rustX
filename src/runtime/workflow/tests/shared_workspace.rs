@@ -330,7 +330,6 @@ fn code_definition(script: &str, extra: Value) -> WorkflowDefinition {
     serde_json::from_value(json!({"description":"Typed code through Bash","block":{"nodes":{"start":{"type":"start"},"script":node,"done":returns("script", &["result"])},"edges":[{"from":"start","to":"script"},{"from":"script","to":"done"}]}})).unwrap()
 }
 
-/// Establish the Client's verified interpreter before executing Code nodes.
 async fn code_context(plane: &WorkflowTestPlane) -> (NativeContext, ExecutionFixture) {
     use rustx_execution_protocol::WorkspacePythonStatus;
     let workspace = plane.dir.path().join("workspace");
@@ -965,9 +964,6 @@ async fn implement_check_repair_runs_in_the_shared_session_workspace() {
     );
 }
 
-/// C03/C04/C17: a rejected plan takes the Human Input's `no` exit to the
-/// rejected Return and never admits the gated Agent; an accepted plan
-/// reaches it. Neither path grants unrelated Tool authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_review_branch_gates_implementation() {
     for accepted in [false, true] {
@@ -1041,9 +1037,6 @@ async fn explicit_review_branch_gates_implementation() {
     }
 }
 
-/// C09: a Review after a completed write is only data. Rejecting it never
-/// undoes the write, and the Workflow still settles through its declared
-/// Return.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejection_after_a_write_never_rolls_it_back() {
     let plane = workflow_test_plane(1);
@@ -1137,8 +1130,6 @@ async fn pending_review_does_not_block_an_independent_parallel_branch() {
             .await
     });
     let request = published.recv().await.unwrap();
-    // The native owner's settlement publication, not elapsed time, proves the
-    // independent write branch settled while the Review is still pending.
     observations
         .wait_for(|events| {
             events.iter().any(|event| {
@@ -1165,8 +1156,6 @@ async fn pending_review_does_not_block_an_independent_parallel_branch() {
     assert_eq!(output["write"]["exit_code"], 0);
 }
 
-/// C02/C13: the retired Workflow `workspace` key is refused, and the Runtime
-/// Client projections carry no Candidate, handoff or isolation vocabulary.
 #[test]
 fn retired_workspace_authoring_and_projection_fields_are_gone() {
     let mut definition = serde_json::to_value(super::program_definition()).unwrap();

@@ -1,26 +1,3 @@
-//! Test-only support for the native Read document path.
-//!
-//! Production document handling no longer lives here: the extension
-//! whitelist and classification are the shared policy in
-//! `rustx_execution_protocol`, physical acquisition and decode belong to
-//! the Execution Client through `rustx-document-reader`, and the tool
-//! dispatches the page exchange through the Session's execution scope.
-//! What remains in this module is test support: deterministic
-//! exchange-boundary hooks the cancellation proofs synchronize on, the
-//! committed-corpus regeneration entry point, and parser-boundary tests
-//! that exercise `rustx-document-reader` (a dev-dependency) directly —
-//! parser detail belongs at the parser boundary, never at the Agent one.
-
-/// Deterministic exchange-synchronization hooks for tests. A test
-/// installs a hook watching one exact path at one of two deterministic
-/// cuts inside the admitted exchange: `Admit` — the acceptance gate,
-/// after the request is encoded and the binding check passes but before
-/// the first request byte — or `Sent` — after the full request frame is
-/// written, before the reply is read. The worker records its entry at
-/// the installed cut and, when the hook is gated, blocks there until
-/// the test releases it. A successful reply is recorded separately, so
-/// tests can prove an accepted exchange's reply was awaited. No
-/// production behavior reads any of this.
 pub(crate) mod read_hooks {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,16 +5,9 @@ pub(crate) mod read_hooks {
     use std::sync::{Arc, Mutex};
     use tokio::sync::oneshot;
 
-    /// The deterministic cut a hook observes inside one exchange.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Cut {
-        /// The acceptance gate: after encode + binding check, before the
-        /// first request byte — a cancellation observed here still
-        /// yields zero request frames.
         Admit,
-        /// The post-send cut: the request frame is fully written and the
-        /// reply has not been read — the accepted exchange is on the
-        /// wire and must be awaited to settlement.
         Sent,
     }
 
@@ -224,8 +194,6 @@ pub(crate) mod read_hooks {
             .take();
         drop(hook_guard);
         if let Some(receiver) = receiver {
-            // Blocking the dedicated dispatch thread is exactly the
-            // point: the test controls when the exchange may proceed.
             let _ = receiver.recv();
         }
     }
@@ -262,9 +230,6 @@ pub(crate) mod read_hooks {
 mod tests {
     use std::path::Path;
 
-    /// Regenerates the committed fixture corpus after changing the
-    /// generator. Run explicitly:
-    /// `cargo test regenerate_committed_fixture_corpus -- --ignored`
     #[test]
     #[ignore = "writes the committed tests/fixtures/read/documents corpus"]
     fn regenerate_committed_fixture_corpus() {
@@ -277,10 +242,6 @@ mod tests {
         }
     }
 
-    /// The rustX-owned source-size bound rejects an oversized document at
-    /// the parser boundary itself: both the bounded acquisition and the
-    /// direct decode API refuse before a parser step runs. The file is
-    /// sparse: only its length matters.
     #[test]
     fn oversized_sources_never_reach_the_parser() {
         let directory = tempfile::tempdir().expect("temporary root");

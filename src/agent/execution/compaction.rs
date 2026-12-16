@@ -1,6 +1,3 @@
-//! Proactive and overflow-recovery compaction of the attempt conversation as
-//! its own independent canonical transition.
-
 use super::terminal::Terminal;
 use super::{AgentExecution, DurableFailureKind};
 use crate::context::compaction::{
@@ -15,7 +12,6 @@ use crate::runtime::identity::{MessageId, TurnId};
 use crate::runtime::inbound::FreshInboundTurn;
 use crate::runtime::types::RuntimeError;
 
-/// The complete frozen primary request inputs relevant to compaction fit.
 pub(super) struct CompactionInput<'a> {
     pub(super) request: &'a crate::model::ModelRequest,
     pub(super) estimated_input: u64,
@@ -31,8 +27,6 @@ impl CompactionInput<'_> {
     }
 }
 
-/// Native evidence from one committed compaction; missing occupancy is not a
-/// zero measurement and cannot establish a rapid refill.
 struct CompletedCompaction {
     input_tokens_after: Option<u64>,
     already_recorded: bool,
@@ -62,7 +56,6 @@ pub(super) enum CompactionNeed {
 pub(super) enum CompactionOutcome {
     Committed,
     Deferred,
-    /// A competing result changed while this blocking scope was being closed.
     Retry,
 }
 
@@ -75,19 +68,6 @@ struct LastCompaction {
     mandatory: bool,
 }
 
-/// Attempt-local pressure evidence; never persisted or carried to a Session.
-/// A rapid cycle has two successive committed compactions with at most one
-/// canonically accepted Assistant step between them, and both post-compaction
-/// inputs at least 80% of their unchanged hard input limit. Each compaction
-/// must also recover less than 5% of that limit, using the exact frozen input
-/// estimate and the committed post-compaction occupancy. Two such cycles
-/// suppress optional work. Two consecutive mandatory cycles refuse the next
-/// mandatory compaction with a diagnostic. Two accepted steps, restored
-/// headroom, a meaningful reduction, a changed limit, or missing evidence
-/// reset both cycle counts.
-/// A no-eligible-history no-op is suppressed only until another canonical
-/// Assistant step may make new history eligible; actual optional failures
-/// remain suppressed for the entire Attempt.
 #[derive(Default)]
 pub(super) struct CompactionControl {
     accepted_steps: u64,
@@ -183,10 +163,6 @@ impl CompactionControl {
     }
 }
 
-/// These typed pre-commit outcomes leave the old projection authoritative.
-/// Optional continuation still requires the complete staged request to pass
-/// the ordinary hard admission check; corruption and durability errors never
-/// enter this set.
 fn deferrable_proactive_failure(kind: ContextErrorKind) -> bool {
     matches!(
         kind,
@@ -205,8 +181,6 @@ fn deferrable_proactive_failure(kind: ContextErrorKind) -> bool {
 }
 
 impl AgentExecution<'_> {
-    /// A lost competition may re-enter once using the existing logical-step
-    /// allowance and its original absolute blocking deadline.
     pub(super) async fn perform_bounded_compaction(
         &mut self,
         must_cover_through: Option<&MessageId>,
@@ -237,8 +211,6 @@ impl AgentExecution<'_> {
         )))
     }
 
-    /// Stage the exact next-start native reminder before pricing activation.
-    /// This clone becomes authoritative only after the checkpoint commits.
     fn compaction_installation_input(
         &self,
     ) -> Result<(crate::context::AcceptedContext, Vec<MessageBlock>), ContextError> {
@@ -322,7 +294,6 @@ impl AgentExecution<'_> {
     }
 
     fn compaction_fresh_inbound(&self) -> Option<&FreshInboundTurn> {
-        // Queued input lives in the request overlay, outside the retirable history.
         if self.staged_inbound.is_some() {
             return None;
         }
@@ -337,7 +308,6 @@ impl AgentExecution<'_> {
 
     fn emit_compaction(&mut self, event: RuntimeEvent) {
         let mut envelope = self.event_envelope(event);
-        // Before admission, the rewrite belongs to committed conversation history.
         if self.compaction_attempt().is_none() {
             envelope.attempt_id = None;
             envelope.turn_id = None;
@@ -354,8 +324,6 @@ impl AgentExecution<'_> {
         self.logical_step.accepted_context = Some(context);
     }
 
-    /// Start a Session-owned proactive operation without retaining this Attempt
-    /// as its cancellation parent or installation capability.
     pub(super) async fn start_background_compaction(&mut self) -> Result<bool, Terminal> {
         let Some(coordinator) = self.asynchronous.clone() else {
             return Ok(false);
@@ -506,8 +474,7 @@ impl AgentExecution<'_> {
         })
     }
 
-    /// Consume exactly one result selected at the current preparation cut.
-    #[allow(clippy::too_many_lines)] // Keep installation and its complete settlement table together.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn consume_background_compaction(
         &mut self,
         delivery: crate::context::asynchronous::CompactionDelivery,
@@ -691,8 +658,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Mandatory pressure may join this exact independent operation without
-    /// transferring cancellation or refreshing its allowance.
     pub(super) async fn wait_for_background_compaction(
         &mut self,
         input: &CompactionInput<'_>,
@@ -753,39 +718,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Runs one compaction: plan, summarize, verify progress and fit, and
-    /// commit immutable typed checkpoint content and its durable activation.
-    ///
-    /// A mandatory compaction failure settles as a runtime compaction failure.
-    /// Following provider overflow, the original normalized overflow is
-    /// preserved unless the bounded planner reports incomplete search.
-    ///
-    /// The compaction planning receives the pending fresh inbound turn (so
-    /// unobserved fresh inbound can never be retired) and the exact Effective
-    /// System Prompt of this admitted request preparation.
-    ///
-    /// Cancellation is observed before planning and raced against the summary.
-    /// The shared gate separately arbitrates checkpoint-commit authorization:
-    /// cancellation before the grant prevents commit; a granted transaction may
-    /// settle after cancellation. Each subsequent actual model start has its own gate.
-    ///
-    /// `staged_request_context` carries the **staged, not-yet-committed**
-    /// request-scoped context (Issue #12, M9b): when the compaction is
-    /// decided during model-turn preparation, the context it must make room
-    /// for is not yet on the canonical Surface (it commits only inside the
-    /// durable model-turn start transaction). Every compaction candidate is
-    /// evaluated against the exact hypothetical post-compaction request —
-    /// the compiled historical projection plus this overlay plus the Effective System
-    /// Prompt plus tools — through the same token estimator, never as a
-    /// scalar token delta. Independent compactions pass an empty overlay.
-    ///
-    /// This is also the **one** ownership path that invalidates the opaque
-    /// provider continuation: a successful default Summary projection transition
-    /// invalidates it exactly once, immediately after the semantic commit.
-    /// A failed or cancelled compaction never clears it.
-    /// The optional mode can defer only a classified pre-commit failure.
-    /// Request preparation still has to prove that the complete old request
-    /// fits before it can pass the normal start gate.
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,
@@ -930,9 +862,6 @@ impl AgentExecution<'_> {
             Ok(BlockingRun::Retry) => Ok(CompactionOutcome::Retry),
             Ok(BlockingRun::Terminal(terminal)) => Err(terminal),
             Ok(BlockingRun::Completed(completed)) => {
-                // The typed checkpoint and Projection Head are committed.
-                // Complete replay replaces all primary continuation ownership;
-                // the old request measurement is no longer evidence for it.
                 if !completed.already_recorded {
                     self.retire_continuation();
                     self.measurements.withdraw();
@@ -974,13 +903,7 @@ impl AgentExecution<'_> {
         let (activated_context, staged_request_context) = self.compaction_installation_input()?;
         let operation_id = operation.budget().operation_id().clone();
         let cancellation = self.cancellation.signal();
-        // Resolved before the exclusive borrow of the conversation: the
-        // gate reads the attempt's request identity, which the compaction
-        // is about to be handed mutable access to.
         let observed = self.reusable_observation().cloned();
-        // The Context owner publishes only already-persisted chunk facts.
-        // Capture the same native observation seam without borrowing the
-        // mutable conversation that Context exclusively owns during commit.
         let progress_observer = self.observer;
         let attempt_id = self.request.attempt_id.clone();
         let progress = move |envelope: crate::events::types::RuntimeEventEnvelope| {
@@ -1031,9 +954,6 @@ impl AgentExecution<'_> {
         self.finish_blocking_result(result, activated_context)
     }
 
-    /// Race one independently owned background result with the already
-    /// admitted blocking generator. Only this Attempt owns the blocking
-    /// cancellation and settlement; the background waiter transfers neither.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn run_compaction_competing(
         &mut self,
@@ -1181,8 +1101,6 @@ impl AgentExecution<'_> {
                 let disposition =
                     match preview_generated(&ready.generated, store.as_ref(), &current) {
                         Ok(ActivationPreview::Eligible(_)) => {
-                            // The preview grants nothing. Stop and physically join
-                            // our blocking scope before revalidating and committing.
                             blocking_cancellation.cancel();
                             drop(generation);
                             operation.close().await;
@@ -1317,8 +1235,6 @@ impl AgentExecution<'_> {
         };
         if completed.newly_committed {
             self.record_persisted_event(completed.persisted_event);
-            // Successful activated compaction arms the next request's sparse
-            // permission reminder (Issue #544 §10).
             self.permission_reminder.mark_after_compaction();
             self.install_compaction_context(activated_context);
         }
@@ -1328,9 +1244,6 @@ impl AgentExecution<'_> {
         })
     }
 
-    /// A failure is optional only before authoritative state changed and only
-    /// for the closed set of Summary/service and bounded planning outcomes.
-    /// Do not reinterpret cancellation, durable failures, or malformed state.
     fn compaction_failure_or_defer(
         &mut self,
         operation_id: &crate::runtime::identity::CompactionOperationId,
@@ -1375,9 +1288,6 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Close an admitted Compaction lifecycle before the Attempt cancellation.
-    /// A confirmed checkpoint or an already failed durable authority must not
-    /// be followed by a contradictory cancellation fact.
     fn cancelled_compaction(
         &mut self,
         operation_id: &crate::runtime::identity::CompactionOperationId,
@@ -1392,10 +1302,6 @@ impl AgentExecution<'_> {
             .unwrap_or_else(|| self.cancelled_terminal())
     }
 
-    /// Emits `CompactionFailed` and constructs the terminal to use unless the
-    /// caller classifies this pre-commit failure as optional. After a provider
-    /// overflow, the original error remains the final model failure and the
-    /// compaction diagnostic remains in the failure event.
     fn compaction_failure(
         &mut self,
         operation_id: &crate::runtime::identity::CompactionOperationId,
@@ -1413,8 +1319,6 @@ impl AgentExecution<'_> {
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return terminal;
         }
-        // An unfinished planner search is an independent runtime failure,
-        // not evidence that the provider's overflow remains irrecoverable.
         match overflow.filter(|_| error.kind != ContextErrorKind::SearchIncomplete) {
             Some(overflow) => Terminal::Failed {
                 failure: AttemptFailure::Model {

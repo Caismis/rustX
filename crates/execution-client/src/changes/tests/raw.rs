@@ -120,8 +120,6 @@ async fn baseline_and_final_snapshots_never_execute_hooks_or_required_filters() 
             shell_path(&root.join(".git/clean-ran"))
         ),
     );
-    // Deliberately invalid process protocol, and a required clean executable
-    // that does not exist: neither may turn observation into execution/failure.
     let process = program(
         root,
         "process-filter",
@@ -222,7 +220,6 @@ async fn raw_endpoints_preserve_text_and_binary_for_native_and_shell_equivalent_
     for name in ["native.txt", "native.bin"] {
         record.capture(&root.join(name));
     }
-    // Direct writes model Bash/subagent mutations without a native before-image.
     for name in ["native.txt", "shell.txt"] {
         fs::write(root.join(name), after).unwrap();
     }
@@ -428,8 +425,6 @@ async fn removing_a_nested_repository_and_its_index_entry_records_the_gitlink_de
         let store = Arc::default();
         let record = start(root, &store, "remove-nested");
         record.before_tools().await;
-        // Native captures from inside the former repository still belong to
-        // that nested owner, even when the outer tool deletes its directory.
         record.capture(&nested.join("inside.txt"));
         if tracked {
             git(root, &["rm", "--cached", "-f", "nested"]);
@@ -598,11 +593,8 @@ async fn imported_clean_filter_stat_cache_cannot_supply_the_before_image() {
         );
     }
     fs::remove_file(&marker).unwrap();
-    // A second add hits the valid cached stat instead of invoking the filter.
     git(root, &["add", "."]);
     assert!(!marker.exists(), "fixture must exercise a valid stat cache");
-    // Missing imported entries are removed by the ordinary snapshot add;
-    // normalization must not make an already deleted file an error.
     fs::remove_file(root.join("tracked.txt")).unwrap();
     let metadata = git_files(root);
     let store = Arc::default();

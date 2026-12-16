@@ -1,5 +1,3 @@
-//! A finite discovery-domain fence when arbitrary unused trees cannot be walked.
-//! Uses the existing domain readers, including their candidate/shadowing rules.
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -114,8 +112,6 @@ fn include_workflows(hash: &mut Sha256, root: &Path) -> Result<(), String> {
             .map(|(id, error)| (id, error.to_string()))
             .collect::<Vec<_>>(),
     )?;
-    // A Workflow's source also includes presentation/formatting bytes. Read it
-    // under its actual source policy, rather than hashing only compiled nodes.
     for location in workflows.locations.values() {
         include_source(
             hash,
@@ -158,9 +154,6 @@ pub(super) fn include_python(
 }
 
 fn include_source(hash: &mut Sha256, root: &Path, path: &Path, limit: u64) -> Result<(), String> {
-    // The source owner bounds malformed/oversized files before allocation.
-    // Invalid candidates still contribute their location and diagnostic; a
-    // transition into an admitted source contributes all actual content bytes.
     let source = super::read_resource(root, path, limit);
     match source {
         Ok(bytes) => include(hash, &(path, format!("{:x}", Sha256::digest(&bytes)))),

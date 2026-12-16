@@ -45,25 +45,16 @@ use rustx::local_runtime::session::{SessionCatalog, SessionId, SessionNode};
 
 use super::{CHILD_TEST, ROOT_ENV, SCENARIO_ENV};
 
-/// The outer liveness guard of one child interaction.
-///
-/// Nothing in this suite *proves* anything with a duration: every conformance
-/// assertion is anchored to a durable boundary or a control rendezvous. This
-/// bound exists only so a broken harness fails loudly instead of hanging a CI
-/// worker.
 pub(crate) const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
 
-/// The conversation lineage every child of this suite composes.
 pub(crate) const CONVERSATION: &str = "conv_0199c989-03a0-7000-8000-000000000001";
 
 pub(super) fn lab_database(runtime_root: &Path) -> PathBuf {
     runtime_root.join("sessions/ses_0199c989-03a0-7000-8000-000000000001/store.sqlite")
 }
 
-/// The one fixture model reference of this suite.
 pub(crate) const MODEL: &str = "fixture/fnd06";
 
-/// A fixed clock, so a repeated recovery produces byte-identical facts.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FixedClock;
 
@@ -75,13 +66,7 @@ impl RuntimeClock for FixedClock {
     }
 }
 
-/// The runtime configuration a child composes from.
 pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
-    // Lifecycle fixtures use Full Access. Ask/approval interaction proofs use
-    // Plan plus an elevating tool call with elevation_reason (native Read can
-    // never Ask under the built-in matrix). Obsolete native_tools.*.approval
-    // keys are rejected by deny_unknown_fields.
-
     toml::to_string_pretty(&serde_json::json!({
         "agent_id": "agent-fnd06",
         "providers": {"fixture": {"protocol":"openai_chat_completions","base_url": "https://fixture.invalid/v1", "api_key": "fixture-key-fixture"}},
@@ -93,9 +78,6 @@ pub(super) fn runtime_json(force_ask: bool, include_todo: bool) -> String {
     .unwrap()
 }
 
-/// Rewrites a child lab configuration with the **Todo Agent Extension**
-/// composed. Only the Issue #130 process-death scenarios need it; the rest of
-/// FND-06 retains its original bounded catalog.
 pub(crate) fn write_runtime_config_with_todo(root: &Path) {
     crate::launch_fixture::write_document(&root.join("rustx.toml"), &runtime_json(false, true));
 }
@@ -164,14 +146,11 @@ pub(crate) fn write_emulator_workflow_config(
     );
 }
 
-/// One temporary lab: the complete on-disk world of one conformance case.
 pub(crate) struct Lab {
     dir: tempfile::TempDir,
 }
 
 impl Lab {
-    /// Creates the R1 world: project instructions, one discovered Skill, one
-    /// ordinary workspace file, a catalog, and a runtime configuration.
     pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().expect("FND-06 lab directory");
         let lab = Self { dir };
@@ -200,13 +179,10 @@ impl Lab {
         self.root().join("workspace")
     }
 
-    /// The durable conversation database of every child of this lab.
     pub(crate) fn database(&self) -> PathBuf {
         lab_database(&self.root().join("private"))
     }
 
-    /// When `force_ask` is true, Plan mode is used so elevating tool calls with
-    /// `elevation_reason` publish a human Ask; otherwise Full Access.
     pub(crate) fn write_runtime_config(&self, force_ask: bool) {
         crate::launch_fixture::write_document(
             &self.root().join("rustx.toml"),
@@ -214,10 +190,6 @@ impl Lab {
         );
     }
 
-    /// Rewrites the on-disk runtime config to a different Full Access document.
-    ///
-    /// Used by live external-edit proofs: the file must change, but flipping to
-    /// Plan would conflate permission-mode migration with generation freezing.
     pub(crate) fn write_divergent_full_access_config(&self) {
         let mut document: serde_json::Value =
             rustx::toml_authoring::parse(runtime_json(false, false).as_bytes()).unwrap();
@@ -228,17 +200,14 @@ impl Lab {
         );
     }
 
-    /// Replaces the loaded `AGENTS.md` project-instruction file.
     pub(crate) fn write_project_instructions(&self, body: &str) {
         std::fs::write(self.workspace().join("AGENTS.md"), format!("{body}\n")).expect("AGENTS.md");
     }
 
-    /// Rewrites one Skill's frontmatter metadata *and* its body.
     pub(crate) fn write_skill_frontmatter(&self, name: &str, description: &str) {
         self.write_skill(name, description, &format!("{description} body"));
     }
 
-    /// Writes one Skill package with an explicit description and body.
     pub(crate) fn write_skill(&self, name: &str, description: &str, body: &str) {
         let dir = self.workspace().join(".agents/skills").join(name);
         std::fs::create_dir_all(&dir).expect("skill directory");
@@ -249,19 +218,15 @@ impl Lab {
         .expect("SKILL.md");
     }
 
-    /// Deletes one already-discovered Skill package from disk.
     pub(crate) fn remove_skill(&self, name: &str) {
         std::fs::remove_dir_all(self.workspace().join(".agents/skills").join(name))
             .expect("remove skill package");
     }
 
-    /// Spawns one child process running `scenario`, optionally armed to freeze
-    /// at `gate`.
     pub(crate) fn spawn(&self, scenario: &str, gate: Option<&str>) -> Child {
         self.spawn_nth(scenario, gate, 1)
     }
 
-    /// Spawns one child armed to freeze at the `nth` occurrence of `gate`.
     pub(crate) fn spawn_nth(&self, scenario: &str, gate: Option<&str>, nth: usize) -> Child {
         let (control_directory, socket, listener) = control_listener();
         let mut command = Command::new(std::env::current_exe().expect("test binary"));
@@ -281,9 +246,6 @@ impl Lab {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            // The Server and its staged subagents share a crash group.
-            // The Execution Client owns a separate group so losing the
-            // Server closes its transport and triggers physical settlement.
             .process_group(0);
         if let Some(gate) = gate {
             command
@@ -314,12 +276,10 @@ impl Lab {
         }
     }
 
-    /// Reopens the durable authority the dead child owned.
     pub(crate) fn durable(&self) -> Durable {
         Self::durable_at(&ConversationId::new(CONVERSATION), &self.database())
     }
 
-    /// Reopens one explicitly named durable conversation.
     pub(crate) fn durable_at(conversation: &ConversationId, path: &Path) -> Durable {
         let store = SqliteConversationStore::open(conversation.clone(), path)
             .expect("reopen the durable conversation");
@@ -328,11 +288,6 @@ impl Lab {
         }
     }
 
-    /// The durable native Session catalog the dead child published.
-    ///
-    /// This is the product's own reader over the product's own file, so the
-    /// parent reads the same authority the next process would: no harness
-    /// re-implementation of the catalog format sits in between.
     pub(crate) fn catalog(&self) -> SessionCatalog {
         SessionCatalog::open_existing(&self.root().join("private"))
             .expect("read the native Session catalog")
@@ -348,7 +303,6 @@ impl Lab {
         (session, conversation)
     }
 
-    /// Identify the unpublished seed by its durable contents, never UUID order.
     pub(crate) fn seeded_cut(&self) -> (SessionId, ConversationId) {
         let mut seeds = Vec::new();
         for session in std::fs::read_dir(self.root().join("private/sessions"))
@@ -380,33 +334,20 @@ impl Lab {
         seeds.pop().unwrap()
     }
 
-    /// The durable authority of one catalog lineage.
     pub(crate) fn lineage(&self, session: &SessionId, conversation: &ConversationId) -> Durable {
         let path = self.catalog().database_path(session);
         Self::durable_at(conversation, &path)
     }
 
-    /// Whether any Session or node in the catalog names `conversation`.
-    ///
-    /// An uncommitted destination has a complete database on disk, so "does
-    /// the file exist" proves nothing. The catalog is the only authority for
-    /// whether a lineage is reachable at all.
     pub(crate) fn catalog_names(&self, conversation: &ConversationId) -> bool {
         self.catalog().names_conversation(conversation)
     }
 
-    /// Resolve the default node of an explicitly identified durable Session.
     pub(crate) fn session_node(&self, id: &SessionId) -> (SessionId, SessionNode) {
         (id.clone(), self.catalog().lineage(id, None).unwrap().0)
     }
 }
 
-/// Accepts the child's single control connection within the liveness bound.
-///
-/// The loop is a *liveness* guard, never a correctness proof: the conformance
-/// rendezvous are the control lines this connection then carries. A child that
-/// exited before connecting is reported immediately with its own diagnostics
-/// instead of waiting out the bound.
 fn accept_within(
     listener: &UnixListener,
     process: &mut OsChild,
@@ -440,7 +381,6 @@ fn accept_within(
     }
 }
 
-/// Reads whatever the dead child wrote to its standard error.
 fn drain(stderr: Option<std::process::ChildStderr>) -> String {
     let Some(mut stderr) = stderr else {
         return String::new();
@@ -450,18 +390,13 @@ fn drain(stderr: Option<std::process::ChildStderr>) -> String {
     buffer
 }
 
-/// One control line from a child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChildLine {
-    /// The child is parked inside this durable boundary.
     Reached(String),
-    /// The child announced a fact and is now blocked reading its next command.
     Note(String),
 }
 
-/// One spawned child process and its control channel.
 pub(crate) struct Child {
-    // Kept through child termination; short, exclusive namespace independent of TMPDIR/scenario.
     _control_directory: tempfile::TempDir,
     pid: u32,
     process: Option<OsChild>,
@@ -471,7 +406,6 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    /// Reads the next control line.
     fn next_line(&mut self) -> ChildLine {
         let mut line = String::new();
         let read = match self.reader.read_line(&mut line) {
@@ -505,7 +439,6 @@ impl Child {
         }
     }
 
-    /// Blocks until the child parks inside `boundary`.
     pub(crate) fn wait_reached(&mut self, boundary: &str) {
         loop {
             match self.next_line() {
@@ -518,8 +451,6 @@ impl Child {
         }
     }
 
-    /// Blocks until the child announces `note` and blocks reading its next
-    /// command.
     pub(crate) fn wait_note(&mut self, note: &str) {
         loop {
             match self.next_line() {
@@ -532,8 +463,6 @@ impl Child {
         }
     }
 
-    /// Reads control lines, releasing every rendezvous, until the child
-    /// announces `note`.
     pub(crate) fn resume_until(&mut self, note: &str) {
         loop {
             match self.next_line() {
@@ -546,8 +475,6 @@ impl Child {
         }
     }
 
-    /// Blocks until the child announces a note starting with `prefix` and
-    /// returns the whole note.
     pub(crate) fn wait_note_prefixed(&mut self, prefix: &str) -> String {
         loop {
             match self.next_line() {
@@ -560,13 +487,11 @@ impl Child {
         }
     }
 
-    /// Releases a child blocked in a control rendezvous.
     pub(crate) fn resume(&mut self) {
         writeln!(self.writer, "{{\"kind\":\"go\"}}").expect("resume the FND-06 child");
         self.writer.flush().expect("flush the resume command");
     }
 
-    /// Kills the child and returns everything it wrote to standard error.
     fn take_stderr(&mut self) -> String {
         if let Some(mut process) = self.process.take() {
             let _ = process.kill();
@@ -598,8 +523,6 @@ impl Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        // A failing assertion must still leave no child process and no orphan
-        // behind: the whole group goes, unconditionally.
         if let Some(mut process) = self.process.take() {
             let group = nix::unistd::Pid::from_raw(i32::try_from(self.pid).unwrap_or(-1));
             let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
@@ -608,7 +531,6 @@ impl Drop for Child {
     }
 }
 
-/// The durable authority of a dead child, reopened by its parent.
 pub(crate) struct Durable {
     store: Arc<SqliteConversationStore>,
 }
@@ -618,7 +540,6 @@ impl Durable {
         self.store.as_ref()
     }
 
-    /// The complete Event Journal in durable sequence order.
     pub(crate) fn journal(&self) -> Vec<RuntimeEventEnvelope> {
         const PAGE: usize = 64;
         let mut cursor = None;
@@ -637,7 +558,6 @@ impl Durable {
         events
     }
 
-    /// The durable sequence of the first event matching `predicate`.
     pub(crate) fn sequence_of(&self, predicate: impl Fn(&RuntimeEvent) -> bool) -> Option<u64> {
         self.journal()
             .into_iter()
@@ -645,14 +565,12 @@ impl Durable {
             .map(|envelope| envelope.sequence)
     }
 
-    /// Whether the journal holds at least one event matching `predicate`.
     pub(crate) fn has_event(&self, predicate: impl Fn(&RuntimeEvent) -> bool) -> bool {
         self.journal()
             .iter()
             .any(|envelope| predicate(&envelope.event))
     }
 
-    /// How many journal events match `predicate`.
     pub(crate) fn count_events(&self, predicate: impl Fn(&RuntimeEvent) -> bool) -> usize {
         self.journal()
             .iter()
@@ -660,12 +578,10 @@ impl Durable {
             .count()
     }
 
-    /// The canonical Message Ledger.
     pub(crate) fn canonical(&self) -> Vec<MessageBlock> {
         self.store.load_canonical().expect("canonical ledger")
     }
 
-    /// The current model-visible Conversation Surface.
     pub(crate) fn surface(&self) -> Vec<MessageBlock> {
         let head = self.store.load_head().expect("durable head");
         self.store
@@ -673,7 +589,6 @@ impl Durable {
             .expect("surface messages")
     }
 
-    /// Every persisted request snapshot, oldest first.
     pub(crate) fn request_snapshots(&self) -> Vec<RequestSnapshot> {
         let mut cursor = None;
         let mut snapshots = Vec::new();
@@ -691,7 +606,6 @@ impl Durable {
         snapshots
     }
 
-    /// The bootstrap transcript page of the reopened conversation.
     pub(crate) fn transcript(&self) -> Vec<TranscriptEntry> {
         self.store
             .load_transcript_page(None, TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT)
@@ -699,8 +613,6 @@ impl Durable {
             .entries
     }
 
-    /// The settlement kinds of every publication stream that is still
-    /// unsettled at reopen.
     pub(crate) fn unsettled_publications(
         &self,
     ) -> Vec<crate::publication::PublicationStreamRecord> {
@@ -709,7 +621,6 @@ impl Durable {
             .expect("unsettled publication streams")
     }
 
-    /// Runs the real startup recovery pipeline over this durable authority.
     pub(crate) fn recover(&self) -> RecoveryReport {
         recover(self.store.as_ref(), &FixedClock).expect("recovery succeeds")
     }

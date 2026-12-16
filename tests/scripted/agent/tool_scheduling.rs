@@ -1,13 +1,4 @@
-//! M5 deterministic Agent Loop scheduling tests.
-//!
-//! These tests prove the deterministic scheduling phases of one committed
-//! tool-call batch: concurrent independent starts with canonical result
-//! order, mixed foreground/background groups that never wait for detached
-//! settlement, and the structural cancellation settlement of a batch. All
-//! synchronization is explicit (watches, notifies, and controller tasks);
-//! no wall-clock sleep proves any concurrency invariant.
-
-#![allow(clippy::similar_names)] // scripted fixture names are intentionally similar
+#![allow(clippy::similar_names)]
 
 use super::super::{common, support};
 use support::context_runtime as runtime;
@@ -70,7 +61,6 @@ fn prepared_execution<'a>(
     .expect("conversation identity matches the tool runtime")
 }
 
-/// The controller cannot retain a parked fixture after an execution/assertion panic.
 struct SequentialControllerGuard {
     release: tokio::sync::watch::Sender<bool>,
     controller: tokio::task::AbortHandle,
@@ -93,7 +83,6 @@ fn done(reason: ModelFinishReason) -> ModelEvent {
     }
 }
 
-/// A tool-call turn scripted from calls; the following turn is a Stop.
 fn tool_turn_then_stop(calls: &[&ScriptedCall]) -> Vec<Vec<FakeStep>> {
     let mut first = vec![FakeStep::Emit(started())];
     for (block, call) in calls.iter().enumerate() {
@@ -125,7 +114,6 @@ fn scripted(id: &str, tool_id: &str, name: &str, arguments: serde_json::Value) -
     }
 }
 
-/// Tool messages committed to canonical history in order.
 fn tool_messages(result: &AgentExecutionResult) -> Vec<ToolMessageBlock> {
     result
         .messages()
@@ -137,7 +125,6 @@ fn tool_messages(result: &AgentExecutionResult) -> Vec<ToolMessageBlock> {
         .collect()
 }
 
-/// The next model request after the tool turn.
 fn next_request(
     result: &AgentExecutionResult,
     model: &std::sync::Arc<FakeModel>,
@@ -272,9 +259,6 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
     ));
 }
 
-/// Parallel reversed completion: both parallel foreground calls start
-/// concurrently, B completes physically first, and the canonical tool
-/// messages plus the next model request stay in original call order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_reversed_completion_keeps_canonical_order() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({"n": 1}));
@@ -297,7 +281,6 @@ async fn parallel_reversed_completion_keeps_canonical_order() {
     tool_b.register(&mut tools);
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
 
-    // Both calls start concurrently; B completes first; then A.
     let controller = tokio::spawn(async move {
         await_started(&mut started_a, "A started").await;
         await_started(&mut started_b, "B started").await;
@@ -356,16 +339,12 @@ async fn parallel_reversed_completion_keeps_canonical_order() {
     ));
 }
 
-/// Issue #544: independent authorized calls may start concurrently. A parked
-/// sibling does not block another Allow tool from crossing the start frontier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_authorized_calls_may_start_concurrently() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({}));
     let call_b = scripted("call-b", "tool-beta", "beta", serde_json::json!({}));
     let mut turns = tool_turn_then_stop(&[&call_a, &call_b]);
     let terminal = turns[0].pop().unwrap();
-    // Numbered lines exercise large blocks without triggering the runtime's
-    // deliberate repeating-output rejection.
     let mut response_text = String::new();
     let mut response_reasoning = String::new();
     for index in 0..768 {
@@ -449,8 +428,6 @@ async fn independent_authorized_calls_may_start_concurrently() {
     );
 }
 
-/// Issue #544: a third independent Allow call may start while earlier
-/// siblings are still parked — there is no tool-level sequential barrier.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_independent_calls_may_overlap_without_a_tool_barrier() {
     let call_p1 = scripted("call-p1", "tool-p1", "p1", serde_json::json!({}));
@@ -502,9 +479,6 @@ async fn three_independent_calls_may_overlap_without_a_tool_barrier() {
     );
 }
 
-/// Mixed foreground/background parallel group: the background accepted
-/// result settles the originating attempt without waiting for detached
-/// terminal settlement, and canonical result order stays original.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({}));
@@ -515,8 +489,6 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
         common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
     );
-    // The background tool parks forever: the originating attempt must not
-    // wait for its detached terminal settlement.
     let (tool_b, _never_released) = FakeTool::parking(
         common::tool_policies("beta", "tool-beta", ToolExecutionPolicy::BackgroundOnly),
         success_result("b"),
@@ -590,11 +562,6 @@ async fn mixed_foreground_background_group_does_not_wait_for_detached_terminal()
     assert_eq!(tool_message_ids, vec!["call-a", "call-b", "call-c"]);
 }
 
-/// Cancellation during a mixed concurrent batch: in-flight foreground work
-/// receives the physical cancellation signal and settles as cancelled, the
-/// committed background dispatch stays conversation-owned, the complete
-/// batch commits in call order, no next model request starts, and exactly
-/// one `AttemptCancelled` terminal event ends the trace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn cancellation_during_mixed_batch_settles_structurally() {
@@ -618,9 +585,6 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
         FakeStep::Emit(tool_call_events(3, &call_d)[2].clone()),
         FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
     ]]);
-    // alpha/gamma/delta: concurrent foreground, parking; beta: concurrent
-    // background, parking (committed and conversation-owned). Cancellation
-    // wins while A/C/D are in flight; D is no longer a sequential follower.
     let (tool_a, release_a) = FakeTool::parking(
         common::tool_policies("alpha", "tool-alpha", ToolExecutionPolicy::ForegroundOnly),
         success_result("a"),
@@ -650,16 +614,11 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
-        // The concurrent batch started: A/C/D are parked, B's detached
-        // runner started after its dispatch commit.
         await_started(&mut started_a, "A started").await;
         await_started(&mut started_c, "C started").await;
         await_started(&mut started_d, "D started").await;
         await_started(&mut started_b, "detached B started").await;
-        // Attempt cancellation wins while the foreground work is in flight.
         controller_cancellation.cancel();
-        // The committed background dispatch must remain running: it never
-        // observes the attempt signal and never settles.
         let settled = tokio::time::timeout(
             std::time::Duration::from_millis(200),
             completed_b.wait_for(|order| !order.is_empty()),
@@ -754,8 +713,6 @@ async fn cancellation_during_mixed_batch_settles_structurally() {
     );
 }
 
-/// A business schema violation is a normal failed result slot: the executor
-/// never runs, the batch still commits, and the attempt continues.
 #[allow(clippy::doc_markdown)]
 #[tokio::test]
 async fn business_schema_violation_is_a_normal_failed_result_slot() {
@@ -767,8 +724,6 @@ async fn business_schema_violation_is_a_normal_failed_result_slot() {
     );
     let mut calls_seen = tool.calls();
     let mut tools = ToolRegistry::new();
-    // The fixture definition is overridden with a strict schema so the
-    // business arguments fail validation.
     let mut definition =
         common::tool_policies("read", "tool-read", ToolExecutionPolicy::ForegroundOnly);
     definition.input_schema = serde_json::json!({
@@ -836,8 +791,6 @@ async fn business_schema_violation_is_a_normal_failed_result_slot() {
     );
 }
 
-/// An identity mismatch fails the attempt and leaves only a stopped
-/// Assistant entry for the rejected call.
 #[tokio::test]
 async fn identity_mismatch_is_a_structural_contract_failure() {
     let call = scripted("call-1", "tool-alpha", "wrong-name", serde_json::json!({}));

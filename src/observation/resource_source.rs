@@ -22,9 +22,6 @@ impl ResourceReadSource {
     }
     pub(crate) fn prepare(&self) {
         self.header.get_or_init(|| {
-            // The original inspection contains growing maps with source-owned
-            // key serializers. Never scan or allocate their complete encoding
-            // merely to decide whether a display preview fits.
             let inspection: Option<crate::runtime::capability_inspection::CapabilityInspection> =
                 None;
             let mut omitted = false;

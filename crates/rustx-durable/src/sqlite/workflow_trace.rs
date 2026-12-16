@@ -9,9 +9,6 @@ use crate::sqlite::statements::FixedStatements;
 #[cfg(test)]
 mod query_work;
 
-// These queries seek the exact run or visit before applying the immutable
-// Journal cut. In particular, missing I/O and terminal facts do not scan
-// later visits or unrelated runs to prove absence.
 pub const TOOL_START_SQL: &str = concat!(
     "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_idx WHERE conversation_id=rustx_conversation_row() AND event_tool_call_id=?1 AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?2"),
@@ -225,7 +222,6 @@ pub fn page(
     if start == 0 || start > cut.read.journal || limit > 32 {
         return Err(invalid());
     }
-    // Only bounded original identity fields are read; a generic J body is never hydrated.
     let run: Option<String> = connection.query_row(
         "SELECT CASE WHEN octet_length(event_run_id)<=8192 THEN event_run_id END FROM conversation_entries WHERE wire_sequence=?1 AND event_kind='workflow_started'",
         [start], |row| row.get(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
@@ -322,8 +318,6 @@ fn node(
         "workflow_node_output_recorded",
         TraceFieldKind::Result,
     )?;
-    // A recorded wait is historical evidence, never proof that its process is
-    // alive. Only a terminal establishes durable lifecycle at this read cut.
     let ending: Option<(String, String)> = connection
         .query_row(
             NODE_TERMINAL_SQL,

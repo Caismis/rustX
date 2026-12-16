@@ -35,9 +35,6 @@ pub struct StageTimes {
     pub creates: u64,
 }
 
-/// The sum of every exclusive leaf stage. Inclusive parent totals are
-/// deliberately not part of this sum; callers measure the real operation
-/// boundary and treat the difference as the unattributed remainder.
 impl StageTimes {
     #[must_use]
     pub fn exclusive_total_ns(&self) -> u64 {

@@ -76,8 +76,6 @@ fn mixed(scope: &ConversationId) -> Vec<ModelInputMessage> {
     ]
 }
 
-// This oracle retains the original flat representation, independently of the
-// tree's producer freeze function and unfinished hash state.
 fn flat_frozen(scope: &ConversationId, messages: &[ModelInputMessage]) -> Vec<FrozenModelInput> {
     messages
         .iter()
@@ -469,10 +467,6 @@ fn hashing_work_is_attributed_to_native_work_under_an_active_profile() {
     assert!(attributed >= (original_bytes + semantic_bytes) as u64);
 }
 
-/// The cross-domain lease contract: bodies the registry shares into a
-/// `SelectedInputManifest` must be the very allocations owned by the
-/// canonical Ledger and the active Surface, at the same history sizes the
-/// registry occupancy proof covers.
 #[test]
 fn manifest_ledger_and_surface_lease_the_same_body_at_8_64_512_4096() {
     let bodies = std::sync::Arc::new(rustx_conversation::bodies::CanonicalBodies::default());
@@ -512,7 +506,6 @@ fn manifest_ledger_and_surface_lease_the_same_body_at_8_64_512_4096() {
             selected.shared(h - 1).as_canonical().unwrap(),
             state.ledger().get(&id).unwrap()
         ));
-        // Re-binding the registry must not disturb already-leased bodies.
         state.bind_bodies(std::sync::Arc::clone(&bodies));
     }
 }

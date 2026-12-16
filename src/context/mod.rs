@@ -88,27 +88,16 @@ pub use tokens::{
 /// Independently durable typed checkpoint content and activations supply
 /// historical projection authority; this bundle never owns canonical insertion.
 pub struct ContextRuntime {
-    /// Provider-facing primary model frozen with the context capacity.
     pub(crate) primary_model: String,
-    /// The deterministic context engine, configured for this attempt's
-    /// model context window.
     pub(crate) engine: ContextEngine,
-    /// The provider-neutral summary service.
     pub(crate) summarizer: Arc<dyn ContextSummarizer>,
     /// Frozen composition bindings installed at Attempt admission, never a
     /// separate per-step preparation or commit pipeline.
     pub(crate) native_composition: crate::extensions::NativeContextComposition,
-    /// The one rustX-owned finite context-assembly contract. Extensions only
-    /// receive immutable invocation snapshots through this value.
     pub(crate) assembly: ContextAssembly,
-    /// The primary/summary output budgets and the summary input limit,
-    /// frozen at attempt admission.
     pub(crate) compaction_budgets: CompactionBudgets,
     pub(crate) maximum_summary_output: u32,
-    /// Static request-time System inputs frozen from the admitted resource
-    /// generation. Dynamic domain content enters through registered contributors.
     pub(crate) native_system: NativeContextInput,
-    /// Process-local resource generation that supplied `native_system`.
     pub(crate) resource_revision: crate::runtime::RuntimeResourceRevision,
     pub(crate) monotonic_clock: Arc<dyn MonotonicClock>,
 }
@@ -120,9 +109,6 @@ impl ContextRuntime {
     ) -> compaction_budget::CompactionBudget {
         compaction_budget::CompactionBudget::new(operation_id, self.monotonic_clock.clone())
     }
-    /// Test-only convenience wrapper for the explicit production-capable
-    /// assembly constructor. It requires the same admitted policy and clock
-    /// that the sibling `AgentExecution` receives; it never creates either.
     #[cfg(test)]
     pub(crate) fn for_attempt(
         estimator: Arc<dyn TokenEstimator>,
@@ -218,7 +204,6 @@ impl ContextRuntime {
         )
     }
 
-    /// Test-only constructor with an explicit attempt-owned status engine.
     #[cfg(test)]
     pub(crate) fn with_scripted_summarizer_and_assembly(
         engine: ContextEngine,

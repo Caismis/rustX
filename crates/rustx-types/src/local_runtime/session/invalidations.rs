@@ -34,14 +34,8 @@ pub struct SessionSummaryInvalidations {
 
 #[derive(Debug, Default)]
 struct SummaryInvalidationState {
-    /// Monotonic across Sessions, so one observer cursor orders every
-    /// publication this process made.
     sequence: u64,
-    /// The sequence of each Session's latest recorded publication.
     published: BTreeMap<SessionId, SessionInvalidation>,
-    /// Woken on every record. A `watch` is a level-triggered wake-up, not a
-    /// delivery channel: observers always reread the map above, so a coalesced
-    /// wake-up can never drop an invalidation.
     changed: Option<tokio::sync::watch::Sender<u64>>,
 }
 
@@ -50,7 +44,6 @@ struct SessionInvalidation {
     metadata_sequence: u64,
     membership_sequence: u64,
     retirement_sequence: u64,
-    /// Native catalog ownership, not the process-local delivery sequence above.
     retired_through: u64,
 }
 

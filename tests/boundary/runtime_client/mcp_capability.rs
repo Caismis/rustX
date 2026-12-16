@@ -19,7 +19,6 @@
 
 use super::super::support::runtime_client_conformance as conformance;
 
-/// The MCP capability projection, driven through both transports.
 mod projection_covers_mcp_origins {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn direct() {

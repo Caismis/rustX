@@ -1,18 +1,4 @@
-//! The fixtures of the in-crate scripted suites.
-//!
-//! The scripted [`ModelAdapter`](rustx::model::ModelAdapter) in [`fake`] and
-//! the scripted [`ContextSummarizer`](rustx::context::ContextSummarizer) in
-//! [`context`] are ordinary trait implementations, but binding either into a
-//! real runtime object — [`model`] for a catalog binding,
-//! [`runtime_client_fixture`] for a whole host — is only possible through a
-//! seam that does not exist in the published API. Everything here is
-//! therefore reachable only from the in-crate suites in [`super`], never
-//! from an integration-test binary and never from a consumer of the library.
-//!
-//! Fixtures shared with the remaining integration-test binaries live in
-//! [`super::common`] instead.
-
-#![allow(dead_code)] // every helper is used only by some suites
+#![allow(dead_code)]
 
 use std::sync::{Arc, OnceLock};
 
@@ -74,10 +60,6 @@ pub(crate) fn context_runtime(model: &Arc<FakeModel>) -> rustx::context::Context
     .expect("valid context runtime")
 }
 
-/// The isolated system-clock authority used by direct in-crate construction
-/// fixtures that do not need a manually advanced deadline. Production code
-/// never reaches this helper: composed runtime execution receives its clock
-/// from `ConversationRuntime`.
 pub(crate) fn default_monotonic_clock() -> Arc<dyn rustx::runtime::MonotonicClock> {
     static CLOCK: OnceLock<Arc<dyn rustx::runtime::MonotonicClock>> = OnceLock::new();
     Arc::clone(CLOCK.get_or_init(|| {
@@ -86,10 +68,6 @@ pub(crate) fn default_monotonic_clock() -> Arc<dyn rustx::runtime::MonotonicCloc
     }))
 }
 
-/// The explicit default execution authority for direct in-crate execution
-/// fixtures. The policy and clock are passed separately to context and Agent
-/// Loop construction from this same helper, so a fixture cannot accidentally
-/// create two elapsed-time authorities.
 pub(crate) fn default_execution_policy() -> crate::agent::execution::AgentExecutionRuntimePolicy {
     crate::agent::execution::AgentExecutionRuntimePolicy {
         asynchronous: None,
@@ -97,15 +75,8 @@ pub(crate) fn default_execution_policy() -> crate::agent::execution::AgentExecut
         model_timeout_policy: rustx::model::ModelTimeoutPolicy::default(),
         tool_deadline_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
         monotonic_clock: default_monotonic_clock(),
-        // A direct in-crate execution fixture owns no runtime resource
-        // generation, so it hands out no subagent resolution authority.
         subagent_context: None,
         workflow_output: None,
-        // Reminder/projection mode only. Tool authorization reads the
-        // attempt lifecycle (`inert` / [`full_access_lifecycle`] are Full
-        // Access; Plan fixtures must opt in).
-        // Direct-loop fixtures start after mode initialization. Native
-        // ConversationRuntime tests exercise first-context reminder admission.
         last_permission_reminder_mode: Some(crate::runtime::ApprovalMode::FullAccess),
         permission_task_message: None,
         recovered_permission_task_message: None,
@@ -113,22 +84,11 @@ pub(crate) fn default_execution_policy() -> crate::agent::execution::AgentExecut
     }
 }
 
-/// Non-interactive fixture lifecycle with Full Access pre-tool policy.
-///
-/// Equivalent to [`rustx::agent::AttemptLifecycle::inert`] after #544: both
-/// authorize Full Access. Prefer this name at `AgentExecution` construction
-/// sites so permission intent stays explicit.
 #[must_use]
 pub(crate) fn full_access_lifecycle() -> rustx::agent::AttemptLifecycle {
     rustx::agent::AttemptLifecycle::inert()
 }
 
-/// The immutable attempt model snapshot of a loop suite.
-///
-/// The binding is resolved through a real fixture catalog — explicit
-/// endpoint, explicit credential, validated limits and capabilities — so a
-/// loop suite exercises the same selection path production uses; only the
-/// adapter behind it is scripted.
 pub fn attempt_model(
     adapter: std::sync::Arc<dyn rustx::model::ModelAdapter>,
     model: &str,
@@ -136,11 +96,6 @@ pub fn attempt_model(
     attempt_model_with_window(adapter, model, 10_000_000, 512)
 }
 
-/// A redacted attempt model view of one model reference.
-///
-/// Wire-contract suites need a well-formed `AttemptModelView` without
-/// standing up a catalog binding: the value is protocol payload there, not a
-/// resolution under test.
 pub fn attempt_model_view(reference: &str) -> rustx::model::AttemptModelView {
     let capabilities = rustx::model::ModelCapabilities::text_only();
     let primary = rustx::model::ModelInvocationView {
@@ -162,7 +117,6 @@ pub fn attempt_model_view(reference: &str) -> rustx::model::AttemptModelView {
     }
 }
 
-/// The attempt model snapshot of a loop suite with explicit limits.
 pub fn attempt_model_with_window(
     adapter: std::sync::Arc<dyn rustx::model::ModelAdapter>,
     model: &str,
@@ -185,8 +139,6 @@ pub fn attempt_model_with_window(
     .unwrap()
 }
 
-/// Without uv, the shared prerequisite skips a boundary only where the
-/// toolchain is optional; a present uv is returned in either mode.
 #[test]
 fn uv_prerequisite_skips_only_an_optional_toolchain() {
     use super::common::provider_emulator::uv_prerequisite;
@@ -206,8 +158,6 @@ fn uv_prerequisite_skips_only_an_optional_toolchain() {
     }
 }
 
-/// Where the toolchain is mandatory, a missing uv fails the boundary instead
-/// of letting it pass unexercised.
 #[test]
 #[should_panic(
     expected = "RUSTX_REQUIRE_PROVIDER_EMULATOR is set but uv is not on PATH; fixture boundary cannot run"

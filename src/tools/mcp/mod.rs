@@ -165,8 +165,6 @@ mod tasks;
 #[cfg(test)]
 mod test_context;
 mod tool_index;
-/// Deterministic MCP ownership synchronization seams used by the M9c
-/// regressions. Test-only: no production path constructs these.
 #[cfg(test)]
 #[cfg_attr(not(feature = "mcp-fixture"), allow(dead_code))]
 pub(crate) use rustx_types::tools::mcp::test_sync;
@@ -196,8 +194,6 @@ pub(crate) use generation::{
     McpRuntimeRetirementRegistry,
 };
 pub use invalidation::{McpInvalidationGuard, McpInvalidationState};
-/// The fixed rustX-owned multi-round-trip bound, re-exported for the
-/// in-crate boundary suite that proves both sides of it.
 #[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) use mrtr::MCP_MRTR_MAX_ROUNDS;
 pub use names::{
@@ -229,17 +225,10 @@ pub fn supported_protocol_versions() -> Vec<ProtocolVersion> {
     versions
 }
 
-/// Whether a revision defines the inline (`server/discover` +
-/// `subscriptions/listen`) lifecycle rather than the legacy
-/// `initialize` handshake and bare `tools/list_changed` notification.
 fn uses_inline_lifecycle(version: &ProtocolVersion) -> bool {
-    // rmcp compares revisions by their ISO-8601 string exactly this way.
     version.as_str() >= ProtocolVersion::V_2026_07_28.as_str()
 }
 
-/// The revision rustX offers to a peer that only speaks the legacy
-/// `initialize` handshake: the newest known revision that predates the
-/// inline lifecycle.
 fn legacy_handshake_version() -> ProtocolVersion {
     supported_protocol_versions()
         .into_iter()
@@ -466,16 +455,6 @@ impl std::fmt::Debug for PluginServerOrigin {
 }
 
 impl McpServerBinding {
-    /// One generated registration for an Agent Plugins package server.
-    ///
-    /// The registration key is the plugin-qualified identity
-    /// `plugin:<plugin>:<raw-server>`; the package's own server and tool names
-    /// stay raw, so routing and exact-tool permissions never see an alias.
-    /// The transport keeps the package's declared command, arguments,
-    /// environment and working directory verbatim — the launch adaptation that
-    /// resolves `${PLUGIN_ROOT}`/`${PLUGIN_DATA}` and package-relative
-    /// programs against the materialized package root is owned by the Client
-    /// launch boundary, not by this registration.
     #[must_use]
     pub(crate) fn from_plugin(
         origin: PluginServerOrigin,
@@ -515,7 +494,6 @@ impl McpServerBinding {
         }
     }
 
-    /// Expand Workspace headers identically for transport and redaction.
     fn http_header_value(&self, value: &str) -> Result<String, McpError> {
         if self.plugin.is_none() && self.credentials.client_owned {
             self.credentials
@@ -526,8 +504,6 @@ impl McpServerBinding {
         }
     }
 
-    /// Freeze every accepted credential input at the native connection owner,
-    /// including bindings constructed without the configuration parser.
     pub(crate) fn with_connection_redactions(&self, server_id: &McpServerId) -> Self {
         let mut binding = self.clone();
         let mut values = Vec::new();
@@ -549,8 +525,6 @@ impl McpServerBinding {
             McpTransportConfig::StreamableHttp { headers, .. } => {
                 let mut header = |name: &str, value: &str| {
                     values.push(crate::model::catalog::ResolvedCredential::new(value));
-                    // The scheme is framing; a peer authenticates with the
-                    // token and may echo it without the complete field value.
                     if (name.eq_ignore_ascii_case(http::header::AUTHORIZATION.as_str())
                         || name.eq_ignore_ascii_case(http::header::PROXY_AUTHORIZATION.as_str()))
                         && let Some(token) = diagnostics::bearer_token(value)
@@ -750,8 +724,6 @@ mod tests {
     /// genuinely unknown and the legacy fallback is the point.
     #[test]
     fn a_managed_package_is_offered_discover_while_unknown_peers_keep_auto() {
-        // The synthesized id proves `python_server_id` lands in the namespace;
-        // the literal proves the rule is the namespace itself, not one folder.
         let synthesized = crate::tools::python::python_server_id("tasks-tool");
         for managed in [synthesized.as_str(), "python:anything"] {
             assert_eq!(

@@ -44,7 +44,6 @@ pub(super) fn binding(source: &ToolSourceId) -> McpServerBinding {
     }
 }
 
-/// Exercise selection and freezing before supplying the unrelated model fixture.
 fn source_spec(
     source: &ToolSourceId,
     binding: McpServerBinding,

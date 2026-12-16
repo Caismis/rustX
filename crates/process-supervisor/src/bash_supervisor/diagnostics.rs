@@ -136,15 +136,12 @@ impl Trace {
             .append(true)
             .open(&self.path)
         {
-            // One small append, no inherited descriptor or shared test-process state.
             let _ = file.write(&bytes);
         }
     }
 }
 
 pub fn record(event: Event) {
-    // Each dedicated supervisor has a single trace. The runner uses its own
-    // explicitly configured instance, never this process environment.
     static TRACE: std::sync::OnceLock<std::sync::Mutex<Option<Trace>>> = std::sync::OnceLock::new();
     let trace =
         TRACE.get_or_init(|| std::sync::Mutex::new(std::env::var_os(TRACE_ENV).map(Trace::new)));
@@ -175,8 +172,6 @@ impl FixtureControl {
     }
 }
 
-/// Explicit fixture-only pause after the native stop observation. Diagnostics
-/// are recorded first; the fixture releases this before the exact owner is resumed.
 pub(crate) fn after_anchor_stop() {
     use std::io::Read;
     if let Some(path) = std::env::var_os(ANCHOR_STOP_GATE_ENV) {

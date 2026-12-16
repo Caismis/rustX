@@ -463,7 +463,7 @@ async fn simultaneous_candidates_share_the_coordinators_source_preparation_bound
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One scenario compares both completion orders and every publication output.
+#[allow(clippy::too_many_lines)]
 async fn reverse_mcp_completion_keeps_identity_order_and_isolates_optional_failure() {
     let dir = tempfile::tempdir().unwrap();
     let handshakes = watch::channel(Handshakes::default()).0;
@@ -829,7 +829,7 @@ async fn dropped_parallel_preparation_cancels_lists_and_settles_owners() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One interleaving proves queued cancellation without releasing the active candidate.
+#[allow(clippy::too_many_lines)]
 async fn queued_candidate_cancels_without_waiting_for_another_candidates_sources() {
     let dir = tempfile::tempdir().unwrap();
     let handshakes = watch::channel(Handshakes::default()).0;
@@ -854,9 +854,6 @@ async fn queued_candidate_cancels_without_waiting_for_another_candidates_sources
         0
     );
 
-    // The active owner captured no settlement observer. These channels can
-    // therefore only report the subsequently queued candidate while every
-    // listing of the active candidate remains blocked.
     let (waiting_tx, mut waiting_rx) = tokio::sync::mpsc::unbounded_channel();
     *coordinator.inner.source_waiting.lock().unwrap() = Some(waiting_tx);
     let (settled_tx, mut settled_rx) = tokio::sync::mpsc::unbounded_channel();

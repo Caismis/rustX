@@ -1,4 +1,3 @@
-//! The native Session owner supplies both the `ProductRoot` and live Human provenance.
 use super::{
     ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority, ScheduleCommandResult,
     ScheduleContext, ScheduleId, ScheduleList, SchedulePreparation, ScheduleValue, SchedulerStore,
@@ -28,7 +27,6 @@ struct ControlInner {
     bound: OnceLock<BoundControl>,
 }
 
-/// Bound only by the native user-Session owner, never by a child composition.
 #[derive(Clone)]
 pub(crate) struct ScheduleControl(Arc<ControlInner>);
 
@@ -102,7 +100,6 @@ impl ScheduleControl {
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<ScheduleCommandResult, String> {
         let bound = self.bound()?;
-        // A newer Human handoff cannot replace the request during this commit.
         let grant = grant.lock().expect("Schedule request grant");
         let grant = grant
             .as_ref()
@@ -155,7 +152,6 @@ impl ScheduleControl {
     }
 }
 
-/// Borrowed from the owning `AgentExecution`, so it cannot survive settlement.
 #[derive(Clone)]
 pub(crate) struct ScheduleToolContext<'a> {
     pub control: ScheduleControl,

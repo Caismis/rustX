@@ -1,16 +1,8 @@
-//! Apply-unit ownership and composition of independently published units.
-//!
-//! Each composed unit owns a fixed set of configuration keys. Composition
-//! moves a unit's values, provenance and component revision together; the
-//! same rules serve source availability, retained Session bindings and the
-//! runtime generation (see [`super::generation`]).
 use super::{
     BTreeMap, CurrentRuntimeConfig, IndependentPolicy, Origin, ProspectiveSessionConfig,
     RuntimeLayer, application,
 };
 
-/// Fixed unit ownership, shared by source and runtime projections. Replacing
-/// the owned keys also removes provenance for fields no longer authored.
 pub(crate) fn copy_unit_provenance(
     target: &mut BTreeMap<String, Origin>,
     source: &BTreeMap<String, Origin>,

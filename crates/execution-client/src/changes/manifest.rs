@@ -1,5 +1,3 @@
-//! Private immutable page file. A page boundary is also a stable comparison
-//! index, even when two native paths have the same lossy display spelling.
 use super::{ChangedFile, ChangesSummary, FileSource};
 use rustx_execution_protocol::changes::{CHANGE_PAGE_BYTES, CHANGE_PAGE_FILES};
 use std::{
@@ -26,7 +24,6 @@ impl Manifest {
         directory: &Path,
         mut rows: Vec<(ChangedFile, FileSource)>,
     ) -> Result<Self, String> {
-        // The input is in native path order, which breaks display ties.
         rows.sort_by(|(left, _), (right, _)| left.display.cmp(&right.display));
         let total = rows.len();
         let added = rows.iter().map(|(file, _)| file.added).sum();
@@ -47,8 +44,6 @@ impl Manifest {
                 deleted,
                 files: Vec::new(),
             };
-            // Measure actual escaped row bytes. The empty array's brackets
-            // stay in the header, and `null` is replaced by the next offset.
             let mut bytes = serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() - 4;
             while let Some((row, _)) = rows.peek() {
                 let end = loaded + 1;

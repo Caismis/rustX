@@ -25,9 +25,6 @@ use std::ffi::{OsStr, OsString};
 /// owned by the Activity observation IPC (Issue #178).
 pub async fn run_process(arguments: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> i32 {
     let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
-    // The internal subagent-child mode (Issue #60): one exact flag, no
-    // paths — the typed startup specification arrives over the inherited
-    // control channel (fd 0).
     if arguments
         .iter()
         .any(|argument| argument == OsStr::new("--subagent-child"))
@@ -62,7 +59,7 @@ pub async fn run_process(arguments: impl IntoIterator<Item = impl Into<OsString>
     }
 }
 
-#[allow(clippy::too_many_lines)] // finite command routing and output ownership
+#[allow(clippy::too_many_lines)]
 async fn run_configuration_command(command: super::cli::Command) -> i32 {
     use super::cli::Command;
     use super::diagnostics::{Report, Validity};
@@ -158,7 +155,6 @@ async fn run_configuration_command(command: super::cli::Command) -> i32 {
         } => {
             let (report, launch) = super::diagnostics::inspect("doctor", &request, &host);
             if let Some(launch) = launch {
-                // Install cancellation listeners before publishing a plan or starting effects.
                 let (Ok(mut interrupt), Ok(mut terminate)) = (
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()),
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()),
@@ -166,7 +162,6 @@ async fn run_configuration_command(command: super::cli::Command) -> i32 {
                     return 1;
                 };
                 let plan = super::probes::plan(&launch, prepare);
-                // Flush effect disclosure before the first credential or external boundary.
                 let mut stdout = std::io::stdout();
                 if writeln!(stdout, "{}", plan.render(json))
                     .and_then(|()| stdout.flush())

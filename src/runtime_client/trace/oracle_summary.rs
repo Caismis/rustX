@@ -31,8 +31,6 @@ use crate::observation::trace::bounds::{TracePreview, identity_fits};
 use crate::observation::trace::types::{TraceSystemPromptPresentation, TraceSystemPromptState};
 
 impl TraceProjection<'_> {
-    /// One indexed predecessor seek shared by BOTH immutable comparisons.
-    /// `RequestNotFound` is absence; every other durable error propagates.
     pub(super) fn original_previous_request(
         &self,
         anchor_sequence: u64,
@@ -76,7 +74,6 @@ impl TraceProjection<'_> {
     }
 }
 
-/// The full frozen snapshot is loaded once, never separately per relationship.
 pub(super) enum OriginalPreviousRequest {
     None,
     Unavailable(crate::runtime::identity::RequestId),

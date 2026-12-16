@@ -1,4 +1,3 @@
-//! Request snapshot and model-turn start regressions: start validation.
 use crate::durable::sqlite::request::configuration;
 
 use crate::durable::model::snapshot::ModelRequestOwner;
@@ -16,7 +15,6 @@ use rustx_types::events::types::RuntimeEvent;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{AttemptId, RequestId};
 
-// Fresh-start reuse must preserve the independent native Journal validator.
 pub(super) fn fresh_start_fixture() -> (SqliteConversationStore, RequestSnapshot, Vec<MessageBlock>)
 {
     let store = store();

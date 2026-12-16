@@ -19,8 +19,6 @@ fn year_length(date: NaiveDate) -> i64 {
     if date.leap_year() { 366 } else { 365 }
 }
 
-/// Week one contains at least four days in the new year. Its fourth day
-/// determines the week year, including at either end of a calendar year.
 fn week_number(fourth_day: NaiveDate) -> i64 {
     i64::from(fourth_day.ordinal0() / 7 + 1)
 }
@@ -81,8 +79,6 @@ impl RRule {
             || entries.binary_search(&(-1 - (total - day) / 7)).is_ok()
     }
 
-    /// DSH validates positions against a structural upper bound, before
-    /// ignoring positions that happen to be absent in a shorter period.
     pub(super) fn validate_positions(&mut self) -> Result<(), String> {
         if self.positions.is_empty() {
             return Ok(());
@@ -150,7 +146,6 @@ impl RRule {
         selected.dedup();
     }
 
-    /// Number of whole frequency periods from the one containing DTSTART.
     fn period(&self, date: NaiveDate) -> i64 {
         let start = self.start.date();
         match self.frequency {
@@ -176,7 +171,6 @@ impl RRule {
             Frequency::Weekly => {
                 let first =
                     start.week(self.week_start).first_day() + Days::new(7 * u64::from(index));
-                // The reference truncates its initial week at DTSTART before BYSETPOS.
                 (first.max(start), first + Days::new(7))
             }
             Frequency::Monthly => {
@@ -194,11 +188,7 @@ impl RRule {
         }
     }
 
-    // After a whole Gregorian cycle of empty aligned periods the wall pattern
-    // must repeat. Count each period just once across offset changes, and
-    // restart the proof if a skipped date hid a period. Gaps alone prove nothing.
     fn always_empty(&self, search: &mut Search, index: i64) -> bool {
-        // The initial weekly period can be truncated before position selection.
         if index == 0 && self.frequency == Frequency::Weekly {
             return false;
         }
@@ -247,9 +237,6 @@ impl RRule {
                     .filter(|&day| self.matches(day))
                     .map(midnight),
             );
-            // Index the product of matching days and clock times without
-            // materializing it. BYSETPOS applies to this full wall period
-            // before clipping to the valid portion of a timezone segment.
             let slots = rank(self.times.len());
             let size = rank(days.len()) * slots;
             if !self.positions.is_empty() {

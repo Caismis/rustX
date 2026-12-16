@@ -1,6 +1,3 @@
-//! Configuration requests outside any attachment: User/Workspace sources,
-//! Session settings, MCP probes and reconciliation. Mutations
-//! commit through the manager; reads materialize off the async executor.
 use std::sync::Arc;
 
 use super::AppServerConnection;
@@ -267,8 +264,7 @@ impl AppServerConnection {
         Ok(MethodResult::McpProbe { result })
     }
 
-    /// Serve one admitted configuration request.
-    #[allow(clippy::too_many_lines)] // One arm per configuration method.
+    #[allow(clippy::too_many_lines)]
     pub(super) async fn configuration(
         &self,
         method: Method,
@@ -1031,7 +1027,6 @@ impl AppServerConnection {
                 .map_err(|error| source_read_error(&error))?;
                 Ok(MethodResult::SettingsValueChunk { chunk })
             }
-            // `Family::of` routes only configuration requests here.
             _ => Err(domain(ErrorData::OperationFailed)),
         }
     }

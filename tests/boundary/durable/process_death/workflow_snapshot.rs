@@ -267,7 +267,6 @@ async fn workflow_start_crash_after_commit_retains_complete_valid_binding() {
         "retained snapshot must preserve exact admitted editor layout"
     );
 
-    // Inspection and reopen never append canonical history or replay model/tool work.
     assert_eq!(durable.journal().len(), journal_before);
     assert_eq!(durable.canonical().len(), canonical_before);
 
@@ -307,8 +306,6 @@ async fn workflow_interrupted_node_and_held_child_retains_visit_and_snapshot_wit
         CRASH_WORKFLOW_YAML,
     );
     let mut process = lab.spawn(child::WORKFLOW_RUN_START, None);
-    // Block until the external provider emulator receives the admitted child agent request
-    // and holds the child turn mid-stream before emitting `workflow_output`.
     emulator.await_gate("workflow-child-admitted").await;
     process.sigkill();
 
@@ -391,7 +388,6 @@ async fn workflow_interrupted_node_and_held_child_retains_visit_and_snapshot_wit
     );
     assert_eq!(durable.canonical().len(), canonical_before);
 
-    // Real reopened runtime process settles the dead held child cleanly without inventing a live workflow owner or dispatching model/tool work.
     let mut reopened = lab.spawn(child::WORKFLOW_RUN_REOPEN, None);
     assert_eq!(
         reopened.wait_note_prefixed("workflow-reopen:"),

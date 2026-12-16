@@ -1,4 +1,3 @@
-//! Shared, process-local MCP metadata. Physical transports stay with their owners.
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -101,15 +100,12 @@ impl CatalogKey {
             let endpoint = scope.endpoint().ok()?;
             endpoint.control()?;
             let admission = endpoint.admission()?;
-            // The Client instance is the process environment authority. Its
-            // Session, context and connection generation are ownership IDs.
             fingerprint.add(&serde_json::to_vec(&admission.instance).ok()?);
             if scope.delegated_work().is_some() {
                 fingerprint.add(&serde_json::to_vec(&admission.environment).ok()?);
             }
         }
         if let Some(reference) = plugin.and_then(|plugin| plugin.reference.as_ref()) {
-            // The package and writable data roots depend on these two fields.
             fingerprint.add(reference.authority.as_bytes());
             fingerprint.add(reference.cache_key.as_bytes());
         }
@@ -119,7 +115,6 @@ impl CatalogKey {
         })
     }
 
-    /// Opaque position namespace. Never use a peer-provided cursor here.
     pub(crate) fn cursor_domain(self, reading_scope: &[u8]) -> String {
         use std::fmt::Write as _;
         let mut result = String::with_capacity(64);
@@ -138,7 +133,6 @@ impl CatalogKey {
     }
 }
 
-// A process-local salt keeps fingerprints private and unrelated across restarts.
 struct Fingerprint(Sha256);
 
 impl Fingerprint {
@@ -163,7 +157,6 @@ impl Fingerprint {
     }
 }
 
-/// A complete immutable discovery. The tools are stored in raw-name order.
 pub(crate) struct McpCatalogSnapshot {
     pub(crate) version: u64,
     pub(crate) discovery: Arc<McpDiscoveryOutcome>,
@@ -193,7 +186,7 @@ impl McpCatalogSnapshot {
             ))
             .expect("server display encodes")
             .len()
-            + 32; // keys and punctuation in the snapshot envelope
+            + 32;
         Arc::new(Self {
             version: NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             discovery,
@@ -274,8 +267,6 @@ pub(crate) fn get(key: CatalogKey) -> Option<Arc<McpCatalogSnapshot>> {
         .get(key, Instant::now())
 }
 
-/// Gate the miss only. A caller rechecks the store under this guard and retains
-/// it through discovery and physical settlement. Dropping a waiter has no effect on the owner.
 pub(crate) async fn acquire(key: CatalogKey) -> Result<OwnedMutexGuard<()>, McpError> {
     let gate = {
         let mut store = store().lock().expect("MCP catalog store");
@@ -296,15 +287,11 @@ pub(crate) async fn acquire(key: CatalogKey) -> Result<OwnedMutexGuard<()>, McpE
     Ok(gate.lock_owned().await)
 }
 
-/// A publication right tied to one observation. Superseding discovery and
-/// invalidation both revoke it inside the same mutex as installation.
 pub(crate) struct CatalogTicket {
     key: CatalogKey,
     sequence: u64,
 }
 
-/// Captured with a resolved definition. Revocation fences future publications
-/// from this authority while its existing Session can continue live validation.
 #[derive(Clone)]
 pub(crate) struct CatalogPublication {
     key: CatalogKey,
@@ -320,8 +307,6 @@ impl CatalogPublication {
         Self::capture_locked(key, &mut store().lock().expect("MCP catalog store"))
     }
 
-    /// Accept a refresh before it queues for discovery. Only observations
-    /// started after this revocation can supply the replacement snapshot.
     pub(crate) fn capture_refresh(key: CatalogKey) -> Option<Self> {
         let mut store = store().lock().expect("MCP catalog store");
         store.invalidate(key);

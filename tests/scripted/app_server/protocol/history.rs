@@ -1,7 +1,4 @@
-//! Bounded historical reads: cold trace pages, durable Session reads that never
-//! compose a runtime, editor and origin history, and lineage cuts shared by
-//! branch and fork.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 #[path = "hook_lineage.rs"]
 mod hook_lineage;
@@ -214,8 +211,6 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             }
         }
         assert_eq!(String::from_utf8(content).unwrap(), text);
-        // The same historical native cut discovers deferred canonical fields
-        // without attaching this reader or loading a complete conversation.
         let source_cut = page.read_cut.source_cut.as_ref().unwrap().read.entry_cut();
         let MethodResult::CheckpointPage { page: messages } = call(
             &connection,
@@ -529,9 +524,6 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
         )
         .await;
         f.gates[0].wait_entered().await;
-        // Join the real source-preparation boundary. The provider is parked,
-        // so no execution or synchronous publication owner can advance while
-        // we prove that the read routes themselves preserve the native cut.
         let native = f.manager.configuration_host(&target.session_id).unwrap();
         native.inner.park_projection_worker();
         let before = call(
@@ -694,7 +686,7 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // One native source proves both lineage destinations and Retry through the public protocol.
+#[allow(clippy::too_many_lines)]
 async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_retry() {
     Box::pin(bounded(async {
         use crate::durable::{SqliteConversationStore};
@@ -753,8 +745,6 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             assert_eq!(tail.usage.as_ref().unwrap().total_tokens, Some(120));
             assert_eq!(tail.timing.as_ref().unwrap().generation_ms, Some(1280));
             assert_eq!(projected.entries.iter().filter(|entry| entry.completed_response.is_some()).count(), 2);
-            // As a Harness fork folds its copied prefix, the child's totals and
-            // context reading include both inherited turns, without owning them.
             let totals = projected.statistics.unwrap();
             assert_eq!((totals.turns, totals.model_requests, totals.requests_with_usage, totals.completed_responses), (2, 2, 2, 2));
             assert_eq!(totals.reported_usage.unwrap().total_tokens, Some(240));
@@ -767,7 +757,6 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             let MethodResult::Checkpoint {checkpoint:attached}=call(&connection,41980,Method::SessionCheckpoint{target:child_target.clone(),trace_records:vec![]}).await else {panic!("checkpoint")};
             assert_eq!(attached.snapshot.transcript.entries.last().unwrap().completed_response.as_ref(), Some(&tail));
             call(&connection, 4199, Method::SessionDetach { target: child_target }).await;
-            // Both independent and in-Session children remain native anchors on another copy.
             for again_fork in [false, true] {
                 let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } }
                     else { Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } };
@@ -817,8 +806,6 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         let retry_conversation = session.active_conversation_id.clone();
         let retry = SqliteConversationStore::open_existing(session.active_conversation_id, &destination.database_path).unwrap();
         assert_eq!(retry.load_canonical().unwrap().len(), 2);
-        // Ancestor rows keep the owning source conversation inside their cut,
-        // so their fields and content never resolve in the selected store.
         let MethodResult::SessionTraceHistory { page: lineage_page, .. } = call(&connection, 41_981, Method::SessionTraceHistory {
             session_id: session.id.clone(), node_id: Some(session.active_node.clone()), before: None, limit: 32,
         }).await else { panic!("composed lineage trace") };
@@ -838,7 +825,6 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             ancestor_cut.source_cut.as_ref().unwrap().read.conversation_id,
             source.active_conversation_id
         );
-        // Regenerate keeps only the prefix before the retried input: one turn.
         let mut retried = crate::observation::transcript::transcript_page_view(retry.load_transcript_page(None, 64).unwrap()).unwrap();
         crate::runtime_client::response::native_oracle_decorate(&retry, &mut retried).unwrap();
         let totals = retried.statistics.unwrap();
@@ -949,7 +935,6 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
         drop(access);
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
-        // An in-Session version whose only parent-owned content is turn a.
         let MethodResult::SessionTransition { session, .. } = call(
             &connection,
             4010,
@@ -1024,7 +1009,6 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
         else {
             panic!("held ancestor page")
         };
-        // The user returns to the original version and keeps chatting there.
         turn("user-c", "assistant-c", "c");
         let MethodResult::SessionTraceHistory { page: second, .. } =
             call(&connection, 5004, history()).await
@@ -1618,7 +1602,6 @@ async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
             ),
             "the advertised cut is served while the node still has no own entries"
         );
-        // The node's first prompt after the branch advances its head.
         let child = SqliteConversationStore::open_bound_existing(
             session.active_conversation_id.clone(),
             &f.manager

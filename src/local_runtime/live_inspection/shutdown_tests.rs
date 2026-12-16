@@ -58,8 +58,6 @@ async fn failed_connection_is_reported_only_after_survivors_join_and_persists() 
         let (failed, failure_recorded) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let mut failure = None;
-            // The survivor is explicitly held, so this actual join result
-            // necessarily belongs to the failed connection.
             record_connection_failure(&mut failure, connections.join_next().await.unwrap());
             assert!(failure.is_some());
             failed.send(()).unwrap();

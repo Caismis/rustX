@@ -129,12 +129,6 @@ use crate::events::interaction::{
 /// it is deliberately not configurable.
 pub(crate) const MCP_MRTR_MAX_ROUNDS: usize = 10;
 
-/// The most input requests one `InputRequiredResult` may carry.
-///
-/// Every supported request contributes at least one question, and one
-/// questionnaire carries at most [`MAX_QUESTIONNAIRE_QUESTIONS`] questions,
-/// so a larger request map could never produce a publishable questionnaire.
-/// Bounding it here rejects the payload before any translation work happens.
 pub(super) const MCP_MRTR_MAX_INPUT_REQUESTS: usize = MAX_QUESTIONNAIRE_QUESTIONS;
 
 /// The most bytes of opaque `requestState` rustX will retain and echo.
@@ -144,105 +138,57 @@ pub(super) const MCP_MRTR_MAX_INPUT_REQUESTS: usize = MAX_QUESTIONNAIRE_QUESTION
 /// invocation's execution-local state without limit.
 pub(super) const MCP_MRTR_MAX_REQUEST_STATE_BYTES: usize = 8 * 1024;
 
-/// The most bytes of serialized `inputResponses` one continuation may carry.
 pub(super) const MCP_MRTR_MAX_INPUT_RESPONSES_BYTES: usize = 16 * 1024;
 
-/// The most bytes of `elicitation/create` request payload rustX will
-/// translate, per round.
 pub(super) const MCP_MRTR_MAX_INPUT_REQUESTS_BYTES: usize = 64 * 1024;
 
-/// The opaque protocol continuation state of one in-flight MRTR invocation.
-///
-/// Both fields are **protocol-owned**: `request_state` is echoed byte for
-/// byte and never parsed, and `input_responses` is built only from a typed
-/// Questionnaire settlement. The value lives on the executor's stack for the
-/// lifetime of one invocation and is dropped at terminal settlement; it never
-/// enters canonical history, Goal/Workflow/Subagent durable state, or the
-/// model-issued `ToolCall` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct McpContinuation {
-    /// The exact `requestState` string the previous round returned.
     pub(super) request_state: Option<String>,
-    /// The client responses to the previous round's `inputRequests`.
     pub(super) input_responses: Option<InputResponses>,
 }
 
 impl McpContinuation {
-    /// Whether this continuation carries nothing at all, which would make the
-    /// next round byte-identical to the previous one.
     pub(super) fn is_empty(&self) -> bool {
         self.request_state.is_none() && self.input_responses.is_none()
     }
 }
 
-/// How one typed rustX answer becomes the exact JSON value the server's own
-/// schema declared.
-///
-/// The choice variants hold the underlying protocol values **positionally**,
-/// indexed exactly like the question's declared options. That is what makes a
-/// display label pure presentation: a duplicated title, a client-reserved
-/// word, or a forged string cannot select a different value, because the
-/// response never carries one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PropertyValues {
-    /// A JSON string.
     Text,
-    /// A JSON number, integral or fractional.
     Number,
-    /// A JSON number with no fractional part.
     Integer,
-    /// A JSON boolean.
     Boolean,
-    /// One of these values, addressed by option index.
     SingleSelect(Vec<serde_json::Value>),
-    /// A JSON array of these values, addressed by option index.
     MultiSelect(Vec<serde_json::Value>),
 }
 
-/// One question rustX derived from one MCP elicitation property.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PropertySlot {
-    /// Index into [`ElicitationPlan::requests`].
     request_index: usize,
-    /// The MCP property name this question answers.
     property: String,
-    /// Whether the elicitation schema marks the property required.
     required: bool,
-    /// How a typed answer becomes this property's schema-valid JSON value.
     values: PropertyValues,
 }
 
-/// One `elicitation/create` request inside the round, in deterministic key
-/// order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RequestPlan {
-    /// The server-assigned `inputRequests` key. It is echoed verbatim as the
-    /// `inputResponses` key, so the mapping is exact, not positional.
     key: String,
 }
 
-/// The complete, validated translation of one `InputRequiredResult`'s
-/// elicitation requests.
-///
-/// Constructing a plan proves the whole payload is representable: nothing is
-/// published until the plan exists, so a mixed supported/unsupported request
-/// set never produces a partial prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ElicitationPlan {
     questionnaire: QuestionnaireSpecification,
-    /// One entry per question, in question order.
     slots: Vec<PropertySlot>,
     requests: Vec<RequestPlan>,
 }
 
 impl ElicitationPlan {
-    /// The bounded questionnaire to publish through the runtime-owned
-    /// interaction coordinator.
     pub(super) fn questionnaire(&self) -> &QuestionnaireSpecification {
         &self.questionnaire
     }
 
-    /// The number of `inputRequests` this plan answers.
     #[cfg(test)]
     pub(super) fn request_count(&self) -> usize {
         self.requests.len()
@@ -285,8 +231,6 @@ impl ElicitationPlan {
             QuestionnaireResponse::Declined => None,
             QuestionnaireResponse::Submitted(submission) => Some(submission),
         };
-        // property answers per request index, and whether any required
-        // property of that request is still unanswered.
         let mut content: Vec<serde_json::Map<String, serde_json::Value>> =
             vec![serde_json::Map::new(); self.requests.len()];
         let mut answered: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.requests.len()];
@@ -309,9 +253,6 @@ impl ElicitationPlan {
                 slot.request_index == index && slot.required && !answered[index].contains(&question)
             });
             let result = if submission.is_none() || missing_required || content[index].is_empty() {
-                // `decline` is the protocol's own "no information, continue".
-                // It is never used for provider absence or cancellation:
-                // those never reach this function.
                 ElicitResult::new(ElicitationAction::Decline)
             } else {
                 ElicitResult::new(ElicitationAction::Accept)
@@ -333,7 +274,6 @@ impl ElicitationPlan {
 }
 
 impl PropertySlot {
-    /// The schema-valid MCP value for one typed answer to this question.
     fn value_of(
         &self,
         credentials: &crate::credentials::SourceCredentials,
@@ -351,9 +291,6 @@ impl PropertySlot {
             (PropertyValues::Text, QuestionnaireAnswer::Text(text)) => {
                 Ok(serde_json::Value::String(text.value.clone()))
             }
-            // The emitted number is built from the very `FiniteNumber` the
-            // runtime range-checked, so "validated value" and "emitted value"
-            // are the same bits, not two conversions of one decimal spelling.
             (PropertyValues::Number, QuestionnaireAnswer::Number(number)) => number
                 .value
                 .to_json_number()
@@ -380,9 +317,6 @@ impl PropertySlot {
                 }
                 Ok(serde_json::Value::Array(selected))
             }
-            // A custom answer has no legal spelling for an MCP question: every
-            // question this module publishes declares `allow_custom: false`,
-            // so the runtime refuses one before it ever reaches this mapping.
             (_, QuestionnaireAnswer::Custom(_)) => Err(format!(
                 "MCP elicitation property {property:?} accepts only its declared schema values"
             )),
@@ -391,14 +325,8 @@ impl PropertySlot {
     }
 }
 
-/// Why one `InputRequiredResult` cannot be served by rustX.
-///
-/// Every variant is a **deterministic terminal diagnostic** of the owning
-/// invocation. None of them publishes an interaction, calls a model, or
-/// discloses workspace state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct McpMrtrUnsupported {
-    /// The bounded model-facing diagnostic.
     pub(super) diagnostic: String,
 }
 
@@ -410,15 +338,10 @@ impl McpMrtrUnsupported {
     }
 }
 
-/// One MCP property translated into the provider-independent vocabulary.
 struct TranslatedProperty {
-    /// The declared legal answer shape.
     answer: AnswerSpecification,
-    /// How a typed answer to that shape becomes a schema-valid JSON value.
     values: PropertyValues,
-    /// The schema's own `title`, used as the question's tab header.
     title: Option<String>,
-    /// The schema's own `description`, shown with the prompt.
     description: Option<String>,
 }
 
@@ -462,8 +385,6 @@ pub(super) fn plan_round(
             encoded.len()
         )));
     }
-    // Pass one: every request kind must be supported before any question is
-    // built, so an unsupported kind can never produce a partial prompt.
     let mut forms = Vec::with_capacity(requests.len());
     for (key, request) in requests {
         let diagnostic_key = credentials.redact(key);
@@ -505,8 +426,6 @@ pub(super) fn plan_round(
             }
         }
     }
-    // Pass two: build the questionnaire. Question order is
-    // (input-request key, schema property order), both deterministic.
     let qualify = forms.len() > 1;
     let mut questions = Vec::new();
     let mut slots = Vec::new();
@@ -568,11 +487,6 @@ pub(super) fn plan_round(
         }
     }
     let questionnaire = QuestionnaireSpecification { questions };
-    // The one shared bounded-questionnaire contract, applied here so an
-    // unrepresentable schema becomes an MCP diagnostic rather than an opaque
-    // interaction-publication failure. It is the same validator the
-    // coordinator and the durable store apply, so a plan that survives it is
-    // publishable and settleable by construction.
     crate::events::interaction::validate_questionnaire(&questionnaire).map_err(|error| {
         McpMrtrUnsupported::new(format!(
             "the MCP elicitation requests do not form a valid rustX questionnaire: {error}"
@@ -585,11 +499,6 @@ pub(super) fn plan_round(
     }))
 }
 
-/// Validates one round's opaque `requestState` before it is retained.
-///
-/// # Errors
-///
-/// Returns a bounded diagnostic when the state exceeds the retention bound.
 pub(super) fn validate_request_state(state: Option<&str>) -> Result<(), McpMrtrUnsupported> {
     let Some(state) = state else {
         return Ok(());
@@ -625,13 +534,6 @@ fn ordered_properties(schema: &ElicitationSchema) -> Vec<(&str, &PrimitiveSchema
     }
 }
 
-/// The bounded prompt text of one derived question.
-///
-/// A single-property request keeps the server's own message verbatim. Any
-/// other shape appends the property path, which is what keeps question texts
-/// unique inside one questionnaire — `(input-request key, property name)` is
-/// unique by construction, and `validate_questionnaire` requires uniqueness.
-/// The schema's own `description`, when it has one, is shown between the two.
 fn question_text(
     message: &str,
     key: &str,
@@ -658,7 +560,6 @@ fn question_text(
     text
 }
 
-/// The bounded question tab label derived from the schema title or property.
 fn bounded_header(source: &str) -> String {
     let header: String = source.chars().take(MAX_QUESTION_HEADER_CHARS).collect();
     if header.trim().is_empty() {
@@ -705,8 +606,6 @@ fn translate_property(
                 Some(StringFormat::Date) => Some(TextFormat::Date),
                 Some(StringFormat::DateTime) => Some(TextFormat::DateTime),
                 Some(StringFormat::Uri) => Some(TextFormat::Uri),
-                // rustX has no deterministic, faithful email validator, and
-                // will not claim to support a constraint it cannot enforce.
                 Some(StringFormat::Email) => {
                     return Err(unsupported(
                         "rustX cannot faithfully validate the \"email\" string format",
@@ -725,9 +624,6 @@ fn translate_property(
                      text-answer bound, so no answer rustX can carry would satisfy it"
                 )));
             }
-            // rustX's own answer bound is *stricter* than an oversized
-            // maxLength, so narrowing it keeps every answer schema-valid; the
-            // server's constraint is still enforced, never discarded.
             let max_length = Some(match schema.max_length {
                 Some(max) => max.min(u32::try_from(MAX_TEXT_ANSWER_CHARS).unwrap_or(u32::MAX)),
                 None => u32::try_from(MAX_TEXT_ANSWER_CHARS).unwrap_or(u32::MAX),
@@ -812,8 +708,6 @@ fn translate_property(
     }
 }
 
-/// Translates one `enum` property, single- or multi-select, into a bounded
-/// choice question whose options are addressed by index.
 #[allow(
     clippy::too_many_lines,
     reason = "every enum shape and its cardinality contract belong in one place"
@@ -823,7 +717,6 @@ fn translate_enum(
     schema: &EnumSchema,
     unsupported: &impl Fn(&str) -> McpMrtrUnsupported,
 ) -> Result<TranslatedProperty, McpMrtrUnsupported> {
-    // (label, protocol value) pairs in the schema's own declared order.
     let (choices, multi, min_items, max_items, title, description) = match schema {
         EnumSchema::Single(SingleSelectEnumSchema::Untitled(single)) => (
             untitled_options(&single.enum_),
@@ -900,9 +793,6 @@ fn translate_enum(
                  {MAX_OPTION_LABEL_CHARS}-character bound"
             )));
         }
-        // Two rows a human cannot tell apart are refused deterministically
-        // rather than resolved arbitrarily, even though the *response*
-        // addresses an option by index and is never ambiguous to the runtime.
         if !labels.insert(label.clone()) {
             return Err(unsupported(&format!(
                 "two of its choices are both presented as {diagnostic_label:?}, which a human could not \
@@ -936,8 +826,6 @@ fn translate_enum(
                  selection could satisfy it"
             )));
         }
-        // A maxItems above the member count is vacuous; clamping it keeps the
-        // published bound answerable while enforcing the server's constraint.
         let max_selected = bound(max_items, "maxItems")?.map_or(count, |value| value.min(count));
         if min_selected > max_selected {
             return Err(unsupported(
@@ -989,8 +877,6 @@ fn titled_options(values: &[rmcp::model::ConstTitle]) -> Vec<(String, serde_json
         .collect()
 }
 
-/// A stable, human-meaningful ordering of the plan's request keys, used by
-/// diagnostics and tests.
 #[cfg(test)]
 impl ElicitationPlan {
     fn request_keys(&self) -> Vec<&str> {
@@ -1090,9 +976,6 @@ mod tests {
         )
     }
 
-    /// The one authoritative validation point, applied exactly as the runtime
-    /// applies it, so a test can never accept a response the runtime would
-    /// refuse.
     fn accepted(
         plan: &ElicitationPlan,
         response: &QuestionnaireResponse,
@@ -1104,8 +987,6 @@ mod tests {
         )
     }
 
-    /// A single-property elicitation keeps the server's own message verbatim
-    /// and maps the answer onto the exact enum value by index.
     #[test]
     fn peer_diagnostics_redact_before_debug_and_preserve_native_bounds() {
         let secret = "PR533_\"ESCAPED\\KEY";
@@ -1185,8 +1066,6 @@ mod tests {
         );
     }
 
-    /// Several input requests in one round stay separately addressed: the
-    /// mapping is by server key, never positional.
     #[test]
     fn several_input_requests_map_by_key_not_by_position() {
         let plan = plan_round(
@@ -1198,7 +1077,6 @@ mod tests {
         )
         .expect("supported")
         .expect("a questionnaire");
-        // BTreeMap order is the deterministic wire order.
         assert_eq!(plan.request_keys(), vec!["alpha", "zeta"]);
         assert_eq!(
             plan.slot_properties(),
@@ -1217,8 +1095,6 @@ mod tests {
         );
     }
 
-    /// An explicit human decline becomes the protocol's own decline action,
-    /// never a fabricated answer and never a cancellation.
     #[test]
     fn an_explicit_decline_becomes_the_protocol_decline_action() {
         let plan = plan_of(&enum_schema());
@@ -1226,8 +1102,6 @@ mod tests {
         assert_eq!(responses["ask"], serde_json::json!({"action": "decline"}));
     }
 
-    /// An unanswered required property cannot produce a schema-valid accept,
-    /// so the request declines rather than sending partial content.
     #[test]
     fn an_unanswered_required_property_declines_instead_of_sending_partial_content() {
         let plan = plan_of(&enum_schema());
@@ -1240,8 +1114,6 @@ mod tests {
         assert_eq!(responses["ask"], serde_json::json!({"action": "decline"}));
     }
 
-    /// An MCP choice has no custom-answer shape at all: the specification
-    /// forbids it, the runtime refuses it, and the mapping refuses it too.
     #[test]
     fn an_mcp_choice_has_no_custom_answer_path() {
         let plan = plan_of(&enum_schema());
@@ -1253,15 +1125,12 @@ mod tests {
         )]);
         let error = accepted(&plan, &custom).expect_err("a bounded choice takes no free text");
         assert!(error.contains("free-text"), "{error}");
-        // Even bypassing the runtime validator, the mapping refuses it.
         let error = plan
             .responses(&crate::credentials::SourceCredentials::default(), &custom)
             .expect_err("the mapping refuses it too");
         assert!(error.contains("declared schema values"), "{error}");
     }
 
-    /// A free-form string form completes end to end, with the schema's own
-    /// title and description carried into the prompt.
     #[test]
     fn a_free_form_string_becomes_a_typed_text_question() {
         let plan = plan_of(&serde_json::json!({
@@ -1307,8 +1176,6 @@ mod tests {
             serde_json::json!({"action": "accept", "content": {"operator": "octocat"}})
         );
 
-        // Every declared bound is enforced by the runtime validator, and an
-        // out-of-bound answer never reaches an MCP continuation.
         for invalid in ["", &"x".repeat(40)] {
             assert!(
                 accepted(
@@ -1326,8 +1193,6 @@ mod tests {
         }
     }
 
-    /// Numbers and integers stay semantically distinct, and both round-trip
-    /// as JSON numbers rather than strings.
     #[test]
     fn numbers_and_integers_are_typed_and_range_checked() {
         let plan = plan_of(&serde_json::json!({
@@ -1356,7 +1221,6 @@ mod tests {
             responses["ask"],
             serde_json::json!({"action": "accept", "content": {"age": 42}})
         );
-        // A fractional value is not an integer answer at all.
         assert!(
             accepted(
                 &plan,
@@ -1369,7 +1233,6 @@ mod tests {
             )
             .is_err()
         );
-        // The declared range is authoritative.
         assert!(
             accepted(
                 &plan,
@@ -1416,14 +1279,6 @@ mod tests {
         );
     }
 
-    /// The `2^53 + 1` failure class: the value cannot even be spelled as an
-    /// answer, so it can never be validated against the `2^53` maximum and
-    /// then emitted as something else.
-    ///
-    /// The Runtime Client `Number` wire is the canonical binary64 text, whose
-    /// alphabet *is* the domain, so a decimal binary64 cannot hold has no
-    /// representation to arrive in — and a raw JSON number is not a `Number`
-    /// answer at all.
     fn assert_the_frontier_has_one_spelling() {
         for json_number in [
             r#"{"type":"number","value":{"value":9007199254740993}}"#,
@@ -1434,8 +1289,6 @@ mod tests {
                 "{json_number}: a JSON number is not a Number answer"
             );
         }
-        // The exact value has exactly one spelling, and it decodes to the very
-        // bits the runtime validates and emits.
         let frontier = FiniteNumber::try_new(9_007_199_254_740_992.0).expect("finite");
         assert_eq!(
             serde_json::from_str::<QuestionnaireAnswer>(&format!(
@@ -1452,7 +1305,6 @@ mod tests {
     /// to slip through the old `serde_json::Number` / `f64` split.
     #[test]
     fn every_accepted_scalar_answer_is_emitted_exactly_as_validated() {
-        // A Number question wide enough to hold the precision frontier.
         let number_plan = plan_of(&serde_json::json!({
             "type": "object",
             "properties": {
@@ -1481,12 +1333,10 @@ mod tests {
                 &submitted(vec![entry(0, answer.clone())]),
             )
             .unwrap_or_else(|error| panic!("{value} must validate: {error}"));
-            // What validation settled on...
             let QuestionnaireResponse::Submitted(settled) = &normalized else {
                 panic!("expected a submission");
             };
             assert_eq!(settled.answers[0].answer, answer);
-            // ...is bit-for-bit what the server is sent.
             let emitted = number_plan
                 .responses(
                     &crate::credentials::SourceCredentials::default(),
@@ -1494,8 +1344,6 @@ mod tests {
                 )
                 .expect("responses");
             let content = &emitted["ask"]["content"]["amount"];
-            // An *exact* comparison is the assertion: a tolerance here would
-            // hide precisely the divergence this test exists to forbid.
             #[allow(clippy::float_cmp, reason = "bit-equality is the property under test")]
             {
                 assert_eq!(
@@ -1508,9 +1356,6 @@ mod tests {
 
         assert_the_frontier_has_one_spelling();
 
-        // An Integer question whose entire legal answer set lies above the
-        // JavaScript safe-integer range is publishable *and* answerable,
-        // because the Runtime Client representation is decimal text.
         let integer_plan = plan_of(&serde_json::json!({
             "type": "object",
             "properties": {
@@ -1526,7 +1371,6 @@ mod tests {
             let answer = QuestionnaireAnswer::Integer(IntegerAnswer {
                 value: ExactInteger::new(value),
             });
-            // The wire form is the exact decimal text, never a JSON number.
             let wire = serde_json::to_value(&answer).expect("encodes");
             assert_eq!(wire["value"]["value"], serde_json::json!(value.to_string()));
             let decoded: QuestionnaireAnswer = serde_json::from_value(wire).expect("decodes");
@@ -1549,7 +1393,6 @@ mod tests {
                 "the exact whole number reaches MCP unrounded"
             );
         }
-        // Exact bound comparison at that magnitude, with no rounding to blur it.
         for outside in [9_007_199_254_740_991_i64, i64::MIN] {
             assert!(
                 accepted(
@@ -1567,8 +1410,6 @@ mod tests {
         }
     }
 
-    /// An explicit empty string is a real answer, and reaches the server as
-    /// `""` — not as the decline that an *omitted* required property produces.
     #[test]
     fn an_explicit_empty_text_answer_accepts_where_an_omission_declines() {
         let plan = plan_of(&serde_json::json!({
@@ -1580,22 +1421,16 @@ mod tests {
             value: String::new(),
         });
 
-        // Answered with the empty string: `accept`, with a real empty value.
         let answered = accepted(&plan, &submitted(vec![entry(0, empty.clone())])).expect("accepts");
         assert_eq!(
             answered["ask"],
             serde_json::json!({"action": "accept", "content": {"note": ""}})
         );
 
-        // Not answered at all: the required property is missing, so rustX
-        // declines rather than sending content the server's schema rejects.
-        // The two responses are different facts about the same question.
         let omitted = accepted(&plan, &submitted(vec![])).expect("declines");
         assert_eq!(omitted["ask"], serde_json::json!({"action": "decline"}));
         assert_ne!(answered["ask"], omitted["ask"]);
 
-        // A positive minLength still refuses the empty string, and the refusal
-        // is a rejected interaction response, never an emitted `accept`.
         let bounded = plan_of(&serde_json::json!({
             "type": "object",
             "properties": {"note": {"type": "string", "minLength": 1}},
@@ -1604,8 +1439,6 @@ mod tests {
         assert!(accepted(&bounded, &submitted(vec![entry(0, empty)])).is_err());
     }
 
-    /// Booleans round-trip as JSON booleans in both directions; `Yes`/`No` is
-    /// never the business value.
     #[test]
     fn booleans_round_trip_as_json_booleans() {
         let plan = plan_of(&serde_json::json!({
@@ -1633,7 +1466,6 @@ mod tests {
         }
     }
 
-    /// A titled enum presents its titles and sends the exact `const` values.
     #[test]
     fn titled_enums_present_titles_and_send_their_const_values() {
         let plan = plan_of(&serde_json::json!({
@@ -1661,7 +1493,6 @@ mod tests {
         );
     }
 
-    /// Two choices a human cannot tell apart are refused deterministically.
     #[test]
     fn ambiguous_duplicate_titles_are_refused_rather_than_resolved() {
         let error = refusal(&serde_json::json!({
@@ -1679,7 +1510,6 @@ mod tests {
         assert!(error.contains("could not distinguish"), "{error}");
     }
 
-    /// The legacy `enumNames` form maps names to their exact enum values.
     #[test]
     fn the_legacy_enum_names_form_maps_names_to_values() {
         let plan = plan_of(&serde_json::json!({
@@ -1707,8 +1537,6 @@ mod tests {
         assert!(error.contains("one-to-one"), "{error}");
     }
 
-    /// A multi-select enum without explicit bounds accepts any non-empty
-    /// subset up to its member count, in canonical order.
     #[test]
     fn multi_select_without_bounds_accepts_any_subset() {
         let plan = plan_of(&serde_json::json!({
@@ -1743,8 +1571,6 @@ mod tests {
         );
     }
 
-    /// `minItems` and `maxItems` are preserved into the typed question and
-    /// enforced by the authoritative runtime validator.
     #[test]
     fn multi_select_cardinality_bounds_are_preserved_and_enforced() {
         let bounded = |min: serde_json::Value, max: serde_json::Value| {
@@ -1797,8 +1623,6 @@ mod tests {
         assert!(accepted(&exactly_two, &selection(vec![0, 1, 2])).is_err());
     }
 
-    /// Impossible or inconsistent cardinality is refused before any
-    /// interaction is published.
     #[test]
     fn impossible_cardinality_is_refused_before_publication() {
         let schema = |min: u64, max: serde_json::Value| {
@@ -1818,8 +1642,6 @@ mod tests {
         assert!(error.contains("exceeds its maxItems"), "{error}");
     }
 
-    /// Sampling and roots are refused deterministically, and a mixed set is
-    /// refused as a whole so no partial prompt can be published.
     #[test]
     fn sampling_roots_and_mixed_sets_are_refused_before_any_prompt() {
         let sampling = serde_json::json!({
@@ -1853,8 +1675,6 @@ mod tests {
         assert!(error.diagnostic.contains("sampling"), "{error:?}");
     }
 
-    /// A constraint rustX cannot faithfully enforce refuses only that schema
-    /// form, never every free-form string.
     #[test]
     fn only_the_unvalidatable_string_format_is_refused() {
         let error = refusal(&serde_json::json!({
@@ -1902,7 +1722,6 @@ mod tests {
         }
     }
 
-    /// A pure `requestState` round asks nothing and simply continues.
     #[test]
     fn a_state_only_round_publishes_no_questionnaire() {
         assert!(
@@ -1930,8 +1749,6 @@ mod tests {
             .expect("at the bound");
     }
 
-    /// Too many input requests, and too many derived questions, are both
-    /// rejected before any interaction exists.
     #[test]
     fn oversized_input_request_sets_are_rejected_before_any_interaction() {
         let mut map = serde_json::Map::new();
@@ -1962,8 +1779,6 @@ mod tests {
         assert!(error.contains("bounded questionnaire"), "{error}");
     }
 
-    /// A bounded MCP choice offers no client-reserved row, so a schema value
-    /// such as `Other` is an ordinary choice rather than a collision.
     #[test]
     fn client_reserved_words_are_ordinary_values_for_a_bounded_choice() {
         let plan = plan_of(&serde_json::json!({
@@ -1978,8 +1793,6 @@ mod tests {
         );
     }
 
-    /// An enum above the bounded choice count is refused with its own
-    /// diagnostic rather than an opaque questionnaire failure.
     #[test]
     fn an_enum_above_the_choice_bound_is_refused() {
         let values: Vec<String> = (0..=MAX_CHOICE_OPTIONS).map(|i| format!("v{i}")).collect();

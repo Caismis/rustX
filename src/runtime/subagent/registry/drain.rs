@@ -1,6 +1,3 @@
-//! Idle-work ownership and drain: what keeps the conversation busy, the Goal
-//! idle claim, runtime-wide cancellation, and waiting for settlement.
-
 use super::RegistryState;
 use super::SubagentLifecycle;
 use super::SubagentRecord;
@@ -25,8 +22,6 @@ impl Drop for GoalIdleClaim<'_> {
 }
 
 impl RegistryState {
-    /// A logical terminal decision releases its slot only with physical proof.
-    /// Recovery can also own allocations that never reached a child record.
     pub(super) fn unresolved_children(&self) -> impl Iterator<Item = &SubagentId> {
         self.ownership_committing
             .keys()
@@ -55,8 +50,6 @@ impl RegistryState {
 }
 
 impl SubagentRegistry {
-    /// In-memory ownership read for residency. Physical reconciliation belongs
-    /// outside the caller's coordinator lock, never inside this predicate.
     pub(crate) fn owns_idle_work(&self) -> bool {
         self.state
             .lock()
@@ -74,8 +67,6 @@ impl SubagentRegistry {
             if state.owns_idle_work() {
                 return None;
             }
-            // Linearization: a new owner must observe this claim and wait;
-            // any previously selected owner made the idle check fail above.
             state.goal_idle_committing = true;
         }
         let _claim = GoalIdleClaim(self);
@@ -92,9 +83,6 @@ impl SubagentRegistry {
         Self::new(config)
     }
 
-    /// Exact generations with unresolved physical ownership after terminal,
-    /// failed staging or recovery (including allocations before Reserved).
-    /// Draining reports these instead of retrying a finished driver.
     pub(crate) fn unproven_settlements(&self) -> Vec<SubagentId> {
         self.reconcile_recovered_settlements();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

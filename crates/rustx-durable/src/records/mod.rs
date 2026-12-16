@@ -23,8 +23,6 @@ pub(crate) fn sql_error(context: &str, error: &rusqlite::Error) -> ConversationS
     crate::sqlite::sqlite_error(error, format!("{context}: {error}"))
 }
 
-/// Encode one record body. Records are stored as JSON text and validated by
-/// the `json_valid` constraint of their table.
 pub(crate) fn encode(
     value: &impl serde::Serialize,
     name: &str,

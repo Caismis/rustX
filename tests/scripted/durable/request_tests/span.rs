@@ -1,5 +1,3 @@
-//! Request snapshot and model-turn start regressions: span.
-
 use crate::durable::ConversationStore;
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::test_support::*;
@@ -15,7 +13,6 @@ pub(super) fn request_span_fixture() -> (SqliteConversationStore, RequestSnapsho
     store
         .initialize(&[
             user_message("span-normal", "original normal input"),
-            // Native-admissible identity; genuinely deferred by the display producer.
             user_message(&"\u{1}".repeat(3_000), "original deferred identity"),
         ])
         .unwrap();
@@ -187,8 +184,6 @@ pub(super) fn assert_span_admission_boundaries(store: &SqliteConversationStore, 
         ("over_bytes", 16_385, true),
         ("exact_nodes", 63, false),
         ("over_nodes", 65, true),
-        // The opaque integer remains exact in Source bytes; the established
-        // finite JSON preview is null because it exceeds the JS-safe range.
         ("unsafe_integer", 20, true),
     ] {
         let path = ["tools", "0", "input_schema", "value", name].map(str::to_owned);

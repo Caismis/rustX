@@ -1,4 +1,3 @@
-//! Contract tests for atomic semantic overlay, independent of source I/O.
 use super::*;
 use crate::local_runtime::config::{
     McpStartupPolicyDocument, ModelTimeoutPolicyDocument, SubagentsDocument,
@@ -125,8 +124,6 @@ fn model_selection_replacement_cannot_inherit_request_fields() {
 fn incomplete_higher_model_selection_does_not_borrow_lower_identity() {
     for text in ["[agent.model]", "[agent.model]\nrequest_params = '{}'"] {
         let (layer, _) = overlay(LOWER, text);
-        // The replaced selection names no model; the composition is
-        // incomplete, never completed with the lower model.
         let config = layer.resolve().unwrap();
         assert!(config.agent.model.is_none(), "{text}");
         assert!(config.validate().is_err(), "{text}");
@@ -415,8 +412,6 @@ fn empty_identity_maps_do_not_erase_unmentioned_identities() {
 
 #[test]
 fn mcp_destination_replacement_drops_lower_secrets_and_headers() {
-    // Selection is a different native dimension from definition ownership:
-    // Workspace replaces the definition while inheriting User's Root selection.
     let (config, _) = effective(
         &format!("{LOWER}\n[agent.tools.sources.docs]\nexposure = 'direct'\nselection = 'all'"),
         "",

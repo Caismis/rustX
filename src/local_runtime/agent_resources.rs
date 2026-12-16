@@ -1,4 +1,3 @@
-//! Bounded canonical named Agent discovery. Project overrides user as a whole resource.
 use super::config::NamedAgentProfileDocument;
 use super::resource_directory::BoundDefinitions;
 use crate::runtime::resources::RuntimeResourceLoadError;
@@ -59,7 +58,6 @@ fn candidates(
     Ok(result)
 }
 
-/// User discovery has no Workspace authority unless one is explicitly supplied.
 pub(crate) fn load_authorized(
     workspace: Option<&Path>,
     user_root: &Path,
@@ -67,7 +65,7 @@ pub(crate) fn load_authorized(
     load(workspace, user_root, None)
 }
 
-#[allow(clippy::too_many_lines)] // One bounded, shadow-before-parse catalog pass.
+#[allow(clippy::too_many_lines)]
 pub(super) fn load(
     workspace: Option<&Path>,
     user_root: &Path,
@@ -92,8 +90,6 @@ pub(super) fn load(
             },
         )
         .unwrap_or_else(|error| {
-            // An unreadable higher collection cannot authorize lower identities
-            // whose potential shadowing cannot be determined.
             users.clear();
             diagnostics.push(error);
             BTreeMap::new()
@@ -165,7 +161,6 @@ pub(super) fn load(
     Ok((catalog, sources))
 }
 
-/// Apply complete inline definitions using the same strict Agent parser.
 pub(super) fn apply_session(
     (catalog, mut sources): (AgentCatalog, BTreeMap<SubagentName, AgentSource>),
     authored: &super::session_inputs::SessionResources,
@@ -314,8 +309,6 @@ mod tests {
     #[test]
     fn user_discovery_does_not_read_workspace_overrides() {
         let dir = tempfile::tempdir().unwrap();
-        // The workspace argument is canonical authority; model the production
-        // binding point instead of passing an aliased temporary root.
         let root = dir.path().canonicalize().unwrap();
         let user = root.join("user/agents");
         write(

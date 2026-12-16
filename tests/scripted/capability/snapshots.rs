@@ -29,8 +29,6 @@ use rustx::tools::{NativeToolPolicies, NativeToolResources, register_native_tool
 
 use super::super::{common, support};
 
-/// One conversation fixture: workspace (with skills), environment store,
-/// artifact store, mailbox, background registry, and the coordinator.
 struct Conversation {
     dir: tempfile::TempDir,
     pub workspace: Workspace,
@@ -65,7 +63,6 @@ fn write_hidden_skill(root: &std::path::Path, name: &str, description: &str) {
     .expect("hidden SKILL.md");
 }
 
-/// The host `SKILL.md` location the catalog publishes for a fixture Skill.
 fn skill_location(root: &std::path::Path, name: &str) -> String {
     root.join(".agents/skills")
         .join(name)
@@ -88,7 +85,6 @@ fn node_deps(json: &str) -> (&'static str, &'static str) {
     )
 }
 
-/// This fixture explicitly admits Read and all eligible Skill metadata.
 fn fixture_activation() -> rustx::capabilities::AgentActivation {
     let mut selection = rustx::capabilities::AgentActivation::default();
     selection.profile.tools.native = [(
@@ -112,9 +108,6 @@ fn conversation_with_options(
     })
 }
 
-/// The fixture with an explicit Skill source authority (#280). The `home`
-/// argument is the fixture's *isolated* temporary home: no test resolves the
-/// global source against the developer's real home directory.
 fn conversation_with(
     agent_activation: rustx::capabilities::AgentActivation,
     skill_discovery: impl FnOnce(&std::path::Path, &Workspace) -> rustx::skills::SkillDiscoveryConfig,
@@ -225,8 +218,6 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
     );
     assert!(rendered_catalog.contains(&visible_location));
     assert!(!rendered_catalog.contains("runtime-only"));
-    // The hidden Skill stays in the snapshot with its own host location, but
-    // never reaches the model-visible catalog.
     assert_eq!(
         snapshot.skills().locations(),
         vec![
@@ -259,7 +250,6 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
     assert_eq!(client_view.skills[0].location, visible_location);
 }
 
-/// The reader controls prompt exposure without changing the frozen inventory.
 #[tokio::test]
 async fn skill_prompt_uses_the_available_reader() {
     use rustx::capabilities::selection::{
@@ -317,12 +307,6 @@ async fn skill_prompt_uses_the_available_reader() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Skill sources, merge, diagnostics, and freezing (Issue #280)
-// ---------------------------------------------------------------------------
-
-/// A conversation whose automatic sources are an isolated global root plus
-/// the workspace root. The global root is never the developer's real home.
 fn conversation_with_sources(
     activation: rustx::capabilities::AgentActivation,
     home_name: &'static str,
@@ -337,10 +321,6 @@ fn conversation_with_sources(
     (conversation, home.join("rustx"))
 }
 
-/// #280 (6)(7)(9)(11)(13)(14): the whole ownership chain proven through the
-/// real candidate/commit owner — validation, exclusion, the
-/// `workspace > global` merge, provenance, root visibility, and the fact
-/// that a root deny-list removes nothing from the committed catalog.
 #[tokio::test]
 async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility() {
     let (conversation, home) = conversation_with_sources(
@@ -365,14 +345,12 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
         &[],
     );
     write_skill(conversation.workspace.root(), "rust-review", "Review.", &[]);
-    // One malformed package in the workspace source.
     let broken = conversation.workspace.root().join(".agents/skills/broken");
     std::fs::create_dir_all(&broken).expect("broken package");
     std::fs::write(broken.join("SKILL.md"), "not frontmatter\n").expect("broken SKILL.md");
 
     let snapshot = prepare_and_commit(&conversation.coordinator).await;
 
-    // (11): the malformed package is excluded; everything else publishes.
     assert_eq!(
         snapshot
             .skills()
@@ -382,7 +360,6 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
             .collect::<Vec<_>>(),
         ["legacy-java", "rust-review", "shared"]
     );
-    // (13): workspace shadows global for the same identity.
     let shared = snapshot
         .skills()
         .packages()
@@ -391,7 +368,6 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
         .expect("shared package");
     assert_eq!(shared.source(), rustx::skills::SkillSource::Workspace);
     assert_eq!(shared.description(), "Workspace shared guidance.");
-    // (14): the shadow is retained as generation provenance, not model input.
     let provenance = snapshot
         .skills()
         .provenance()
@@ -407,7 +383,6 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
     assert!(!rendered.contains("<name>shadow</name>"));
     assert!(!rendered.contains("Global shared guidance."));
 
-    // Typed, canonically ordered diagnostics travel with the generation.
     let diagnostics = snapshot.skills().diagnostics();
     assert!(
         diagnostics
@@ -425,8 +400,6 @@ async fn cfg280_the_committed_generation_owns_sources_merge_and_root_visibility(
     sorted.sort();
     assert_eq!(sorted, diagnostics, "diagnostics must already be canonical");
 
-    // (6)(7): the root sees the eligible catalog minus its deny-list, and
-    // the denied Skill is still owned by the committed generation.
     let profile = snapshot.resolved_profile().expect("root profile");
     assert_eq!(profile.skills, ["rust-review", "shared"]);
     assert!(
@@ -477,12 +450,6 @@ async fn cfg332_both_fixed_roots_are_discovered_and_missing_roots_are_empty() {
     );
 }
 
-/// #280 (18)(19)(20)(21): a later generation changes future work only.
-///
-/// The attempt admitted against R1 keeps R1's frozen Skill identity,
-/// version, and location after R2 publishes; a failed candidate leaves R1
-/// completely authoritative; and no `SKILL.md` body is ever injected. The
-/// proof is exact ownership — a held attempt lease — never a sleep.
 #[tokio::test]
 async fn cfg280_a_later_generation_never_mutates_an_admitted_attempt() {
     let conversation = conversation();
@@ -513,7 +480,6 @@ async fn cfg280_a_later_generation_never_mutates_an_admitted_attempt() {
         "a committed catalog is metadata plus a location, never a Skill body"
     );
 
-    // Edit the package and add a second one: later generation material.
     std::fs::write(
         conversation
             .workspace
@@ -529,11 +495,8 @@ async fn cfg280_a_later_generation_never_mutates_an_admitted_attempt() {
         .prepare_candidate()
         .await
         .expect("prepare");
-    // (18): preparing the later generation cannot touch the admitted attempt.
     assert_eq!(lease.snapshot().as_ref(), &*pinned);
     assert_eq!(lease.snapshot().skills().bindings(), frozen_bindings);
-    // (19): the commit boundary is unchanged — a busy conversation cannot
-    // activate a new revision, and the active revision stays authoritative.
     assert!(conversation.coordinator.commit(candidate).is_err());
     assert_eq!(
         conversation.coordinator.current_snapshot().revision(),
@@ -545,13 +508,11 @@ async fn cfg280_a_later_generation_never_mutates_an_admitted_attempt() {
     assert_ne!(second.revision(), first.revision());
     assert_eq!(second.skills().packages().len(), 2);
     assert_ne!(second.skills().bindings(), frozen_bindings);
-    // (21): neither generation's catalog carries a body.
     for snapshot in [&first, &second] {
         let catalog = snapshot.skill_catalog().expect("catalog");
         assert!(!catalog.contains("R1-BODY-SENTINEL"));
         assert!(!catalog.contains("R2-BODY-SENTINEL"));
     }
-    // The first snapshot value itself still describes the first generation.
     assert_eq!(first.skills().bindings(), frozen_bindings);
     assert_eq!(
         first.skills().catalog_entries()[0].description,
@@ -559,22 +520,6 @@ async fn cfg280_a_later_generation_never_mutates_an_admitted_attempt() {
     );
 }
 
-/// #280: a rediscovery is a publication no-op only when the **complete**
-/// generation is unchanged — executable Skill semantics *and* every
-/// generation-scoped Skill fact.
-///
-/// Both halves are proven through the real candidate/commit owner:
-///
-/// - a *diagnostics-only* change: a newly added malformed package excludes
-///   itself, so the effective catalog, bindings, and locations are identical
-///   while the generation now owns a typed exclusion fact;
-/// - a *provenance-only* change: the lower-precedence global source starts
-///   offering an identity the workspace source already won, so the winner, its
-///   version binding, and its published location are identical while the
-///   generation now owns shadowing provenance.
-///
-/// A byte-for-byte identical rediscovery stays a true no-op, and neither new
-/// fact is model-visible.
 #[tokio::test]
 async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
     for (change, diagnostics_only) in [("diagnostics", true), ("provenance", false)] {
@@ -591,7 +536,6 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
             [] as [crate::skills::ShadowedSkill; 0]
         );
 
-        // An identical rediscovery is a true no-op: no revision is fabricated.
         let unchanged = prepare_and_commit(&conversation.coordinator).await;
         assert_eq!(
             unchanged.revision(),
@@ -600,19 +544,13 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
         );
 
         if diagnostics_only {
-            // A newly added malformed package excludes itself: one new typed
-            // fact, and nothing an execution can observe.
             let broken = conversation.workspace.root().join(".agents/skills/broken");
             std::fs::create_dir_all(&broken).expect("broken package");
             std::fs::write(broken.join("SKILL.md"), "not frontmatter\n").expect("broken SKILL.md");
         } else {
-            // The lower-precedence global source starts offering the identity
-            // the workspace source already won: new shadowing provenance, and
-            // the same winner, binding, and location.
             write_skill(&home, "foo", "Foo guidance.", &[]);
         }
 
-        // A previously admitted attempt stays pinned to the old generation.
         let lease = conversation.coordinator.acquire_attempt_lease();
         let pinned = lease.snapshot().clone();
         let candidate = conversation
@@ -629,7 +567,6 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
             .as_ref()
             .clone();
 
-        // The executable Skill semantics are unchanged...
         assert!(
             second.skills().semantically_equivalent(first.skills()),
             "{change}: this case must not change what an execution observes"
@@ -640,8 +577,6 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
             first.skills().catalog_entries()
         );
         assert_eq!(second.skills().locations(), first.skills().locations());
-        // ...and the generation is still published, because a generation-scoped
-        // Skill fact changed.
         assert!(
             !second.skills().publication_equivalent(first.skills()),
             "{change}"
@@ -677,8 +612,6 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
             );
         }
 
-        // The old lease value still describes the old generation, while a
-        // newly admitted lease observes the new one.
         assert_eq!(pinned.revision(), first.revision(), "{change}");
         assert_eq!(pinned.skills().diagnostics(), first.skills().diagnostics());
         assert_eq!(pinned.skills().provenance(), first.skills().provenance());
@@ -686,7 +619,6 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
         assert_eq!(later.snapshot().revision(), second.revision(), "{change}");
         drop(later);
 
-        // Neither generation fact is model-visible.
         let rendered = second.skill_catalog().expect("catalog");
         assert!(!rendered.contains("<name>broken</name>"), "{change}");
         assert!(!rendered.contains("<name>shadow</name>"), "{change}");
@@ -826,8 +758,6 @@ fn symlink_prefix_environment_store_is_rejected_before_creation() {
     );
 }
 
-/// Conflicting dependency strings are inert metadata. Both Skills publish and
-/// the effective environment stays the base environment.
 #[tokio::test]
 async fn conflicting_dependency_metadata_does_not_block_publication() {
     let conversation = conversation();
@@ -858,12 +788,6 @@ async fn conflicting_dependency_metadata_does_not_block_publication() {
     assert!(!conversation.dir.path().join("skill-env/node").exists());
 }
 
-// ---------------------------------------------------------------------------
-// Capability snapshot and quiescence (section 31)
-// ---------------------------------------------------------------------------
-
-/// Attempt N snapshots one immutable revision; every acquisition while the
-/// lease is held observes the same snapshot.
 #[tokio::test]
 async fn attempt_lease_pins_one_immutable_revision() {
     let conversation = conversation();
@@ -877,9 +801,6 @@ async fn attempt_lease_pins_one_immutable_revision() {
     assert_eq!(conversation.coordinator.active_attempts(), 0);
 }
 
-/// A capability commit while an attempt lease is active is rejected as
-/// busy; after the lease releases, the candidate commits atomically and
-/// the next attempt observes the new revision.
 #[tokio::test]
 async fn commit_is_busy_while_a_lease_is_active_then_commits_atomically() {
     let conversation = conversation();
@@ -943,7 +864,6 @@ async fn commit_is_busy_while_a_lease_is_active_then_commits_atomically() {
         prompt.contains(&skill_location(conversation.workspace.root(), "pdf")),
         "prompt lists the exact file path"
     );
-    // The next attempt snapshots the new revision.
     let next_lease = conversation.coordinator.acquire_attempt_lease();
     assert_eq!(next_lease.revision(), committed.revision());
     assert_eq!(
@@ -952,8 +872,6 @@ async fn commit_is_busy_while_a_lease_is_active_then_commits_atomically() {
     );
 }
 
-/// Candidate N+1 preparation cannot mutate attempt N: preparation runs
-/// while the lease is held and the pinned snapshot stays byte-identical.
 #[tokio::test]
 async fn candidate_preparation_cannot_mutate_an_active_attempt() {
     let conversation = conversation();
@@ -979,8 +897,6 @@ async fn candidate_preparation_cannot_mutate_an_active_attempt() {
     drop(lease);
 }
 
-/// Unchanged rediscovery/preparation is a no-op and does not fabricate a
-/// new revision.
 #[tokio::test]
 async fn unchanged_preparation_is_a_noop() {
     let conversation = conversation();
@@ -995,8 +911,6 @@ async fn unchanged_preparation_is_a_noop() {
     assert_eq!(committed.as_ref(), &snapshot);
 }
 
-/// A description change and uninterpreted dependency metadata each publish a
-/// new Skill definition. Neither changes the effective tool environment.
 #[tokio::test]
 async fn description_or_dependency_metadata_keeps_the_same_environment() {
     let conversation = conversation();
@@ -1044,7 +958,6 @@ async fn description_or_dependency_metadata_keeps_the_same_environment() {
     );
 }
 
-/// A stale candidate cannot overwrite a newer revision.
 #[tokio::test]
 async fn stale_candidate_cannot_overwrite_a_newer_revision() {
     let conversation = conversation();
@@ -1060,7 +973,6 @@ async fn stale_candidate_cannot_overwrite_a_newer_revision() {
         .prepare_candidate()
         .await
         .expect("prepare");
-    // The active revision advances first.
     let first_commit = conversation.coordinator.commit(stale).expect("commit");
     assert_eq!(first_commit.revision().get(), snapshot.revision().get() + 1);
 
@@ -1077,9 +989,6 @@ async fn stale_candidate_cannot_overwrite_a_newer_revision() {
         .expect("prepare");
     conversation.coordinator.commit(second).expect("commit");
 
-    // A candidate prepared from the now-obsolete base revision is stale.
-    // Re-prepare from the current revision, then advance the active
-    // revision further so this candidate becomes stale.
     let candidate = conversation
         .coordinator
         .prepare_candidate()
@@ -1116,9 +1025,6 @@ async fn stale_candidate_cannot_overwrite_a_newer_revision() {
     ));
 }
 
-/// Conflicting dependency text prepares and publishes. Preparation itself
-/// does not move the revision; only the commit does. The tool environment
-/// stays the one already published.
 #[tokio::test]
 async fn conflicting_dependency_text_does_not_fail_preparation() {
     let conversation = conversation();
@@ -1199,12 +1105,6 @@ async fn cfg280_malformed_skill_dependencies_do_not_block_publication() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Background environment retention (section 32)
-// ---------------------------------------------------------------------------
-
-/// A recording executor that captures the effective `ToolEnvironment` from
-/// its execution context and parks until released.
 struct RecordingParkingExecutor {
     environment: Arc<Mutex<Option<ToolEnvironment>>>,
     seen: tokio::sync::watch::Sender<bool>,
@@ -1285,11 +1185,8 @@ fn background_invocation() -> ToolInvocation {
     }
 }
 
-/// A deterministic background Bash execution under revision N retains
-/// environment N after attempt N terminates, while revision N+1 activates
-/// and new executions use environment N+1.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // one coherent retention scenario
+#[allow(clippy::too_many_lines)]
 async fn background_execution_retains_its_dispatching_environment() {
     let conversation = conversation();
     write_skill(
@@ -1303,8 +1200,6 @@ async fn background_execution_retains_its_dispatching_environment() {
     let lease_n = conversation.coordinator.acquire_attempt_lease();
     let environment_n = lease_n.snapshot().effective_environment().clone();
 
-    // Dispatch a background execution under revision N: the environment is
-    // captured at prepare time, before the ownership commit.
     let (executor, mut started, release) = RecordingParkingExecutor::new();
     let executor: Arc<RecordingParkingExecutor> = Arc::new(executor);
     let prepared = conversation
@@ -1331,10 +1226,8 @@ async fn background_execution_retains_its_dispatching_environment() {
         "the detached execution captured environment N"
     );
 
-    // Attempt N terminates; the background execution stays active.
     drop(lease_n);
 
-    // A later definition publishes while the detached execution stays active.
     write_skill(
         conversation.workspace.root(),
         "pdf",
@@ -1353,7 +1246,6 @@ async fn background_execution_retains_its_dispatching_environment() {
         "a Skill definition change leaves the tool environment unchanged"
     );
 
-    // The old background execution still has environment N.
     assert_eq!(
         executor
             .recorded_environment()
@@ -1362,7 +1254,6 @@ async fn background_execution_retains_its_dispatching_environment() {
         "revision N+1 activation never mutates the old background environment"
     );
 
-    // A new foreground execution (attempt N+1) uses environment N+1.
     let lease_n1 = conversation.coordinator.acquire_attempt_lease();
     assert_eq!(
         lease_n1.snapshot().effective_environment(),
@@ -1370,7 +1261,6 @@ async fn background_execution_retains_its_dispatching_environment() {
         "attempt N+1 uses environment N+1"
     );
 
-    // A new background execution under N+1 captures environment N+1.
     let (executor2, mut started2, release2) = RecordingParkingExecutor::new();
     let executor2: Arc<RecordingParkingExecutor> = Arc::new(executor2);
     let prepared2 = conversation
@@ -1400,7 +1290,6 @@ async fn background_execution_retains_its_dispatching_environment() {
         "a new background execution uses environment N+1"
     );
 
-    // Release both executions; each settles.
     release.send_replace(true);
     release2.send_replace(true);
     wait_for_terminal(&conversation, &execution_id).await;
@@ -1431,17 +1320,8 @@ async fn await_background_started(
     .expect("background start channel stays open");
 }
 
-// ---------------------------------------------------------------------------
-// Agent loop integration: the attempt uses the snapshot's catalog and
-// environment on every turn (sections 22/31/33)
-// ---------------------------------------------------------------------------
-
-/// Every model turn of one attempt carries the exact same Skill catalog in the
-/// Effective System Prompt and the same effective environment: the attempt
-/// runs multiple turns while its lease is held, and the catalog never changes
-/// mid-attempt.
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // one coherent multi-turn scenario
+#[allow(clippy::too_many_lines)]
 async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
     let conversation = conversation();
     write_skill(
@@ -1450,8 +1330,6 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
         "PDF skill.",
         &[python_deps(r#"{"pypdf":"5.9.0"}"#)],
     );
-    // The test also needs the fake tool registered, so it builds its own
-    // coordinator over the same workspace/store while retaining native Read.
     let mut tools = ToolRegistry::new();
     register_native_tools(
         &mut tools,
@@ -1494,7 +1372,6 @@ async fn every_turn_uses_the_attempts_immutable_catalog_and_environment() {
     let lease = coordinator.acquire_attempt_lease();
     let catalog = snapshot.skill_catalog().expect("catalog").clone();
 
-    // A two-turn model script: turn 1 is a tool-call turn, turn 2 stops.
     let call = support::fake::ScriptedCall {
         id: "call-1",
         tool_id: "tool-alpha",
@@ -1660,10 +1537,6 @@ fn assert_no_skill_environment(dir: &std::path::Path) {
     }
 }
 
-/// Catalog, environment, and store-layout assertions for Skills that carry
-/// uninterpreted dependency text. The launch proof lives in
-/// `boundary_suites::skill_launch`, because it loads a recorder and awaits a
-/// real interpreter.
 pub(crate) async fn exercise_skill_catalog_without_environments() {
     let conversation = conversation();
     write_skill(
@@ -1725,7 +1598,6 @@ async fn skill_metadata_does_not_probe_or_materialize() {
     exercise_skill_catalog_without_environments().await;
 }
 
-/// S03: zero, one, many, and hidden Skills share one effective environment.
 #[tokio::test]
 async fn skill_population_does_not_change_the_effective_environment() {
     let conversation = conversation();
@@ -1759,8 +1631,6 @@ async fn skill_population_does_not_change_the_effective_environment() {
     );
 }
 
-/// S04/S08: payload size, symlinks, and body edits do not hash the payload or
-/// create an environment. Ordinary reads observe the current instruction bytes.
 #[tokio::test]
 async fn payload_edits_stay_outside_discovery_and_reads_see_current_bytes() {
     let conversation = conversation();

@@ -1,5 +1,3 @@
-//! Forked Session attachments retain their bytes and keep remapped identities private.
-
 use super::*;
 use crate::local_runtime::session::LineageSide;
 use crate::runtime::types::CancellationReason;
@@ -89,7 +87,6 @@ fn verify_resource_lineage(uri: &str) {
 }
 
 fn verify_copied_references(result: &ToolExecutionResult, destination: &PreparedLineage) {
-    // Lexical source-ID traversal copies 1, 10, [11,] 2, ... into consecutive IDs.
     let offset = usize::from(result.truncation.is_some());
     assert_eq!(
         result.artifacts[offset + 1].artifact_id.as_str(),

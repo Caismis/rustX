@@ -1,6 +1,3 @@
-//! Stream selected output to one admitted Execution Client. Only a verified
-//! publish receipt can expose a Client path. Dropping a producer aborts staging.
-
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -109,8 +106,6 @@ fn binary_format(mime_type: &str) -> ContentFormat {
     }
 }
 
-/// Stream the authenticated buffers themselves. File names and peer URIs never
-/// become destination paths. Commit only after the final source seal check.
 pub(crate) fn publish_artifact<'a>(
     context: &'a ToolExecutionContext<'_>,
     file: &'a FileReference,
@@ -215,8 +210,6 @@ impl Import {
                 }
             }
         } else {
-            // Each Hosted message is already bounded by the callback protocol.
-            // Queue it as a unit, then split it into native chunks at dispatch.
             let mut bytes = std::mem::take(&mut writer.buffer);
             bytes.extend_from_slice(fragment.as_bytes());
             if writer.messages.try_send(Message::Data(bytes)).is_err() {
@@ -358,8 +351,6 @@ impl Writer {
             let result = tokio::select! {
                 biased;
                 () = discarded.cancelled() => {
-                    // Only this task touches the native claim gate. Collect an
-                    // in-flight Begin reply so even a losing candidate is cleaned.
                     signal.cancel();
                     save.await
                 }
@@ -395,8 +386,6 @@ impl Writer {
         self.finish_with_extent(SaveExtent::Complete).await
     }
 
-    /// Only an explicitly retained prefix may use `ContiguousPrefix`. Its caller
-    /// must continue to surface the cause as a partial result.
     pub(crate) async fn finish_with_extent(
         mut self,
         extent: SaveExtent,
@@ -557,8 +546,6 @@ async fn transfer(
         extent,
     };
     let cutoff = deadline(cancellation);
-    // Only replay this exact publication on its original binding, never the
-    // invocation or a fresh candidate. Server validation checks the whole seal.
     loop {
         match binding
             .exchange(request.clone(), cutoff.into_std(), cancellation)

@@ -1,4 +1,3 @@
-//! UTF-8 tool input bound to a sealed artifact of the invoking conversation.
 use crate::runtime::identity::ArtifactId;
 use crate::tools::ArtifactStore;
 use schemars::JsonSchema;
@@ -29,8 +28,6 @@ pub(crate) fn delegation_path(id: &ArtifactId, version: &str, offset: u64) -> St
     format!("{DELEGATION_PREFIX}{id}/{version}/{offset}")
 }
 
-/// The cursor includes the authenticated seal and byte offset. One long line
-/// can therefore be read without a line-sized allocation or a prefix scan.
 pub(crate) fn read_page(store: &ArtifactStore, path: &str) -> io::Result<String> {
     let invalid = || io::Error::other("invalid delegation continuation");
     let mut parts = path

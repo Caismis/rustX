@@ -58,11 +58,7 @@ fn completed_response_reuse_skips_native_owner_queries_and_decodes_across_new_jo
     );
     assert_eq!(page.entries, original.entries);
     assert_response_page_oracle(&store, &cut);
-    // The old cut is independently reconstructible and retains the same answers.
     assert_eq!(assert_response_page_oracle(&store, &before), original);
-    // Mutable pending epochs do not own these already canonical response seats.
-    // The public current-cut validator still runs; only unrelated pending state
-    // is excluded from the completed-owner certificate.
     let accepted = store
         .accept_inbound(draft("new user after completed history"))
         .unwrap();
@@ -123,7 +119,6 @@ fn response_reuse_authenticates_user_seats_and_keeps_a_fixed_capacity() {
         .observation_response_page(&cut, &selections[32..], true)
         .unwrap();
     assert_eq!(store.conn.response.len(), 32);
-    // A retained display header cannot stand in for missing native authority.
     store
         .lock()
         .unwrap()
@@ -275,8 +270,6 @@ fn transient_response_facts_move_without_sharing_and_completed_owners_stay_ident
         "internal cache hits retain their owner without cloning the whole response item");
     assert_response_page_oracle(&store, &completed_cut);
 
-    // Even a complete owner is not admitted by a fresh historical proof after
-    // a later append. Existing native history and current-cut checks stay intact.
     response_start(&store, "response-owned-later");
     store.conn.response.invalidate();
     super::super::observation_response::ownership_work();

@@ -156,9 +156,6 @@ impl ResourceTransfer {
         }
     }
 
-    /// Build both candidates before committing either. MCP documents contain
-    /// unrelated entries and are edited as maps; standalone files keep their
-    /// exact authored bytes, including comments and numeric lexemes.
     fn candidates(
         &self,
         source: &[u8],
@@ -199,8 +196,6 @@ impl ResourceTransfer {
                     .mcp_servers
                     .remove(id)
                     .ok_or(SettingsError::Invalid)?;
-                // A Workspace file can be browsed, committed, or shared. Keep
-                // redacted Global values inside their existing authority.
                 if to == SourceScope::Workspace
                     && (!definition.env.is_empty() || !definition.headers.is_empty())
                 {
@@ -239,9 +234,6 @@ fn selects_mcp(tools: &ToolSelectionDocument, id: &McpServerId) -> bool {
         .is_some_and(SourcePolicyDocument::is_enabled)
 }
 
-/// Programs whose winning file [`WorkflowCatalog::enabled_by_owning_scope`]
-/// accepts. `get` still includes a disabled source, so the shared scope rule
-/// decides; this only loads that program for inspection.
 fn enabled_programs<'a>(
     catalog: &'a WorkflowCatalog,
     user_selected: &[WorkflowId],
@@ -256,8 +248,7 @@ fn enabled_programs<'a>(
 }
 
 impl UserConfigManager {
-    /// Transfer authored resources using the User writer and the admitted Workspace Client.
-    #[allow(clippy::too_many_lines)] // Both snapshots and the durable destination precede source removal.
+    #[allow(clippy::too_many_lines)]
     pub(in crate::local_runtime) fn transfer_bound_resource(
         &self,
         endpoint: &LocalExecutionEndpoint,
@@ -519,13 +510,6 @@ impl UserConfigManager {
         captured.verify().map_err(|_| SettingsError::Invalid)
     }
 
-    /// Whether a copy would satisfy a consumer the root switch does not name.
-    ///
-    /// Named Agents selected by this layer contribute MCP selectors. `programs`
-    /// are the Workflows whose winning file is enabled by that file's own scope,
-    /// the same rule Session capture uses. Those programs contribute direct tool
-    /// selectors and Agent-node profiles, including nodes nested in Loop and
-    /// Iteration bodies.
     fn scope_consumers_select(
         document: &super::RuntimeLayer,
         agents: &AgentCatalog,
@@ -555,7 +539,7 @@ impl UserConfigManager {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // One ordered, revision-fenced transfer.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn transfer_resource(
         &self,
         workspace: &SourceTarget,
@@ -616,7 +600,6 @@ impl UserConfigManager {
                 TransferRejection::SameDirectory,
             ));
         }
-        // Order all transfers User before Workspace, including opposite moves.
         let (first, second) = if from == SourceScope::User {
             ((&source, source_name), (&destination, destination_name))
         } else {
@@ -668,13 +651,7 @@ impl UserConfigManager {
             let workspace_agents =
                 agent_resources::load_authorized(workspace.workspace(), &user_agents_root)
                     .map_err(|_| SettingsError::Invalid)?;
-            // Discovery shadows definitions: User files, then Workspace files
-            // that replace them. That chooses the winning file, not whether it
-            // runs. Enablement is the owning scope's raw selection.
             let (user_selected, workspace_selected) = self.scoped_workflow_selections(workspace)?;
-            // Global's own catalog, then the layered catalog Session capture
-            // uses. Each view applies the same owning-scope rule to its own
-            // winning files; a Workspace shadow is not a Global consumer.
             let user_workflows = workflow_resources::load(None, &self.resource_root(user))
                 .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
             let workflows =
@@ -727,8 +704,6 @@ impl UserConfigManager {
         );
         resource.finish_catalog_write(self, destination_target, true, written)?;
         if moving {
-            // The destination is durable. Keep both definitions if the source
-            // changed or deletion could not be confirmed, and require a reread.
             let retired = self.publish_locked(
                 &source,
                 source_name,

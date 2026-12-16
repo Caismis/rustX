@@ -1,4 +1,3 @@
-//! Exact endpoint lifetime tests, included as `endpoint::retirement_tests`.
 use super::*;
 use crate::durable::SqliteConversationStore;
 use crate::durable::{CanonicalStore, JournalStore, ObservationStore};
@@ -53,7 +52,6 @@ async fn retirement_wakes_only_its_registered_wait_and_preserves_original_cut() 
     let observing = endpoint.handle_request_async(observe_request(3, before.cursor));
     let unrelated = other.handle_request_async(observe_request(4, before.cursor));
     tokio::pin!(observing, unrelated);
-    // Each real request reaches its installed subscription before retirement.
     assert!(futures_util::poll!(&mut observing).is_pending());
     assert!(futures_util::poll!(&mut unrelated).is_pending());
     endpoint.retirement().retire();
@@ -97,7 +95,6 @@ async fn retirement_fences_a_previously_cloned_attachment_at_native_subscribe_ad
     let identity = initialize(&endpoint, 1);
     let before = host.checkpoint().unwrap();
     let source = store.observation_read_cut().unwrap();
-    // This is the genuine Arc cloned by asynchronous endpoint dispatch.
     let cloned = endpoint
         .attachment
         .lock()
@@ -116,8 +113,6 @@ async fn retirement_fences_a_previously_cloned_attachment_at_native_subscribe_ad
         matches!(response.error, Some(RuntimeClientError::NotAttached)),
         "{response:?}"
     );
-    // An operation that already passed the attachment's atomic check still
-    // reaches this exact native host lock. A stale identity cannot subscribe.
     assert!(matches!(
         host.inner.observe_events(&identity, before.cursor).await,
         Err(RuntimeClientError::NotAttached)

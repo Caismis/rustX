@@ -1,6 +1,3 @@
-//! Native task provenance supplied to permission review, separate from model
-//! arguments and from the model-authored elevation reason.
-
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,4 +1,3 @@
-//! Optional original-request and adoption relationships; never execution authority.
 use super::{
     Connection, ConversationStoreError, ObservationReadCut, OptionalExtension, TraceFactData,
     TraceFieldKind, TraceFieldSource, header, params, storage,

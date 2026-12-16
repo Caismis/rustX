@@ -1,5 +1,3 @@
-//! Pure validation of auxiliary inputs, terminal envelopes, settlement pairs, and fact identities.
-
 use super::{
     AUXILIARY_CALL_START_ENCODED_MAX, AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX,
     AUXILIARY_REQUEST_ID_BYTES_MAX, AUXILIARY_REQUEST_MODEL_BYTES_MAX,

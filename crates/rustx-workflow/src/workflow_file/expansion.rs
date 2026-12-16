@@ -3,7 +3,6 @@
 //! aliases can allocate copies. The exact normalized-document policy is 16 MiB.
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-// The extra share accommodates defaults and omitted presentation fields.
 const EXPANDED_BYTES: usize = 2 * super::MAX_WORKFLOW_DOCUMENT_BYTES;
 const ERROR: &str = "Workflow YAML expansion exceeds the 32 MiB decoder bound";
 

@@ -1,4 +1,3 @@
-//! Bounded live-incarnation callbacks. Selection is not native settlement.
 mod upload;
 
 use super::host_upload::HostUploadScope;
@@ -15,7 +14,6 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 const MAX_PENDING: usize = 128;
-// One full live replay and its resolutions must fit before a new reader runs.
 const CLIENT_QUEUE: usize = 2 * MAX_PENDING;
 
 struct Participant {
@@ -116,9 +114,6 @@ pub(crate) struct Queued {
     pub(crate) publication: Option<Publication>,
 }
 
-/// Request publication shares native validity and subscription fences with
-/// reply acquisition. A canceled or replaced request cannot start at a slow
-/// carrier after retirement. Already accepted frames remain externally uncertain.
 pub(crate) struct Publication {
     callbacks: Arc<Callbacks>,
     client: String,
@@ -146,8 +141,6 @@ impl Publication {
             }
             Some(action())
         };
-        // Native incarnation retirement precedes callback validity and broker
-        // correlation. Never acquire a native gate while holding the broker map.
         self.subscription
             .lifecycle
             .with_running_commit(|| match &self.validity {
@@ -201,8 +194,6 @@ impl Drop for Client {
     }
 }
 
-/// Invocation-local ownership. Drop retires pending state on cancellation,
-/// deadline, native terminal cleanup, or abandonment; it never replays work.
 pub(crate) struct Ticket {
     pub(crate) id: RequestId,
     pub(crate) reply: oneshot::Receiver<CallbackReply>,
@@ -349,7 +340,6 @@ impl Callbacks {
         {
             return;
         }
-        // A subscription replacement is not another external execution.
         if participant
             .threads
             .get(thread)
@@ -420,8 +410,6 @@ impl Callbacks {
         {
             if pending.recipients.remove(client).is_some() {
                 pending.uploads.remove(client);
-                // This subscriber can no longer answer. Retire its local
-                // correlation without settling the shared native request.
                 Self::resolved_for(participant, &pending.request.id, thread);
             }
         }
@@ -438,7 +426,6 @@ impl Callbacks {
             pending.recipients.remove(client);
             pending.uploads.remove(client);
         }
-        // An accepted invocation remains server-owned, even with no clients.
     }
 
     fn address(&self, request: &ServerRequest, client: &str, subscription: &str) -> ServerRequest {
@@ -483,9 +470,6 @@ impl Callbacks {
             id: id.clone(),
             call: method,
         };
-        // The same complete bound applies before copying into client queues.
-        // Broker, connection and subscription incarnations are all 36-byte
-        // UUIDs. Include the per-recipient address in the encoded budget.
         super::transport::serialize_record(&self.address(
             &request,
             &self.incarnation,
@@ -552,8 +536,6 @@ impl Callbacks {
         })
     }
 
-    /// The sole response linearization. Envelope validation precedes this call;
-    /// domain validation follows acquisition and cannot reopen this entry.
     pub(crate) fn respond(&self, client: &str, response: ClientReply) -> bool {
         self.respond_for(client, CallbackReply::Message(response), None)
     }
@@ -583,8 +565,6 @@ impl Callbacks {
             }
             (pending.validity.clone(), subscription.clone())
         };
-        // Native lifecycle -> interaction/cancellation -> broker is the same
-        // order as physical publication. Retirement never waits for UI delivery.
         subscription
             .lifecycle
             .with_running_commit(|| match validity {
@@ -627,7 +607,6 @@ impl Callbacks {
             .remove(id)
             .expect("pending acquired under one lock");
         Self::resolved(&state, id, &pending);
-        // A valid correlated response is itself remote dispatch evidence.
         pending
             .dispatched
             .store(true, std::sync::atomic::Ordering::Release);
@@ -797,8 +776,6 @@ impl crate::tools::host::HostToolDispatcher for Arc<Callbacks> {
                     else { Status::Cancelled { reason:cancellation.reason(), phase:crate::tools::ToolCancellationPhase::BeforeStart } },
                     Vec::new(), duration()),
             };
-            // Ticket retirement synchronously clears callbacks before native
-            // Tool Runtime validation, output bounds and result commitment.
             drop(ticket);
             settled
         })
@@ -861,9 +838,6 @@ mod tests {
         }
     }
 
-    /// Races one ordinary reply (success or a valid JSON-RPC error) against a
-    /// verified End, in either order and with the subscription optionally
-    /// replaced, and asserts exactly one winner.
     fn race_case(end_first: bool, small_error: bool, replace: bool) {
         use crate::app_server::host_upload::{
             HostUploadBeginParams, HostUploadEndParams, HostUploadMethod, HostUploadRefusal,
@@ -921,7 +895,6 @@ mod tests {
                 },
             })
         } else {
-            // Correlated and complete but rejected by domain decoding AFTER the claim.
             reply(ticket.id.clone(), serde_json::json!({"invalid":true}))
         };
         let end_wins = end_first && !replace;
@@ -1226,8 +1199,6 @@ mod tests {
         assert_eq!(callbacks.upload(&host.id, begin.clone()), Ok(false));
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(tokio::time::Instant::now(), cutoff);
-        // Expiry must be checked even before the execution owner has woken
-        // to request cancellation.
         assert!(!cancellation.is_cancelled());
         assert_eq!(
             callbacks.upload(&host.id, begin),
@@ -1389,7 +1360,6 @@ mod tests {
         };
         assert_eq!(replayed, expected_replay);
         assert_ne!(replayed, first);
-        // A syntactically valid but domain-invalid answer still wins.
         assert!(callbacks.respond(
             &b.id,
             reply(first.id.clone(), serde_json::json!("invalid domain"))
@@ -1480,11 +1450,10 @@ mod tests {
         assert_eq!(old_queued.publication.unwrap().with_live(|| ()), None);
         assert!(!callbacks.respond(&old.id, reply(old_ticket.id.clone(), serde_json::json!({}))));
         drop(old_ticket);
-        old.messages.lock().await.recv().await.unwrap(); // resolved, not native Closed
+        old.messages.lock().await.recv().await.unwrap();
         let current = callbacks.connect();
         let next_lifecycle = crate::runtime::types::ConversationLifecycle::new();
         callbacks.subscribe(&current.id, &thread, next_lifecycle.clone());
-        // Early MCP subscriptions remain registered before native activation.
         assert!(next_lifecycle.activate());
         let mut ticket = callbacks
             .request(thread.clone(), method(thread), None)
@@ -1557,7 +1526,6 @@ mod tests {
         ));
         assert!(!callbacks.respond(&client.id, reply(ticket.id.clone(), serde_json::json!({}))));
         drop(ticket);
-        // A fresh subscription has a new fence even on the same connection.
         let ticket = callbacks
             .request(thread.clone(), method(thread.clone()), None)
             .unwrap();

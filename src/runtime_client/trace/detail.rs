@@ -1,10 +1,3 @@
-//! Heavy inspection detail for one selected record.
-//!
-//! Detail is fetched on demand, so nothing here is bounded by paging cost —
-//! only by the explicit detail bounds. It is still a pure read: resolving
-//! detail loads immutable snapshots and canonical messages and changes no
-//! native state whatsoever.
-
 use super::request::{RequestOutcome, request_detail};
 use super::tool::{historical_definition, tool_detail};
 use super::{ADOPTED_MESSAGE_LIMIT, STEP_JOIN_LIMIT, TraceProjection};
@@ -27,8 +20,7 @@ use crate::runtime::identity::{MessageId, RequestId, ToolCallId, ToolId};
 use crate::tools::types::ToolCall;
 
 impl TraceProjection<'_> {
-    /// Builds the detail of one resolved anchor.
-    #[allow(clippy::too_many_lines)] // Exhaustive native detail projection from an actual execution anchor.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn build_detail(
         &self,
         anchor: &RuntimeEventEnvelope,
@@ -51,8 +43,6 @@ impl TraceProjection<'_> {
             E::InboundTurnAdopted { message_ids } => {
                 detail.kind = TraceKind::User;
                 detail.truncated = message_ids.len() > ADOPTED_MESSAGE_LIMIT;
-                // One adoption transaction can contain several canonical
-                // messages. Preserve the batch order and each identity.
                 for message in self
                     .store
                     .load_messages(&message_ids[..message_ids.len().min(ADOPTED_MESSAGE_LIMIT)])?
@@ -161,7 +151,6 @@ impl TraceProjection<'_> {
         )
     }
 
-    /// Assembles Tool detail from its three separate native authorities.
     pub(super) fn tool_call_detail(
         &self,
         anchor: &RuntimeEventEnvelope,
@@ -171,9 +160,6 @@ impl TraceProjection<'_> {
     ) -> Result<Option<crate::observation::trace::types::TraceToolDetail>, ConversationStoreError>
     {
         let proposal = self.step_tool_call(anchor, call_id, tool_id)?;
-        // The historical schema belongs to the request that carried the
-        // proposal, not to the current capability set. Resolving it through
-        // the proposing Assistant message keeps that ownership exact.
         let definition = match proposal.as_ref() {
             Some((message_id, _)) => self
                 .owning_request_snapshot(anchor, message_id)?
@@ -191,12 +177,6 @@ impl TraceProjection<'_> {
         ))
     }
 
-    /// The canonical `ToolCall` proposal of this exact call, if it is loadable.
-    ///
-    /// Assistant commits inside the same logical Step are the only candidates,
-    /// and a candidate must match both the call identity and the Tool
-    /// identity. A provider call id reused in another Step therefore cannot
-    /// supply arguments for this one.
     pub(super) fn step_tool_call(
         &self,
         anchor: &RuntimeEventEnvelope,
@@ -237,12 +217,6 @@ impl TraceProjection<'_> {
         Ok(None)
     }
 
-    /// The immutable snapshot of the request whose generation produced one
-    /// Assistant message.
-    ///
-    /// Matched on the snapshot's own frozen provisional message identity, so
-    /// the request found is exactly the one that generated that message
-    /// rather than the newest request of the Step.
     fn owning_request_snapshot(
         &self,
         anchor: &RuntimeEventEnvelope,
@@ -269,7 +243,6 @@ impl TraceProjection<'_> {
         Ok(None)
     }
 
-    /// The canonical `ToolMessage` of one call, from the Message Ledger.
     fn canonical_tool_message(
         &self,
         anchor: &RuntimeEventEnvelope,
@@ -305,7 +278,6 @@ impl TraceProjection<'_> {
     }
 }
 
-/// The terminal outcome facts of one request, read from its own terminal.
 fn request_outcome(end: Option<&RuntimeEventEnvelope>) -> RequestOutcome {
     match end.map(|event| &event.event) {
         Some(E::ModelRequestCompleted {
@@ -328,8 +300,6 @@ fn request_outcome(end: Option<&RuntimeEventEnvelope>) -> RequestOutcome {
             }),
             generation: generation.map(|evidence| generation_metrics(evidence, usage.as_ref())),
         },
-        // No terminal fact yet. An in-flight request has no outcome, and
-        // absence is not a success.
         _ => RequestOutcome {
             usage: None,
             failure: None,
@@ -338,7 +308,6 @@ fn request_outcome(end: Option<&RuntimeEventEnvelope>) -> RequestOutcome {
     }
 }
 
-/// Projects one canonical message for inspection.
 fn message_detail(message: &MessageBlock) -> Option<TraceMessageDetail> {
     if !identity_fits(message.id().as_str()) {
         return None;

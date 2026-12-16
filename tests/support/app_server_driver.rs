@@ -1,4 +1,3 @@
-//! Test-only correlation driver shared by real process and socket tests.
 use super::app_server_conformance::AppServerConformanceDriver;
 use futures_util::{Sink, SinkExt, Stream, StreamExt, future::BoxFuture};
 use rustx::app_server::protocol::{Notification, Request, Response};
@@ -8,32 +7,16 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-/// Why a request cannot complete: the first physical cause observed, an
-/// orderly end of input or of output, or a malformed record, retained
-/// verbatim for diagnosis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransportEnded(pub String);
 
 type Outcome = Result<Response, TransportEnded>;
 
-/// One registered request: its waiter, and whether its record has been
-/// physically accepted by the transport.
 struct Pending {
     waiter: oneshot::Sender<Outcome>,
     sent: bool,
 }
 
-/// The single authority over every request and both transport frontiers.
-///
-/// - `output` closes first or alone: no record is accepted after it, so new
-///   requests are refused and unsent ones fail with its cause, while sent
-///   ones still await their responses.
-/// - `input` closes the whole transport: no response can arrive, so every
-///   pending request fails with the first cause recorded.
-///
-/// A request either registers before a frontier and is then failed by it,
-/// or observes the frontier and never registers. Nothing waits on a
-/// transport that can no longer complete it.
 #[derive(Default)]
 struct Correlation {
     pending: BTreeMap<String, Pending>,
@@ -41,7 +24,6 @@ struct Correlation {
     input: Option<TransportEnded>,
 }
 impl Correlation {
-    /// Output ended: fail every request whose record was not accepted.
     fn end_output(&mut self, cause: String) {
         let cause = self.output.get_or_insert(TransportEnded(cause)).clone();
         let unsent: Vec<_> = self
@@ -55,7 +37,6 @@ impl Correlation {
             let _ = pending.waiter.send(Err(cause.clone()));
         }
     }
-    /// The transport ended: no request can complete any longer.
     fn end(&mut self, cause: String) {
         self.output.get_or_insert(TransportEnded(cause.clone()));
         let cause = self.input.get_or_insert(TransportEnded(cause)).clone();
@@ -66,13 +47,8 @@ impl Correlation {
 }
 type Shared = Arc<Mutex<Correlation>>;
 
-/// What the writer is asked to do, in admission order.
 enum Outbound {
-    Record {
-        id: String,
-        record: String,
-    },
-    /// Close output after every record admitted before it.
+    Record { id: String, record: String },
     Close,
 }
 
@@ -83,9 +59,6 @@ pub struct Driver {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Driver {
-    /// `incoming` yields complete records or the transport's own failure;
-    /// its end is an orderly end of input. `sink` accepts one record per
-    /// send; a record is sent once that send completes.
     pub fn new<S, K>(incoming: S, sink: K) -> Self
     where
         S: Stream<Item = Result<String, String>> + Send + 'static,
@@ -135,12 +108,6 @@ impl Driver {
         }
     }
 
-    /// Send `request` and wait for its correlated response, or for the
-    /// cause that made it impossible: output closing before its record was
-    /// accepted, or the transport ending before its response arrived. Both
-    /// settle a request still waiting for outbound admission.
-    /// # Errors
-    /// The transport can no longer complete the request.
     pub async fn try_request(&self, request: Request) -> Outcome {
         let id = serde_json::to_string(&request.id).unwrap();
         let (waiter, mut outcome) = oneshot::channel();
@@ -162,8 +129,6 @@ impl Driver {
         tokio::select! {
             biased;
             settled = &mut outcome => return settled.expect("every frontier settles its requests"),
-            // A closed outbox means the writer ended; its frontier settles
-            // this request.
             _ = self.outgoing.send(Outbound::Record { id, record }) => {}
         }
         outcome.await.expect("every frontier settles its requests")
@@ -202,9 +167,6 @@ impl Drop for Driver {
     }
 }
 
-/// Write admitted records in order, marking each sent once the sink accepts
-/// it, until output is closed. A request that settled while queued (its
-/// transport ended) is never written.
 async fn write<K>(
     correlation: &Shared,
     mut receiver: mpsc::Receiver<Outbound>,
@@ -226,7 +188,6 @@ where
     sink.close().await
 }
 
-/// Deliver one complete record to its waiter or the notification queue.
 async fn route(
     correlation: &Shared,
     notifications: &mpsc::Sender<Notification>,
@@ -243,7 +204,6 @@ async fn route(
     ) {
         serde_json::from_str::<rustx::app_server::protocol::ServerMessage>(&record)
             .map_err(|error| format!("malformed server request: {error}"))?;
-        // Generic peers deliberately ignore requests they do not implement.
         return Ok(());
     }
     if let Some(id) = value.get("id") {
@@ -259,7 +219,6 @@ async fn route(
     } else {
         let notification = serde_json::from_str(&record)
             .map_err(|error| format!("malformed notification: {error}"))?;
-        // A dropped notification consumer is not a transport failure.
         let _ = notifications.send(notification).await;
     }
     Ok(())
@@ -295,7 +254,6 @@ where
     Driver::new(lines(tokio::io::BufReader::new(reader)), jsonl_sink(writer))
 }
 
-/// One newline-terminated record per send, flushed before the send completes.
 pub fn jsonl_sink<W>(writer: W) -> impl Sink<String, Error = String> + Send + 'static
 where
     W: tokio::io::AsyncWrite + Send + 'static,
@@ -304,7 +262,6 @@ where
     SinkExt::<String>::sink_map_err(lines, |error| error.to_string())
 }
 
-/// JSONL records of `reader`, ending after its first read failure.
 pub fn lines<R>(reader: R) -> impl Stream<Item = Result<String, String>> + Send + 'static
 where
     R: tokio::io::AsyncBufRead + Unpin + Send + 'static,
@@ -338,7 +295,6 @@ pub async fn socket(
     .await
     .unwrap()
 }
-/// Offer exact subprotocol values; a refused handshake is an `Err`.
 pub async fn try_socket(
     url: &str,
     offered: &str,

@@ -1,7 +1,3 @@
-//! Session metadata publication: names, display previews, activity, the
-//! Session-owned model selection and settings, and the current node. Every
-//! change goes through the Catalog visibility commit.
-
 use super::DisplayPreviewSubject;
 use super::SessionCatalog;
 use super::SessionError;
@@ -19,11 +15,6 @@ use chrono::Utc;
 use std::sync::Arc;
 
 impl SessionCatalog {
-    /// Atomically names a Session. This touches metadata only.
-    ///
-    /// Naming never moves, rewrites, or re-identifies anything: the Session
-    /// keeps its identity, its graph, and its conversations, and gains only
-    /// the label `/resume` shows in place of its first message.
     pub(crate) fn rename(
         &mut self,
         session_id: &SessionId,
@@ -43,21 +34,6 @@ impl SessionCatalog {
         self.snapshot(session_id)
     }
 
-    /// Publishes the Session's derived display projection, once.
-    ///
-    /// The field is set only when currently absent: an already-present
-    /// projection returns `Ok(false)` and performs **no** commit — no
-    /// generation bump, no write — so racing publishers and repeated repairs
-    /// are idempotent by construction. Like `commit_uploads`, this touches
-    /// exactly one field: `updated_at`, `settings_revision`, and every other
-    /// fact stay as they were. An unknown (e.g. already deleted) Session
-    /// propagates [`SessionError::UnknownSession`]; publication never
-    /// resurrects one.
-    ///
-    /// The `publish_display_preview` process-death boundaries bracket the
-    /// same catalog visibility commit as [`Self::publish_session`]: either
-    /// the old document without the projection is authoritative, or the new
-    /// one with it is; there is no third state.
     pub(crate) fn publish_display_preview(
         &mut self,
         session_id: &SessionId,
@@ -75,10 +51,6 @@ impl SessionCatalog {
         }
         session.display_preview = Some(preview.to_owned());
         crate::runtime::process_death::reach("before:publish_display_preview");
-        // The invalidation follows the *visibility* point, never precedes it:
-        // a pre-visibility failure announces nothing, while the distinct
-        // post-visibility durability-uncertain outcome is a visible metadata
-        // change and is announced before its error is propagated.
         let committed = self.commit(next);
         if committed.is_ok() || committed.as_ref().is_err_and(SessionError::committed) {
             self.summary_invalidations.record(session_id);
@@ -88,8 +60,6 @@ impl SessionCatalog {
         Ok(true)
     }
 
-    /// Publish a committed human-message timestamp, independent of metadata edits.
-    /// Replayed or delayed observations never move the row backwards.
     pub(crate) fn publish_activity(
         &mut self,
         id: &SessionId,
@@ -108,14 +78,12 @@ impl SessionCatalog {
         session.last_prompt_at = Some(timestamp);
         let committed = self.commit(next);
         if committed.is_ok() || committed.as_ref().is_err_and(SessionError::committed) {
-            // Ordering changes page membership even when no Session was created.
             self.summary_invalidations.record_change(id, true);
         }
         committed?;
         Ok(true)
     }
 
-    /// Explicit recovery projection. Never called by list/summary reads.
     pub(crate) fn activity_subject(
         &self,
         id: &SessionId,
@@ -132,9 +100,6 @@ impl SessionCatalog {
             let store = self
                 .inspect_store(id, node.conversation_id.clone())
                 .map_err(SessionError::Store)?;
-            // Each timed Human message row carries the greatest timestamp
-            // through its position, so the newest such row answers the
-            // whole Ledger.
             if let Some(time) = store.latest_human_activity().map_err(SessionError::Store)? {
                 latest = Some(latest.map_or(time, |previous: DateTime<Utc>| previous.max(time)));
             }
@@ -142,29 +107,10 @@ impl SessionCatalog {
         Ok(latest)
     }
 
-    /// The post-commit summary invalidation log of this product root.
-    ///
-    /// Shared by every clone of the catalog, so the observer an App Server
-    /// connection holds sees publications made through any handle.
     pub(crate) fn summary_invalidations(&self) -> Arc<SessionSummaryInvalidations> {
         self.summary_invalidations.clone()
     }
 
-    /// Reads the display-preview subject of a Session's root lineage from its
-    /// durable conversation store.
-    ///
-    /// This is the one store-reading half of the explicit repair seam. It is
-    /// deliberately *not* called by listing or summary projection: only the
-    /// repair algorithm (reopen/compose/recovery) and startup planning use
-    /// it. The root node is the subject on purpose: branch nodes are seeded
-    /// copies of a source lineage, so the row would otherwise change what it
-    /// says whenever the active node moves, while the Session it names is
-    /// still the same Session that started with the same message.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SessionError`] when the Session is unknown or its root
-    /// conversation store cannot be read.
     pub(crate) fn display_preview_subject(
         &self,
         session_id: &SessionId,
@@ -199,9 +145,6 @@ impl SessionCatalog {
         })
     }
 
-    /// Persists the accepted live model configuration for the active
-    /// Session. The `ConversationRuntime` remains the live authority; this
-    /// record is used when that runtime is replaced and recovered later.
     #[cfg(test)]
     pub(crate) fn persist_model(
         &mut self,
@@ -228,10 +171,6 @@ impl SessionCatalog {
             })
     }
 
-    /// Compare-and-swap at catalog rename visibility. A failed durability barrier
-    /// still consumes the revision; retry must reread the authoritative state.
-    /// # Errors
-    /// Invalid identities, revisions or storage are returned explicitly.
     pub(crate) fn replace_settings(
         &mut self,
         id: &SessionId,
@@ -263,10 +202,6 @@ impl SessionCatalog {
         Ok(revision)
     }
 
-    /// Atomically changes only the addressed Session graph's default node.
-    /// Existing runtime attachments retain their own Conversation identity.
-    /// # Errors
-    /// Invalid identities, revisions or storage are returned explicitly.
     pub(crate) fn set_current_node(
         &mut self,
         session_id: &SessionId,

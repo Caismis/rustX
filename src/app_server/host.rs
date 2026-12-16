@@ -57,8 +57,6 @@ struct HostInner {
     environment_stop: crate::runtime::CancellationSignal,
     execution_drain_plan: Mutex<Option<ExecutionDrain>>,
     execution_drain: watch::Sender<Option<Vec<String>>>,
-    /// A finite chain of admitted intent jobs. The host request limit bounds
-    /// these owners; completion order, rather than reply polling, orders clocks.
     submission_intent_tail: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     upload_operations: watch::Sender<usize>,
     transport: Arc<TransportResources>,
@@ -92,7 +90,6 @@ impl Drop for ServerOperation {
     }
 }
 
-/// A host capacity reservation, deliberately independent of a residency pin.
 #[derive(Debug)]
 pub(crate) struct AttachmentPermit {
     host: Arc<HostInner>,
@@ -116,9 +113,6 @@ impl AppServerHost {
     pub(crate) fn callbacks(&self) -> &Arc<super::callbacks::Callbacks> {
         &self.0.callbacks
     }
-    /// Accept intent synchronously, before a protocol future can be left unpolled.
-    /// Each admitted job retains its counted host and association owners. Only
-    /// target resolution and clock registration serialize; MCP waits never do.
     pub(crate) fn enqueue_submission_intent(
         &self,
         session: &crate::local_runtime::session::SessionId,
@@ -164,8 +158,6 @@ impl AppServerHost {
     pub(crate) fn file_read_probe(&self) -> Arc<super::product_host::ReadProbe> {
         self.0.file_read_probe.clone()
     }
-    /// Native process composition only. There is no public RPC for minting or
-    /// replacing this credential; replacing it synchronously revokes old reads.
     pub(crate) fn bind_product_host(
         &self,
         credential: Option<super::transport::websocket::Credential>,
@@ -219,7 +211,6 @@ impl AppServerHost {
             installed();
         });
     }
-    /// Orders every revocation of delivery authority against publication.
     pub(crate) fn revocations(&self) -> &Arc<super::delivery_access::Revocations> {
         &self.0.revocations
     }
@@ -317,11 +308,6 @@ impl AppServerHost {
         self.0.manager.process_policy()
     }
 
-    /// Commit request ownership and its synchronous downstream admission under
-    /// the same boundary as host drain. Detached operations retain this common
-    /// counter; noncontrol requests leave two slots per configured connection
-    /// for control intent even after their physical connections retire.
-    /// Never await or execute work here.
     pub(crate) fn admit_request<T>(
         &self,
         lane: super::RequestLane,
@@ -347,7 +333,6 @@ impl AppServerHost {
         &self,
         commit: impl FnOnce() -> T,
     ) -> Result<T, HostAdmissionError> {
-        // Keep the admission mutex through publication of the prepared intent.
         let mut state = self.0.state.lock().expect("host mutex");
         state.accepting()?;
         Ok(commit())
@@ -513,8 +498,6 @@ impl AppServerHost {
         }
         failures
     }
-    /// Waits for physical observer shutdown and release of the corresponding
-    /// UI watch registrations. Carrier teardown cancels pending publication.
     pub(crate) async fn settle_file_observers(&self) {
         let _settled = self
             .0

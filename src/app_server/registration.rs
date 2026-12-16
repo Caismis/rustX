@@ -57,9 +57,7 @@ pub(crate) struct Publication {
     registration: Registration,
     kind: Kind,
 }
-/// Pending proves the callback took no bytes; Discarded advances the queue.
 pub(crate) enum Acceptance<T> {
-    /// A replacement record, or the caller's original when absent.
     Accepted(Option<String>, T),
     Pending,
     Discarded,
@@ -92,8 +90,6 @@ impl Slot {
             probe.send_replace(true);
         }
         let mut current = self.0.lock().expect("registration");
-        // Native replacement and App Server identity installation share this
-        // boundary with final physical acceptance; native never calls back.
         let native = install()?;
         if let Some(old) = current.as_mut() {
             old.state = State::Retired;
@@ -210,8 +206,6 @@ impl Registration {
 }
 impl Publication {
     pub(crate) fn oversized(self) -> (Self, RuntimeClientCursor) {
-        // The accepted frontier is captured at the same boundary that fences
-        // all still-unaccepted ordinary events for this exact registration.
         self.registration.recovery()
     }
 

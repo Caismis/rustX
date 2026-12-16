@@ -1,6 +1,3 @@
-//! Native load single-flight and composition: shared and isolated flights,
-//! overlapping conversations, cold reloads without replay and composition
-//! failures that never touch another runtime.
 #![allow(clippy::too_many_lines)]
 use super::*;
 use crate::durable::CanonicalStore;
@@ -90,7 +87,6 @@ async fn different_conversations_overlap_provider_and_keep_durable_state_isolate
             .unwrap();
         live_a.submit_inbound(input("request-A")).await.unwrap();
         f.gates[0].wait_entered().await;
-        // The actual admitted attachment disconnects during the provider turn.
         drop(attachment);
         let b = f.load(1).await.unwrap().unwrap();
         let live_b = b.inspect_runtime().unwrap();
@@ -218,8 +214,6 @@ async fn cold_reload_recovers_accepted_history_without_another_provider_request_
         assert_eq!(current.historical_canonical_history().unwrap(), history);
         assert_eq!(events(&current), journal);
         assert_eq!(f.provider.request_bodies().len(), 1);
-        // Drain is the liveness proof that activation had no hidden accepted
-        // work to execute; no elapsed-time or empty poll establishes this.
         f.manager.unload(resumed.conversation_id()).await.unwrap();
         assert_eq!(f.provider.request_bodies().len(), 1);
         assert_eq!(
@@ -252,8 +246,6 @@ async fn panicked_composition_task_cleans_flight_and_warm_load_never_reresolves(
         assert_eq!(f.manager.residency(&id), ResidencyState::Unloaded);
         let loaded = f.load(0).await.unwrap().unwrap();
         std::fs::write(f.workspaces[0].join("rustx.toml"), "invalid = [").unwrap();
-        // The durable allocation authority refuses a second process owner;
-        // cloned manager handles share this owner's live registry.
         assert!(
             SessionRuntimeManager::new(
                 f.manager.sessions.clone(),
@@ -287,7 +279,6 @@ async fn native_composition_failure_does_not_touch_running_b() {
             .acquire_session(&f.sessions[0].id, None)
             .await
             .unwrap();
-        // Real recovery/composition failure, beyond successful configuration.
         std::fs::write(&access.database_path, b"not a SQLite database").unwrap();
         assert!(f.load(0).await.unwrap().is_err());
         assert_eq!(
@@ -390,14 +381,10 @@ async fn native_activation_never_holds_the_global_registry_lock() {
     .await;
 }
 
-/// Initialization cancellation and the native Inactive->Running transition
-/// choose one winner before durable recovery can admit any provider request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn host_drain_and_native_activation_have_both_initialization_winners() {
     bounded(async {
         use crate::runtime::conversation_runtime::Gate;
-        // Before native activation, after native activation before admission,
-        // and after the recovered request actually starts.
         for cut in [0_u8, 1, 2] {
             let f = Fixture::with_session_count(None, 1).await;
             let session = &f.sessions[0];
@@ -447,8 +434,6 @@ async fn host_drain_and_native_activation_have_both_initialization_winners() {
                     flight.initialization.prepared_runtime().unwrap()
                 };
                 assert_eq!(native.is_activated(), cut == 1);
-                // Host admission closes synchronously. The async drain
-                // then transfers the prepared runtime to native retirement.
                 f.host.begin_drain();
                 let host = f.host.clone();
                 let draining = tokio::spawn(async move { host.drain().await });
@@ -502,7 +487,6 @@ async fn archive_after_identity_resolution_fences_the_registered_execution_owner
         assert_eq!(probe.compositions.load(Ordering::SeqCst), 0);
         assert_eq!(f.manager.residency(&id), ResidencyState::Unloaded);
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
-        // Archive remains readable; only execution admission is fenced.
         let access = f
             .manager
             .sessions

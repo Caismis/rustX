@@ -63,9 +63,6 @@ fn view(
                 summary(&item).map(|text| crate::observation::trace::TraceText::bounded(text, 512));
         }
     }
-    // Local activation observes pending inputs and terminal controls as well as
-    // canonical messages. An inherited activation instead
-    // uses the destination's translated canonical prefix, never the source's T.
     let transcript_anchor: u64 = if activation.destination_installation.is_none() {
         connection.query_row(
             "SELECT coalesce(max(position),0) FROM visible_transcript",

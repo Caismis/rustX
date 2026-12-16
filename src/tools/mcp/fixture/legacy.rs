@@ -121,7 +121,6 @@ pub fn read_journal(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// The fixture catalog: `mutate` is replaced by `new_tool` once called.
 fn catalog(changed: bool) -> Vec<Tool> {
     if changed {
         vec![
@@ -192,7 +191,6 @@ async fn serve(journal: Option<PathBuf>, discover_error: &str, revision: Protoco
     }
 }
 
-/// Answers one request, returning the messages to write in order.
 fn handle_request(
     request: ClientRequest,
     id: RequestId,
@@ -202,12 +200,6 @@ fn handle_request(
     revision: &ProtocolVersion,
 ) -> Vec<ServerJsonRpcMessage> {
     match request {
-        // The whole point of this fixture: a peer that has never heard of the
-        // MCP 2026-07-28 inline lifecycle. The connection stays open so the
-        // client can fall back on it. The error shape is selectable: real
-        // legacy servers variously answer an unknown pre-`initialize`
-        // request with `-32601` or with session-middleware rejections such
-        // as `-32600` (the Issue #81 production peer shape).
         ClientRequest::DiscoverRequest(_) => {
             record(journal, JOURNAL_DISCOVER);
             let error = if discover_error == DISCOVER_ERROR_INVALID_REQUEST {
@@ -225,9 +217,6 @@ fn handle_request(
             vec![ServerJsonRpcMessage::error(error, Some(id))]
         }
         ClientRequest::InitializeRequest(request) => {
-            // The revision the client offers on the legacy path is rustX's
-            // `legacy_handshake_version()`; recording it is what lets the
-            // regression assert rustX did not send an inline-only revision.
             record(
                 journal,
                 &format!(
@@ -265,8 +254,6 @@ fn handle_request(
             record(journal, JOURNAL_MUTATE);
             *changed = true;
             vec![
-                // The pre-2026 invalidation wire form: a plain notification,
-                // with no subscription behind it.
                 ServerJsonRpcMessage::notification(
                     ServerNotification::ToolListChangedNotification(
                         ToolListChangedNotification::default(),
@@ -280,8 +267,6 @@ fn handle_request(
                 ),
             ]
         }
-        // A client that speaks this revision correctly never sends it; the
-        // journal entry is what turns a regression into a visible failure.
         ClientRequest::SubscriptionsListenRequest(_) => {
             record(journal, JOURNAL_SUBSCRIBE);
             vec![ServerJsonRpcMessage::error(
@@ -306,9 +291,6 @@ fn handle_request(
     }
 }
 
-/// A response in the pre-2026 wire shape: the SEP-2322 `resultType`
-/// discriminator was introduced in 2026-07-28, so a 2025-era peer never
-/// sends it.
 fn legacy_response(mut result: ServerResult, id: RequestId) -> ServerJsonRpcMessage {
     result.strip_result_type_for_legacy_peer();
     ServerJsonRpcMessage::response(result, id)
@@ -321,7 +303,6 @@ async fn send(output: &mut tokio::io::Stdout, message: &ServerJsonRpcMessage) {
     let _ = output.flush().await;
 }
 
-/// Appends one durable journal entry.
 fn record(journal: Option<&PathBuf>, entry: &str) {
     let Some(path) = journal else {
         return;
@@ -337,7 +318,6 @@ fn record(journal: Option<&PathBuf>, entry: &str) {
     let _ = file.flush();
 }
 
-/// Resource framing is shared with the ordinary fixture; only legacy wire encoding differs.
 fn handle_resource_request(request: ClientRequest, id: RequestId) -> Vec<ServerJsonRpcMessage> {
     match request {
         ClientRequest::ListResourcesRequest(request) => {

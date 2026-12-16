@@ -109,7 +109,6 @@ pub const TRACE_RECORD_LIMIT: usize = 8;
 /// Most loaded identities admitted by one standalone Root Trace repair.
 pub const TRACE_REFRESH_LIMIT: usize = 128;
 
-/// The closed anchor vocabulary. One anchor becomes one ledger record.
 #[cfg(test)]
 pub(crate) const ANCHORS: &[&str] = &[
     "attempt_started",
@@ -130,10 +129,8 @@ pub(crate) const ANCHORS: &[&str] = &[
     "hook_run_settled",
 ];
 
-/// Most canonical messages projected for one adopted inbound turn.
 #[cfg(test)]
 const ADOPTED_MESSAGE_LIMIT: usize = 8;
-/// Most Step-scoped joins performed while resolving one Tool's owning request.
 #[cfg(test)]
 const STEP_JOIN_LIMIT: usize = 16;
 
@@ -145,7 +142,6 @@ pub struct TraceProjection<'a> {
 }
 
 impl<'a> TraceProjection<'a> {
-    /// Materializes the exact prefix captured by the native observation cut.
     #[cfg(test)]
     pub(crate) fn through(store: &'a dyn ConversationStore, through: u64) -> Self {
         let source_cut = store
@@ -333,9 +329,6 @@ impl<'a> TraceProjection<'a> {
                 return Err(ConversationStoreError::ObservationCapacityExceeded);
             }
         }
-        // Bound encoded bytes, including JSON escaping, not just counts. A
-        // page that cannot fit drops its oldest rows and moves its cursor
-        // back to them, so paging still terminates and nothing is skipped.
         while records.len() > 1 && bounds::encoded_len(&records) > TRACE_PAGE_BYTES {
             records.remove(0);
             next_cursor = Some(records[0].position.clone());
@@ -367,10 +360,6 @@ impl<'a> TraceProjection<'a> {
             return Ok(None);
         };
         let mut detail = self.build_detail(&anchor)?;
-        // A detail response must fit the transport with room for the
-        // envelope. Heavy sections are released in the order that keeps the
-        // most inspection value: the reconstructed request context is the
-        // largest and the most reconstructible from neighbouring records.
         if bounds::encoded_len(&detail) > TRACE_DETAIL_BYTES
             && let Some(request) = detail.request.as_mut()
         {
@@ -400,11 +389,6 @@ impl<'a> TraceProjection<'a> {
         Ok(Some(detail))
     }
 
-    /// Resolves one stable record identity to its exact anchor.
-    ///
-    /// The bounded query brackets the requested sequence and the result is
-    /// checked for equality, so a neighbouring anchor can never stand in for
-    /// a record that is absent at this cut.
     fn anchor_at(
         &self,
         cursor: &TraceCursor,
@@ -448,7 +432,6 @@ impl<'a> TraceProjection<'a> {
             .filter(|event| event.sequence == sequence))
     }
 
-    /// Child refresh resolves only lifecycle facts, then exact live activity.
     pub(crate) fn refresh_agent(
         &self,
         records: &[TraceCursor],
@@ -473,18 +456,6 @@ impl<'a> TraceProjection<'a> {
             .map(|updates| updates.into_iter().flatten().collect())
     }
 
-    /// Refreshes loaded records' mutable lifecycle at this cut.
-    ///
-    /// Only the facts a [`TraceLifecycle`] transmits are resolved. The
-    /// immutable historical relationships a summary row carries — the System
-    /// Prompt predecessor, the canonical Context introduction and the
-    /// recorded Tool name — are not projected, not read, and therefore
-    /// cannot make lifecycle repair slow or unavailable.
-    ///
-    /// # Errors
-    ///
-    /// Rejects an interest set larger than [`TRACE_RECORD_LIMIT`], rejects
-    /// an unparseable cursor, and propagates failed lifecycle reads.
     pub(crate) fn refresh(
         &self,
         records: &[TraceCursor],
@@ -511,9 +482,6 @@ impl<'a> TraceProjection<'a> {
             .map(|updates| updates.into_iter().flatten().collect())
     }
 
-    /// Fill one bounded reply with a complete prefix of the supplied interests.
-    /// Missing anchors still consume their input position. Every lookup uses
-    /// this projection's captured Source cut; no publication is produced.
     pub(crate) fn refresh_page(
         &self,
         page: &mut TracePage,
@@ -528,8 +496,6 @@ impl<'a> TraceProjection<'a> {
         let mut refreshed = 0;
         for batch in records.chunks(TRACE_RECORD_LIMIT) {
             let previous = page.updates.len();
-            // A lookup failure is an explicit read failure, even when an
-            // earlier batch would have fitted. It is never hidden by paging.
             page.updates.extend(self.refresh(batch, snapshot)?);
             if let Err(error) = ensure_page_bound(page) {
                 page.updates.truncate(previous);
@@ -547,8 +513,6 @@ impl<'a> TraceProjection<'a> {
 pub(crate) fn ensure_page_bound(page: &TracePage) -> Result<(), ConversationStoreError> {
     let limit = crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         - crate::observation::bounded::CHECKPOINT_ITEM_BYTES;
-    // A positive native structural proof includes the decimal-u64 headroom.
-    // Values requiring the schema codec retain its existing admission path.
     if crate::observation::preflight::bounded_safe_integer_fit(page, limit) == Some(true) {
         return Ok(());
     }
@@ -567,8 +531,6 @@ pub(crate) fn ensure_page_bound(page: &TracePage) -> Result<(), ConversationStor
     Ok(())
 }
 
-/// Native Trace pages use their indexed J cursor as an exclusive boundary;
-/// numeric offsets never infer a Trace identity from a loaded row rank.
 pub(crate) fn checkpoint_frontier(
     total: u64,
     loaded: u64,
@@ -636,9 +598,6 @@ pub(crate) fn checkpoint_page(
     })
 }
 
-/// Read one finite Trace header by its Journal sequence, including headers
-/// deferred by the smaller checkpoint-item budget. Original bodies stay behind
-/// their own advertised readers; this reconstructs only the same bounded header.
 pub(crate) fn header_read(
     store: &dyn ConversationStore,
     cut: &crate::observation::cut::CheckpointReadCut,
@@ -672,8 +631,6 @@ pub(crate) fn header_read(
             ConversationStoreError::ObservationCapacityExceeded,
         ));
     }
-    // The finite header is capped before encoding. Native u64 fields add only
-    // their decimal-text quotes, just like inline checkpoint headers.
     let mut bytes = Vec::new();
     crate::observation::structural_json::to_writer(&mut bytes, &record).map_err(|error| {
         RuntimeClientError::RuntimeFailure {

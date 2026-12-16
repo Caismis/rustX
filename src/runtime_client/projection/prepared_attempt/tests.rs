@@ -376,8 +376,6 @@ fn growing_stream_moves_each_normalized_allocation_without_fit_or_extra_copy() {
         assert_eq!(warm, expected);
         assert_eq!(crate::observation::capture::take_item_work(), [0, 0, 0]);
         assert_eq!(crate::observation::capture::take_prepared_fit_work(), 0);
-        // Model and settings also use admission-only preparations, including
-        // their cold initial capture above and replay at the current revision.
         crate::observation::capture::take_prepared_fit_work();
         assert_eq!(
             captured(attempt, Some(&items), 0).0,
@@ -486,8 +484,6 @@ fn nonidentical_normalized_body_is_never_replaced_by_the_original_on_replay() {
         text: "normalized value".into(),
     };
     let owner = OnceLock::new();
-    // Exercise the defensive branch with an actual prepared value that differs
-    // from its source. Every replay must keep using that normalization operation.
     for remaining in [
         crate::observation::bounded::CHECKPOINT_ITEM_BYTES,
         0,

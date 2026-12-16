@@ -1,4 +1,3 @@
-//! Bounded line comparisons; raw file captures never travel through the RPC.
 pub(super) use rustx_execution_protocol::changes::{ComparisonHunk, FileComparison};
 use std::{borrow::Cow, time::Duration};
 

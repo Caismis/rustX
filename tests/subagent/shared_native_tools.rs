@@ -1,4 +1,3 @@
-//! Real child native mutations against a nested, frozen Session binding.
 use super::*;
 use serde_json::{Value, json};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -105,8 +104,6 @@ fn route_native_tools(body: &str) -> crate::common::FixtureReply {
         ["bash", "codemode", "edit", "read", "write"],
         "child scope has no Root controls"
     );
-    // Advance only from the actual committed Tool result, never request count
-    // or wall time. Every mutation is performed by the real child runtime.
     match results.len() {
         0 => tool_reply("write", &json!({"path":"child.txt", "content":"before\n"})),
         1 => {
@@ -198,8 +195,6 @@ fn stage_parent_with_client_path(
     let command = mount.map_or_else(
         || format!("exec {client}"),
         |(physical, logical)| {
-            // The extra mount wrapper has its own PID. This fixture uses
-            // the Client's private staging inside that mount.
             format!(
                 "unset RUSTX_CLIENT_DOMAIN_STAGING\nexec bwrap --ro-bind / / --dev /dev --bind {} {} --bind {home} {home} --tmpfs {scratch} -- {client}",
                 quote(physical.to_str().unwrap()),
@@ -221,7 +216,7 @@ fn stage_parent_with_client_path(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one real-process capability and workspace proof
+#[allow(clippy::too_many_lines)]
 async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let (handoff, received) = tokio::sync::oneshot::channel();
     let handoff = std::sync::Mutex::new(Some(handoff));
@@ -268,8 +263,6 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let worktrees = git(&repository, &["worktree", "list", "--porcelain"]);
     let refs = git(&repository, &["show-ref"]);
     let identity = std::fs::metadata(&workspace).unwrap();
-    // The optional Agent status plugin has separate follow-up turn coverage.
-    // This proof counts exactly the authored Root and child invocations.
     let session = SHARED_SUBDIRECTORY_SESSION_TOML
         .replace(
             "[agent.context.time]\nenabled = true",
@@ -323,8 +316,6 @@ with socket.socket(socket.AF_UNIX) as peer:
         std::env::var("PATH").unwrap_or_default()
     );
     let models = models_json(&server.url("/v1"));
-    // The control-plane configuration remains at root. Authored Agent files
-    // belong to the same Client mount as the commands that use them.
     write_parent_fixture(root.path(), physical, &models, &session);
     let workflows = physical.join(".agents/workflows");
     std::fs::create_dir(&workflows).unwrap();

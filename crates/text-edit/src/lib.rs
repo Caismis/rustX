@@ -13,7 +13,6 @@ use std::ops::Range;
 
 use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
 
-// The protocol owns the request and refusal types shared by both endpoints.
 pub use rustx_execution_protocol::EditRefusal as EditFailure;
 pub use rustx_execution_protocol::TextReplacement as Replacement;
 
@@ -63,7 +62,6 @@ fn fuzzy_range(
     }
 }
 
-/// Counts non-overlapping occurrences, matching `split(oldText).len() - 1`.
 fn unique_match(content: &str, old_text: &str) -> MatchTarget {
     if old_text.is_empty() {
         return MatchTarget::Missing;
@@ -182,11 +180,6 @@ impl FuzzyProjection {
             return Err(FuzzyRangeError::Invalid);
         };
 
-        // A normalized scalar outside the selected match must not claim any
-        // source byte that the candidate replacement would remove. This is
-        // essential for compatibility expansions such as `ﬃ` -> `ffi` and
-        // for canonical reordering, where a normalized substring can span
-        // source material represented by another normalized scalar.
         let unsafe_overlap = self.source_spans.iter().enumerate().any(|(index, span)| {
             let outside_match = index < start || index >= end;
             outside_match && span.start < candidate_end && candidate_start < span.end
@@ -205,22 +198,7 @@ struct LabeledCharacter {
     span: SourceSpan,
 }
 
-/// Produces NFKC while retaining an explicit source span for every normalized
-/// scalar. Decomposition is labeled before canonical reordering and
-/// recomposition, so both compatibility expansion (for example `ﬃ` -> `ffi`)
-/// and composition across source-character boundaries retain enough mapping
-/// information to address the original snapshot.
-///
-/// Every buffer is counted against [`MAX_FUZZY_PROJECTION_ENTRIES`]:
-/// decomposition output, the combining-mark reorder `pending` window,
-/// the blocked list, and the normalized result. A source whose provenance
-/// would exceed the bound refuses `FuzzyCapacity` before the mapping grows —
-/// a count bound, not a memory guarantee.
-/// # Errors
-///
-/// Returns [`EditFailure::FuzzyCapacity`] when any provenance buffer would
-/// exceed [`MAX_FUZZY_PROJECTION_ENTRIES`].
-#[allow(clippy::too_many_lines)] // the bounded reorder/recompose loop, kept linear
+#[allow(clippy::too_many_lines)]
 fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure> {
     let mut entries = 0_usize;
     let mut decomposed = Vec::new();
@@ -243,11 +221,6 @@ fn nfkc_with_mapping(source: &str) -> Result<Vec<LabeledCharacter>, EditFailure>
         }
     }
 
-    // Match the normalization crate's stable canonical reordering while
-    // preserving the source span carried by every decomposed scalar. The
-    // `pending` window is the reorder buffer: a pathological run of
-    // combining marks counts against the same entry bound rather than
-    // growing a per-segment sort without limit.
     let mut ordered = Vec::with_capacity(decomposed.len());
     let mut pending: Vec<LabeledCharacter> = Vec::new();
     for labeled in decomposed {
@@ -359,9 +332,6 @@ fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Normalizes one edit anchor into the fuzzy view. A `FuzzyCapacity`
-/// projection propagates as the resource refusal it is — never a
-/// `Missing` that would hide an allocation refusal.
 fn normalize_for_fuzzy_match(text: &str) -> Result<String, EditFailure> {
     FuzzyProjection::new(text).map(|projection| projection.text)
 }

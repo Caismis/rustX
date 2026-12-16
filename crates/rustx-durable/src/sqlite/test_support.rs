@@ -38,7 +38,6 @@ use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStat
 use std::path::Path;
 use std::sync::Arc;
 
-/// Corrupt the derived occupancy checksum and retain the exact seed for repair.
 pub struct OccupancySourceFault {
     connection: rusqlite::Connection,
     seed: String,
@@ -55,8 +54,6 @@ impl OccupancySourceFault {
                 |row| row.get(0),
             )
             .expect("the initialized conversation has a seed");
-        // Expand a compact empty seed so the occupancy reader reaches the
-        // checksum check. Keep any existing full seed fields intact.
         assert_eq!(
             connection
                 .execute(
@@ -204,7 +201,6 @@ pub fn invocation() -> ModelInvocationConfig {
     }
 }
 
-/// Freeze once before a test starts a request. Receipt replay uses this exact value.
 pub fn freeze_test_input(
     store: &SqliteConversationStore,
     snapshot: &mut RequestSnapshot,
@@ -264,10 +260,6 @@ pub fn test_request_snapshot(
     )
 }
 
-/// Builds a fresh model-turn snapshot with an identity that is unique to
-/// the progress test which owns it. The request identity is intentionally
-/// the only progress input: the store, not this helper, assigns the
-/// durable Todo origin at commit time.
 #[must_use]
 pub fn progress_request_snapshot(
     attempt_id: &str,
@@ -349,7 +341,6 @@ pub fn status_start_snapshot_for(
     snapshot
 }
 
-/// A request-start snapshot with a caller-chosen ordered context id set.
 #[must_use]
 pub fn context_start_snapshot(
     revision: rustx_conversation::SurfaceRevision,
@@ -417,8 +408,6 @@ pub fn status_start_snapshot(
     )
 }
 
-/// Commits the canonical Normal-ownership fact of one subagent child
-/// over a shared workspace (agent name `explore`).
 pub fn own_normal_subagent(
     store: &SqliteConversationStore,
     subagent_id: &rustx_types::runtime::identity::SubagentId,
@@ -432,14 +421,11 @@ pub fn own_normal_subagent(
     );
 }
 
-/// The task name of the canonical Normal-ownership test Agent.
 #[must_use]
 pub fn test_task_name() -> rustx_types::runtime::subagent::AgentTaskName {
     rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").expect("canonical task name")
 }
 
-/// Commits the canonical Normal-ownership fact over an explicit frozen
-/// Session workspace binding.
 pub fn own_normal_subagent_with_workspace(
     store: &SqliteConversationStore,
     subagent_id: &rustx_types::runtime::identity::SubagentId,
@@ -500,8 +486,6 @@ pub fn own_normal_subagent_with_workspace(
     }
 }
 
-/// The canonical successful terminal publication triple (notice,
-/// report, event) exactly as the registry builds it (Issue #192).
 pub fn success_publication(
     store: &SqliteConversationStore,
     subagent_id: &rustx_types::runtime::identity::SubagentId,
@@ -539,8 +523,6 @@ pub fn success_publication(
     (notice, report, event)
 }
 
-/// The canonical non-success terminal publication pair (report, event):
-/// one runtime-authored terminal message and no notice.
 pub fn non_success_publication(
     store: &SqliteConversationStore,
     subagent_id: &rustx_types::runtime::identity::SubagentId,
@@ -739,8 +721,6 @@ impl SqliteConversationStore {
     }
 }
 
-/// A private-authority document fixture: the journal stores the owner's
-/// opaque serialization plus its credential escrow verbatim.
 #[must_use]
 pub fn admit_authority_doc() -> crate::store::journal::PrivateAgentAuthority {
     crate::store::journal::PrivateAgentAuthority {
@@ -1009,11 +989,7 @@ pub fn append_completed_turns(
         phase("");
     }
 }
-// Scripted-suite vocabulary fixtures shared with the monolith test tree. The
-// canonical implementation lives here (durable owns the journaled shapes the
-// fixtures produce); `tests/{support,common}` delegates to these.
 
-/// A normalized successful tool result with fixed deterministic fields.
 #[must_use]
 pub fn success_result(text: &str) -> rustx_types::tools::types::ToolExecutionResult {
     rustx_types::tools::types::ToolExecutionResult {
@@ -1034,7 +1010,6 @@ pub fn success_result(text: &str) -> rustx_types::tools::types::ToolExecutionRes
     }
 }
 
-/// The canonical text-only invocation configuration of an adapter test.
 #[must_use]
 pub fn invocation_for(
     protocol: rustx_types::model::types::ModelProtocol,
@@ -1057,7 +1032,6 @@ pub fn invocation_for(
     }
 }
 
-/// A canonical user-only request for the given protocol.
 #[must_use]
 pub fn simple_request(
     protocol: rustx_types::model::types::ModelProtocol,
@@ -1095,8 +1069,6 @@ pub fn simple_request(
     }
 }
 
-/// Native durable checkpoint fixture. Selection is explicit in model-input
-/// indices; the fixture never inserts a summary into the canonical Ledger.
 pub fn checkpoint_fixture(
     store: &dyn crate::ConversationStore,
     id: &str,
@@ -1195,7 +1167,6 @@ pub fn checkpoint_fixture(
     }
 }
 
-/// Fixture constructs an owned commit receipt input.
 #[allow(clippy::needless_pass_by_value)]
 pub fn checkpoint_commit_fixture(
     store: &dyn crate::ConversationStore,
@@ -1227,8 +1198,6 @@ pub fn checkpoint_commit_fixture(
         timestamp: chrono::Utc::now(),
     }
 }
-
-// ---- shared observation test builders (moved from observation/tests/*) ----
 
 #[must_use]
 pub fn derived_enrichment_proposal() -> (MessageBlock, ToolCall) {
@@ -1452,8 +1421,6 @@ pub fn observation_projection_input(
     let candidate =
         crate::sqlite::test_support::checkpoint_fixture(store, id, 1, &"\u{1}".repeat(130_000));
     let mut input = crate::sqlite::test_support::checkpoint_commit_fixture(store, candidate, None);
-    // Exercise a large opaque model field while remaining within the native
-    // checkpoint occupancy record's 1 MiB admission/read budget.
     input.occupancy = Some(occupancy_origin_native(
         &"original-model".repeat(20_000),
         200,
@@ -1503,7 +1470,6 @@ pub fn occupancy_origin_native(
     }
 }
 
-// Exact immutable native occupancy origins, independent of newer display readings.
 pub fn occupancy_origin_cut(
     store: &SqliteConversationStore,
 ) -> crate::observation::cut::CheckpointReadCut {
@@ -1596,7 +1562,6 @@ pub fn inherited_seed(count: usize, measured_last: bool) -> LineageSeed {
         .unwrap()
 }
 
-// Fixed native read evidence does not replace original paired membership.
 #[must_use]
 pub fn deny_selected_original_columns(
     context: rusqlite::hooks::AuthContext<'_>,

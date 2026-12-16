@@ -22,8 +22,6 @@ use std::{collections::BTreeMap, future::Future, sync::Arc};
 
 const PROBE_CAPACITY: usize = 4;
 
-/// Unproven native owners retain their existing finite admission slot. This
-/// evidence belongs to the instance, including when no RPC waiter survives.
 #[derive(Debug)]
 pub(crate) struct McpProbeRegistry {
     pub(crate) capacity: Arc<tokio::sync::Semaphore>,
@@ -88,7 +86,6 @@ pub(super) struct ToolCatalogRead<'a> {
 }
 
 impl McpProbeRegistry {
-    /// Called by a native request owner that stays alive through Client cleanup.
     pub(super) async fn tool_catalog<P, V>(
         &self,
         read: ToolCatalogRead<'_>,
@@ -263,7 +260,6 @@ impl McpProbeRegistry {
         use McpProbeOutcome as O;
         let key = read.key.map(|key| key.inventory(kind));
         let stopped = || {
-            // The connection owner also cancels its signal on deadline expiry.
             if tokio::time::Instant::now() >= read.deadline {
                 Some(O::TimedOut)
             } else if read.cancellation.is_cancelled() {
@@ -390,8 +386,6 @@ impl Drop for CancelOnDrop {
 }
 
 impl SessionRuntimeManager {
-    /// Probe exactly the authored source, without changing Session resources.
-    /// The native task owns cleanup even if its RPC waiter is dropped.
     pub(crate) async fn inspect_mcp_source(
         &self,
         target: SourceTarget,
@@ -444,7 +438,7 @@ async fn probe(
     .await
 }
 
-#[allow(clippy::too_many_arguments)] // one bounded source read and its independently retained probe
+#[allow(clippy::too_many_arguments)]
 async fn probe_query(
     owner: UserConfigManager,
     target: SourceTarget,
@@ -575,7 +569,6 @@ where
 {
     let key = read.key;
     if let Some(CatalogKind::ToolsPage(cursor)) = query {
-        // Never reconnect to continue an evicted, replaced or edited snapshot.
         verify().await?;
         let key = key.ok_or(SettingsError::CatalogExpired)?;
         let domain = key.cursor_digest(reading_scope);
@@ -628,8 +621,6 @@ fn capture(
         .filter(|_| target.workspace().is_some())
         .map(pin)
         .transpose()?;
-    // Load only this scope. Inherited/same-name winning definitions are not the
-    // configuration row the user requested to check.
     let root = owner.resource_root(target);
     let catalog = if let Some(scope) = &bound_workspace {
         let endpoint = scope
@@ -854,7 +845,6 @@ async fn inspect_and_close<T>(
         () = runtime.wait_for_change(epoch) => Err(O::Incomplete),
         result = inspect => Ok(result),
     };
-    // Never expose a generation until physical cleanup and the epoch fence settle.
     if runtime.close().await.is_err() {
         Err(O::SettlementFailed)
     } else if tokio::time::Instant::now() >= deadline {
@@ -1760,8 +1750,6 @@ os.execv(sys.argv[2], sys.argv[2:])
         };
         let failed = workspace_probe(workspace_revision.clone()).await.unwrap();
         assert_eq!(failed.outcome, McpProbeOutcome::ConnectionFailed);
-        // Scope-local diagnostics do not resolve the user's same-name definition
-        // when the Workspace entry disappears.
         let empty_revision = write(&owner, &workspace, "");
         assert!(matches!(
             workspace_probe(workspace_revision).await,

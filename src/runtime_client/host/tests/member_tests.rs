@@ -1,4 +1,3 @@
-// Actual Native C/J receipts and finite Host checkpoints share one member owner.
 use super::*;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::durable::{CanonicalStore, JournalStore};
@@ -42,12 +41,8 @@ fn install_member_commit(inner: &Arc<super::super::ClientInner>, event: &Runtime
 }
 
 fn member_messages() -> [MessageBlock; 2] {
-    // The next native append must reopen this model head (ID <=4096 bytes),
-    // while the first identity still exceeds the finite display inline bound.
     let intermediate = "host-intermediate🙂水".repeat(125);
     assert!(intermediate.len() > 256 && intermediate.len() <= 4096);
-    // The closing C is last: Source observation and lineage never admit this
-    // >1MiB original identity to the native model working set afterward.
     let closing = "host-closing🙂水".repeat(80_000);
     assert!(closing.len() > 1_048_576);
     [

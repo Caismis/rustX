@@ -54,8 +54,6 @@ fn shared_native_configuration_reuses_exact_bytes_and_preserves_scalar_validatio
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap();
     let mut second = configuration_snapshot(&store, 2);
-    // Opaque invocation changes stay per-request; no duplicate model identity
-    // or dependence on the current config is introduced by sharing tools.
     second.invocation.model = "different-model".into();
     second.invocation.request_params.insert(
         "opaque".into(),
@@ -472,8 +470,6 @@ fn native_request_transaction_validation_rechecks_direct_sql_bytes_and_storage_t
         let transaction = connection.transaction().unwrap();
         let mut validation = configuration::Validation::new(&transaction);
         require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
-        // Deliberate storage corruption must reach the native reader even
-        // though ordinary writes cannot violate the TEXT storage constraint.
         transaction.execute_batch("PRAGMA ignore_check_constraints=ON").unwrap();
         transaction.execute_batch(mutation).unwrap();
         assert!(require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).is_err(), "{mutation}");
@@ -523,7 +519,6 @@ fn native_request_transaction_validation_refreshes_valid_changed_configuration_a
         assert_eq!(changed.effective_system_prompt, "changed valid frozen configuration 水");
         assert_eq!(original.effective_system_prompt, snapshot.effective_system_prompt);
         assert_eq!(configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get), 2);
-        // Rollback must not lend that changed configuration to the next scope.
     }
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();

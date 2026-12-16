@@ -10,9 +10,6 @@
 //! attempts and `AgentExecution` owns it while running. It caches retained Original
 //! facts, never gives Derived projected content a canonical `MessageId`.
 
-// Workspace-internal crates: error and panic conditions are documented in
-// prose rather than `# Errors`/`# Panics` sections, and blanket must_use on
-// internal APIs adds noise without callers.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -103,9 +100,7 @@ impl PreparedCanonicalBatch {
 /// install time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedCanonicalCommit {
-    /// The validated message identity.
     id: MessageId,
-    /// The exact message that was validated.
     message: MessageBlock,
 }
 

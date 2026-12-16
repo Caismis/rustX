@@ -1,5 +1,3 @@
-//! Logical line reads over a finite prefix of a Client file or live log.
-
 use std::io::Read as _;
 use std::path::Path;
 
@@ -82,10 +80,6 @@ fn snapshot(
     if after == before && current == before {
         return Ok((before, page));
     }
-    // A pinned reader requires its exact revision. An unpinned read can
-    // tolerate a live append only on the same file and only if a second
-    // scan of the original extent agrees on text, counts and boundaries.
-    // Both scans stop at the opening size, regardless of ongoing growth.
     if expected_revision.is_some()
         || after.identity != before.identity
         || current.identity != before.identity

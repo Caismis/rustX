@@ -1,4 +1,3 @@
-//! Workflow-trace store suites exercising the runtime-client evidence layer.
 mod tests {
     use crate::durable::observation::{WorkflowNodeTraceState, trace::TraceFieldSource};
 
@@ -177,7 +176,6 @@ mod tests {
         assert!(finished.nodes[2].timing.ended_at.is_some());
         drop(owner);
 
-        // A reopened durable store has no surviving executor or recovery owner.
         let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
         let old = reopened
             .observation_workflow_nodes(&before_terminal, start, 0, 32)
@@ -197,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One cut/reopen scenario keeps the exact child identity witnesses together.
+    #[allow(clippy::too_many_lines)]
     fn agent_node_child_references_follow_exact_visit_and_cut() {
         use crate::durable::SqliteConversationStore;
         use rustx_types::runtime::identity::{AgentId, SubagentId};
@@ -278,7 +276,6 @@ mod tests {
             outcome: Outcome::Completed,
         });
 
-        // Second visit to the same named node gets its own distinct child reference.
         append(E::WorkflowNodeStarted {
             instance: second.clone(),
         });

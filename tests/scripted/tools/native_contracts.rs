@@ -1,5 +1,3 @@
-//! Native schema, preflight and dispatch contracts.
-
 use super::super::{common, support};
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
@@ -15,7 +13,6 @@ use rustx::tools::types::{
 };
 use std::sync::Arc;
 
-/// The fixture includes the Todo extension alongside builtins and Job controls.
 const NATIVE_TOOL_NAMES: [&str; 13] = [
     "read",
     "write",
@@ -479,8 +476,6 @@ fn native_context_runtime(model: &Arc<support::fake::FakeModel>) -> rustx::conte
     .expect("context runtime")
 }
 
-/// Real generated dispatchers and representative already-prepared MCP
-/// identities enter the same available catalog as the native tools.
 fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor::ToolRegistry {
     use rustx::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
     use rustx::runtime::workflow::{WorkflowCatalog, WorkflowId, WorkflowProgram, WorkflowRuntime};
@@ -535,8 +530,6 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
         fixture.runtime.workflows().clone(),
     );
     rustx::tools::native::register_workflow_tools(&mut registry, &runtime, &workflows).unwrap();
-    // Transport preparation is separately covered by CFG-02. Here both
-    // origins are already available; selection cannot activate either.
     for (name, origin) in [
         (
             "external",
@@ -606,7 +599,6 @@ async fn selected_capabilities(
 #[tokio::test]
 async fn exact_selection_reaches_provider_requests_and_domain_skill_projection() {
     use rustx::capabilities::AgentActivation as Selection;
-    // Agent selection owns the exact tool set supplied to every model.
     use rustx::capabilities::selection::{CodeMode, SourceExposure};
     for (mode, selected, expected) in [
         (CodeMode::Direct, vec![], vec![]),
@@ -677,7 +669,6 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
                 .iter()
                 .any(|tool| tool.name == "subagent")
         );
-        // Workflow dispatch is never an ordinary Tool, even before admission.
         assert!(
             !snapshot
                 .available_tools()
@@ -692,8 +683,6 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
             rustx::context::ContextAssembly::new(),
             snapshot.clone(),
         );
-        // A child can independently admit Read and its frozen lazy Skills,
-        // even when the main registry admitted none.
         let frozen_read = snapshot
             .available_tools()
             .definitions()
@@ -1140,8 +1129,6 @@ impl rustx::tools::executor::ToolExecutor for RendezvousNative {
         let cancellation = context.cancellation.clone();
         rustx::tools::executor::ToolExecutionHandle::settled_by_operation(
             Box::pin(async move {
-                // Both calls must have entered the same native executor before
-                // either reads/searches. A sequential default cannot cross this.
                 self.barrier.wait().await;
                 self.executor.start(invocation, context).completion.await
             }),
@@ -1495,10 +1482,6 @@ fn native_multi_tool_turn(
     ]
 }
 
-/// The product-level mutation proof: sibling Write/Edit calls on one
-/// bound Session prepare, authorize, and commit independently — the
-/// whole batch crosses the admitted Execution Client, never a
-/// Server-local mutation.
 #[tokio::test]
 async fn native_mutations_prepare_authorize_and_commit_independently() {
     let fixture = common::native_fixture_with_execution(Vec::new());
@@ -1587,9 +1570,6 @@ async fn native_mutations_prepare_authorize_and_commit_independently() {
     drop(coordinator);
 }
 
-/// Denial refunds: eight denied writes fill the Client's whole
-/// preparation map; every denial must abort its ticket, or the next
-/// turn's allowed writes would answer `busy` forever.
 #[tokio::test]
 async fn denied_mutations_abort_ticketed_preparations_and_refund_the_map() {
     let fixture = common::native_fixture_with_execution(Vec::new());
@@ -1652,8 +1632,6 @@ async fn denied_mutations_abort_ticketed_preparations_and_refund_the_map() {
     )));
     drop(coordinator);
 
-    // All eight tickets refunded: a full second batch of allowed writes
-    // must prepare and commit — a leaked ticket would answer `busy`.
     let allowed_calls: Vec<support::fake::ScriptedCall> = denied
         .iter()
         .enumerate()
@@ -1810,12 +1788,6 @@ async fn malformed_ask_user_rejects_before_interaction_publication() {
     ));
 }
 
-/// The native questionnaire is one ordinary, decoratable root object.
-///
-/// The old `ask_user` schema was a root composition with three interdependent
-/// modes. The replacement has one required `questions` property, so the
-/// structural contract is visible to every provider adapter and to the
-/// registry preflight path.
 #[test]
 fn ask_user_is_one_plain_questionnaire_schema() {
     use rustx::tools::validate_canonical_schema;

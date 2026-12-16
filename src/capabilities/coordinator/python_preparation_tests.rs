@@ -30,9 +30,6 @@ enum BuildEvent {
     Settled(String),
 }
 
-/// Locks remain pending until explicitly released. Runtime identity probes
-/// complete immediately, so polling two callers proves both reached the
-/// fingerprint coalescing boundary before the physical owner can publish.
 struct BuildRunner {
     events: mpsc::UnboundedSender<BuildEvent>,
     releases: BTreeMap<String, Semaphore>,

@@ -101,8 +101,6 @@ impl AttachReservation {
         if routes.closed {
             return Err(domain(ErrorData::StaleAttachment));
         }
-        // Claim and publish under the same close boundary: a closed connection
-        // must never acquire even a temporary external attachment. No await.
         let (route, result) = attach()?;
         routes.active.insert(self.session.clone(), route);
         self.committed = true;
@@ -155,7 +153,6 @@ pub(super) struct Route {
 /// A single notification consumer drives fan-in directly, without pump tasks.
 #[derive(Clone)]
 pub struct AppServerConnection {
-    /// Exact launch path the stdio owner may register through `thread/start`.
     pub(super) session_workspace: Option<std::path::PathBuf>,
     hosted: Arc<Mutex<Option<hosted::Staging>>>,
     callbacks: Arc<super::callbacks::Client>,
@@ -187,13 +184,8 @@ pub struct AppServerConnection {
     summary_invalidations_delivered: Arc<Mutex<u64>>,
     schedule_changes: Arc<Mutex<tokio::sync::watch::Receiver<()>>>,
     ownership_invalidations_delivered: Arc<Mutex<u64>>,
-    /// The configuration sources whose automatic repair observations this
-    /// connection may see (Issue #464), with what it delivered of each.
     source_repairs: Arc<Mutex<notifications::RepairInterest>>,
-    /// Delivery access granted by this connection's transport authentication,
-    /// never by a request. Close cancels it, retiring every admitted fence.
     delivery_access: Option<tokio_util::sync::CancellationToken>,
-    /// This connection's in-flight delivery requests, by exact request id.
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
     resource_upload: Arc<Mutex<resource_upload::Slot>>,
@@ -203,9 +195,6 @@ pub struct AppServerConnection {
     watches: Arc<super::filesystem::Watches>,
 }
 
-/// One response and, for a delivery request, the owner of its publication
-/// commit. Transports carry both through the bounded outbound queue and commit
-/// at the physical write; in-process callers commit on return.
 pub(crate) struct Reply {
     pub(super) response: Response,
     pub(super) publication: Option<super::delivery_access::Publication>,
@@ -231,8 +220,6 @@ impl Prepared {
 }
 
 impl Reply {
-    /// Capture execution uncertainty before encoding or authorization can
-    /// replace the produced response. Both publication paths use this fact.
     pub(super) fn preserve_outcome(&mut self) -> bool {
         let uncertain = match &self.response {
             Response::Success(_) => self.may_have_committed,
@@ -257,13 +244,11 @@ impl Reply {
         }
     }
 
-    /// The produced response, before its publication decision.
     #[cfg(test)]
     pub(crate) fn produced(&self) -> &Response {
         &self.response
     }
 
-    /// Exercise failure substitution at the writer without changing publication ownership.
     #[cfg(test)]
     pub(crate) fn force_encoding_overflow_for_test(&mut self) {
         let Response::Success(success) = &mut self.response else {
@@ -275,8 +260,6 @@ impl Reply {
         *data = "x".repeat(super::transport::MAX_MESSAGE_BYTES);
     }
 
-    /// Inject an oversized uncertain response while retaining the real
-    /// admitted request's publication owner.
     #[cfg(test)]
     pub(crate) fn force_uncertain_failure_for_test(&mut self, data: ErrorData) {
         assert!(matches!(
@@ -296,8 +279,6 @@ impl Reply {
         );
     }
 
-    /// Commits now. A delivery cancelled or revoked earlier is replaced by
-    /// its typed failure for the same request id.
     pub(crate) fn commit(mut self) -> Response {
         self.preserve_outcome();
         if let Some(registration) = &self.registration {
@@ -420,8 +401,6 @@ impl AppServerConnection {
             .expect("healthy environment queue");
     }
 
-    /// Bind transport lifetime to the same ordinary API eligibility. Closing
-    /// this carrier fences its pending publications and connection resources.
     #[must_use]
     pub(crate) fn with_connection_lifetime(
         host: AppServerHost,
@@ -439,10 +418,6 @@ impl AppServerConnection {
         }
     }
 
-    /// Delivery reads/locations address only this connection's own exact
-    /// attachment. Without transport-granted access nothing is looked up.
-    /// The request registers under its exact id before native admission, so
-    /// `delivery/cancel` on this connection can name it from then on.
     async fn delivery(
         &self,
         id: &RequestId,
@@ -493,9 +468,6 @@ impl AppServerConnection {
         (result, Some(publication))
     }
 
-    /// Cancels this connection's transport-granted delivery authority: every
-    /// in-flight delivery request fails its next native fence, and no
-    /// uncommitted delivery response is published.
     pub(crate) fn revoke_delivery_access(&self) {
         if let Some(access) = &self.delivery_access {
             self.host.revocations().revoke(|| access.cancel());
@@ -513,7 +485,6 @@ impl AppServerConnection {
         let mut routes = self.routes.lock().expect("routes mutex");
         routes.closed = true;
         let active = std::mem::take(&mut routes.active);
-        // One revocation: the delivery authority and every attachment.
         self.host.revocations().revoke(|| {
             if let Some(access) = &self.delivery_access {
                 access.cancel();
@@ -565,11 +536,7 @@ impl AppServerConnection {
         Some(self.reply_json(json).await?.commit())
     }
 
-    /// [`Self::handle_json`] without committing: the transport commits a
-    /// delivery response at its physical write.
     pub(super) fn prepare_json(&self, json: &str) -> Prepared {
-        // Responses have no response of their own, including malformed or
-        // stale replies. A strict typed envelope must validate before claim.
         if json.len() <= super::transport::MAX_MESSAGE_BYTES
             && let Ok(serde_json::Value::Object(object)) = serde_json::from_str(json)
         {
@@ -635,8 +602,6 @@ impl AppServerConnection {
             );
             may_have_committed =
                 matches!(&upload.call, super::host_upload::HostUploadMethod::End(_));
-            // One frame is processed synchronously in connection order. The
-            // host admission mutex is released before touching the broker.
             let _owner = self
                 .host
                 .admit_request(super::RequestLane::Ordinary, std::convert::identity)
@@ -722,19 +687,12 @@ impl AppServerConnection {
         let Some(id) = id else {
             return Ok(None);
         };
-        // Decoding rounds a number literal before any DTO can see it, so the
-        // duration and provider parameter domains are decided on the original text.
         if !super::wire::request_numbers_are_exact(json) {
             return Err(failure(Some(id), rpc_error(-32602, "Invalid params", None)));
         }
-        // Decode the original bytes, not the Value above: materializing a Value
-        // first would erase duplicate fields before typed validation.
         if let Ok(request) = serde_json::from_str::<Request>(json) {
             Ok(Some(request))
         } else {
-            // Probe only the method tag, using the same derived vocabulary.
-            // A closed enum mismatch inside params must never be classified
-            // as an unknown method (even when its value equals the method).
             let unknown = serde_json::from_value::<Method>(serde_json::json!({
                 "method": object["method"]
             }))
@@ -761,7 +719,6 @@ impl AppServerConnection {
         self.reply(request).await.commit()
     }
 
-    /// The response plus, for a delivery, its uncommitted publication.
     pub(crate) async fn reply(&self, request: Request) -> Reply {
         self.prepare_request(request)
             .resolve()
@@ -847,7 +804,6 @@ impl AppServerConnection {
         }))
     }
 
-    /// Synchronous admission seam; callers deliberately control the first poll.
     #[cfg(test)]
     pub(crate) fn admitted_request_for_test(
         &self,
@@ -974,7 +930,6 @@ impl AppServerConnection {
             }
             call => (self.ordinary(call, association.clone()).await, None),
         };
-        // The active wait ended; its ID remains reserved through response disposition.
         association.finish_observation();
         let registration = match &result {
             Ok(MethodResult::Subscribed {
@@ -1030,10 +985,6 @@ impl AppServerConnection {
         call: Method,
         association: super::admission::Association,
     ) -> Result<MethodResult, RpcError> {
-        // Catalog operations and blocking materialization retain their owner
-        // if the protocol waiter leaves.
-        // Runtime operations already transfer ownership at start_operation;
-        // attachment reservations intentionally remain caller-cancellable.
         if matches!(
             &call,
             Method::SessionEditorRead { .. }
@@ -1099,7 +1050,6 @@ impl AppServerConnection {
         }
     }
 
-    /// Every request except `initialize` requires an open, initialized connection.
     fn admitted(&self) -> Result<(), RpcError> {
         if self.routes.lock().expect("routes mutex").closed {
             return Err(domain(ErrorData::StaleAttachment));
@@ -1110,11 +1060,6 @@ impl AppServerConnection {
         Ok(())
     }
 
-    /// Route one request to its family after the connection-level gates.
-    ///
-    /// Negotiation and cancellation are answered here; a runtime operation
-    /// is admitted against its exact attachment; every other family runs
-    /// under one host request admission held until it settles.
     async fn dispatch(
         &self,
         method: Method,
@@ -1143,8 +1088,6 @@ impl AppServerConnection {
             }
             *state = Some(params);
             drop(state);
-            // Source repair notices begin with initialization; wake a parked
-            // notification reader so already-recorded receipts are announced.
             self.changed.notify_one();
             return Ok(MethodResult::Initialized {
                 authority_id: self.host.authority_id().to_owned(),
@@ -1192,15 +1135,12 @@ impl AppServerConnection {
             .admit_request(request_lane, std::convert::identity)
             .map_err(host_error)?;
         let _physical_association = physical_association;
-        // Source observation may await the Session catalog. Only an admitted
-        // request owns that work; a draining host must refuse without it.
         self.observe_repair_source(&method).await;
         match family {
             Family::Connection => match method {
                 Method::ServerInfo {} => Ok(MethodResult::ServerInfo {
                     capabilities: self.capabilities(),
                 }),
-                // Negotiation, diagnostics and cancellation were answered above.
                 _ => Err(domain(ErrorData::OperationFailed)),
             },
             Family::Attachment => self.attachment(method).await,
@@ -1209,13 +1149,10 @@ impl AppServerConnection {
             Family::History => self.history(method).await,
             Family::Configuration => self.configuration(method, request_owner).await,
             Family::Environment => self.environment(method, request_owner).await,
-            // Deliveries are registered by `execute`; runtime operations
-            // were admitted above.
             Family::Delivery | Family::Runtime(_) => Err(domain(ErrorData::OperationFailed)),
         }
     }
 
-    /// Capture a short manager admission, then await only its native completion tail.
     async fn admit_native_tail(
         &self,
         method: Method,
@@ -1255,8 +1192,6 @@ impl AppServerConnection {
                                     ..
                                 } => authority.admit_job_output(job_id, wait, timeout_seconds),
                                 Method::JobKill { job_id, reason, .. } => {
-                                    // Native kill commits intent before its first await. Start it
-                                    // under the manager lease, then transfer only the settlement.
                                     let mut kill = authority.admit_job_kill(job_id, reason)?;
                                     if let std::task::Poll::Ready(receipt) =
                                         futures_util::poll!(&mut kill)
@@ -1291,8 +1226,6 @@ impl AppServerConnection {
         )
     }
 
-    /// Admit one runtime operation against its exact attachment and hand it
-    /// to the manager-owned native operation.
     async fn admit_runtime(
         &self,
         method: Method,
@@ -1337,10 +1270,6 @@ impl AppServerConnection {
             {
                 return Err(domain(ErrorData::StaleAttachment));
             }
-            // Route close -> host drain -> residency claim: host drain
-            // cannot interpose after request admission but before its native
-            // operation lease. Only capture authority here; execution is
-            // owned by the manager task outside these admission locks.
             self.host
                 .admit_request(request_lane, |request_owner| {
                     client.start_operation(move |operation| {
@@ -1379,8 +1308,6 @@ impl AppServerConnection {
             .map_err(|_| domain(ErrorData::OperationFailed))?
     }
 
-    /// Read the application owner without blocking a transport worker on
-    /// concurrent source ingestion.
     async fn configuration_revision(
         &self,
         session_id: &SessionId,
@@ -1396,13 +1323,9 @@ impl AppServerConnection {
         .map_err(|_| domain(ErrorData::OperationFailed))
     }
 
-    /// This connection's attachment relationships. Attach reserves the
-    /// Session's slot under the route-table lock, loads outside it, and
-    /// publishes the route under the same close boundary.
     async fn attachment(&self, method: Method) -> Result<MethodResult, RpcError> {
         match method {
             Method::SessionDetach { target } => {
-                // Removing a connection relationship needs no live-runtime lease.
                 let route = self.route(&target)?;
                 release_route(&self.host, &self.routes, &route);
                 self.changed.notify_one();
@@ -1431,8 +1354,6 @@ impl AppServerConnection {
                 let node_id = thread.node_id;
                 let capacity = self.host.admit_attachment().map_err(host_error)?;
                 let reservation = AttachReservation::new(&self.routes, &session_id, &self.host)?;
-                // Reservation is request-scoped; once claimed, Loading is
-                // manager-scoped. Dropping this request does not roll it back.
                 let runtime = self
                     .host
                     .manager()
@@ -1473,7 +1394,6 @@ impl AppServerConnection {
                 self.changed.notify_one();
                 Ok(result)
             }
-            // `Family::of` routes only attachment requests here.
             _ => Err(domain(ErrorData::OperationFailed)),
         }
     }

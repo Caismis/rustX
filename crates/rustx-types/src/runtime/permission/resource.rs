@@ -135,9 +135,6 @@ pub fn effective_invocation_resource_permission(
             .unwrap_or_default()
             .for_mode(mode);
     }
-    // Named Agent tools bind the resolved profile into `agent` before authorize
-    // (`subagent` authors it; `send_message` maps durable `agent_id` → profile).
-    // Never key targets by raw `agent_id`: the freeze map is profile-name keyed.
     if let Some(agent) = arguments.get("agent").and_then(serde_json::Value::as_str) {
         return targets
             .get(agent)

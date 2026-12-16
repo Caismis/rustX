@@ -1,4 +1,3 @@
-//! One logical command hook owns one operation on a pinned Session Client.
 use super::{HookHandler, decode_reply};
 use crate::credentials::{CredentialSnapshot, SourceCredentials};
 use crate::local_runtime::session_runtime_manager::{
@@ -74,8 +73,6 @@ async fn exchange(
 }
 
 impl CommandOperation {
-    /// Inspection is side-effect free. The returned operation keeps the same
-    /// endpoint, generation and target for authorization, registration and START.
     pub(super) async fn prepare(
         scope: &SessionExecutionScope,
         handler: &HookHandler,
@@ -462,8 +459,6 @@ impl CommandOperation {
         if self.spec.validate().is_err() {
             return failure("hook process specification was refused").into();
         }
-        // This task retains the binding and the physical cleanup obligation even
-        // when the runtime caller loses its result-delivery future.
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;

@@ -1,4 +1,3 @@
-// Real Child inspection uses the same finite Tool heads on live IPC and cold Store routes.
 use super::*;
 use crate::observation::bounded::decode_domain_value;
 use crate::observation::trace::{TraceFieldSource, TraceKind};

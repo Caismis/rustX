@@ -268,9 +268,6 @@ async fn retained_result_capacity_refuses_before_another_provider_request() {
             .await
             .unwrap();
         let _ = result(&attachment, &receipt.call_id).await;
-        // Delivery publishes before its consumer and counted execution owner
-        // finish retirement. This test fills retained results, not concurrent
-        // Call capacity or the final-transfer generation fence.
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             fixture.runtime.wait_for_configuration_admissions(),
@@ -299,7 +296,6 @@ async fn retained_result_capacity_refuses_before_another_provider_request() {
     ));
     assert_eq!(fixture.model.requests().len(), 16);
     assert!(attachment.auxiliary_discard(&calls[0].call_id).unwrap());
-    // The original known command remains known after discard; it never reexecutes.
     assert_eq!(
         attachment
             .btw(BtwSubmission {
@@ -385,8 +381,6 @@ async fn previous_call_retirement_can_refuse_a_prepared_submission_before_provid
     })
     .await
     .unwrap();
-    // The old consumer has now removed its active entry and advanced the
-    // generation captured by the second submission before this hook.
     release.send(()).unwrap();
     let Err(error) = submitting.await.unwrap() else {
         panic!("the superseded preparation must not dispatch");
@@ -525,8 +519,6 @@ async fn failed_preparation_confirmation_waits_for_native_resource_release() {
         .unwrap();
     let (releasing, release_resources) = fixture.runtime.hold_auxiliary_resource_release_for_test();
     release.send(()).unwrap();
-    // Obtain the same native confirmation awaited by the public classify
-    // method, with the physical owner parked after consumer cleanup.
     let admission = submitting.await.unwrap().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), releasing)
         .await
@@ -534,7 +526,6 @@ async fn failed_preparation_confirmation_waits_for_native_resource_release() {
         .unwrap();
     let mut confirmation = Box::pin(admission.confirmed());
     let before_release = futures_util::poll!(&mut confirmation);
-    // Release even when the negative control observes an early public error.
     release_resources.send(()).unwrap();
     assert!(
         before_release.is_pending(),
@@ -662,9 +653,6 @@ async fn classification_history_is_bounded_data_and_never_a_tool_continuation() 
             result(&attachment, &receipt.call_id).await.value,
             ConsumerResult::Classification { .. }
         ));
-        // A retained result precedes consumer retirement and admission release.
-        // This case tests history projection, not a racing transfer-generation
-        // refusal (covered separately in previous_call_retirement_*).
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             fixture.runtime.wait_for_configuration_admissions(),
@@ -867,7 +855,6 @@ async fn host_detach_revokes_auxiliary_handles_but_preserves_calls_for_the_succe
         ));
         assert!(matches!(revoked.model_get(), Err(NotAttached)));
     }
-    // A later handle detach/drop must not revoke the successor's registration.
     old.detach();
     drop(old);
     assert_eq!(provider.requests().len(), 2);

@@ -1,4 +1,3 @@
-//! Closed event references in authored MCP arguments. Keys are always literal.
 use rustx_types::hooks::HookPhase;
 use serde_json::{Map, Value};
 
@@ -22,8 +21,6 @@ fn permitted(phase: HookPhase, path: &str) -> bool {
 
 const LIMIT_ERROR: &str = "resolved MCP arguments exceed the hook input limit";
 
-// Charge emitted bytes before copying them. The encoder checks quoting and
-// punctuation on the resulting document before it reaches the transport.
 fn append(output: &mut String, text: &str, remaining: &mut usize) -> Result<(), String> {
     *remaining = remaining.checked_sub(text.len()).ok_or(LIMIT_ERROR)?;
     output.push_str(text);

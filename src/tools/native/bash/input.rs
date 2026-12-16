@@ -1,5 +1,3 @@
-//! The typed model-facing input contract of the native Bash tool.
-
 use std::time::Duration;
 
 use rustx_execution_protocol::Seconds;
@@ -45,9 +43,6 @@ impl BashInput {
         Ok(input)
     }
 
-    /// The tool-specific semantic rule of the command: an empty command
-    /// has no invocation to own. The generated schema states the same
-    /// constraint, so this rule also holds for a direct executor call.
     fn validate(&self) -> Result<(), String> {
         if self.command.is_empty() {
             return Err("bash requires a non-empty command".to_owned());

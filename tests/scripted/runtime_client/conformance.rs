@@ -27,7 +27,6 @@
 
 use super::super::support::runtime_client_conformance as conformance;
 
-/// Generates one test per scenario per transport.
 macro_rules! conformance_scenarios {
     ($($scenario:ident),* $(,)?) => {
         $(
@@ -48,23 +47,19 @@ macro_rules! conformance_scenarios {
 }
 
 conformance_scenarios!(
-    // Protocol / session
     initialize_admits_the_attachment,
     unsupported_protocol_version_is_typed,
     responses_correlate_request_ids,
     a_second_attachment_is_rejected,
     detach_then_reinitialize,
     shutdown_is_not_detach,
-    // Conversation / attempt lifecycle
     submission_acceptance_is_not_settlement,
     inbound_batches_and_drains,
     cancellation_is_acceptance_not_settlement,
-    // Tools
     before_start_cancellation_repairs_runtime_client,
     foreground_tool_lifecycle,
     parallel_tools_keep_independent_identities,
     background_execution_lifecycle,
-    // Projections
     agent_status_is_runtime_owned,
     capability_projection_is_deterministic,
     snapshot_and_cursor_linearize,

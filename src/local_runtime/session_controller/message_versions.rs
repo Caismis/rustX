@@ -127,7 +127,6 @@ fn families(
             })
             .map_err(SessionError::Store)?
         else {
-            // The existing tree also supports branching at ordinary Agent input.
             continue;
         };
         if boundary.message_id != cut.source_message {
@@ -150,7 +149,6 @@ fn families(
     Ok(families)
 }
 
-/// Inherited prompts keep the identity and position they had in their original node.
 fn owner<'a>(cuts: &'a Cuts, node: &'a SessionNodeId, position: u64) -> &'a SessionNodeId {
     let mut owner = node;
     while let Some(cut) = cuts.get(owner) {

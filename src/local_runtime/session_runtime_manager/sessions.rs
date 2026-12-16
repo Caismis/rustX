@@ -1,6 +1,3 @@
-//! Session creation and deletion through the residency owner, so durable
-//! Session retirement fences runtime admission on the same registry.
-
 use super::super::session::SessionId;
 use super::super::session_controller::SessionCreationId;
 use super::Outcome;
@@ -85,8 +82,6 @@ impl SessionRuntimeManager {
                 _ => return Err(error("Thread initialization or retirement is in progress")),
             }
         };
-        // Composition and Coordinator probes may wait on this Thread. Keep
-        // those waits outside residency publication so other Threads proceed.
         let candidate = if let Some(resident) = candidate {
             let native = resident
                 .shutdown_runtime()
@@ -294,9 +289,6 @@ impl SessionRuntimeManager {
             .remove(session);
     }
 
-    /// Fence runtime admission, prove native writer retirement, then ask the
-    /// durable owner to validate and commit the confirmed deletion target.
-    /// Cancellation and uncertain retirement leave admission closed.
     pub(crate) async fn delete_session(
         &self,
         session: &SessionId,
@@ -352,18 +344,15 @@ impl SessionRuntimeManager {
                 self.release_session_retirement(session);
                 return Err(error(failure));
             }
-            // Exclusive endpoints retain a durable Session fence for cleanup.
             tracing::warn!(%session, %failure, "Client revocation is unconfirmed during deletion");
         }
         for id in residents {
             match self.retire(&id).await {
-                Outcome::WriterAbsent(_) => {} // Composition errors cannot undo absence proof.
+                Outcome::WriterAbsent(_) => {}
                 Outcome::RetirementUnproven(error) => return Err(error),
                 Outcome::Resident(_) => unreachable!("retirement joins every published writer"),
             }
         }
-        // WriterAbsent is proof even if composition failed. Only now may catalog
-        // deletion acquire destructive Conversation exclusion.
         let result = self
             .session_controller()
             .delete_session(session, revision)
@@ -387,9 +376,6 @@ impl SessionRuntimeManager {
                 .lock()
                 .expect("Session configuration bindings")
                 .remove(session);
-            // The retired claim's endpoint teardown runs here, outside the
-            // residency mutex. An uncertain durable result keeps
-            // `retiring_sessions` closed so no new claim can start.
             self.execution.retire(session);
         }
         if !matches!(
@@ -401,8 +387,6 @@ impl SessionRuntimeManager {
         result
     }
 
-    /// Reconcile durable deletion state before retrying committed cleanup.
-    /// Live observations never release another delete's admission ownership.
     pub(crate) async fn recover_session_deletion(
         &self,
         session: &SessionId,
@@ -417,7 +401,6 @@ impl SessionRuntimeManager {
         ) {
             return Ok(observed);
         }
-        // Durable recovery cannot substitute for retirement of a managed writer.
         if !self
             .registry
             .0
@@ -438,7 +421,6 @@ impl SessionRuntimeManager {
         let result = if matches!(observed, SessionDeleteResult::NotFound { .. }) {
             self.sessions.confirm_deletion_absence(session).await
         } else {
-            // These preview outcomes identify an existing frozen deletion record.
             self.session_controller().recover_deletion(session).await
         };
         if matches!(
@@ -448,8 +430,6 @@ impl SessionRuntimeManager {
                 | SessionDeleteResult::CommittedCleanupPending { .. }
         ) {
             self.schedule_target_deleted(session).await;
-            // Durable absence or a durable frozen record now excludes admission.
-            // Idempotent, including recovery racing the original cleanup worker.
             self.release_session_retirement(session);
             self.execution.retire(session);
         }

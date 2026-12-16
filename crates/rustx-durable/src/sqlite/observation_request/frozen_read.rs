@@ -1,5 +1,3 @@
-//! Project the public request inspection shape from one frozen request.
-
 use std::cell::RefCell;
 
 use rustx_types::runtime::identity::{ConversationId, RequestId};
@@ -39,8 +37,6 @@ impl RequestReadCache {
         through: u64,
     ) -> Result<&RequestRead, ConversationStoreError> {
         validate_start(connection, sequence, through)?;
-        // The start position identifies the immutable request within this store.
-        // Discard the cached source after either connection modifies the database.
         let data_version: u64 = connection
             .query_row_cached("PRAGMA data_version", [], |row| row.get(0))
             .map_err(|error| sqlite_error(&error, error.to_string()))?;

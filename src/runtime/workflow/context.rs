@@ -1,5 +1,3 @@
-//! The frozen Agent authority and native services for one Workflow run.
-
 use std::sync::Arc;
 
 use crate::runtime::MonotonicClock;

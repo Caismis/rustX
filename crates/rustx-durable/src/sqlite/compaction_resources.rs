@@ -44,8 +44,6 @@ pub fn validate(
             "foreign or future compaction Resource Read Cut".into(),
         ));
     }
-    // Cut authority is normalized publication metadata. Canonical source reads
-    // must not decode an unrelated current projection payload.
     if expected.projection_activation.0 > 0 {
         crate::sqlite::projection::validate_activation_boundary(
             connection,
@@ -252,7 +250,7 @@ pub fn events(
 
 /// Native message metadata and lifecycle facts selected under the same cut.
 /// Local ownership comes from committed message facts, never transcript adjacency.
-#[allow(clippy::too_many_lines)] // One detached typed page under a single short native read cut.
+#[allow(clippy::too_many_lines)]
 pub fn trajectory(
     connection: &Connection,
     conversation: &ConversationId,

@@ -38,7 +38,6 @@ impl ConnectionSlot {
 }
 impl ConnectionOwner {
     pub fn reclaim_idle_cache(&self, now: Instant) -> Result<bool, ConversationStoreError> {
-        // Never wait behind a user operation, a presentation read or another lease.
         let mut slot = match self.available.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::WouldBlock) => return Ok(false),
@@ -215,7 +214,7 @@ mod tests {
         let (_root, store) = populated();
         let now = age(&store.conn, STATEMENT_IDLE + Duration::from_secs(1));
         let held = store.conn.lock().unwrap();
-        assert!(!store.conn.reclaim_idle_cache(now).unwrap()); // Does not wait for held.
+        assert!(!store.conn.reclaim_idle_cache(now).unwrap());
         held.execute_batch(
             "BEGIN; CREATE TABLE transient(value); INSERT INTO transient VALUES (7)",
         )

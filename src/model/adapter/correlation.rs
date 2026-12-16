@@ -1,5 +1,3 @@
-//! Wire correlation is independent of physical and projected occurrence identity.
-
 pub(crate) use rustx_types::model::adapter::correlation::{Plan, visit_anthropic_block};
 
 pub(super) fn request_plan(

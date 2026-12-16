@@ -1,4 +1,3 @@
-//! Scheduler commands exercise the real native manager, writer and retirement gates.
 #![allow(clippy::too_many_lines, clippy::large_futures)]
 use super::*;
 use crate::durable::{InboxStore, JournalStore};
@@ -53,8 +52,6 @@ fn claim_operation(f: &Fixture, created: &ScheduleValue) -> ScheduleOperation {
         claim: Box::new(claim),
     }
 }
-// Storage ownership tests exercise the target commit, independently of the
-// ProductRoot transaction. Use the claim that a due driver would have sent.
 fn admit(
     f: &Fixture,
     key: &str,
@@ -1223,8 +1220,6 @@ async fn scheduler85_review_busy_hot_writer_does_not_block_activation_or_other_s
                 async move { manager.activate_scheduled_target(&binding, &trigger).await },
             );
         let mut other = f.load(1);
-        // Both operations must finish while the competing writer remains
-        // locked. The watchdog accommodates process scheduling under load.
         let progress = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             (&mut activation).await.unwrap().unwrap();
             let other = (&mut other).await.unwrap().unwrap();
@@ -1303,8 +1298,6 @@ async fn archived_cold_trigger_keeps_its_receipt_without_admitting_execution() {
         assert_eq!(f.manager.probe(&id).compositions.load(Ordering::SeqCst), 0);
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
         assert!(f.manager.is_empty());
-        // No retry, new submission or manager storage operation may clear a
-        // failed flight between unarchive and this ordinary public load path.
         f.manager.archive_thread(id.clone(), false).await.unwrap();
         let loaded = f.manager.load(&session.id, None).await.unwrap();
         assert!(loaded.client().validate().is_ok());
@@ -1320,7 +1313,6 @@ async fn archived_cold_trigger_keeps_its_receipt_without_admitting_execution() {
             store.lookup_inbound(&trigger.correlation()).unwrap(),
             Some(accepted)
         );
-        // Re-observing the same accepted trigger cannot execute it again.
         f.manager
             .activate_scheduled_target(&binding, &trigger)
             .await

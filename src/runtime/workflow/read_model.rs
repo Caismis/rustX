@@ -49,7 +49,6 @@ pub struct WorkflowRunView {
     pub resource_revision: crate::runtime::identity::RuntimeResourceRevision,
     pub tool_call_id: Option<ToolCallId>,
     pub state: WorkflowState,
-    // Started blocks and nodes in native admission order, never definition order.
     pub instances: Vec<WorkflowInstanceView>,
     #[schemars(range(max = 9_007_199_254_740_991_u64))]
     pub omitted_instances: u64,
@@ -194,9 +193,6 @@ impl WorkflowReadModel {
         });
     }
     pub(crate) fn publish_committed(&self, sequence: u64) {
-        // Preserve the native revision chain, not only its latest replacement.
-        // The retained cut queue owns loss detection; this is delivery position
-        // for one observer and has no execution or recovery meaning.
         let mut publication = self
             .publication
             .lock()
@@ -231,9 +227,6 @@ impl WorkflowReadModel {
             .collect()
     }
 
-    /// Complete native cuts, never deltas reconstructed from evidence. The
-    /// latest cut is repeated when unchanged so independent interaction
-    /// projection facts can be correlated under the client's own lock.
     pub(crate) fn source_cuts_after(
         &self,
         revision: WorkflowRevision,
@@ -252,8 +245,6 @@ impl WorkflowReadModel {
         }
     }
 
-    /// Only cuts whose native durable publication callback has completed.
-    /// Lock order: Workflow publication -> native read state, never Projection.
     pub(crate) fn published_source_cuts_after(
         &self,
         revision: WorkflowRevision,
@@ -346,8 +337,6 @@ impl WorkflowReadModel {
         });
     }
 
-    /// Exercise native mutation, revision retention and the installed host
-    /// callback together in cross-owner publication contract tests.
     #[cfg(test)]
     pub(crate) fn publish_run_for_test(&self, run: WorkflowRunView, sequence: u64) {
         if self
@@ -599,7 +588,6 @@ mod tests {
         gate.await.unwrap();
         release.send(()).unwrap();
         task.await.unwrap();
-        // The prepared cut is intentionally handed off after the mutation.
         assert_eq!(prepared.runs[0].state, WorkflowState::Running);
         wake.changed().await.unwrap();
         let current = owner.snapshot();
@@ -668,7 +656,6 @@ mod tests {
         let owner = WorkflowReadModel::new(run(1).id.conversation_id);
         owner.register(run(1));
         let before = owner.snapshot();
-        // No observer consumes any of these committed native transitions.
         for steps in 1..=512 {
             owner.update(&run(1).id, |view| view.steps_consumed = steps);
         }
@@ -712,7 +699,6 @@ mod tests {
             committed.send(()).unwrap();
         });
         commit.await.unwrap();
-        // Only now hand the old coherent cut to the cursor owner.
         let model = crate::scripted_suites::support::model::scripted_session_model(Arc::new(
             crate::scripted_suites::support::model::NullAdapter,
         ))

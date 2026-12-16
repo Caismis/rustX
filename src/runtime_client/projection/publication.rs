@@ -1,4 +1,3 @@
-//! Publication of client events: staging, encoding, the bounded replay ring and live content frontiers.
 #[cfg(test)]
 use super::PublicationEncodingProfile;
 #[cfg(test)]
@@ -12,8 +11,6 @@ use super::{
     RuntimeClientProjection, accumulate_finite_facts, set_checkpoint_transition_cursor,
 };
 
-/// Canonical wire literals are independent of hydrated reads and presentation
-/// refinements. Only actual page/head/checkpoint carriers replace these bases.
 #[derive(Clone)]
 pub(super) struct PublicationBasis {
     pub cursor: RuntimeClientCursor,
@@ -64,7 +61,6 @@ impl PublicationBasis {
     }
 }
 
-/// A subscriber carries a few initialized-domain bits, never an event backlog.
 #[derive(Default)]
 pub(super) struct DeliveryBases(u8);
 impl DeliveryBases {
@@ -111,8 +107,7 @@ impl DeliveryBases {
 }
 
 impl PublicationDraft {
-    /// Freeze typed edits and meter only their JSON outside native locks.
-    #[allow(clippy::too_many_lines)] // Admission and rare complete replacement share one cut.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn encode(mut self) -> Result<EncodedPublication, RuntimeClientError> {
         use crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
         use crate::runtime_client::checkpoint::{
@@ -219,8 +214,6 @@ impl PublicationDraft {
             );
             let mut encoded =
                 meter_candidate(&mut event, &complete, metadata_budget, arrays.as_ref());
-            // The first delivery of any domain uses the exact original carrier.
-            // Large uncertain admissions retain the original bounded fallback.
             if !replace
                 && (encoded.is_none()
                     || weight.saturating_add(encoded.unwrap_or(0)) > CHECKPOINT_TARGET_BYTES
@@ -271,8 +264,6 @@ impl PublicationDraft {
     }
 }
 
-/// Editing overhead can exceed a complete carrier. Preserve the original
-/// bounded admission rather than rejecting a state that still fits in full.
 pub(super) fn meter_candidate(
     event: &mut RuntimeClientEvent,
     complete: &RuntimeClientEvent,
@@ -406,8 +397,6 @@ pub(super) fn incremental_event(
     }
 }
 
-/// Freeze only owned vector storage. Shared row bodies and every encoded
-/// value/cut/budget remain unchanged; no published owner is mutated.
 pub(super) fn compact_replay_storage(event: &mut RuntimeClientEvent) {
     match event {
         RuntimeClientEvent::ProjectionDelta { events, .. } => {
@@ -700,9 +689,6 @@ impl RuntimeClientProjection {
             self.deferred_events.2 |= publication.2;
             return None;
         }
-        // Native receipts can advance J or C without the worker's JournalBatch.
-        // Invalidate independent Trace readers in this same encoded publication,
-        // only after the complete represented Source prefix is readable.
         if self.source_cut.is_some()
             && self.validate_source_prefix().is_ok()
             && self.published_seed.as_ref().is_some_and(|published| {
@@ -716,8 +702,6 @@ impl RuntimeClientProjection {
                 .any(|event| matches!(event, RuntimeClientEvent::TraceChanged))
         {
             accumulate_finite_facts(&mut publication, RuntimeClientEvent::TraceChanged);
-            // Invalidation belongs to this same native cut, before its terminal
-            // settlement. Consumers may stop after that terminal fact.
             if let Some(terminal) = publication
                 .0
                 .iter()
@@ -798,8 +782,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Allocate the client cursor, retain the bounded replay entry and wake
-    /// subscribers. No subscriber owns an event queue or blocks publication.
     pub(super) fn publish(&mut self, event: RuntimeClientEvent) {
         if self.staged_publication.is_some() {
             if let Some(buffer) = &mut self.batch_events {
@@ -904,9 +886,6 @@ impl RuntimeClientProjection {
         };
         let next = self.cursor.get().checked_add(1);
         let Some(next_value) = next else {
-            // Explicit exhaustion: the cursor never wraps, publication
-            // stops, and every read path fails with `projection_exhausted`
-            // instead of silently dropping the observation.
             self.exhausted = true;
             self.wake_subscribers();
             return;
@@ -965,7 +944,6 @@ impl RuntimeClientProjection {
             checkpoint.read_cut.revision = next_value;
             let mut metadata = self.projection_metadata();
             metadata.read_cut.revision = next_value;
-            // The complete transition carries this evidence once, in its metadata.
             checkpoint.content = Arc::default();
             checkpoint.collections = Arc::default();
             RuntimeClientEvent::ProjectionTransition {
@@ -977,9 +955,6 @@ impl RuntimeClientProjection {
             }
         };
         self.cursor = RuntimeClientCursor::new(next_value);
-        // Count without allocating a second serialized copy. Stop at one byte
-        // beyond the ring budget: such an entry is unserviceable and evicts the
-        // ring through its cursor, so a lagging subscriber gets explicit resync.
         let bytes = Self::fixture_event_weight(&event);
         self.retain_replay(event, bytes);
         self.wake_subscribers();
@@ -1037,8 +1012,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Wakes every registered subscriber. Notification carries no payload
-    /// and never blocks the publisher.
     pub(super) fn wake_subscribers(&self) {
         for subscriber in &self.subscribers {
             subscriber.notify.notify_one();

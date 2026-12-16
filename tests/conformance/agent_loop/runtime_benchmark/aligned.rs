@@ -1,4 +1,3 @@
-//! Aligned native observation adapters. No model/core/persistence substitutions.
 use super::*;
 use rustx::durable::presentation::{FactQuery, FactScope};
 use rustx::local_runtime::LocalConversationRuntime;
@@ -191,9 +190,6 @@ impl Display {
                                 .get(&key)
                                 .filter(|full| full.len() > text.text.len())
                             {
-                                // The finite inline display may follow a descriptor whose
-                                // ContentRef we already consumed in full. Validate its exact
-                                // prefix without replacing the larger authoritative content.
                                 assert!(
                                     full.starts_with(&text.text),
                                     "inline display prefix changed"
@@ -252,8 +248,6 @@ fn verify_ordered_messages(actual: &[serde_json::Value], expected: &[MessageBloc
     let mut projected = serde_json::to_value(expected).unwrap();
     for (value, message) in projected.as_array_mut().unwrap().iter_mut().zip(expected) {
         if let MessageBlock::Tool(tool) = message {
-            // Public structural JSON encodes this native u64 as exact decimal text.
-            // Compare that declared wire representation, retaining every digit.
             value["result"]["duration_ms"] = json!(tool.result.duration_ms.to_string());
         }
     }
@@ -478,8 +472,6 @@ impl NativeDriver {
             checkpoint.snapshot.attempt.as_ref().unwrap().phase,
             RuntimeClientAttemptPhase::Settled { .. }
         ));
-        // A new subscription must either replay a contiguous retained prefix or
-        // explicitly reject an evicted cut; it must never silently skip history.
         let replay = match self.attachment.subscribe_events(self.initial_cursor) {
             Ok(events) => {
                 let mut cursor = self.initial_cursor.get();
@@ -499,8 +491,6 @@ impl NativeDriver {
             }
             Err(error) => panic!("late replay failed: {error:?}"),
         };
-        // Read every historical message through the public, cut-bound page and
-        // ContentRef surface. No bounded inline preview can stand in for an Original.
         let mut messages = Vec::new();
         let mut offset = 0;
         loop {
@@ -671,7 +661,6 @@ pub(super) async fn measure(mode: &str) {
             emulator.await_client_disconnect().await;
             emulator.release_gate("cancel").await;
         } else if case == "stream" {
-            // Deliberate workload pacing, never synchronization for a race assertion.
             for delta in 0..128 {
                 let gate = format!("delta-{delta}");
                 emulator.await_gate(&gate).await;
@@ -680,7 +669,6 @@ pub(super) async fn measure(mode: &str) {
             }
         }
         handoff.await;
-        // The native handoff denotes attempt settlement; quiescence is shutdown-only.
         if mode == "live-subscriber" {
             driver.observed(turn + 1).await;
         }
@@ -705,8 +693,6 @@ pub(super) async fn measure(mode: &str) {
     }
     lifecycle_sample(&mut lifecycle, "after_turns", lifecycle_began);
     let late_snapshot = driver.late_snapshot().await;
-    // An evicted initial cursor leaves the original live subscription intact.
-    // Close the real observer explicitly before joining it in either replay case.
     driver.attachment.detach();
     if let Some(relay) = driver.relay.take() {
         relay.await.unwrap();
@@ -817,7 +803,6 @@ pub(super) async fn measure(mode: &str) {
             _ => None,
         })
         .collect();
-    // Keep the frozen BEFORE oracle identical; this allocation is outside turn timing.
     #[allow(clippy::format_collect)]
     let expected = match case.as_str() {
         "large" => "L".repeat(32768),
@@ -863,8 +848,6 @@ pub(super) async fn measure(mode: &str) {
     let closed_footprint = footprint(&root_path);
     lifecycle_sample(&mut lifecycle, "after_driver_drop", lifecycle_began);
     let began = Instant::now();
-    // A final read-only owner can leave committed WAL frames after shutdown.
-    // Include a normal writable open/close before deleting the allocation.
     drop(SqliteConversationStore::open(cid.clone(), &database).unwrap());
     let final_writer_close_us = began.elapsed().as_micros();
     let checkpoint_footprint = footprint(&root_path);

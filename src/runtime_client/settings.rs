@@ -190,8 +190,6 @@ mod tests {
             assert_eq!(serde_json::to_value(&decoded).unwrap(), wire, "{state}");
         }
 
-        // The three states are semantically distinct values, not spellings
-        // of one another: "not composed" is never "composed and idle".
         let composed: EffectivePlugins =
             serde_json::from_value(extensions["composed"].clone()).unwrap();
         let disabled: EffectivePlugins =
@@ -206,7 +204,6 @@ mod tests {
         assert!(absent.agent_status.is_none());
         assert!(disabled.agent_status.is_some());
 
-        // Issue #259: the two members are independent axes, not one switch.
         assert!(todo_only.agent_status.is_none() && todo_only.todo.is_some());
         assert!(absent.todo.is_none());
         assert!(composed.todo.is_some());
@@ -215,8 +212,6 @@ mod tests {
             todo_only
         );
 
-        // The projection is a total translation of the frozen composition,
-        // and the frozen composition is the only input it has.
         let frozen = crate::extensions::NativeAgentExtensions::with_agent_status(serde_json::from_value(serde_json::json!({"time":{"enabled":true,"timezone":"Asia/Shanghai"},"background":{"enabled":true}})).unwrap()).and_todo();
         assert_eq!(EffectivePlugins::project(&frozen), composed);
         assert_eq!(
@@ -228,8 +223,6 @@ mod tests {
         // unknown contributor field: the vocabulary grows only in Rust.
         for invalid in [
             serde_json::json!({"agent_status": null, "todo": null, "futureGoal": {}}),
-            // The Todo member carries no contributor at all: the closed
-            // record refuses an invented one rather than ignoring it.
             serde_json::json!({"agent_status": null, "todo": {"enabled": true}}),
             serde_json::json!({"agent_status": {
                 "time": {"enabled": true, "timezone": null, "future": true},

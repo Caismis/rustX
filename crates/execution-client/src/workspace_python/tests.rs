@@ -187,9 +187,6 @@ fn write_executable(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("parent");
     }
-    // Keep the writable descriptor in a child and reap it before exec.
-    // A parallel spawn from libtest could otherwise inherit the writer
-    // until that spawn reaches exec and temporarily make this script busy.
     let status = std::process::Command::new("/bin/sh")
         .args(["-c", "printf '%s' \"$2\" > \"$1\"", "write-fixture-script"])
         .arg(path)
@@ -1805,7 +1802,6 @@ fn no_guard_directory_rejects_path_lookup_and_keeps_other_commands() {
         None => {}
     }
 
-    // Compute the test filter dynamically so later module moves keep the exact selector valid.
     let module_suffix = module_path!()
         .split_once("::")
         .map_or(module_path!(), |(_, rest)| rest);
@@ -1813,7 +1809,6 @@ fn no_guard_directory_rejects_path_lookup_and_keeps_other_commands() {
         format!("{module_suffix}::no_guard_directory_rejects_path_lookup_and_keeps_other_commands");
     let witness_dir = tempfile::tempdir().expect("witness");
 
-    // First verify fail-closed behavior in an isolated relocated executable without sidecar.
     let unprovisioned_dir = tempfile::tempdir().expect("unprovisioned");
     let unprovisioned_exe =
         stage_relocated_executable(unprovisioned_dir.path(), "rustx-unprovisioned");
@@ -1836,14 +1831,11 @@ fn no_guard_directory_rejects_path_lookup_and_keeps_other_commands() {
         "unprovisioned-ok"
     );
 
-    // Next verify an explicitly pre-provisioned read-only executable-adjacent sidecar works.
     let provisioned_dir = tempfile::tempdir().expect("provisioned");
     let provisioned_exe = stage_relocated_executable(provisioned_dir.path(), "rustx-provisioned");
     let guard = provisioned_dir.path().join("python-guard");
     install_embedded_guard(&guard);
     let _restore = RestoreGuardPermissions(guard.clone());
-    // Both the guard scripts and their containing directory must be read-only;
-    // never chmod the relocated executable inode shared with the build artifact.
     set_guard_permissions(&guard, 0o555, 0o555, false);
     let resolved_guard = provisioned_guard_for(&provisioned_exe);
     let provisioned_witness = witness_dir.path().join("provisioned.witness");
@@ -2051,7 +2043,6 @@ async fn directory_pins_create_and_reuse_without_uv() {
         );
         if spelling == "relative" {
             std::fs::write(root.path().join(".python-version"), "./source-env").unwrap();
-            // Exercise the python3-only layout as well as the usual pair.
             let base = python_base_executable(&source.join("bin/python3"));
             std::fs::remove_file(source.join("bin/python")).unwrap();
             std::fs::remove_file(source.join("bin/python3")).unwrap();
@@ -2300,8 +2291,6 @@ async fn changed_pin_before_adopt_snapshot_is_never_validated_as_new_generation(
     let path = root.path().to_path_buf();
     let task = tokio::spawn(async move { preparing.prepare(path).await });
     entered.await.unwrap();
-    // Replace the inode so this controlled generation change does not depend
-    // on the filesystem assigning a new mtime to two same-length writes.
     let replacement = root.path().join("next-python-version");
     std::fs::write(&replacement, "3.11").unwrap();
     std::fs::rename(replacement, root.path().join(".python-version")).unwrap();
@@ -2822,8 +2811,6 @@ fn creation_requests_combine_root_requirements_without_losing_request_semantics(
         (Some("3.13.0rc1"), Some(">=3"), "==3.13.0rc1, >=3"),
     ] {
         let actual = creation_request(Path::new("/workspace"), pin, requires).unwrap();
-        // Specifier display order is maintained by pep440_rs, so compare
-        // parsed constraints and the implementation, not authored order.
         let (actual_impl, actual_spec) = actual
             .split_once('@')
             .map_or((None, actual.as_str()), |(name, spec)| (Some(name), spec));
@@ -2957,8 +2944,6 @@ fn python_base_executable(program: &Path) -> PathBuf {
 }
 
 fn installed_python_interpreters() -> Vec<(Version, PathBuf)> {
-    // Enumeration supplies fixture executables only. The selection under
-    // test goes through Owner::prepare and the production supervisor.
     let installed = std::process::Command::new("uv")
         .args([
             "python",
@@ -3078,7 +3063,6 @@ async fn real_multi_interpreter_selection_satisfies_both_root_inputs() {
         ("UV_OFFLINE", "1"),
         ("UV_PYTHON_DOWNLOADS", "never"),
     ]));
-    // Prove that a pin alone chooses the first (incompatible) interpreter.
     let control = fixture.path().join("pin-only");
     let output = std::process::Command::new(Path::new(uv_bin).join("uv"))
         .args(["venv", "--no-project", "--python", "3"])
@@ -3154,8 +3138,6 @@ async fn replaced_launcher_base_is_validated_before_creation() {
                 let program = Path::new(&request.argv[0]);
                 if program == self.launcher || program == self.executable {
                     let version = std::fs::read_to_string(&self.executable).unwrap();
-                    // Capture the old launcher's metadata before the gate;
-                    // the executable pathname is replaced while it waits.
                     let stdout = format!(
                         "/usr\n/usr\n{}\ncpython\n{}\n",
                         version.trim(),

@@ -1,4 +1,3 @@
-//! Explicit diagnostic census of known live owners; never storage/read authority.
 use super::{RuntimeClientEvent, RuntimeClientProjection};
 use crate::observation::cut::{CheckpointReadCut, CollectionFrontier, ContentBinding};
 use crate::observation::metadata::MetadataFragment;
@@ -278,8 +277,6 @@ impl Census {
     }
     fn status(&mut self, value: &crate::observation::status::AgentStatusView) {
         self.count("status_references", 1);
-        // Inline rows are charged by their containing Vec or event envelope.
-        // Count their actual owned buffers separately, without a second debit.
         if !self.owner("status_values", std::ptr::from_ref(value) as usize, 0) {
             return;
         }
@@ -293,7 +290,7 @@ impl Census {
         }
         self.domain("individual_status_values", value);
     }
-    #[allow(clippy::too_many_lines)] // Closed event ownership census.
+    #[allow(clippy::too_many_lines)]
     fn event(&mut self, event: &RuntimeClientEvent) {
         self.count("event_values", 1);
         self.count(event_variant(event), 1);

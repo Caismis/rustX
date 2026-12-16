@@ -45,7 +45,6 @@ pub fn settle(
         .and_then(|n| n.checked_add(HEADER))
         .ok_or_else(invalid)?;
     file.sync_all()?;
-    // No readable header exists while partial evidence is being constructed.
     reservation.set_len(HEADER)?;
     reservation.write_all_at(&[0; HEADER_BYTES], 0)?;
     file.seek(io::SeekFrom::Start(0))?;
@@ -82,7 +81,6 @@ pub fn settle(
     header[8..16].copy_from_slice(&length.to_le_bytes());
     header[16..24].copy_from_slice(&count.to_le_bytes());
     header[24..56].copy_from_slice(&digest);
-    // Publish last while the original exclusive reservation is still held.
     reservation.write_all_at(&header, 0)?;
     reservation.sync_all()
 }
@@ -94,9 +92,6 @@ impl Seal {
         &self.digest
     }
 
-    // A random-access consumer lacks the sequential verifier's running hash.
-    // Authenticate the digest table against the original header, checking the
-    // requested digest in the very same buffer. Never scan unrelated body bytes.
     pub(super) fn verify_range_chunk(
         &self,
         reservation: &File,

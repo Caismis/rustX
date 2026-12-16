@@ -1,5 +1,3 @@
-//! Auxiliary Call/request start and settlement commits; each runs in one write transaction.
-
 use super::{
     AuxiliaryAuditCut, AuxiliaryAuditFact, AuxiliaryCallId, AuxiliaryCallStart,
     AuxiliaryCallStartCommit, AuxiliaryCommitDisposition, AuxiliaryRequestStart,
@@ -18,8 +16,6 @@ impl SqliteConversationStore {
         &self,
         operation: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError> + Send + 'static,
     ) -> Result<T, AuxiliaryWriteFailure> {
-        // A rejected operation is definitive only after the writer confirms
-        // rollback. A failing transaction commit requires reconciliation.
         let operation_error = std::sync::Arc::new(std::sync::Mutex::new(None));
         let rejected = operation_error.clone();
         let outcome = self.write_batch_if(true, move |transaction| match operation(transaction) {
@@ -54,7 +50,7 @@ impl SqliteConversationStore {
         self.commit_auxiliary_call_start_bound(start, timestamp, None, std::sync::Arc::default())
     }
 
-    #[allow(clippy::too_many_lines)] // Keep idempotent replay and the atomic fresh-start transaction together.
+    #[allow(clippy::too_many_lines)]
     pub fn commit_auxiliary_call_start_bound(
         &self,
         start: &AuxiliaryCallStart,

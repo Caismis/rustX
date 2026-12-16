@@ -1,5 +1,3 @@
-//! Bounded observation regressions: projection.
-
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -30,7 +28,6 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
     store
         .initialize(&[user_message("anchor-original", "original C")])
         .unwrap();
-    // Pending input on either side of compaction leaves the transcript anchor unchanged.
     store
         .accept_inbound(draft("accepted before compaction"))
         .unwrap();
@@ -108,8 +105,6 @@ fn activation_descriptor_read_keeps_the_append_validation_certificate() {
     let expected = store.observation_projection_activation(activation).unwrap();
     assert_eq!(expected.activation_id, activation);
     let reader = store.presentation_reader();
-    // A commits the certificate B may reuse; the descriptor read is the only
-    // Store read between them.
     store
         .append_canonical(&user_message("descriptor-a", "A"))
         .unwrap();

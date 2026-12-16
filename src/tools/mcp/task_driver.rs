@@ -1,12 +1,3 @@
-//! The SEP-2663 remote task driver of one invocation (Issue #243).
-//!
-//! `tasks` owns the protocol translation; this module drives one
-//! materialized remote task to exactly one terminal rustX result through
-//! the shared physical request owner. Nothing here spawns or detaches: every
-//! poll wait, `tasks/update`, and cooperative `tasks/cancel` belongs to the
-//! owning invocation's operation future, and an admitted effectful request
-//! is never replayed.
-
 use std::time::Instant;
 
 use rmcp::model::{
@@ -75,10 +66,6 @@ impl McpServerRuntime {
         generation: u64,
         started: Instant,
     ) -> McpCallOutcome {
-        // Advertisement is authority in both directions. rustX declares the
-        // extension per request; a peer that never declared it in its own
-        // negotiated capabilities does not acquire the right to hand this
-        // invocation a remote lifecycle by simply answering with one.
         if !self.server_tasks {
             return McpCallOutcome::Terminal(self.task_outcome_unknown(
                 &created.task.task_id,
@@ -100,11 +87,7 @@ impl McpServerRuntime {
             }
         };
         drop(created);
-        // All nonterminal exits converge here: addressable abandonment owes
-        // at most one cooperative cancellation; unreachable peers cannot carry it.
         let failure = loop {
-            // Wait before every poll, including the creation hint.
-            // Cancellation observed here means the next `tasks/get` is never dispatched.
             if !wait_before_next_poll(task.poll_interval(), context).await {
                 break TaskDriveFailure::Cancelled(
                     "the rustX execution was cancelled while waiting to poll the MCP task"
@@ -119,16 +102,9 @@ impl McpServerRuntime {
                 Err(failure) => break failure,
             };
             match observation {
-                // The task finished. The result is projected through exactly
-                // the ordinary MCP result path, so `isError`, content, and
-                // structured output behave as they do for a direct call — a
-                // `completed` task carrying `isError: true` is a completed
-                // task with a failed tool, not a failed task.
                 tasks::RemoteTaskObservation::Completed(result) => {
                     return McpCallOutcome::Returned(result);
                 }
-                // The task's own terminal failure, correlated to this task
-                // by the protocol. A known terminal outcome, bounded.
                 tasks::RemoteTaskObservation::Failed(error) => {
                     return McpCallOutcome::Terminal(failed_mcp(
                         &format!(
@@ -142,10 +118,6 @@ impl McpServerRuntime {
                         started,
                     ));
                 }
-                // A remote protocol fact, never a rustX cancellation:
-                // `CancellationReason` is local authority and rustX did not
-                // cancel this. The task reached a terminal state carrying no
-                // result, which is a known failed outcome of the tool.
                 tasks::RemoteTaskObservation::Cancelled => {
                     return McpCallOutcome::Terminal(failed_mcp(
                         &format!(
@@ -167,10 +139,6 @@ impl McpServerRuntime {
                     {
                         break failure;
                     }
-                    // A successful update is acknowledged eventually, so the
-                    // next observation may still show the request rustX just
-                    // answered. It is deduplicated by the answered-key set,
-                    // never by a re-ask and never by a second update.
                 }
                 tasks::RemoteTaskObservation::Working => {}
             }
@@ -186,13 +154,6 @@ impl McpServerRuntime {
         })
     }
 
-    /// Polls the remote task once and validates the snapshot it answered.
-    ///
-    /// # Errors
-    ///
-    /// Returns the failure that ends the drive: a bounded diagnostic about a
-    /// task rustX can no longer follow, or a local cancellation that still
-    /// owes the server a cooperative `tasks/cancel`.
     async fn observe_remote_task(
         &self,
         task: &mut tasks::RemoteTask,
@@ -217,14 +178,10 @@ impl McpServerRuntime {
                 )));
             }
         };
-        // A self-contradictory snapshot fails *this* invocation and nothing
-        // else: the peer answered, so the transport is healthy and unrelated
-        // calls on this generation stay healthy too.
         task.observe(&self.credentials, &snapshot)
             .map_err(|violation| TaskDriveFailure::AbandonAddressable(violation.diagnostic))
     }
 
-    /// Dispatches one `tasks/get` for the invocation's remote task.
     async fn poll_remote_task(
         &self,
         task: &tasks::RemoteTask,
@@ -245,15 +202,6 @@ impl McpServerRuntime {
         .await
     }
 
-    /// Turns one task `input_required` snapshot into one runtime-owned
-    /// Questionnaire and one `tasks/update` (Issue #243).
-    ///
-    /// Everything human here is the **existing** #242 machinery: the same
-    /// whole-payload translation, the same crate-private
-    /// `QuestionnaireRequester`, the same typed answer vocabulary, and the
-    /// same `inputResponses` mapping. A task's input request is an MCP
-    /// elicitation like any other; nothing about it justifies a second
-    /// interaction subsystem.
     #[allow(
         clippy::too_many_lines,
         reason = "one task input round's whole settlement contract stays in one place"
@@ -271,27 +219,16 @@ impl McpServerRuntime {
         };
 
         let task_id = task.task_id().to_owned();
-        // Nothing here builds a settlement: the driver is the single
-        // settlement point, so this function reports only *why* the round
-        // could not complete.
         let unsupported =
             |diagnostic: &str| TaskDriveFailure::AbandonAddressable(diagnostic.to_owned());
-        // Cancellation observed before publication: no interaction is created
-        // at all, so there is no pending prompt to settle and no waiter to
-        // race.
         if context.cancellation().is_cancelled() {
             return Err(TaskDriveFailure::Cancelled(
                 "the rustX execution was cancelled before the MCP task interaction was published"
                     .to_owned(),
             ));
         }
-        // Whole-payload validation before anything is published: a mixed
-        // supported/unsupported request set fails here, never half-way
-        // through a prompt.
         let plan = match mrtr::plan_round(&self.credentials, Some(requests)) {
             Ok(Some(plan)) => plan,
-            // Unreachable: an empty request map is refused as a contradictory
-            // snapshot before this function is reached.
             Ok(None) => {
                 return Err(unsupported(
                     "the MCP task reported input_required with nothing to ask",
@@ -299,12 +236,6 @@ impl McpServerRuntime {
             }
             Err(error) => return Err(unsupported(&error.diagnostic)),
         };
-        // The one runtime-owned human-interaction authority — the same
-        // crate-private capability the native `ask_user_question` tool and the
-        // synchronous MRTR path consume. A background invocation holds none,
-        // and rustX advertised no elicitation capability for it, so a task
-        // that asks a background execution for a human fails honestly rather
-        // than creating hidden pending UI state.
         let Some(requester) = context.questionnaire_requester() else {
             return Err(unsupported(
                 "the MCP task asked for user input, but this execution has no runtime-owned \
@@ -358,10 +289,6 @@ impl McpServerRuntime {
             Ok(responses) => responses,
             Err(error) => return Err(unsupported(&error)),
         };
-        // The keys are recorded **before** the dispatch frontier, so a
-        // request rustX has committed to answering is never asked again even
-        // if the update itself is never acknowledged. Answering a human twice
-        // for one key is not recoverable by retrying.
         task.record_answered(requests);
         let request = ClientRequest::UpdateTaskRequest(UpdateTaskRequest::new(
             UpdateTaskParams::new(task_id.clone(), input_responses),
@@ -377,9 +304,6 @@ impl McpServerRuntime {
             )
             .await
         {
-            // The acknowledgement is empty by definition and eventually
-            // consistent: it proves the server accepted the responses, never
-            // that the next snapshot reflects them.
             McpTaskAnswer::Answered(_) => Ok(()),
             McpTaskAnswer::Cancelled(detail) => Err(TaskDriveFailure::Cancelled(detail)),
             McpTaskAnswer::Malformed(detail) => Err(unsupported(&detail)),
@@ -387,8 +311,6 @@ impl McpServerRuntime {
         }
     }
 
-    /// Dispatches one SEP-2663 task-control request and reduces its physical
-    /// outcome to what the task driver can act on.
     async fn dispatch_task_request<T: tasks::TaskResponse>(
         &self,
         method: &'static str,
@@ -398,16 +320,10 @@ impl McpServerRuntime {
         context: &dyn McpProtocolContext,
         generation: u64,
     ) -> McpTaskAnswer<T> {
-        // Test-only: the deterministic task-request dispatch frontier. A
-        // regression parks here, decides a cancellation race, and asserts on
-        // what the server actually saw.
         #[cfg(test)]
         test_sync::park_before_task_request(self.server_id.as_str(), method, task_id).await;
         #[cfg(not(test))]
         let _ = task_id;
-        // The instant is unused by every branch that survives: a task request
-        // never builds a settled result here, because a task-active
-        // invocation's certainty rules belong to its driver.
         let started = Instant::now();
         match self
             .dispatch_owned_request(request, ownership, context, generation, started)
@@ -433,10 +349,6 @@ impl McpServerRuntime {
                             "{method}: malformed response: {detail}"
                         )),
                     },
-                    // A JSON-RPC error correlated to a task-control request
-                    // is a proven answer *to that request* and nothing more:
-                    // an expired or unknown task id says the server no longer
-                    // has the task, not what the task did.
                     Err(rmcp::service::ServiceError::McpError(error)) => {
                         McpTaskAnswer::Malformed(format!(
                             "{method} was answered with a protocol error: {}",
@@ -477,24 +389,6 @@ impl McpServerRuntime {
         }
     }
 
-    /// Settles an invocation whose remote task rustX will no longer drive,
-    /// after asking the server cooperatively to stop it (Issue #243).
-    ///
-    /// # Why the acknowledgement proves nothing
-    ///
-    /// `tasks/cancel` is *cooperative*: SEP-2663 defines its result as an
-    /// empty acknowledgement, and an implementation may accept it while the
-    /// task keeps running, or having already finished. It is therefore
-    /// remote **control**, never remote **evidence**, and it can never turn
-    /// this settlement into a proven `Cancelled` or a proven no-effect. It is
-    /// also distinct from `notifications/cancelled`, which cancels one
-    /// in-flight JSON-RPC request and says nothing about the task at all —
-    /// the in-flight poll's own request-level cancellation already happened
-    /// inside [`Self::dispatch_owned_request`].
-    ///
-    /// The invocation therefore settles as `OutcomeUnknown`: the remote task
-    /// may continue independently on the server, and rustX does not pretend
-    /// otherwise.
     async fn abandon_active_task(
         &self,
         task_id: &str,
@@ -555,12 +449,6 @@ impl McpServerRuntime {
         )
     }
 
-    /// Settles an invocation whose remote task was materialized by a round
-    /// that local cancellation had already won against.
-    ///
-    /// The task exists — the server said so — and rustX never polls it, so
-    /// this is [`Self::abandon_active_task`] with the one difference that an
-    /// unusable task id cannot be cancelled cooperatively at all.
     pub(super) async fn abandon_remote_task(
         &self,
         created: rmcp::model::CreateTaskResult,
@@ -613,29 +501,18 @@ impl McpServerRuntime {
     }
 }
 
-/// What one SEP-2663 task-control request produced for the task driver.
 enum McpTaskAnswer<T> {
-    /// The peer answered this request id with a result.
     Answered(T),
-    /// A correlated response has the wrong method-specific shape or is an error.
     Malformed(String),
-    /// Local cancellation intent decided this request. The remote task is
-    /// still the server's, so the driver asks it cooperatively to stop.
     Cancelled(String),
     /// No usable correlated answer exists, and no further protocol step can
     /// establish the task's outcome.
     Unknown(String),
 }
 
-/// Why one remote task drive ended without a terminal task state.
-///
-/// The driver alone settles, after at most one cancellation for an addressable task.
 enum TaskDriveFailure {
-    /// Local continuation failed but the task remains addressable.
     AbandonAddressable(String),
-    /// Transport or generation cannot carry further traffic.
     Unreachable(String),
-    /// Local cancellation or a deadline decided it.
     Cancelled(String),
 }
 
@@ -665,8 +542,6 @@ async fn wait_before_next_poll(
     }
 }
 
-/// A remote task id trimmed for a diagnostic, so a hostile id cannot inflate
-/// one.
 fn bounded_task_id(task_id: &str) -> String {
     const LIMIT: usize = 64;
     if task_id.chars().count() <= LIMIT {

@@ -35,7 +35,7 @@ async fn running_bash_retains_the_attempt_shutdown_reason() {
 }
 
 #[cfg(unix)]
-#[allow(clippy::too_many_lines)] // Both cancellation cuts use the same physical and journal evidence.
+#[allow(clippy::too_many_lines)]
 async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
     use crate::agent::execution::test_sync::ToolStartPause;
     use crate::message::types::MessageBlock;
@@ -164,13 +164,10 @@ async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
     assert_eq!(fixture.runtime.background().all_snapshots(), []);
 }
 
-/// An empty bounded foreground progress buffer for one scripted call.
 fn foreground_buffer() -> ForegroundProgressBuffer {
     ForegroundProgressBuffer::new(ToolCallId::new("call-1"), ToolId::new("tool-1"))
 }
 
-/// Reports one numbered progress observation through the reporter seam,
-/// exactly as an executor would.
 fn report_progress(buffer: &ForegroundProgressBuffer, index: usize) {
     buffer.report(crate::tools::types::ToolProgress {
         message: Some(format!("progress {index}")),
@@ -179,7 +176,6 @@ fn report_progress(buffer: &ForegroundProgressBuffer, index: usize) {
     });
 }
 
-/// Drains the retained progress messages in observation order.
 fn retained_messages(buffer: &ForegroundProgressBuffer) -> Vec<String> {
     buffer
         .take()
@@ -195,9 +191,6 @@ fn retained_messages(buffer: &ForegroundProgressBuffer) -> Vec<String> {
         .collect()
 }
 
-/// Exact bound: reporting exactly `MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL`
-/// observations retains every one of them in observation order, and the
-/// retained count never exceeds the bound while reporting.
 #[test]
 fn foreground_progress_buffer_retains_the_exact_bound() {
     let buffer = foreground_buffer();
@@ -215,9 +208,6 @@ fn foreground_progress_buffer_retains_the_exact_bound() {
     }
 }
 
-/// One over the bound: the first `MAX - 1` observations are pinned and
-/// the final slot tracks the newest observation, so the retained count
-/// stays exactly at the bound and ends with the latest progress.
 #[test]
 fn foreground_progress_buffer_one_over_the_bound_keeps_first_prefix_plus_latest() {
     let buffer = foreground_buffer();
@@ -241,9 +231,6 @@ fn foreground_progress_buffer_one_over_the_bound_keeps_first_prefix_plus_latest(
     );
 }
 
-/// Flood: a misbehaving executor reporting ten times the bound never
-/// grows the buffer past the bound; the retained prefix stays the
-/// earliest observations and the final slot is the newest one.
 #[test]
 fn foreground_progress_buffer_flood_never_exceeds_the_bound() {
     const FLOOD: usize = MAX_PROGRESS_EVENTS_PER_FOREGROUND_CALL * 10;
@@ -270,9 +257,6 @@ fn foreground_progress_buffer_flood_never_exceeds_the_bound() {
     );
 }
 
-/// The canonical shared normalization (message bytes, finite values)
-/// applies as part of bounded retention; the cardinality bound never
-/// bypasses or duplicates it.
 #[test]
 fn foreground_progress_buffer_applies_canonical_normalization_before_retention() {
     let buffer = foreground_buffer();
@@ -294,14 +278,8 @@ fn foreground_progress_buffer_applies_canonical_normalization_before_retention()
     assert_eq!(progress.total, None, "non-finite values are dropped");
 }
 
-/// A foreground executor that reports two live progress observations,
-/// parks until the test releases it, and only then settles — so the
-/// test observes the exact "reports delivered, tool still executing"
-/// cut without any timing assumptions (Issue #178).
 struct ParkedProgressTool {
-    /// Set once both reports were issued and the executor is parked.
     reported: watch::Sender<bool>,
-    /// The test's release; the executor settles after it fires.
     release: Arc<tokio::sync::Notify>,
 }
 
@@ -382,14 +360,8 @@ impl ToolResultObserver for ResultAddress {
     }
 }
 
-/// Issue #178: with an observation seam installed, a progress-reporting
-/// foreground tool's live reports reach `observe_tool_progress` WHILE
-/// the tool still executes — before any durable `ToolExecutionProgress`
-/// fact commits — and the durable settlement path is unchanged: the
-/// retained reports commit at batch settlement, before the completion
-/// event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // one coherent parked-cut scenario
+#[allow(clippy::too_many_lines)]
 async fn live_tool_progress_reaches_the_observer_before_settlement() {
     let call = ToolCall {
         id: ToolCallId::new("call-1"),
@@ -493,9 +465,6 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
             finish_reason: ModelFinishReason::Stop
         }
     ));
-    // The durable path is unchanged: exactly the two retained reports
-    // committed as canonical facts, in observation order, before the
-    // completion event of their call.
     let events = event_history(store.as_ref());
     let progress_positions: Vec<usize> = events
         .iter()
@@ -563,7 +532,7 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
 /// an external symlink before execute must refuse the old authorization. The
 /// park hook sits after `ToolExecutionStarted` and before the executor runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)] // one authorize→swap→execute race path
+#[allow(clippy::too_many_lines)]
 async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execute() {
     use crate::agent::execution::test_sync::ToolStartPause;
     use crate::agent::lifecycle::ConfiguredApprovalPolicy;
@@ -643,8 +612,6 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
     .expect("execution construction");
     execution.install_tool_start_pause(pause);
 
-    // ToolStartPause parks with a blocking recv after start. Wait/swap on a
-    // dedicated thread so the parked worker can be released.
     let swap_plan = plan_path.clone();
     let swap_external = external_target.clone();
     let swap = std::thread::spawn(move || {
@@ -743,7 +710,6 @@ fn slow_sibling_batch(calls: &[ToolCall; 2]) -> (ToolRegistry, tokio::task::Join
         .unwrap();
     let worker = tokio::spawn(async move {
         parked.wait_for(|parked| *parked).await.unwrap();
-        // The business executor alone outlives the whole observer budget.
         tokio::time::sleep(
             std::time::Duration::from_secs(OBSERVER_BUDGET_SECONDS)
                 + std::time::Duration::from_millis(1),
@@ -853,7 +819,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // Keep the cancellation cut and its native result/journal evidence together.
+#[allow(clippy::too_many_lines)]
 async fn pre_tool_cancel_keeps_canonical_before_start_status() {
     use crate::durable::{CanonicalStore, JournalStore};
     use crate::message::types::MessageBlock;

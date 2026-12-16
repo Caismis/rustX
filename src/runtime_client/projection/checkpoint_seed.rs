@@ -1,5 +1,3 @@
-//! The immutable checkpoint seed captured under the projection boundary and
-//! materialized into a bounded checkpoint after the lock is released.
 use super::attempt_view;
 use super::prepared_attempt;
 use super::prepared_capture;
@@ -11,14 +9,10 @@ use super::{
 use super::{ReadDomainValues, deferred_foreground_tool, merge_source_frontiers, stamp_trace_cut};
 
 impl CheckpointSeed {
-    /// Positive Workflow identities are meaningful only at this published cut.
-    /// Selected historic sources never borrow a later seed's activity labels.
     pub(crate) fn live_workflows_at(
         &self,
         cut: &crate::observation::cut::CheckpointReadCut,
     ) -> Option<&crate::observation::workflow_source::WorkflowReadSource> {
-        // The display header can omit instances by count or byte size. Keep
-        // the original immutable source captured with this publication instead.
         (self.read_cut == *cut)
             .then_some(self.workflow_source.as_ref())
             .flatten()
@@ -31,8 +25,6 @@ impl CheckpointSeed {
         &self,
         page: &mut super::super::checkpoint::CheckpointPage,
     ) -> Result<(), RuntimeClientError> {
-        // Disposable progress belongs only to this exact published live cut.
-        // Retained historical pages reconstruct their durable Journal facts.
         if page.read_cut != self.read_cut {
             return Ok(());
         }
@@ -204,9 +196,6 @@ impl CheckpointSeed {
         self.read_cut.source_cut.as_ref()
     }
 
-    /// Hydrate only this request's retained published cut. Concurrent native
-    /// publication may retire the live head, but cannot change this seed's
-    /// dependencies. Inspection neither installs domains nor publishes a repair.
     pub(crate) fn checkpoint_with_read_domains(
         &self,
         store: &dyn crate::durable::ConversationStore,
@@ -270,7 +259,7 @@ impl CheckpointSeed {
         Ok((captured.materialize(), evicted, budget))
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the shared admission order explicit.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn capture_checkpoint(
         &self,
     ) -> Result<
@@ -298,12 +287,9 @@ impl CheckpointSeed {
                 value
             }};
         }
-        // Keep live Goal CAS controls ahead of optional history and display bodies.
         let goal = cached!(goal, |capture| capture
             .item("goal", source.goal.value())
             .flatten());
-        // Preserve the shared optional-body admission order, but borrow the
-        // normalized bodies until a replacement or a reader actually needs them.
         let context = cached!(context, |capture| self.capture_context(capture));
         let attempt = self.capture_attempt_view(&mut capture);
         budget.field(
@@ -340,9 +326,6 @@ impl CheckpointSeed {
         ));
         let message_descriptors = cached!(message_descriptors, |capture| self
             .capture_message_descriptors(capture));
-        // A new durable cut can retain exactly the same transcript rows. Keep
-        // their normalized admission with the rows, not with the changing page
-        // envelope. Preserve the original deferred/statistics/entries order.
         let (transcript_deferred_entries, deferred_budget) =
             self.prepared
                 .capture("transcript_deferred_entries", &mut capture, |capture| {
@@ -403,8 +386,6 @@ impl CheckpointSeed {
         let agents = cached!(agents, |capture| capture.page("agents", &source.agents));
         let statuses = cached!(statuses, |capture| capture
             .page("statuses", &source.statuses));
-        // The captured capability generation is immutable. Retained checkpoint
-        // events must share it instead of cloning all tool schemas per cursor.
         let capabilities = cached!(capabilities, |capture| Arc::new(
             self.capture_capabilities(capture)
         ));
@@ -502,8 +483,6 @@ impl CheckpointSeed {
         })
     }
 
-    /// Finite capture at the native semantic cut. No Store work or awaiting is
-    /// permitted here; every inline clone is independently byte/count capped.
     pub(crate) fn checkpoint_candidate(
         &self,
     ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
@@ -530,8 +509,6 @@ impl CheckpointSeed {
         }
         let source = &self.snapshot;
         let mut capture = Capture::new(self.cursor.get());
-        // Keep the bounded Goal CAS controls ahead of history/display bodies.
-        // Shared inline pressure must not make a live Goal appear absent.
         let goal = capture.item("goal", source.goal.value()).flatten();
         let context = self.capture_context(&mut capture);
         let attempt = self.capture_attempt(&mut capture);
@@ -598,9 +575,6 @@ impl CheckpointSeed {
                 }),
             goal,
         };
-        // The source body may fit on its own but be evicted by this cut's
-        // shared capture budget. Advertise the body actually sent, so clients
-        // read the model domain before confirming a selection.
         if let Some(status) = &mut snapshot.model_status {
             status.body_deferred = snapshot.model.is_none();
         }
@@ -712,8 +686,6 @@ impl CheckpointSeed {
         messages: &[MessageBlock],
         capture: &mut crate::observation::capture::Capture,
     ) {
-        // Index only borrowed paths. Preserve existing duplicates and the first
-        // incoming owner at each path; sorting happens after shared admission.
         let heads = messages
             .iter()
             .enumerate()
@@ -775,8 +747,6 @@ impl CheckpointSeed {
                 }
             }
         }
-        // Only the first pending domain is overridden, including deliberately
-        // duplicated input frontiers. Other per-domain passes affect all rows.
         if let Some(frontier) = capture
             .collections
             .iter_mut()
@@ -915,8 +885,6 @@ impl CheckpointSeed {
             let deferred = copied.is_none();
             let bounded =
                 copied.unwrap_or_else(|| std::borrow::Cow::Owned(deferred_live_block(block)));
-            // Optional bytes share a budget; the first 32 structural descriptors
-            // and their exact source references always survive its exhaustion.
             if let Some(start) = &self.publication_start {
                 let reference = self
                     .live_frontiers

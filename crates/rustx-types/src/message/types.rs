@@ -388,7 +388,6 @@ impl CompactionSummaryMetadata {
     }
 }
 
-/// Validates one metadata list: duplicate-free and in ascending byte order.
 fn validate_ordered_unique(paths: &[String]) -> Result<(), CompactionSummaryMetadataError> {
     for pair in paths.windows(2) {
         let [previous, next] = pair else {
@@ -851,7 +850,6 @@ mod tests {
     use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
     use chrono::{DateTime, Utc};
 
-    /// All three canonical conversational roles serialize with stable discriminators.
     #[test]
     fn three_roles_have_stable_discriminators() {
         let user = MessageBlock::User(UserMessageBlock {
@@ -941,7 +939,6 @@ mod tests {
         );
     }
 
-    /// An inbound message from another agent stays a `UserMessageBlock`.
     #[test]
     fn agent_to_agent_inbound_remains_user_role() {
         let block = MessageBlock::User(UserMessageBlock {
@@ -969,9 +966,6 @@ mod tests {
         assert!(!matches!(block, MessageBlock::Tool(_)));
     }
 
-    /// A runtime compaction summary remains a `UserMessageBlock`; no fifth
-    /// canonical role is required. Its typed cumulative file-operation
-    /// metadata rides on the kind and round-trips exactly.
     #[test]
     fn canonical_inbound_kind_rejects_derived_summary_authority() {
         let value = serde_json::json!({"role":"user","id":"summary","source":"runtime","kind":{"compaction_summary":{}},"content":[{"type":"text","text":"derived context"}]});
@@ -981,8 +975,6 @@ mod tests {
         );
     }
 
-    /// Valid metadata keeps its exact lists; invalid values are rejected
-    /// without normalization.
     #[test]
     fn compaction_metadata_validates_the_canonical_invariants() {
         let valid = CompactionSummaryMetadata::new(
@@ -1018,8 +1010,6 @@ mod tests {
         );
     }
 
-    /// Accumulation is lineage set semantics: union, deterministic ascending
-    /// order, and modification wins over read.
     #[test]
     fn compaction_metadata_accumulates_over_the_lineage() {
         let inherited = CompactionSummaryMetadata::new(
@@ -1036,8 +1026,6 @@ mod tests {
         assert_eq!(merged.modified_files(), &["/a".to_owned(), "/c".to_owned()]);
     }
 
-    /// Durable JSON of invalid metadata fails closed instead of decoding
-    /// into a non-canonical value.
     #[test]
     fn compaction_metadata_serde_rejects_invalid_values() {
         for value in [

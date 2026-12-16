@@ -71,11 +71,6 @@ use crate::scripted_suites::common;
 use crate::scripted_suites::support;
 use support::fake::{FakeModel, FakeStep, ScriptedCall, fake_model, tool_call_events};
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
-/// The complete durable Event Journal of one conversation, in sequence order.
 fn journal(store: &dyn ConversationStore) -> Vec<RuntimeEventEnvelope> {
     const PAGE: usize = 32;
     let mut cursor = None;
@@ -91,7 +86,6 @@ fn journal(store: &dyn ConversationStore) -> Vec<RuntimeEventEnvelope> {
     events
 }
 
-/// The durable sequence of the first event matching `predicate`.
 fn sequence_of(
     events: &[RuntimeEventEnvelope],
     predicate: impl Fn(&RuntimeEvent) -> bool,
@@ -115,7 +109,6 @@ fn interaction_facts(events: &[RuntimeEventEnvelope]) -> Vec<RuntimeEvent> {
         .collect()
 }
 
-/// A pre-tool policy that returns one scripted decision per evaluated call.
 struct ScriptedAskPolicy {
     decisions: Mutex<std::collections::VecDeque<PreToolDecision>>,
 }
@@ -149,7 +142,6 @@ impl PreToolPolicy for ScriptedAskPolicy {
     }
 }
 
-/// A tool that records every invocation it actually received.
 struct SpyTool {
     invocations: Arc<Mutex<Vec<ToolInvocation>>>,
 }
@@ -208,14 +200,10 @@ impl ToolExecutor for SpyTool {
     }
 }
 
-/// A coordinator observer that answers the first interaction it is shown, and
-/// records what the durable Journal already contained at the exact instant the
-/// prompt was released.
 struct RespondingObserver {
     coordinator: Mutex<Option<Arc<InteractionCoordinator>>>,
     store: Arc<SqliteConversationStore>,
     response: Mutex<Option<InteractionResponse>>,
-    /// The interaction facts durable at the moment `on_pending` ran.
     durable_at_prompt: Mutex<Vec<RuntimeEvent>>,
     prompts: Mutex<Vec<InteractionRequest>>,
     settled: Mutex<Vec<(InteractionId, InteractionOutcome)>>,
@@ -269,9 +257,6 @@ impl InteractionObserver for RespondingObserver {
         _proof: &crate::runtime::interaction::PendingHeadProof,
     ) {
         let request = source.request();
-        // The durable read happens *inside* the prompt-release callback, so
-        // what it sees is exactly what was committed before any client could
-        // learn the prompt exists.
         *self
             .durable_at_prompt
             .lock()
@@ -282,9 +267,6 @@ impl InteractionObserver for RespondingObserver {
             prompts.len()
         };
         self.published.send_replace(count);
-        // Answering from the release callback would re-enter the coordinator
-        // under its own lock; the answer is delivered by the driving task
-        // instead. This callback stays a leaf publication.
     }
 
     fn on_settled(
@@ -304,9 +286,6 @@ impl InteractionObserver for RespondingObserver {
     }
 }
 
-/// The arguments the scripted model issues for its approved call. They are
-/// deliberately non-empty so the approval subject's digest is a meaningful pin
-/// of *this* call rather than of a degenerate empty object.
 fn scripted_arguments() -> serde_json::Value {
     serde_json::json!({"path": "notes.md", "limit": 20})
 }
@@ -320,7 +299,6 @@ fn scripted_call(id: &'static str, tool_id: &'static str, name: &'static str) ->
     }
 }
 
-/// A model script: one tool-call turn, then one plain stop turn.
 fn tool_turn_then_stop(calls: &[ScriptedCall]) -> Vec<Vec<FakeStep>> {
     let mut first = vec![FakeStep::Emit(rustx::model::event::ModelEvent::Started)];
     for (index, call) in calls.iter().enumerate() {
@@ -382,7 +360,6 @@ fn context_runtime(model: &Arc<FakeModel>) -> ContextRuntime {
     .expect("valid context runtime")
 }
 
-/// One attempt driven through a real coordinator over a real durable store.
 struct Run {
     store: Arc<SqliteConversationStore>,
     events: Vec<RuntimeEventEnvelope>,
@@ -390,9 +367,6 @@ struct Run {
     result: rustx::agent::AgentExecutionResult,
 }
 
-/// Runs one approval attempt: the scripted policy asks, the observer records
-/// the prompt, and the driving task delivers `response` once the coordinator
-/// has published exactly one pending interaction.
 async fn run_approval(
     conversation: &str,
     response: Option<InteractionResponse>,
@@ -428,8 +402,6 @@ async fn run_approval(
     )]));
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
 
-    // The responder waits on the coordinator's own publication signal, so the
-    // answer is delivered strictly after the prompt was released.
     let responder = {
         let coordinator = coordinator.clone();
         let observer = observer.clone();
@@ -476,16 +448,6 @@ async fn run_approval(
     )
 }
 
-// ---------------------------------------------------------------------------
-// Regression 1 — durable before the prompt
-// ---------------------------------------------------------------------------
-
-/// **Regression 1.** `InteractionRequested` commits before the user-facing
-/// prompt is published.
-///
-/// The proof is taken inside the prompt-release callback itself: the durable
-/// Journal already contains the requested fact for this exact interaction at
-/// the instant a client could first learn the prompt exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
     let (run, _) = run_approval(
@@ -515,7 +477,6 @@ async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
         "no settlement exists yet at prompt release"
     );
 
-    // The audit subject is by-value and independent of the tool registry.
     let subject = run
         .events
         .iter()
@@ -538,11 +499,6 @@ async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
             && reason == "issue109 approval"
     ));
 
-    // End to end, through the real coordinator and the real store: the subject
-    // pins the exact arguments the canonical `ToolCall` in the Message Ledger
-    // holds by value. The durable authority enforces this correspondence, so
-    // a subject that drifted from the canonical call could not have committed
-    // at all.
     let InteractionSubject::Approval {
         arguments_digest, ..
     } = &subject
@@ -572,16 +528,6 @@ async fn requested_fact_commits_before_the_prompt_reaches_a_client() {
     assert_eq!(*arguments_digest, interaction_arguments_digest(&canonical));
 }
 
-// ---------------------------------------------------------------------------
-// Regression 2 — approval ordering
-// ---------------------------------------------------------------------------
-
-/// **Regression 2.** `InteractionSettled(Approved)` commits before
-/// `ToolExecutionStarted`, which itself commits before the executor runs.
-///
-/// The comparison is on durable sequences, so the user-facing approval
-/// response provably cannot race ahead of the evidence that the approval
-/// existed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn approved_settlement_commits_before_tool_execution_started() {
     let (run, invocations) = run_approval(
@@ -626,13 +572,6 @@ async fn approved_settlement_commits_before_tool_execution_started() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// Regression 5 — denial
-// ---------------------------------------------------------------------------
-
-/// **Regression 5.** A denial remains the canonical denied `ToolResult` and
-/// carries a matching interaction audit; the executor never runs and no
-/// `ToolExecutionStarted` fact exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn denial_is_a_denied_tool_result_with_matching_interaction_audit() {
     let (run, invocations) = run_approval(
@@ -685,13 +624,6 @@ async fn denial_is_a_denied_tool_result_with_matching_interaction_audit() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Regression 8 — exactly-once settlement
-// ---------------------------------------------------------------------------
-
-/// **Regression 8.** One interaction identity settles exactly once. The
-/// duplicate response is refused by the live coordinator, and the durable
-/// authority independently refuses a second settled fact for that identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn interaction_settlement_is_exactly_once_for_one_identity() {
     let (run, _) = run_approval(
@@ -709,10 +641,6 @@ async fn interaction_settlement_is_exactly_once_for_one_identity() {
         "one requested fact and one settled fact"
     );
 
-    // The generic Event Journal seam cannot commit transcript-visible
-    // interaction facts at all. The specialized audit seam remains the second,
-    // independent guard: replaying the exact settled envelope is a typed
-    // terminal violation, not a duplicate.
     let settled = run
         .events
         .iter()
@@ -751,13 +679,6 @@ async fn interaction_settlement_is_exactly_once_for_one_identity() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Regression 9 — headless execution and client presence
-// ---------------------------------------------------------------------------
-
-/// **Regression 9 (headless half).** With no interaction-capable client the
-/// approval fails closed as a denial *and* no interaction audit is written at
-/// all: rustX never records that a user was asked something no user saw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
     let conversation = "conv_5f2b4647-2277-79a7-adc4-5e2497b58d88";
@@ -778,7 +699,6 @@ async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
         lifecycle,
         rustx::durable::interaction_audit_capability(erased),
     ));
-    // No capable client is attached.
     coordinator.set_provider_available(false);
 
     let model = fake_model(tool_turn_then_stop(&[scripted_call(
@@ -820,10 +740,6 @@ async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
     );
 }
 
-/// **Regression 9 (detach/reattach half).** A client that detaches after the
-/// prompt was released does not settle the live interaction, the durable audit
-/// is untouched by the detach, and a reattached client can still answer the
-/// same interaction identity exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn interaction_audit_survives_client_detach_and_reattach() {
     let conversation = "conv_9169a8f4-fa68-748e-951d-e3dcf9862d81";
@@ -904,13 +820,10 @@ async fn interaction_audit_survives_client_detach_and_reattach() {
     let after_request = interaction_facts(&journal(store.as_ref()));
     assert_eq!(after_request.len(), 1, "only the requested fact so far");
 
-    // The client detaches. The live interaction is untouched, and so is the
-    // durable audit: detach is a client fact, not a settlement.
     coordinator.set_provider_available(false);
     assert_eq!(coordinator.pending_count(), 1);
     assert_eq!(interaction_facts(&journal(store.as_ref())), after_request);
 
-    // A client reattaches and answers the very same identity.
     coordinator.set_provider_available(true);
     coordinator
         .respond(

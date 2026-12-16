@@ -13,9 +13,6 @@ use std::path::PathBuf;
 
 use rustx_execution_protocol::process::PtySpec;
 
-/// One allocated pseudoterminal: the nonblocking master the worker
-/// selects on, the slave descriptor handed to the supervisor's
-/// invocation, and the slave path the invocation advertises.
 pub(crate) struct Terminal {
     pub(crate) master: tokio::io::unix::AsyncFd<OwnedFd>,
     pub(crate) slave: Option<OwnedFd>,
@@ -23,11 +20,6 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    /// Allocate a terminal pair sized to `size`.
-    ///
-    /// # Errors
-    /// Any `ptmx`/`grantpt`/`unlockpt`/slave-open failure before a
-    /// business spawn — never a fabricated terminal.
     pub(crate) fn open(size: PtySpec) -> std::io::Result<Self> {
         use rustix::fs::{Mode, OFlags, open};
         // Allocate both endpoints close-on-exec atomically. openpty followed by
@@ -148,8 +140,6 @@ impl Terminal {
         {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        // Pending VLNEXT may quote the first byte. A further VEOF releases a
-        // pending canonical line, then the final VEOF ends the following read.
         Ok([eof; 3])
     }
 }

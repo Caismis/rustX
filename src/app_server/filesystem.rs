@@ -216,9 +216,6 @@ impl Observation {
         let _ = admitted.send(Ok(()));
         let ended_on_client = self.observe(&relative, &lane).await;
         if !ended_on_client && self.host.server_draining() {
-            // The drain may already be physically retiring this observer
-            // through a binding-wide revoke. Use that receipt before
-            // deciding whether the individual stop is unconfirmed.
             let _ = self.host.settle_execution().await;
         }
         let physically_settled = if ended_on_client {

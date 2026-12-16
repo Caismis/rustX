@@ -65,8 +65,6 @@ fn stamp(meta: &Metadata) -> (u64, u64, u64, u32, i64, i64, i64, i64) {
     )
 }
 
-/// Listing fingerprints the admitted directory and instruction file without
-/// opening any supporting files. Transfers validate the full tree at commit.
 pub(super) fn operation_revision(package: &SkillPackage, collection: &Path) -> Option<String> {
     let root = managed_root(package, collection)?;
     let directory = PackageDirectory::open(root).ok()?;
@@ -293,11 +291,6 @@ fn lock_skill_collections<'a>(
     Ok((first, second))
 }
 
-/// An unpublished stage directory in its destination collection.
-///
-/// Publication is a same-parent rename, so dropping this removes only the
-/// original stage name. It never follows a replacement or changes a published
-/// package's mode.
 struct OwnedStage {
     path: PathBuf,
     name: OsString,
@@ -340,8 +333,6 @@ impl Drop for OwnedStage {
     }
 }
 
-/// A staged Skill package whose publication has not started.
-/// Dropping it removes only the unpublished stage.
 pub(in crate::local_runtime) struct PreparedSkillTransfer {
     source_target: SourceTarget,
     destination_target: SourceTarget,
@@ -366,8 +357,6 @@ fn publish(
             "stage directory replaced externally",
         )));
     }
-    // Same-parent rename does not update `..`, so a non-writable package root
-    // can be published without widening its mode.
     match renameat_with(
         destination.descriptor(),
         &stage.name,
@@ -418,8 +407,6 @@ fn stage_name_is(parent: &SourceDirectory, name: &OsStr, identity: (u64, u64)) -
         .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity)
 }
 
-/// First remove the directory from discovery with a same-parent rename.
-/// Retain a replaced entry if the name changed owners during the rename.
 fn retire(path: &Path, directory: &PackageDirectory) -> Result<(), SettingsError> {
     let parent = path.parent().ok_or(SettingsError::Invalid)?;
     let source = SourceDirectory::observe(parent)
@@ -428,8 +415,6 @@ fn retire(path: &Path, directory: &PackageDirectory) -> Result<(), SettingsError
     let name = path.file_name().ok_or(SettingsError::Invalid)?;
     let metadata = directory_metadata(directory).map_err(SettingsError::Io)?;
     let identity = (metadata.dev(), metadata.ino());
-    // Keep the special bits (setgid/sticky) as well as the access bits:
-    // 0o777 would silently drop them when the mode is restored on failure.
     let original_mode = Mode::from_raw_mode((metadata.mode() & 0o7777) as _);
     source.confirm().map_err(SettingsError::Io)?;
     directory.verify().map_err(|_| SettingsError::Invalid)?;
@@ -755,7 +740,7 @@ fn bound_skill_copy_selection(
 }
 
 impl UserConfigManager {
-    #[allow(clippy::too_many_lines)] // One transfer owns its snapshots, staging, durable publication and retirement.
+    #[allow(clippy::too_many_lines)]
     pub(in crate::local_runtime) fn transfer_bound_skill(
         &self,
         endpoint: &LocalExecutionEndpoint,
@@ -1139,9 +1124,6 @@ impl UserConfigManager {
         Ok("missing".into())
     }
 
-    /// Stage a Skill transfer before the caller takes the application lock.
-    ///
-    /// Non-Skill mutations return `Ok(None)` and are committed by the caller.
     pub(in crate::local_runtime) fn prepare_skill_content(
         &self,
         target: &SourceTarget,
@@ -1180,12 +1162,6 @@ impl UserConfigManager {
         .map(Some)
     }
 
-    /// Stage one Skill package without publishing it.
-    ///
-    /// Collection locks are not held across the copy or sync. The caller can
-    /// therefore take the process-wide application lock, and a concurrent
-    /// skill mutation can take the collection locks, without waiting for this
-    /// staging to finish. Publication is [`Self::commit_skill_transfer`].
     pub(in crate::local_runtime) fn prepare_skill_transfer(
         &self,
         source_target: &SourceTarget,
@@ -1295,12 +1271,6 @@ impl UserConfigManager {
         })
     }
 
-    /// Revalidate and publish a prepared Skill package.
-    ///
-    /// Callers that own configuration application responsibility acquire that
-    /// lock before this commit. Collection locks are taken here, User before
-    /// Workspace, and every identity, revision, conflict, and selection check
-    /// is repeated against the live source before publication.
     pub(in crate::local_runtime) fn commit_skill_transfer(
         &self,
         prepared: PreparedSkillTransfer,
@@ -1355,10 +1325,6 @@ impl UserConfigManager {
         }
         let installed = destination_collection.join(&destination_name);
         let installed_directory = publish(&mut stage, &destination, &installed)?;
-        // The stage root stayed writable through the publish rename (see
-        // `prepare_skill_transfer`); the published package now takes the
-        // recorded root mode. Chmod through the descriptor so a local writer
-        // cannot redirect the call by replacing `installed` after publish.
         rustix::fs::fchmod(
             installed_directory.descriptor(),
             Mode::from_raw_mode((tree.root_mode & 0o777) as _),
@@ -1496,9 +1462,6 @@ impl UserConfigManager {
                     &self.resource_root(&SourceTarget::User).join("agents"),
                 )
                 .map_err(|_| SettingsError::Invalid)?;
-                // Exact selectors explicitly enable a package, including a
-                // copy whose default is disabled. Check named Agents as well
-                // as the root before introducing a formerly missing identity.
                 let named_selected = agents
                     .definitions()
                     .any(|agent| agent.skills().iter().any(|selected| selected == name));

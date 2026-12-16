@@ -1,4 +1,4 @@
-#![allow(clippy::too_many_lines)] // Each test follows one durable lifecycle.
+#![allow(clippy::too_many_lines)]
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::SqliteConversationStore;
@@ -1458,8 +1458,6 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
     }
 }
 
-/// Failed materialization keeps the durable not-ready claim (deletion work)
-/// and never yields a usable receipt, even though bytes are already visible.
 #[tokio::test]
 async fn a_truncated_upload_carrier_keeps_a_failed_claim_without_receipts() {
     use std::io::{Seek as _, Write as _};
@@ -1560,7 +1558,6 @@ async fn interrupted_owned_upload_is_reclaimed_after_restart() {
     assert!(!path.exists());
 }
 
-/// Complete synced bytes still produce no receipt when the ready commit fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ready_registry_commit_failure_never_issues_a_receipt() {
     let root = tempdir().unwrap();
@@ -1630,7 +1627,6 @@ async fn ready_registry_commit_failure_never_issues_a_receipt() {
     assert!(controller.uploaded_content(&id, &[receipt]).await.is_err());
 }
 
-/// Replace a directory after the Client has written the upload, before publishing receipts.
 #[tokio::test]
 async fn declared_path_substitution_during_materialization_never_commits_ready() {
     for component in ["workspace", ".agents", "uploads", "batch"] {
@@ -2049,7 +2045,6 @@ async fn catalog_reopen_validates_durable_upload_admission_bounds() {
             assert!(matches!(error, super::super::SessionError::Catalog { .. }));
         }
     }
-    // Workspace content is mutable; a valid admitted fact is not recomputed on reopen.
     std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
     std::fs::write(&uploaded[0].path, b"changed after admission").unwrap();
     let reopened = SessionController::open(root.path()).unwrap();

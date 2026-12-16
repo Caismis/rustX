@@ -56,8 +56,6 @@ pub fn generate() -> BTreeMap<&'static str, Value> {
     schemas
 }
 
-// JSON Schema is an editor artifact. TOML has omission but no null literal;
-// typed reset modes are described by the authoring enums, never Option's JSON null.
 fn toml_domain(value: &mut Value) {
     match value {
         Value::Object(object) => {
@@ -130,7 +128,6 @@ mod tests {
             else {
                 panic!("Tool node")
             };
-            // Exhaustive: every authored executable selector has one exact name.
             let name = match exact {
                 WorkflowToolSelector::Builtin { name }
                 | WorkflowToolSelector::Source { name, .. } => name,
@@ -224,8 +221,6 @@ mod tests {
             }
             let text = schema.to_string();
             assert!(!text.contains("request_params_json"));
-            // The obsolete per-invocation field remains absent; the optional
-            // Model-owned reasoning_profile_order is a separate contract.
             assert!(!text.contains("\"reasoning_profile\""));
             assert!(!text.contains("\"RequestParams\""), "{name}");
             let parameter_schema =

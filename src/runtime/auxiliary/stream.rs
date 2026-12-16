@@ -62,8 +62,6 @@ pub async fn poll_stream(
     }
 }
 
-/// The native record keeps the fold outside this future so a provider panic
-/// cannot discard already-trusted usage, timing or terminal evidence.
 pub(super) async fn poll_stream_owned(
     mut stream: ModelStream,
     fold: &mut AuxiliaryStreamFold,
@@ -120,7 +118,6 @@ pub struct AuxiliaryStreamFold {
 }
 
 impl AuxiliaryStreamFold {
-    /// First local failure observation, before dropping the owned stream.
     pub(super) const fn failure_observed_millis(&self) -> Option<u64> {
         self.failure_observed_millis
     }
@@ -213,7 +210,7 @@ impl AuxiliaryStreamFold {
         result
     }
 
-    #[allow(clippy::too_many_lines)] // Validation precedes all trusted evidence updates.
+    #[allow(clippy::too_many_lines)]
     fn accept_item(&mut self, item: &ModelStreamItem, now_millis: u64) -> Result<(), ModelError> {
         if self.provider_terminal.is_some() {
             return Err(invalid_stream("auxiliary stream item after terminal"));
@@ -285,9 +282,6 @@ impl AuxiliaryStreamFold {
                 ));
             }
         }
-        // Refuse an oversized delta before the assembler allocates its copy.
-        // Length completion still passes envelope validation so its genuine
-        // provider terminal is not replaced by the local guard failure.
         let generation_failure = self.guard.observe(item).or_else(|| {
             if let ModelEvent::Completed { finish_reason, .. } = event {
                 GenerationGuard::classify_completion(finish_reason)
@@ -308,7 +302,6 @@ impl AuxiliaryStreamFold {
         {
             consumer.text(&self.request_id, text);
         }
-        // Only accepted envelopes can update usage, terminal or timing.
         self.timing.observe(event, now_millis);
         match event {
             ModelEvent::Started => self.started = true,
@@ -350,8 +343,6 @@ impl AuxiliaryStreamFold {
             | ModelEvent::ToolCallArgumentsDelta { .. }
             | ModelEvent::ToolCallCompleted { .. } => unreachable!("tools refused above"),
         }
-        // Check the old liveness boundary before observing an item that would
-        // refresh or remove it. A late terminal remains real provider evidence.
         if let Some(error) = self.expiration(now_millis) {
             return Err(error);
         }
@@ -401,8 +392,6 @@ impl AuxiliaryStreamFold {
                             | AssistantContentBlock::Image(_) => {}
                         }
                     }
-                    // Visible reasoning text leaves this fold; opaque provider
-                    // reasoning and continuation state never do.
                     AuxiliaryTextOutput {
                         text,
                         reasoning,
@@ -426,10 +415,6 @@ impl AuxiliaryStreamFold {
         output: Result<AuxiliaryTextOutput, ModelError>,
         now_millis: u64,
     ) -> SealedExecution {
-        // A normalized adapter failure does not prove remote termination.
-        // Only a completion, or a definite rejection before Started, closes
-        // that uncertainty. Local transport/cancellation failures have no
-        // invented provider terminal at all.
         let remote_execution_uncertainty = !match &self.provider_terminal {
             Some(AuxiliaryObservedProviderTerminal::Completed { .. }) => true,
             Some(AuxiliaryObservedProviderTerminal::Failed { kind }) if !self.started => matches!(

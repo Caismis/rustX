@@ -3,7 +3,6 @@ use WorkflowReferenceAvailability::{Available, Pending, Unavailable};
 use WorkflowReferenceCompatibility::{Compatible, Incompatible, Unknown};
 use serde_json::json;
 
-// Metadata-free fixtures exercise the same production analysis entry point.
 fn analyze(
     definition: &WorkflowDefinition,
     query: Option<&WorkflowAnalysisQuery>,
@@ -81,7 +80,6 @@ fn selected_and_catalog(analysis: &WorkflowCandidateAnalysis) -> [&WorkflowRefer
         catalog(analysis, &selected.path).unwrap_or(selected),
     ]
 }
-/// The catalog lists an object output's fields, never the whole object.
 fn catalog<'a>(
     analysis: &'a WorkflowCandidateAnalysis,
     path: &[String],
@@ -242,8 +240,6 @@ fn actual_editor_unselected_identities_are_analyzable_but_never_compiled() {
     for (node, field) in cases {
         let mut value = serde_json::to_value(text_candidate()).unwrap();
         value["block"]["nodes"]["text"] = node.clone();
-        // Exactly the browser candidate spelling, without substitution or
-        // removal of unselected fields before native deserialization.
         let candidate: WorkflowDefinition = serde_json::from_value(value).unwrap();
         assert_eq!(
             serde_json::to_value(&candidate).unwrap()["block"]["nodes"]["text"],
@@ -481,7 +477,6 @@ fn bodies_see_around_them_their_container_and_their_own_nodes() {
     let item = selected(&candidate, &item);
     assert_eq!(item.availability, Available);
     assert_eq!(item.schema, Some(json!({"type":"string"})));
-    // As the compiler, an Iteration that outputs its own item is typed by it.
     let outputs = analyze(&candidate, None).unwrap().outputs;
     let each = outputs
         .iter()
@@ -764,7 +759,6 @@ fn equality_candidate(
     };
     let predicate = json!({"type":operator,"left":left,"right":right_value});
     let schema = object(json!({"candidate":schema}), &["candidate"]);
-    // A break condition reads its body's scope, which sees the workflow input.
     let (node, edges) = if loop_until {
         (
             json!({"type":"loop","loop_count":1,"break_condition":predicate,"body":{"nodes":{"start":{"type":"start"}}}}),
@@ -1232,8 +1226,6 @@ fn large_repeated_array_schemas_are_borrowed_before_any_proof_or_copy() {
     assert!(
         matches!(&siblings[0], Schema::Borrowed(schema, _) if std::ptr::eq(std::ptr::from_ref(*schema), std::ptr::from_ref(&declarations.0["args"])))
     );
-    // Only handles and one measurement entry, independent of description bytes
-    // times the number of references. No schema tree has been materialized.
     assert!(inference.budget.allocation_used < 512 * 1024);
     assert!(!inference.budget.exhausted);
     query.consumer.path[1] = WorkflowExpressionStep::Item { index: 1499 };
@@ -1373,8 +1365,6 @@ fn distinct_large_schema_work_and_nested_array_expansion_share_one_request_budge
             assert_eq!(choice.compatibility, Unknown);
         }
     }
-    // Existing multi-layer replacement semantics still hold without a budget
-    // failure; a tiny budget cannot turn their unfinished proof into compatible.
     let a = reference(&["args", "a"]);
     let nested = json!({"type":"array","items":[{"type":"object","fields":{"slot":a}}, {"type":"object","fields":{"slot":a}}]});
     let (candidate, mut query) = array_reference_candidate(&[nested.clone(), nested]);
@@ -1414,8 +1404,6 @@ fn recursive_schema_proofs_and_reference_paths_share_the_inference_budget() {
     assert!(report.truncated && report.incomplete);
     assert_eq!(report.selected.unwrap().compatibility, Unknown);
 
-    // Charge the required-member scan before walking it, and reuse the exact
-    // resolved path thereafter without rebuilding an owned required-field set.
     let declarations = SchemaMap::from_schema(&object(
         Value::Object(
             (0..256)

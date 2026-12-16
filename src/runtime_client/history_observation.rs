@@ -1,4 +1,3 @@
-//! Historical display domains read only the supplied native immutable cut.
 use super::{RuntimeClientCursor, RuntimeClientError};
 use crate::durable::ConversationStore;
 use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
@@ -144,7 +143,6 @@ fn native_cut(
         .ok_or(RuntimeClientError::ReadCutExpired)
 }
 
-// Item zero belongs to the parent. Every later item is a child in sequence order.
 fn child_window(offset: u64, limit: usize) -> Result<std::ops::Range<usize>, RuntimeClientError> {
     let start = usize::try_from(offset.saturating_sub(1))
         .map_err(|_| RuntimeClientError::ReadCutExpired)?;

@@ -1,4 +1,3 @@
-// Actual cold checkpoints retain original inherited owner identity sources.
 use super::*;
 use crate::durable::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore};
 use crate::observation::turn::{AttemptIdentitySource, InheritedAttemptIdentityKind};
@@ -399,7 +398,7 @@ fn read_local_owner(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // one complete cold-owner checkpoint fixture
+#[allow(clippy::too_many_lines)]
 fn t08_t12_t14_t19_cold_local_giant_j_owner_keeps_recorded_terminal_and_original_ranges() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("local-giant-j-owner.sqlite");

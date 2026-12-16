@@ -194,9 +194,6 @@ fn invalid_sources_and_disabled_external_sources_have_zero_effects() {
     );
 }
 
-/// The shared owner never resolves a Session cwd against the process's
-/// ambient working directory: a relative cwd is refused before any
-/// effect-owning boundary is entered.
 #[test]
 fn shared_resolver_refuses_relative_cwd_before_any_effect() {
     let f = Fixture::new();
@@ -211,9 +208,6 @@ fn shared_resolver_refuses_relative_cwd_before_any_effect() {
     assert_eq!(effects, [0; 11]);
 }
 
-/// The CLI adds no configuration semantics of its own: for the same
-/// explicit inputs its analysis is exactly the shared Session
-/// configuration owner's resolution, and its refusal is the owner's.
 #[test]
 fn cli_analysis_is_the_shared_resolver_result() {
     let mut f = Fixture::new();
@@ -339,7 +333,6 @@ async fn workspace_agents_md_capture_survives_edit_and_fresh_resolution_refreshe
     std::fs::write(&file, "instruction B").unwrap();
     let b = manager.resolve_session(&input).unwrap();
     assert_eq!(b.project_context_files[0].content, "instruction B");
-    // Removal cannot cause a semantic reread failure at initial composition.
     std::fs::remove_file(&file).unwrap();
     let admitted_a = a.admit(|| f.credentials.clone()).unwrap();
     let controller =

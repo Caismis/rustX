@@ -1,5 +1,3 @@
-//! Live selection commits at the real Session owner. Every race is ordered by
-//! a native capture/publication gate; timeouts only bound test liveness.
 #![allow(clippy::large_futures)]
 
 use super::*;
@@ -64,8 +62,6 @@ fn select(
 
 async fn fixture() -> Fixture {
     let fixture = Fixture::with_session_count(None, 1).await;
-    // The shared residency fixture deliberately creates catalog-only Sessions.
-    // Give this suite the durable resolved intent normal Session creation owns.
     let id = &fixture.sessions[0].id;
     let (revision, mut settings) = fixture.manager.sessions.read_settings(id).await.unwrap();
     settings.model = Some(selection("local/a"));
@@ -166,7 +162,6 @@ async fn t13_t15_catalog_selection_resolves_original_large_identities_at_exact_g
         let enormous_model = format!("local/z{}", "m".repeat(160_000));
         let enormous_profile = format!("profile-{}", "p".repeat(160_000));
         let mut model = document["models"]["local/b"].clone();
-        // Profile-owned request parameters cannot coexist with model-level parameters.
         model.as_table_mut().unwrap().remove("request_params");
         model.as_table_mut().unwrap().insert(
             "profiles".into(),
@@ -199,9 +194,6 @@ async fn t13_t15_catalog_selection_resolves_original_large_identities_at_exact_g
             .await
             .unwrap();
         super::configuration::settled(&f, 0).await;
-        // The independent Summary may select the same large catalog entry.
-        // Its configuration fits admission; the complete resolved primary +
-        // Summary view is genuinely larger than a transport record.
         let summary = AuxiliaryModelPolicy::Explicit {
             model: ModelRef::parse(&enormous_model).unwrap(),
             profile: crate::model::AuxiliaryProfileSelection::Explicit {
@@ -390,8 +382,6 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                 gate_entered(&entering).await;
                 selection = select(&f, selected.clone());
                 gate_entered(&held).await;
-                // Selection owns the coordinator; the released admission must
-                // actually observe WouldBlock before this test releases it.
                 drop(entering_release);
                 contention.notified().await;
                 assert!(!selection.is_finished());
@@ -408,8 +398,6 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                 );
                 runtime.submit_inbound(input("request-A")).await.unwrap();
                 gate_entered(&held).await;
-                // The frozen snapshot has been published under the still-held
-                // coordinator lock; no model request has started yet.
                 let checkpoint = host.checkpoint().unwrap();
                 let (admitted, cursor) = (checkpoint.snapshot, checkpoint.cursor);
                 assert_eq!(*admitted.attempt.unwrap().model.unwrap(), old_invocation);
@@ -481,8 +469,6 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
             if selection_first {
                 assert!(changed.unwrap() < started.unwrap());
             } else {
-                // AttemptStarted is an execution event emitted after admission
-                // unlocks; the admitted snapshot above is the ordering evidence.
                 assert!(changed.unwrap() > admission_cursor.unwrap());
             }
             let bodies = f.provider.request_bodies();
@@ -615,8 +601,6 @@ async fn r06_catalog_publication_rejects_prepared_selection_and_commits_unrelate
         f.manager.set_model(id, selected.clone()).await.unwrap();
         super::configuration::applied(&f, 0).await;
         assert_authority(&f, &selected).await;
-        // The unrelated instructions committed automatically; the rejected
-        // selection fence never decided it, and nothing invoked a model.
         let published = runtime.runtime_resources();
         let instructions = super::configuration::guidance(published.project_context_files());
         assert_ne!(instructions, original_instructions);
@@ -837,8 +821,6 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         pending.abort();
         assert!(pending.await.unwrap_err().is_cancelled());
 
-        // A fresh attachment successfully reads A while the accepted native B
-        // operation still owns its parked commit. This read cannot settle B.
         let (readback, initialized) = host
             .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
@@ -850,8 +832,6 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         assert_eq!(snapshot.model.unwrap().configured, selection("local/a"));
         assert_eq!(cursor, original_cursor);
         let observations = readback.subscribe_events(cursor).unwrap();
-        // Even an acknowledged deliberate selection of already explicit A is
-        // a true NoOp. It supplies no new revision capable of fencing late B.
         f.manager.set_model(id, selection("local/a")).await.unwrap();
         assert_eq!(
             f.manager.sessions.read_settings(id).await.unwrap(),
@@ -931,8 +911,6 @@ async fn f4_later_deliberate_selection_fences_a_prepared_request_after_old_readb
         let (_, cursor) = (checkpoint.snapshot, checkpoint.cursor);
         assert_eq!(settings.0, initial_revision + 1);
         drop(gate);
-        // Keep the native result for this independent CAS proof; the preceding
-        // regression separately proves a dropped RPC waiter does not cancel it.
         assert_conflict(&pending.await.unwrap());
         assert_authority(&f, &deliberate).await;
         assert_eq!(

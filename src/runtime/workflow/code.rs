@@ -1,4 +1,3 @@
-//! Typed Python/JavaScript main functions over the admitted workspace Bash tool.
 use super::{BTreeMap, SchemaMap, Value, WorkflowCompileError, WorkflowValue, WorkflowVarType};
 
 pub use rustx_workflow::code_language::WorkflowCodeLanguage;

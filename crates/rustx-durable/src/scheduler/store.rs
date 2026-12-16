@@ -59,7 +59,6 @@ struct Definition {
     target: ScheduleTarget,
     payload: StoredPayload,
     active: bool,
-    // Pausing retains this watermark. On resume we select only the latest missed instant.
     next: Option<DateTime<Utc>>,
     last_claimed: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,

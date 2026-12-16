@@ -74,7 +74,6 @@ pub enum SchedulePayload {
     },
 }
 
-// Absent means unchanged/default. An explicit JSON null is a real Workflow argument.
 fn present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(de).map(Some)
 }
@@ -390,7 +389,7 @@ pub enum ScheduleOperationResult {
     Admission(ScheduleAdmission),
 }
 impl ScheduleOperation {
-    #[allow(clippy::too_many_lines)] // Closed native store operation dispatch.
+    #[allow(clippy::too_many_lines)]
     pub fn execute(
         &self,
         store: &crate::sqlite::SqliteConversationStore,
@@ -418,8 +417,6 @@ impl ScheduleOperation {
                 )
             }
             Self::WorkflowReconcile { id, after, limit } => {
-                // This entrance is used only by manager-owned StorageOnly.
-                // A live runtime substitutes its exact native owner proof.
                 let retirement =
                     crate::workflow::scheduled::lifecycle::ScheduledWorkflowOwnerRetirement {
                         start_id: id.clone(),

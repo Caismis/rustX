@@ -2,15 +2,11 @@
 
 use crate::model::input::ModelInputMessage;
 
-/// One immutable leaf's exact model-visible JSON. Called only when the native
-/// node aggregate is first computed; unsupported Tool projections remain errors.
 pub(crate) fn model_visible_item_bytes(message: &ModelInputMessage) -> Option<u64> {
     let visible = message.view().model_visible().ok()?;
     Some(encoded_bytes(&visible))
 }
 
-/// Price semantic role/content directly into a counting sink. Message IDs,
-/// source digests and projection provenance never enter model token accounting.
 fn encoded_bytes(value: &(impl serde::Serialize + ?Sized)) -> u64 {
     struct Count(u64);
     impl std::io::Write for Count {

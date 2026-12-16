@@ -55,7 +55,6 @@ impl TimingFold {
         let work = self.work();
         let generation_ms = work.map(|(duration, _)| duration);
         #[allow(clippy::cast_precision_loss)]
-        // Display ratio, as in GenerationEvidence's request throughput helper.
         let output_tokens_per_second = work.and_then(|(duration, output)| {
             output
                 .filter(|_| duration > 0)
@@ -69,10 +68,6 @@ impl TimingFold {
         };
         (summary != CompletedResponseTiming::default()).then_some(summary)
     }
-    // Every actual request must have terminal evidence. Known no-output requests
-    // add no decode span; unknown evidence invalidates the exact aggregate.
-    // Rates additionally require all usage, and positive spans for every request
-    // with output. A measured zero span remains valid duration but has no rate.
     fn work(&self) -> Option<(u64, Option<u64>)> {
         let mut duration = 0_u64;
         let mut output = Some(0_u64);
@@ -173,7 +168,7 @@ impl ActivityFold {
     }
     #[must_use]
     pub fn summary(&self) -> Option<ConversationTiming> {
-        #[allow(clippy::cast_precision_loss)] // Display ratio, as in the per-response rate.
+        #[allow(clippy::cast_precision_loss)]
         let output_tokens_per_second = (self.decode_ms > 0)
             .then(|| self.decode_tokens as f64 * 1000.0 / self.decode_ms as f64);
         let summary = ConversationTiming {

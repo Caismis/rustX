@@ -712,7 +712,6 @@ fn published_directory_mode_is_synced_and_its_failure_is_committed() {
         "the published directory inode is synced last: {steps:?}"
     );
 
-    // Losing that inode sync is a committed failure, not a staging io error.
     let failed = manager.skill_collection(destination).join("second-copy");
     durability::record(Some(&failed));
     let error = manager

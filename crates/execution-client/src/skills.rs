@@ -1,5 +1,3 @@
-//! Fixed-root inquiries for global User Skills.
-
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -23,7 +21,6 @@ pub(super) struct UserSkills {
     selected_collection: Option<PathBuf>,
     transfer: super::skill_transfer::Transfer,
     plugins: super::skill_transfer::Transfer,
-    // Preserve failed terminal cleanup across authenticated recovery.
     closed: Option<bool>,
     #[cfg(test)]
     dispatch_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
@@ -31,7 +28,6 @@ pub(super) struct UserSkills {
     panic_after_reply: bool,
 }
 
-/// A data-lane lookup only shares committed leases with the transfer worker.
 #[derive(Clone)]
 pub(super) struct PluginAccess {
     root: Option<PathBuf>,
@@ -49,7 +45,6 @@ impl PluginAccess {
     }
 }
 
-/// A Skill cleanup keeps its physical owner across bounded waits and lane recovery.
 #[derive(Default)]
 pub(super) struct SkillCleanup {
     state: Mutex<CleanupState>,
@@ -98,8 +93,6 @@ impl SkillCleanup {
         })
     }
 
-    /// Only the final session owner may abandon an unowned registry. A running
-    /// worker keeps its Arc and completes the same physical cleanup after exit.
     pub(super) fn abandon_unowned(&self, registry: Arc<Mutex<UserSkills>>) {
         let state = self.state.lock().expect("User Skills cleanup");
         if matches!(*state, CleanupState::Running) {
@@ -156,8 +149,6 @@ impl SkillCleanup {
     fn wait_by(&self, cutoff: Instant) -> bool {
         let mut state = self.state.lock().expect("User Skills cleanup");
         loop {
-            // Check after every wake, including a completion at the cutoff:
-            // physical settlement never earns a receipt past this turn's budget.
             let now = Instant::now();
             if now >= cutoff {
                 return false;
@@ -719,8 +710,6 @@ impl UserSkills {
         }
     }
 
-    /// Resolve only the Client-selected collection and its existing local
-    /// ancestors. Missing suffixes are returned without creating anything.
     pub(super) fn collection_path(root: &Path) -> io::Result<PathBuf> {
         let requested = root.join(".agents/skills");
         let mut ancestor = requested.as_path();
@@ -984,8 +973,6 @@ impl UserSkills {
     }
 }
 
-/// Hashes a single open regular file and refuses a changing observation.
-/// `None` means over budget, never a digest of a prefix.
 fn bounded_digest(
     mut file: File,
     limit: u64,
@@ -1101,7 +1088,6 @@ mod tests {
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         let outcome = received.recv_timeout(Duration::from_secs(1));
         if outcome.is_err() {
-            // Release a broken synchronous implementation before failing.
             release.send(()).unwrap();
             caller.join().unwrap();
             panic!("control did not return while cleanup remained pending");
@@ -1134,7 +1120,7 @@ mod tests {
         LossExpired,
     }
 
-    #[allow(clippy::too_many_lines)] // Exercise the real session and physical cleanup owner together.
+    #[allow(clippy::too_many_lines)]
     fn session_exit_with_cleanup(scenario: SessionCleanupCase) {
         use rustx_execution_protocol::transport::{read_record, write_record};
         use rustx_execution_protocol::{
@@ -1265,8 +1251,6 @@ mod tests {
                     },
                 ));
             } else {
-                // Hold the actual registry before the fresh session loses its
-                // lanes; the loss-reset worker must acquire it before re-pair.
                 holder = Some(std::thread::spawn(move || {
                     let _guard = registry.lock().unwrap();
                     entered.send(()).unwrap();
@@ -1339,7 +1323,6 @@ mod tests {
         });
         let outcome = result.recv_timeout(Duration::from_secs(2));
         if outcome.is_err() {
-            // Allow a regressed blocking epilogue to exit before failing.
             if pending {
                 release.send(()).unwrap();
             }

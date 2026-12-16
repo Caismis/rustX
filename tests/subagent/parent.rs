@@ -21,7 +21,6 @@ use rustx::local_runtime::SessionId;
 use rustx::runtime_client::{RuntimeClientCursor, RuntimeClientSnapshot};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 
-/// The outer liveness guard of one process interaction.
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(2);
 
 enum Record {
@@ -39,8 +38,6 @@ pub(crate) struct Parent {
     notifications: VecDeque<NotificationMethod>,
 }
 
-/// The parent's process bindings: the authored user document, the runtime
-/// root, and the Session workspace.
 pub(crate) struct ParentBindings {
     pub(crate) config: PathBuf,
     pub(crate) runtime_root: PathBuf,
@@ -51,8 +48,6 @@ pub(crate) struct ParentBindings {
 }
 
 impl Parent {
-    /// Launches the parent over `session`, creating a new Session with the
-    /// bound workspace when none is given.
     pub(crate) async fn spawn(
         bindings: &ParentBindings,
         environment: &[(&str, &str)],
@@ -79,7 +74,6 @@ impl Parent {
                 .await
                 .expect("the parent Session is created")
                 .session;
-            // These strict provider scenarios count child execution requests.
             controller
                 .rename_session(&session.id, "Subagent boundary fixture")
                 .await
@@ -127,8 +121,6 @@ impl Parent {
         }
     }
 
-    /// Sends one request and returns its correlated outcome. Notifications
-    /// that arrive first are retained in order for [`Self::next_event`].
     pub(crate) async fn call(&mut self, call: Method) -> Result<MethodResult, Failure> {
         let id = self.next_id;
         self.next_id += 1;
@@ -188,7 +180,6 @@ impl Parent {
         }
     }
 
-    /// Initializes the connection and attaches the parent's Session.
     pub(crate) async fn attach(&mut self) -> RuntimeClientSnapshot {
         let initialized = self
             .call(Method::Initialize(InitializeParams {
@@ -252,7 +243,6 @@ impl Parent {
         self.snapshot_with_cursor().await.0
     }
 
-    /// Reads original Tool definitions at the advertised capability cut.
     pub(crate) async fn capability_tools(
         &mut self,
     ) -> Vec<rustx::observation::capability_source::RuntimeClientTool> {
@@ -316,7 +306,6 @@ impl Parent {
         }
     }
 
-    /// Reconstructs only an explicitly selected original value through bounded chunks.
     pub(crate) async fn selected_value(
         &mut self,
         agent_id: Option<rustx::runtime::identity::AgentId>,
@@ -377,7 +366,6 @@ impl Parent {
         }
     }
 
-    /// Starts one ordinary user turn.
     pub(crate) async fn start_turn(&mut self, text: &str) {
         let target = self.target();
         let started = self
@@ -409,7 +397,6 @@ impl Parent {
         );
     }
 
-    /// The next runtime event of the attached Session, in stream order.
     pub(crate) async fn next_event(&mut self) -> rustx::runtime_client::event::RuntimeClientEvent {
         loop {
             let notification = match self.notifications.pop_front() {
@@ -435,9 +422,6 @@ impl Parent {
             nix::sys::signal::Signal::SIGTERM,
         )
         .expect("SIGTERM the parent");
-        // A subscribed connection can still emit final records during drain.
-        // Keep both pipes flowing while waiting: an accepted JSONL record must
-        // finish before the server can exit, even after carrier retirement.
         let mut stderr = self.child.stderr.take().expect("stderr is piped");
         let mut diagnostics = String::new();
         let (status, (), ()) = tokio::time::timeout(LIVENESS, async {
@@ -467,7 +451,6 @@ impl Parent {
         (status.expect("wait"), diagnostics)
     }
 
-    /// Closes the protocol input without an owner shutdown.
     pub(crate) fn close_input(&mut self) {
         drop(self.stdin.take());
     }
@@ -483,7 +466,6 @@ impl Parent {
 }
 
 impl ParentBindings {
-    /// The conventional layout of this target's fixtures under one root.
     pub(crate) fn under(root: &Path, workspace: &Path) -> Self {
         Self {
             config: root.join("rustx.toml"),

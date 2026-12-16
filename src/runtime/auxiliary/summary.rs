@@ -1,5 +1,3 @@
-//! Native Summary adapter; Context retains input construction and acceptance.
-
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -71,8 +69,6 @@ struct PreAdmitted {
 }
 
 impl AuxiliaryExecutor {
-    /// Manual admission reserves before resolving the idle model/resources;
-    /// only the eventual native business task consumes this preparation.
     pub(crate) fn pre_admit_summary(
         &self,
         budget: CompactionBudget,
@@ -213,7 +209,6 @@ impl Drop for Operation {
     }
 }
 
-/// Preparation is shared by exact preflight and actual frozen execution.
 fn prepared_request(
     invocation: &ResolvedModelInvocation,
     input: &SummaryRequest,
@@ -237,7 +232,7 @@ fn prepared_request(
 }
 
 impl PreparedSummary for Prepared {
-    #[allow(clippy::too_many_lines)] // Preserve frozen request, settlement, lineage and fallback acceptance order.
+    #[allow(clippy::too_many_lines)]
     fn summarize(
         self: Box<Self>,
         input: SummaryRequest,
@@ -375,10 +370,7 @@ impl PreparedSummary for Prepared {
                         && super::output::can_fallback_native_format(&request_evidence, &error) =>
                 {
                     self.budget.charge_recovery(&self.scope.cancellation)?;
-                    // Only this operation retains the confirmed downgrade.
                     self.prompt_fallback.store(true, Ordering::Release);
-                    // Re-price the changed instructions at Context before
-                    // another physical start. The same source remains unprocessed.
                     Err(ContextError::new(
                         ContextErrorKind::SummaryFormatChanged,
                         "native Summary format downgraded to a trusted Prompt; reprice this unprocessed fragment",

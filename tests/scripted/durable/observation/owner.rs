@@ -1,5 +1,3 @@
-//! Bounded observation regressions: owner.
-
 use crate::durable::sqlite::test_support::member_completed_lineage;
 use crate::durable::sqlite::test_support::member_source_page;
 use crate::durable::sqlite::test_support::*;
@@ -10,7 +8,6 @@ use rustx_types::events::types::RuntimeEvent;
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 
-// Owner displays select immutable original fields, never nullable aliases.
 pub(super) fn owner_seed(attempt: &str, with_turn: bool) -> LineageSeed {
     let original = member_completed_lineage("owner-final");
     let mut turns = original.turns().to_vec();

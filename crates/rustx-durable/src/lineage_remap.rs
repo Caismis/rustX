@@ -145,7 +145,6 @@ pub(crate) fn reset_directory(message: &MessageBlock) -> Option<MessageBlock> {
     let kind = if rustx_types::context::status::strip_code_mode(&mut user.content, &mut metadata) {
         ContextKind::AgentStatus(metadata)
     } else {
-        // A retained occurrence owns a position in checkpoint and tool-call coordinates.
         user.content = vec![UserContentBlock::Text(
             rustx_types::message::content::TextBlock {
                 text: "Previous tool directory update superseded.".into(),
@@ -182,8 +181,6 @@ fn remap_message(
         MessageBlock::Assistant(assistant) => Ok(MessageBlock::Assistant(AssistantMessageBlock {
             aborted: assistant.aborted,
             id: message_id(&assistant.id)?,
-            // Copied calls are history, not newly issued provider invocations.
-            // Preserve the provider correlation on both sides of each occurrence.
             content: assistant.content.clone(),
         })),
         MessageBlock::Tool(tool) => Ok(MessageBlock::Tool(ToolMessageBlock {

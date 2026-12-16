@@ -1,4 +1,3 @@
-//! Read evidence for deferred execution diagnostics at a published native J cut.
 use super::RuntimeClientCursor;
 use super::types::RuntimeClientError;
 use crate::durable::ConversationStore;

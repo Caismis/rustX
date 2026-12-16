@@ -76,8 +76,6 @@ impl VerifiedPrefixCoverage {
         })
     }
 
-    /// Interpret a sealed current-owner reduction only at its exact Head.
-    /// Serialized coverage alone can never authorize an equal-coverage rewrite.
     pub(crate) fn retained_offset(
         &self,
         head: Option<(&CheckpointSourceRef, Option<&PrefixCoverage>)>,

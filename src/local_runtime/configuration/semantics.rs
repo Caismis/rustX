@@ -1,13 +1,5 @@
-//! Native semantic constraints of authored sources and their composition,
-//! and the authored document schema.
 use super::{BTreeMap, LaunchFailure, ModelCatalog, Origin, PathBuf, RuntimeLayer, Value};
 
-/// A native semantic constraint an authored source or composition fails.
-///
-/// `field` (identities only as `*`) and `reason` are native constants, safe to
-/// show anywhere, including automatic repair receipts. `detail` is the native
-/// domain message, which may quote authored values; it stays inside launch
-/// diagnostics.
 #[derive(Debug, Clone)]
 pub(in crate::local_runtime) struct SemanticFailure {
     pub(crate) field: &'static str,
@@ -35,22 +27,14 @@ impl SemanticFailure {
         Self::new(field, reason, error.to_string())
     }
 
-    /// The safe one-line summary: category and location, never values.
     pub(crate) fn summary(&self) -> String {
         format!("{} at {}", self.reason, self.field)
     }
 
-    /// The one document that authored the failing field, from the overlay
-    /// provenance of the composition: every authored unit containing the
-    /// field, or contained in it, must come from the same User or Workspace
-    /// document. A field spanning both documents, or one no document
-    /// authored, has no owner: its failure belongs to the composition.
     pub(in crate::local_runtime) fn owner(
         &self,
         provenance: &BTreeMap<String, Origin>,
     ) -> Option<PathBuf> {
-        /// Whether one path is a prefix of the other; a `*` in the field
-        /// stands for one identity, which may itself contain dots.
         fn overlaps(field: &[&str], unit: &[&str]) -> bool {
             match (field.split_first(), unit.split_first()) {
                 (None, _) | (_, None) => true,
@@ -79,8 +63,6 @@ impl SemanticFailure {
             .then(|| document.clone())
     }
 
-    /// A launch failure at the authoring document, or at the composition
-    /// (no file) when no single document authored the field.
     pub(in crate::local_runtime) fn launch(self, document: Option<PathBuf>) -> LaunchFailure {
         LaunchFailure::at(
             document,
@@ -98,13 +80,9 @@ impl From<super::super::config::ConstraintFailure> for SemanticFailure {
     }
 }
 
-/// How complete a composition that satisfies every decidable constraint is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Composition {
-    /// A default model is selected and every model-dependent constraint holds.
     Complete,
-    /// No default model is selected: the composition is incomplete, not
-    /// invalid, because a Session request may still select one.
     NoDefaultModel,
 }
 
@@ -136,15 +114,6 @@ pub(in crate::local_runtime) fn available_catalog(
     catalog
 }
 
-/// Source-intrinsic native semantics: every constraint an authored document
-/// decides on its own (Issue #464).
-///
-/// A source may leave facts to the other scope it is composed with — the
-/// default model, the Provider of a Model, the rest of the Model Catalog — but
-/// everything else it authors is decided here, whether or not a default model
-/// is selected: App Server process policy, each Provider and Model entry, and
-/// every [`CurrentRuntimeConfig::validate_authored`] constraint. `.agents`
-/// resources, credentials and preparation are never consulted.
 pub(in crate::local_runtime) fn source_semantics(
     layer: &RuntimeLayer,
 ) -> Result<(), SemanticFailure> {
@@ -198,10 +167,6 @@ pub(in crate::local_runtime) fn source_semantics(
     Ok(())
 }
 
-/// Native semantics of one complete User + Workspace composition: its
-/// source-intrinsic constraints and the references between its scopes — Model
-/// Catalog closure and, once a default model is selected, the selected models.
-/// Session resolution applies the same validators to the same composition.
 pub(in crate::local_runtime) fn composition_semantics(
     merged: &RuntimeLayer,
 ) -> Result<Composition, SemanticFailure> {

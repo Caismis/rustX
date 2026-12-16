@@ -487,8 +487,6 @@ impl PackageDirectory {
             prefix.push(byte);
         }
 
-        // Keep up to two pages. Include names beyond the selected bucket
-        // so a page crossing a prefix boundary still fills completely.
         let keep = skip
             .checked_add(limit)
             .ok_or_else(|| invalid("invalid directory page"))?;
@@ -569,9 +567,6 @@ impl PackageDirectory {
         if !(1..=page_cap).contains(&limit) {
             return Err(invalid("invalid directory page"));
         }
-        // `before` describes the directory this page is read from — the
-        // opened descriptor itself, never a pathname whose target could
-        // be swapped between stamping and descent.
         let directory = self.descend(relative)?;
         let before = FileMetadata::of(&File::from(directory.descriptor().try_clone()?))?;
         if expected.is_some_and(|expected| expected != before.revision) {
@@ -597,11 +592,6 @@ impl PackageDirectory {
                 metadata: FileMetadata::stat(&member)?,
             });
         }
-        // Before release the retained chain must still resolve, the
-        // opened directory itself must be unchanged on the same
-        // descriptor, and the pathname must still resolve to that same
-        // directory — otherwise the delivered entries and the stamped
-        // revision could describe different things (ABA swap).
         directory.verify()?;
         if before != FileMetadata::of(&File::from(directory.descriptor().try_clone()?))?
             || before != self.entry_metadata(relative)?
@@ -658,7 +648,7 @@ impl FileMetadata {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] for a negative file size.
     #[allow(clippy::useless_conversion)] // Unix libc time aliases differ by target.
-    #[allow(clippy::similar_names)] // The stamp is the proven wire format.
+    #[allow(clippy::similar_names)]
     pub fn stat(metadata: &nix::sys::stat::FileStat) -> io::Result<Self> {
         let stamp = format!(
             "{}:{}:{}:{}:{}:{}:{}:{}",
@@ -692,8 +682,6 @@ impl FileMetadata {
     }
 }
 
-// One bounded range of file bytes with the revision it was read under —
-// field comments stay non-doc so the generated schema does not drift.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileChunk {
@@ -703,10 +691,6 @@ pub struct FileChunk {
     pub metadata: FileMetadata,
 }
 
-// One named directory entry with its no-follow metadata stamp — wire
-// shape and schema are the established contract, so fields carry no doc
-// comments. `file_name` is verbatim name data: one component, never
-// re-joined into a path by the consumer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DirectoryEntry {
@@ -714,8 +698,6 @@ pub struct DirectoryEntry {
     pub metadata: FileMetadata,
 }
 
-// One bounded, revision-checked page of directory entries — wire shape
-// and schema are the established contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DirectoryPage {
@@ -878,9 +860,6 @@ mod tests {
     #[test]
     fn read_range_reads_a_sparse_file_without_materializing_it() {
         let (temporary, directory) = root();
-        // A sparse file whose only extent is a marker ending exactly at the
-        // 8 MiB end: the read seeks and takes the bound, never loads the
-        // file, and reports `next_offset` `None` at the end of file.
         let path = temporary.path().join("blob");
         let marker = b"end-marker";
         let marker_at = 8 * 1024 * 1024 - marker.len() as u64;
@@ -945,7 +924,6 @@ mod tests {
         let open = |relative: &Path| directory.file(relative);
         let chunk = read_range(Path::new("asset"), 0, 4, 8, None, open).unwrap();
 
-        // A stale expectation is a conflict, never a silent newer read.
         let mut changed = File::options().append(true).open(&path).unwrap();
         changed.write_all(b"!").unwrap();
         assert_eq!(
@@ -962,8 +940,6 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
 
-        // Bound and limit are enforced before the file is opened; the offset
-        // is enforced against the opened file's size.
         for (offset, max_bytes) in [(u64::MAX, 1), (0, 0), (0, 9)] {
             assert_eq!(
                 read_range(Path::new("asset"), offset, max_bytes, 8, None, open)
@@ -991,8 +967,6 @@ mod tests {
             let call = opens.get();
             opens.set(call + 1);
             if call == 1 {
-                // The second invocation is the post-read identity recheck:
-                // replace the pathname so it resolves to a different file.
                 std::fs::rename(&path, path.with_extension("retired")).unwrap();
                 std::fs::write(&path, b"swapped!").unwrap();
             }

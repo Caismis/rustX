@@ -47,12 +47,6 @@ use crate::tools::todo::TodoStatusPresentation;
 #[cfg(test)]
 use crate::tools::types::ToolProgress;
 
-// Agent Status is a *consumer* of the Todo extension, never an owner of it
-// (Issue #259). Production code in this module names no Todo state owner at
-// all — no list, no snapshot authority, no writer, no canonical history — and
-// sees nothing but the bounded immutable presentation value. The module's own
-// test suite imports the owner separately, to build the presentations it
-// feeds in.
 #[cfg(test)]
 use crate::tools::todo::{MAX_TODO_STATUS_TASKS, MAX_TODO_STATUS_TEXT_BYTES};
 
@@ -116,10 +110,6 @@ pub struct TimeStatusConfig {
     pub enabled: bool,
     /// The optional IANA timezone used only by Time presentation. Omitting it
     /// renders UTC.
-    // Absence is a decision, not "unspecified". Anything reasoning about what
-    // this configuration WILL DO — delegation authorization, the effective
-    // execution-profile digest — must read `Self::effective_timezone` instead
-    // of pattern-matching this raw `Option` and inventing a second meaning.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub timezone: Option<Tz>,
@@ -184,7 +174,6 @@ impl Default for BackgroundStatusConfig {
     }
 }
 
-/// The stable section identity carried by the internal status value.
 const fn status_module_section_id(id: AgentStatusModuleId) -> &'static str {
     match id {
         AgentStatusModuleId::Time => AgentStatusSectionId::TEMPORAL,
@@ -449,9 +438,6 @@ impl AgentStatusClock for SystemClock {
     }
 }
 
-/// One built-in section owns capture and evaluation of its finite input.
-/// The returned closure owns its snapshot; evaluation cannot reread domains.
-/// The aggregator orders sections by their typed identities.
 trait AgentStatusSectionProducer: Send + Sync {
     fn id(&self) -> AgentStatusModuleId;
     fn enabled(&self) -> bool;
@@ -556,8 +542,6 @@ fn directory_changes(
     current: &CodeModeDirectory,
 ) -> Vec<CodeModeChange> {
     let mut changes = Vec::new();
-    // Evict stale entries first so a changing catalog cannot keep adding
-    // entries faster than it removes them across partial batches.
     for name in previous.namespaces.keys() {
         if !current.namespaces.contains_key(name) {
             changes.push(CodeModeChange::RemovedNamespace { name: name.clone() });
@@ -598,7 +582,6 @@ fn directory_changes(
     changes
 }
 
-/// The code-owned Time module.
 struct TimeStatusModule {
     config: TimeStatusConfig,
 }
@@ -628,7 +611,6 @@ impl TimeStatusModule {
     }
 }
 
-/// The code-owned Background module.
 struct BackgroundStatusModule {
     config: BackgroundStatusConfig,
 }
@@ -673,23 +655,6 @@ impl BackgroundStatusModule {
     }
 }
 
-/// The Agent Status **consumer** of the Todo extension (Issue #259).
-///
-/// The module owns no Todo state, no Todo recovery, no Todo fingerprint
-/// derivation, and no mutation path. Its whole input is the bounded read-only
-/// [`TodoStatusPresentation`] the Todo owner produced from its own committed
-/// snapshot, and its whole job is the one concrete reminder cadence documented
-/// on [`Self::evaluate`]: *whether and how often* to show what Todo already
-/// decided the list is.
-///
-/// Consequently the two extensions are independent in both directions. With
-/// Todo composed and Agent Status not, the `todo` Tool, the list, its
-/// `ToolResult`s and its recovery all work exactly as before — there is simply
-/// no reminder. With Agent Status composed and Todo not, `presentation` is
-/// absent and no Todo section is fabricated, while Time and Background
-/// continue untouched.
-///
-/// [`TodoStatusPresentation`]: crate::tools::todo::TodoStatusPresentation
 struct TodoStatusModule;
 
 impl TodoStatusModule {
@@ -716,15 +681,6 @@ impl TodoStatusModule {
         })
     }
 
-    /// Emits exactly one bounded reminder when committed actionable work
-    /// exists and either its semantic fingerprint changed or the explicit
-    /// Todo model-progress reminder window elapsed since the last durable
-    /// reminder for the stable Todo key. `FreshInbound` and `PostToolBatch`
-    /// use this same policy; the opportunity set is eligibility, not a second
-    /// trigger state machine.
-    ///
-    /// An absent presentation means this composition has no Todo extension at
-    /// all, so there is nothing to remind about and nothing to fabricate.
     fn evaluate(snapshot: &TodoStatusSnapshot) -> Option<AgentStatusPayload> {
         let presentation = snapshot.presentation.clone()?;
         if !presentation.is_actionable() {
@@ -756,8 +712,6 @@ impl TodoStatusModule {
 
 #[derive(Debug, Clone)]
 struct TodoStatusSnapshot {
-    /// The Todo owner's bounded read-only view, or `None` when this
-    /// composition includes no Todo extension.
     presentation: Option<TodoStatusPresentation>,
     latest_emission: Option<ContributionEmissionRecord>,
     logical_step_progress: u64,
@@ -776,18 +730,10 @@ struct BackgroundStatusSnapshot {
     non_status_messages_since: Option<usize>,
 }
 
-/// The immutable inputs shared by every module in one logical primary step.
-///
-/// `now` and `active_background` are captured before module evaluation starts;
-/// `surface` is the one already-frozen finite Pre-Status Surface view. A
-/// module never reads the live conversation or registry directly.
 struct AgentStatusEvaluationSnapshot<'a> {
     now: DateTime<Utc>,
     surface: &'a AgentStatusSurfaceView,
     active_background: Arc<[BackgroundExecutionSnapshot]>,
-    /// The bounded read-only Todo presentation supplied by the Todo
-    /// extension owner, or `None` when this composition has no Todo
-    /// extension (Issue #259).
     todo: Option<TodoStatusPresentation>,
     code_mode: Option<(&'a CodeModeDirectory, &'a CodeModeDirectory)>,
     emission_lookup: &'a dyn ContributionEmissionLookup,
@@ -894,8 +840,6 @@ impl AgentStatusEngine {
         engine.modules.clone_from(&self.modules);
         #[cfg(test)]
         let engine = {
-            // Share the deterministic seam with runtime-created attempts;
-            // the mutable quarantine state remains local to this engine.
             let mut engine = engine;
             engine.test_seam = self.test_seam.clone();
             engine
@@ -913,7 +857,6 @@ impl AgentStatusEngine {
         Arc::clone(&self.clock)
     }
 
-    /// Attaches the deterministic in-crate failure/counting seam.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_test_seam(mut self, seam: AgentStatusTestSeam) -> Self {
@@ -984,7 +927,6 @@ impl AgentStatusEngine {
             now: self.clock.now(),
             surface,
             active_background: Arc::from(background.into_boxed_slice()),
-            // Already derived, by the Todo owner, before reaching here.
             todo,
             code_mode,
             emission_lookup,
@@ -1047,9 +989,6 @@ impl AgentStatusEngine {
         Ok((!status.sections.is_empty()).then_some(PreparedAgentStatus { status, emissions }))
     }
 
-    /// Test-only convenience for the pre-Todo module unit suite. Production
-    /// execution always supplies the real conversation Todo authority and
-    /// bounded durable emission lookup through [`Self::prepare_with_inputs`].
     #[cfg(test)]
     pub(crate) fn prepare(
         &mut self,
@@ -1058,11 +997,6 @@ impl AgentStatusEngine {
         background: &ConversationBackgroundRegistry,
     ) -> Option<AgentStatus> {
         let lookup = EmptyEmissionLookup;
-        // The pre-Todo module suite composes no Todo presentation at all,
-        // which is exactly what an empty list used to yield here: an empty
-        // presentation is not actionable, so the Todo module contributed
-        // nothing either way. Spelling it `None` keeps the concrete Todo
-        // owner out of production Agent Status entirely (Issue #259).
         self.prepare_with_inputs(opportunities, surface, background, None, &lookup)
             .map(|prepared| prepared.status)
     }
@@ -1077,20 +1011,12 @@ impl AgentStatusEngine {
     }
 }
 
-/// The accepted status and its request-scoped durable emission metadata.
-///
-/// The Agent Loop attaches this value to the exact prepared Agent Status
-/// message before the model-turn-start transaction. It is not a free-floating
-/// emission list and has no durable effect during preparation.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedAgentStatus {
-    /// The one bounded status generation.
     pub(crate) status: AgentStatus,
-    /// The semantic emissions represented by admitted sections.
     pub(crate) emissions: Vec<ContributionEmission>,
 }
 
-/// Bound read capabilities of one admitted Agent Status contributor.
 pub(crate) struct StatusContextContributor {
     pub(crate) engine: std::sync::Mutex<AgentStatusEngine>,
     pub(crate) background: Arc<dyn Fn() -> Vec<BackgroundExecutionSnapshot> + Send + Sync>,
@@ -1363,7 +1289,6 @@ struct AgentStatusTestState {
 
 #[cfg(test)]
 impl AgentStatusTestSeam {
-    /// Creates an empty deterministic status test seam.
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(AgentStatusTestState {
@@ -1383,7 +1308,6 @@ impl AgentStatusTestSeam {
         }
     }
 
-    /// Fails exactly one future capture of `module`.
     pub(crate) fn fail_capture_once(&self, module: AgentStatusModuleId) {
         *self
             .state
@@ -1392,7 +1316,6 @@ impl AgentStatusTestSeam {
             .expect("capture failure lock") = Some(module);
     }
 
-    /// Fails exactly one future evaluation of `module`.
     pub(crate) fn fail_evaluate_once(&self, module: AgentStatusModuleId) {
         *self
             .state
@@ -1401,7 +1324,6 @@ impl AgentStatusTestSeam {
             .expect("evaluate failure lock") = Some(module);
     }
 
-    /// Forces exactly one module/payload ownership mismatch.
     pub(crate) fn mismatch_once(&self, module: AgentStatusModuleId) {
         *self
             .state
@@ -1410,7 +1332,6 @@ impl AgentStatusTestSeam {
             .expect("payload mismatch lock") = Some(module);
     }
 
-    /// Installs a callback invoked between capture and evaluation.
     pub(crate) fn after_capture(
         &self,
         callback: impl Fn(AgentStatusModuleId) + Send + Sync + 'static,
@@ -1418,7 +1339,6 @@ impl AgentStatusTestSeam {
         *self.state.after_capture.lock().expect("after capture lock") = Some(Arc::new(callback));
     }
 
-    /// Returns the exact capture count for a module.
     pub(crate) fn capture_count(&self, module: AgentStatusModuleId) -> usize {
         use std::sync::atomic::Ordering;
         match module {
@@ -1429,7 +1349,6 @@ impl AgentStatusTestSeam {
         }
     }
 
-    /// Returns the exact evaluation count for a module.
     pub(crate) fn evaluate_count(&self, module: AgentStatusModuleId) -> usize {
         use std::sync::atomic::Ordering;
         match module {
@@ -1710,8 +1629,6 @@ mod tests {
         let captures = Arc::new(AtomicUsize::new(0));
         let evaluations = Arc::new(AtomicUsize::new(0));
         let mut engine = engine(AgentStatusConfig::default());
-        // The test producer uses the existing typed temporal presentation.
-        // Neither capture/evaluation nor aggregation dispatch on its type.
         engine.modules = vec![Arc::new(TestSection {
             captures: Arc::clone(&captures),
             evaluations: Arc::clone(&evaluations),
@@ -2235,9 +2152,6 @@ mod tests {
         );
     }
 
-    /// The test hook mutates the live authoritative registry after the shared
-    /// capture point. Background still uses the captured active set and state,
-    /// while the live registry settles independently afterwards.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_background_mutation_after_capture_cannot_change_the_generation() {
         let fixture = crate::scripted_suites::common::tool_runtime(
@@ -2544,7 +2458,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // One deterministic canonical status and projection eligibility scenario.
+    #[allow(clippy::too_many_lines)]
     fn compaction_retiring_visible_status_reopens_surface_eligibility() {
         use crate::scripted_suites::support::context::{
             checkpoint_commit_fixture, checkpoint_fixture,
@@ -2860,10 +2774,6 @@ mod tests {
         assert!(!rendered.contains("oversized"));
     }
 
-    /// A live background record proves that module order is source-owned and
-    /// that a failure in Background leaves the surviving Time contribution
-    /// available. The registry runner is released and awaited explicitly so
-    /// this test has no leaked task or timing race.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::too_many_lines)]
     async fn semantic_order_and_background_failure_isolation_are_deterministic() {

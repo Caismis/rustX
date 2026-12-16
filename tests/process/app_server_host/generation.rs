@@ -1,5 +1,3 @@
-//! Hosted output custody across real Client death at the storage and canonical cuts.
-
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nix::{
@@ -501,8 +499,6 @@ async fn crash_and_retry_workspace_removal(
     let pending = picker(list()).await;
     assert_eq!(pending["Ok"][0]["id"], id);
     assert_eq!(pending["Ok"][0]["removing"], true);
-    // After the killed Server loses its lease, its supervisor supplies the
-    // physical proof that lets the replacement Server finish the removal.
     loop {
         let reply = picker(request.clone()).await;
         if reply == json!({"Ok": null}) {
@@ -657,9 +653,6 @@ async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &
 }
 
 async fn assert_replacement_reads_workspace(peer: &mut Peer, session: &SessionId, probe: &Path) {
-    // The wire Hello can arrive before the Server stores the paired data
-    // connection. A successful read is the readiness witness for the new
-    // generation. Source observation can temporarily hold the same writer.
     tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, async {
         loop {
             let response = peer
@@ -927,7 +920,6 @@ async fn crash_during_output(cut: CrashCut) {
                 let opened = read::<ClientReply>(&mut data).await.unwrap();
                 assert_eq!(opened, ClientReply::ContextOpened);
                 write(&mut server_data, &opened).await.unwrap();
-                // Observe the old locator in the replacement's empty output registry.
                 let probe = MachineRequest::Session {
                     context: context.clone(),
                     request: saved_probe.await.unwrap(),

@@ -1,7 +1,3 @@
-//! The durable clock origin of one hook phase.
-//!
-//! The budget lives in the occurrence task's record; this type is only the
-//! recovered clock's view of it.
 use super::Error;
 use rusqlite::{Connection, Transaction};
 
@@ -24,7 +20,6 @@ impl HookClock {
     }
 }
 
-/// The persisted budget state of one occurrence.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Budget {
     pub(super) amount: u64,
@@ -49,7 +44,6 @@ impl Budget {
         }
     }
 
-    /// The runnable clock of an occurrence whose budget has started.
     pub(super) fn read(conn: &Connection, key: &str) -> Result<Self, Error> {
         let budget = super::budget_of(conn, key)?;
         if budget.started.is_none() {
@@ -71,7 +65,6 @@ impl Budget {
         elapsed.max(monotonic).max(self.spent).min(self.amount)
     }
 
-    /// Charge the elapsed time and store it back into the occurrence record.
     pub(super) fn charge(
         mut self,
         tx: &Transaction<'_>,
@@ -93,7 +86,6 @@ impl Budget {
         Ok(self.amount - elapsed)
     }
 
-    /// Start the clock of an occurrence that has not started yet.
     pub(super) fn start(&mut self, now: i64, clock: &HookClock) {
         self.started = Some(now);
         self.owner = Some(clock.owner.clone());
@@ -101,7 +93,6 @@ impl Budget {
         self.last_wall = Some(now);
     }
 
-    /// The lossless sortable due instant of a started budget.
     pub(super) fn started_at(&self) -> Option<String> {
         self.started
             .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)

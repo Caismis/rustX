@@ -105,7 +105,6 @@ impl NativeScope {
         if !enabled() {
             return Self(None);
         }
-        // Native identifiers are diagnostic labels, never read authority.
         let native = NativeContext {
             request_id: bounded_label(request_id),
             input,
@@ -197,8 +196,6 @@ fn record(context: &Context, phase: Phase, elapsed_us: u128, work: &Work) -> ser
         "phase": phase,
         "elapsed_us": elapsed_us,
         "work": work,
-        // Explicit rank-aware visits are a subset of these real native
-        // borrows. Prefix hashing or helper traversals remain unclassified.
         "unclassified_selected_borrows": work.selected_value_borrows.saturating_sub(work.item_visits),
     })
 }
@@ -245,7 +242,6 @@ mod tests {
 
     #[test]
     fn bounded_records_and_exact_nested_visit_classification() {
-        // Install an explicit test context; never mutate process environment.
         let context = Context {
             operation: 1,
             protocol: ModelProtocol::OpenAiResponses,
@@ -269,7 +265,6 @@ mod tests {
                 borrowed_visit();
                 item(index);
             }
-            // Real nested helper/prefix read with no original rank evidence.
             borrowed_visit();
             block();
             wire_item();

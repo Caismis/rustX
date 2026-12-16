@@ -1,4 +1,3 @@
-//! Human submissions are vetted outside Inbox and coordinator ownership.
 use super::{
     AttemptId, ConversationRuntime, InboundAdmissionError, InboundKind, SemanticInboundClass,
     UserContentBlock, UserSource,
@@ -90,8 +89,6 @@ fn conclude_live_gate(
     Ok(())
 }
 
-/// Dropping a submission waiter withdraws its decision boundary while the
-/// counted worker retains physical cleanup and result recording ownership.
 struct InputWaiter {
     signal: Option<crate::runtime::CancellationSignal>,
     store: std::sync::Arc<dyn crate::durable::ConversationStore>,

@@ -1,4 +1,3 @@
-//! Native Title ownership survives real process death at its three authorities.
 use crate::events::types::RuntimeEvent;
 use crate::model::{AuxiliaryCallAudit, AuxiliaryCallOutcome};
 use crate::runtime::identity::MessageId;

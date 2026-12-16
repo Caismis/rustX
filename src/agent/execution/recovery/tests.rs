@@ -9,10 +9,6 @@ use crate::scripted_suites::common::{capability_lease, tool_runtime};
 use crate::tools::executor::ToolRegistry;
 use std::sync::Arc;
 
-/// A generic provider request-size failure is terminal request ownership,
-/// not conversation-history pressure. Once an adapter normalizes it as
-/// `InvalidRequest`, the Agent Loop emits no compaction lifecycle and
-/// performs no summary/retry invocation.
 #[tokio::test]
 async fn invalid_request_size_failure_never_compacts_or_retries() {
     let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Failed {

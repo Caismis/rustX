@@ -4,8 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::time::{Duration, Instant};
 
-// Bound work per grant renewal even on a fast disk. Slow IO also triggers
-// a checkpoint. The callback never waits for the Server under a commit grant.
 const SLICE_STEPS: u64 = 128;
 
 pub(super) struct Authority<'a> {

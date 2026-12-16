@@ -1,10 +1,6 @@
-//! Source document semantics on the wire: JSON-string round trips, effective
-//! invocation, exact numeric literals judged before rounding, profile key
-//! collisions and following versus pinned default profiles.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 
-/// Parseable invalid Models must leave one atomic, revision-fenced repair path.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing() {
@@ -44,7 +40,6 @@ async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing()
                 toml::to_string(&document).unwrap()
             };
             let broken_bytes = replacement(&["low"], &["low"]);
-            // The original passes strict parsing; only intrinsic semantics fail.
             crate::toml_authoring::parse::<crate::local_runtime::authoring::RuntimeLayer>(
                 broken_bytes.as_bytes(),
             )
@@ -58,7 +53,6 @@ async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing()
                 Some("invalid rustx.toml; source was not loaded: invalid Model reasoning Profile order at models.*.reasoning_profile_order")
             );
             let valid_bytes = replacement(&["low", "high"], &["high", "low"]);
-            // A partial fix cannot publish, even though the first Model is valid.
             assert!(matches!(
                 f.manager.write_source_settings(
                     &target, broken.revision.clone(),
@@ -94,7 +88,6 @@ async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing()
                 assert_eq!(model.profiles.as_ref().unwrap().len(), 2);
                 assert_eq!(model.default_profile, Some(ModelProfileId::new("high")));
             }
-            // Healthy sources reject whole-document repair and admit unit edits.
             assert!(matches!(f.manager.write_source_settings(
                 &target, restored.revision.clone(),
                 SourceMutation::RepairConfig { document: valid_bytes },
@@ -110,7 +103,6 @@ async fn reasoning_order_semantic_source_repair_is_atomic_and_restores_editing()
     })).await;
 }
 
-/// The same complete Model transaction owns membership, default and order.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scoped() {
@@ -167,7 +159,6 @@ async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scope
             assert_eq!(unchanged.user.revision, initial.user.revision);
             assert_eq!(std::fs::read(&initial.user.path).unwrap(), original);
         }
-        // Manual source repair cannot commit an invalid ordering either.
         let broken = b"[unterminated";
         std::fs::write(&initial.user.path, broken).unwrap();
         let observed = f.manager.source_settings(&user).await.unwrap();
@@ -175,7 +166,6 @@ async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scope
         assert!(observed.user.authored.is_none());
         let mut invalid_model = model.clone();
         invalid_model.reasoning_profile_order = Some(vec![]);
-        // Preserve the native provider source, not its redacted Settings view.
         let mut repair: toml::Table =
             toml::from_str(std::str::from_utf8(&original).unwrap()).unwrap();
         repair["models"]["local/a"] =
@@ -233,7 +223,6 @@ async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scope
                 .unwrap()["local/a"],
             model
         );
-        // A controlled earlier revision cannot change membership or order.
         assert!(
             f.manager
                 .write_source_settings(
@@ -250,7 +239,6 @@ async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scope
                 .is_err()
         );
         assert_eq!(std::fs::read(&accepted.user.path).unwrap(), accepted_bytes);
-        // A Workspace replaces the complete Model, including absence of order.
         let inherited = f.manager.source_settings(&workspace).await.unwrap();
         assert_eq!(
             inherited
@@ -318,13 +306,7 @@ async fn reasoning_order_writes_are_atomic_revision_fenced_and_whole_model_scope
     .await;
 }
 
-/// Issue #456: App Server JSON mutations carry structured `request_params`;
-/// the native CAS writer persists every one of them — Model, Profiles, Root
-/// selection overrides, explicit Summary overrides and a named Agent's
-/// selection — as JSON-encoded strings, and the reread is the same document.
-/// Reformatting a JSON string (whitespace and key order) is semantically
-/// inert: it stages no candidate and changes no runtime state.
-#[allow(clippy::too_many_lines)] // one complete authoring round trip
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_inert() {
     use crate::local_runtime::authoring::{
@@ -349,11 +331,9 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
             .unwrap()
             .models
             .unwrap();
-        // A Model without profiles keeps its own native object, null included.
         let mut a = models["local/a"].clone();
         a.request_params = Some(params(serde_json::json!({"top_p": 0.5, "unset": null})));
         write(&fixture, 0, ConfigMutation::Model { id: "local/a".into(), authored: Some(a) }).await;
-        // A Model with independent, complete profiles.
         let mut b = models["local/b"].clone();
         b.request_params = None;
         b.default_profile = Some(ModelProfileId::new("precise"));
@@ -375,7 +355,6 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
             .collect(),
         );
         write(&fixture, 0, ConfigMutation::Model { id: "local/b".into(), authored: Some(b) }).await;
-        // Root selection overrides and explicit Summary overrides.
         let root = ModelLayer {
             model: Some(ModelRef::parse("local/b").unwrap()),
             profile: Some(ModelProfileId::new("creative")),
@@ -389,7 +368,6 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
             }),
         };
         write(&fixture, 0, ConfigMutation::RootModel { authored: Some(root) }).await;
-        // A named Agent's own selection.
         let source = fixture.manager.source_settings(&SourceTarget::User).await.unwrap();
         let mut agent_model = crate::model::session::SessionModelConfig::of(ModelRef::parse("local/b").unwrap());
         agent_model.profile = Some(ModelProfileId::new("precise"));
@@ -431,8 +409,6 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         let agent_table = agent_text.parse::<toml::Table>().unwrap();
         assert_eq!(json(&agent_table["model"]["request_params"]), serde_json::json!({"metadata": {"k": null}}));
         assert_eq!(agent_view.source.authored.as_ref().unwrap(), &agent);
-        // The reread source is exactly the authored document; the App Server
-        // projection of it is structured JSON.
         let reread: RuntimeLayer = crate::toml_authoring::parse(text.as_bytes()).unwrap();
         let projected = source.user.authored.as_ref().unwrap();
         assert_eq!(reread.models, projected.models);
@@ -444,7 +420,6 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         );
         assert_eq!(wire["user"]["authored"]["agent"]["model"]["profile"], "creative");
 
-        // Reach a settled baseline for the existing Session.
         let application = applied(&fixture, 0).await;
         assert!(application.units.values().all(|unit| *unit != UnitApplication::Ready), "{application:?}");
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
@@ -452,7 +427,6 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         let model = runtime.model_view();
         let resolved = source.resolved.clone();
 
-        // Reformat every JSON string: whitespace and key order only.
         let mut reformatted = text.clone();
         for (compact, pretty) in [
             (r#"{"top_p":0.5,"unset":null}"#, "{ \"unset\" : null,\n  \"top_p\": 0.5 }"),
@@ -483,7 +457,6 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
         assert_eq!(after.resolved, resolved);
         assert_eq!(after.user.authored.unwrap().models, projected.models);
 
-        // A new Session resolves the authored selection end to end.
         let created = fixture
             .manager
             .create_session(SessionPersistentState { session_config: None, session_resources: None, cwd: fixture.workspaces[0].clone(), model: None })
@@ -509,13 +482,7 @@ async fn issue456_json_string_sources_round_trip_and_formatting_is_semantically_
     .await;
 }
 
-/// Issue #456: whether an existing Session prepares and adopts a configuration
-/// is decided by the effective invocation an Attempt would freeze, not by how
-/// the selection is authored or by catalog entries it does not resolve
-/// through. Catalog publication is separate: an edited unselected Profile is
-/// what a later selection and a new Session resolve. Admitted Attempts keep
-/// the invocation they froze, observed on the provider wire.
-#[allow(clippy::too_many_lines)] // one ordered sequence of source edits
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_effective_invocation_decides_preparation_and_commit() {
     use crate::local_runtime::configuration::settings::SourceTarget;
@@ -571,7 +538,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         let balanced = ("balanced", None, json!({"temperature": 0.5}));
         let fast = ("fast", Some(64), json!({"temperature": 1.0}));
         let creative = ("creative", None, json!({"temperature": 1.2}));
-        // The Session follows the Model's default Profile.
         write(
             &fixture,
             0,
@@ -592,9 +558,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             view.effective.as_ref().unwrap().request_params,
             object(json!({"temperature": 0.5}))
         );
-        // A catalog-only publication: nothing is prepared or adopted, the
-        // resolved invocations and the capability snapshot are retained, and
-        // one new generation carries the published catalog.
         let unchanged = |resources: &Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
                          invocation: &crate::model::session::AttemptModelSnapshot,
                          previous: &ConfigurationApplication| {
@@ -627,8 +590,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             );
         };
 
-        // An unselected Profile edit publishes the catalog but neither
-        // prepares nor adopts anything for the unchanged invocation.
         let resources = runtime.runtime_resources();
         let invocation = runtime.model_snapshot();
         let previous = fixture.manager.configuration_application(&id).unwrap();
@@ -646,8 +607,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         unchanged(&resources, &invocation, &previous);
         assert_eq!(runtime.model_view(), view);
 
-        // An omitted and an explicit default Profile are one invocation: the
-        // Session records the authored selection without rebuilding resources.
         let explicit = SessionModelConfig {
             profile: Some(ModelProfileId::new("balanced")),
             ..SessionModelConfig::of(ModelRef::parse("local/a").unwrap())
@@ -662,8 +621,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         assert_eq!(adopted.configured, explicit);
         assert_eq!(adopted.effective, view.effective);
         assert_eq!(runtime.runtime_resources().revision(), revision);
-        // Moving the default leaves the pinned primary alone, but Lowest
-        // auxiliary follows the new default and must be prepared.
         let primary_before = runtime.model_view().effective.clone();
         write(
             &fixture,
@@ -713,8 +670,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         );
         assert_eq!(new.effective.as_ref().unwrap().max_output_tokens, 32);
 
-        // An explicit Summary is compared on its own: editing the Profile only
-        // the Summary resolves through needs preparation and adoption.
         let summarized = SessionModelConfig {
             auxiliary: AuxiliaryModelPolicy::Explicit {
                 model: ModelRef::parse("local/a").unwrap(),
@@ -755,18 +710,12 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
         assert_eq!(summary.request_params, object(json!({"temperature": 1.4})));
         assert_eq!(runtime.model_view().effective, view.effective);
 
-        // The selected Profile's parameters change while an Attempt is
-        // admitted: the Attempt keeps its frozen invocation on the wire, and
-        // the change commits automatically for the next Attempt.
         let mut settlement = SettlementReceiptWait::capture(&runtime);
         runtime
             .submit_inbound(input("request-A frozen"))
             .await
             .unwrap();
         fixture.gates[0].wait_entered().await;
-        // reasoning_profile_order is metadata-only here: auxiliary is Explicit
-        // Profile "creative", so Lowest order does not move the frozen
-        // invocation. Publication commits without the safe boundary.
         let admitted = runtime.model_snapshot();
         let resources = runtime.runtime_resources();
         let mut ordered = model(
@@ -840,7 +789,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             (&json!(0.25), &json!(7))
         );
 
-        // The selected Profile's output default alone is an effective change.
         write(
             &fixture,
             0,
@@ -865,8 +813,6 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
             128
         );
 
-        // A provider binding change is never ignored, even with every
-        // Profile untouched.
         let source = fixture
             .manager
             .source_settings(&SourceTarget::User)
@@ -911,7 +857,7 @@ async fn issue456_effective_invocation_decides_preparation_and_commit() {
 /// JSON mutation, the native JSON-string write, the reread and the client
 /// projection exactly; and a hand-authored source outside the domain is
 /// refused as a located diagnostic, so no editor can load and rewrite it.
-#[allow(clippy::too_many_lines)] // one complete fidelity boundary
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_round_trip() {
     use crate::local_runtime::authoring::ModelLayer;
@@ -954,8 +900,6 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
                     .await
             }
         };
-        // A structured mutation exactly as JSON client text carries it is
-        // refused by the App Server wire decode, naming no value.
         let mut placeholder = authored.clone();
         placeholder.request_params = Some(params(json!({"seed": "PLACEHOLDER"})));
         let encoded = serde_json::to_string(&ConfigMutation::Model {
@@ -970,8 +914,6 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
             assert!(error.contains("request_params has a JSON number that is not exactly representable"), "{error}");
             assert!(!error.contains(literal.trim_start_matches('-')), "{error}");
         }
-        // A structured value that bypassed the wire is refused by the native
-        // writer, before any byte is written.
         for mutation in [
             ConfigMutation::Model {
                 id: "local/a".into(),
@@ -1016,15 +958,11 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
         assert_eq!(reread.user.revision, written.revision);
         let projected = &reread.user.authored.as_ref().unwrap().models.as_ref().unwrap()["local/a"];
         assert_eq!(projected.profiles.as_ref().unwrap()[&ModelProfileId::new("p")].request_params.0, *value.as_object().unwrap());
-        // The App Server response text, decoded the way a JSON client decodes it.
         let response = serde_json::to_string(&reread).unwrap();
         let client: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert_eq!(client["user"]["authored"]["models"]["local/a"]["profiles"]["p"]["request_params"], value);
         assert!(response.contains("9007199254740992") && response.contains("5.357830195732913e-76"));
 
-        // A hand-authored source outside the domain is a located diagnostic
-        // that names the field, never the value or the neighboring credential;
-        // an unrelated Model edit cannot load and rewrite it.
         let unsafe_text = text.replacen(
             native,
             "{\"seed\":9007199254740993}",
@@ -1052,9 +990,6 @@ async fn issue456_inexact_numbers_are_refused_before_any_write_and_exact_ones_ro
     .await;
 }
 
-/// The raw App Server request text of one typed call, with `"LITERAL"` spelled
-/// as `literal`. The number exists only as text, as a client sends it: no
-/// `Value` ever holds it rounded.
 fn raw_request(call: crate::app_server::protocol::Method, literal: &str) -> String {
     use crate::app_server::protocol::{JsonRpcVersion, Request, RequestId};
     let text = serde_json::to_string(&Request {
@@ -1076,7 +1011,7 @@ fn raw_request(call: crate::app_server::protocol::Method, literal: &str) -> Stri
 /// provider request; exact literals mean exactly what they spell from the raw
 /// request through the native source, the reread projection and the provider
 /// wire.
-#[allow(clippy::too_many_lines)] // one complete raw-literal boundary
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
     use crate::app_server::{connection::AppServerConnection, protocol::*};
@@ -1090,8 +1025,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
     use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
     use crate::toml_authoring::AuthoredRequestParams;
     use serde_json::json;
-    // Every entry point carries the literal at top level and nested in an
-    // array of objects, beside a key that must never be echoed.
     let holes = || -> crate::model::invocation::RequestParams {
         serde_json::from_value(json!({
             "sk-SECRET_KEY": "LITERAL",
@@ -1193,7 +1126,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         let application = f.manager.configuration_application(&id);
         let model = runtime.model_view();
         for call in &entry_points {
-            // The shape is a valid request: only the literal is refused.
             serde_json::from_str::<Request>(&raw_request(call.clone(), "0.5")).unwrap();
             for literal in [
                 "0.12345678901234567890",
@@ -1214,7 +1146,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
             let Response::Failure(Failure { id: None, error, .. }) = response else { panic!("1e400 decoded") };
             assert_eq!(error.code, -32700);
         }
-        // Nothing was written, published, adopted or sent.
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(f.manager.source_settings(&user).await.unwrap().user.revision, source.user.revision);
         assert!(!path.parent().unwrap().join("agents/reviewer.toml").exists());
@@ -1222,8 +1153,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         assert_eq!(runtime.model_view(), model);
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
 
-        // Exact literals, in any spelling, mean exactly what they spell at
-        // every hop. A numeric-looking string stays a string.
         let exact = r#"{"a":0.1,"b":1.5,"c":1.50,"d":15e-1,"e":9007199254740992,"f":-9007199254740991,"g":1e20,"h":1e300,"n":{"list":[0.1,{"x":1e300}]},"s":"0.12345678901234567890"}"#;
         let expected: serde_json::Value = serde_json::from_str(exact).unwrap();
         assert_eq!(expected["c"], json!(1.5));
@@ -1247,7 +1176,6 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
         assert_eq!(serde_json::Value::Object(projected.profiles.as_ref().unwrap()[&ModelProfileId::new("p")].request_params.0.clone()), expected);
         applied(&f, 0).await;
 
-        // A Session override from raw text reaches the provider wire exactly.
         let override_text = r#"{"o1":1.50,"o2":-9007199254740991,"o3":15e-1,"o4":[1e20,{"o5":0.1}]}"#;
         let call = Method::ModelSet {
             recover_unavailable_auxiliary: None,
@@ -1278,13 +1206,7 @@ async fn issue456_raw_request_param_literals_are_judged_before_any_rounding() {
     .await;
 }
 
-/// Issue #456: a Model Profile owns every top-level key it declares, and an
-/// override declaring one is refused at every selection — a Session selection
-/// and its explicit Summary, the root Agent and its explicit Summary, and a
-/// named Agent — whatever the value's type, without the key ever reaching an
-/// App Server payload: a provider-native key is as opaque as a value. Nothing
-/// invalid is published or adopted and no provider request starts.
-#[allow(clippy::too_many_lines)] // every selection surface of one invariant
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
     use crate::app_server::{connection::AppServerConnection, protocol::*};
@@ -1300,8 +1222,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
     use serde_json::json;
     const MARKER: &str = "SECRET_MARKER";
     const KEY: &str = "sk-SECRET_MARKER";
-    // The authoring projection returns each document's own authored data,
-    // key included; no diagnostic it publishes about it repeats the key.
     async fn sources_quiet(connection: &AppServerConnection) {
         let MethodResult::SourceSettings { projection } = super::super::protocol::call(
             connection,
@@ -1369,9 +1289,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         assert_eq!(view.effective.as_ref().unwrap().request_params, object(json!({KEY: null, "temperature": 0.5})));
         let quiet = |text: &str| assert!(!text.contains(MARKER), "{text}");
 
-        // Session selections: the key collides whatever its value's type; an
-        // explicit Summary is its own override layer. The refusal names the
-        // layer and the Profile, never the key.
         let selection = |params: serde_json::Value| SessionModelConfig {
             request_params: object(params),
             ..SessionModelConfig::of(local.clone())
@@ -1418,7 +1335,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
             );
             assert_eq!(runtime.model_view(), view);
         }
-        // An unrelated override key is no collision.
         assert!(matches!(super::super::protocol::call(
             &connection, 2,
             Method::ModelSet { recover_unavailable_auxiliary: None, target: target.clone(), config: Box::new(selection(json!({"top_k": 40}))) },
@@ -1432,9 +1348,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         let resources_after_selection = runtime.runtime_resources();
         assert_eq!(resources_after_selection.revision(), resources.revision());
 
-        // Authored selections: the root Agent, its explicit Summary and a
-        // named Agent the root admits. The source is a well-formed document;
-        // its effective configuration is refused, so nothing is published.
         let root = |request_params: serde_json::Value, summary: Option<serde_json::Value>| ModelLayer {
             model: Some(local.clone()),
             profile: Some(p.clone()),
@@ -1464,8 +1377,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
         }
         write(&f, 0, ConfigMutation::RootModel { authored: Some(root(json!({}), None)) }).await;
         settled(&f, 0).await;
-        // A valid default edit publishes the Provider unit to this Session
-        // without re-resolving its own invocation or touching capabilities.
         let resources_after_default = runtime.runtime_resources();
         assert_eq!(resources_after_default.revision(), resources_after_selection.revision().next());
         assert!(Arc::ptr_eq(resources_after_default.capability(), resources_after_selection.capability()));
@@ -1513,10 +1424,6 @@ async fn issue456_profile_key_collisions_are_refused_without_echoing_the_key() {
     .await;
 }
 
-/// Issue #456: following the Model default and pinning the Profile that is
-/// currently the default are distinct configured intents with one effective
-/// invocation. Pinning rebuilds nothing; when the catalog default moves, the
-/// following Session is offered the new invocation and the pinned one is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_default_moves() {
     use crate::model::authoring::Profile;
@@ -1572,7 +1479,6 @@ async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_de
             applied(&f, index).await;
         }
         let runtime = |id| f.manager.configuration_runtime(id).unwrap();
-        // Pinning the current default records the intent and rebuilds nothing.
         let pinned_resources = runtime(&pinned).runtime_resources();
         let explicit = SessionModelConfig {
             profile: Some(ModelProfileId::new("balanced")),
@@ -1597,8 +1503,6 @@ async fn issue456_following_and_pinned_default_profiles_diverge_only_when_the_de
         let pinned_resources = runtime(&pinned).runtime_resources();
         let pinned_invocation = runtime(&pinned).model_snapshot();
 
-        // The default moves: following rebuilds primary+auxiliary; pinned keeps
-        // its primary Profile but rebuilds Lowest auxiliary to the new default.
         let following_resources = runtime(&following).runtime_resources();
         write(&f, 0, model("fast")).await;
         applied(&f, 0).await;

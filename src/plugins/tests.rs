@@ -488,8 +488,6 @@ fn plugin_scale_observe_watch_decode_and_advance_cross_pages() {
         fs::create_dir(&path).unwrap();
         write_manifest(&path, Some("1"));
         if matches!(number, 129 | 257) {
-            // Seed the preceding bindings in one write to exercise a real
-            // boundary publication without a quadratic setup scan.
             fs::write(
                 &state_path,
                 serde_json::to_vec(&serde_json::json!({"revisions": revisions})).unwrap(),

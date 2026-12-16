@@ -211,7 +211,6 @@ pub enum HostConstructionError {
     Durable(String),
 }
 
-/// Leaf retirement notice; it carries no native interaction settlement authority.
 pub(crate) trait InteractionLifecycleSink: Send + Sync {
     fn pending(
         &self,
@@ -245,32 +244,19 @@ impl core::fmt::Display for HostConstructionError {
 
 impl std::error::Error for HostConstructionError {}
 
-/// The host-owned attachment state.
 pub(crate) struct AttachmentState {
-    /// Shared with the handle and submission permits; detach revokes it before
-    /// removing this registration or admitting a successor controller.
     authority: Arc<Mutex<bool>>,
-    /// The registered subscriber of the attachment, when it subscribed.
     subscriber_id: Option<u64>,
 }
 
-/// The one synchronized host state (the projection linearization owner).
 pub(crate) struct ClientState {
-    /// The Runtime Client projection: snapshot read model, cursor,
-    /// bounded replay, subscribers.
     projection: RuntimeClientProjection,
-    /// Independently closable clients sharing the native Conversation writer.
     attachments: BTreeMap<AttachmentId, AttachmentState>,
-    /// The next attachment identity sequence.
     next_attachment_seq: u64,
 }
 
 #[cfg(test)]
 impl ClientInner {
-    /// Test-only: wait until every queued observation is folded and the read
-    /// domains are installed. Join preparation and publication in
-    /// their existing lock order before checking raw state: an empty queue
-    /// alone does not prove its drained observation has been installed.
     pub(crate) async fn projection_settled(&self) {
         let started = std::time::Instant::now();
         *self.publication_gate.settlement_wait.lock().unwrap() = None;
@@ -324,14 +310,6 @@ impl ClientInner {
         }
     }
 
-    /// Test-only: parks the projection worker so the test owns the fold
-    /// schedule.
-    ///
-    /// The worker is spawned when the host is constructed and is woken by
-    /// every enqueue, so without this a test that wants to look at an
-    /// intermediate cut is racing it: the queue can be drained before the
-    /// test reads it. Parking is ordered against every concurrent drain, so
-    /// after this returns only synchronous native commits advance the projection.
     pub(crate) fn park_projection_worker(&self) {
         let _preparation = self
             .observation_preparation
@@ -375,26 +353,20 @@ struct PublicationGate {
     settlement_contention_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     settlement_wait: Mutex<Option<SettlementWait>>,
-    /// Runs after a checkpoint requested its Source repair read.
     #[cfg(test)]
     repair_request_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Runs when a checkpoint's repair must await an in-flight publication.
     #[cfg(test)]
     repair_settle_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     diagnostics: Mutex<ProjectionDiagnostics>,
 }
 
-/// Completed display transitions, and whether one is between its fold and
-/// its completion. Readers wait on these, never on the publication order.
 #[derive(Default)]
 struct PublicationProgress {
     generation: u64,
     publishing: bool,
 }
 
-/// One display transition in flight; dropping it completes the transition,
-/// also when its fold or encoding unwinds.
 struct Publishing<'a>(&'a PublicationGate);
 
 #[cfg(test)]
@@ -433,7 +405,6 @@ impl ProjectionStage {
     }
 }
 
-/// Last failed predicate, retained before cancellation can release native gates.
 #[cfg(test)]
 struct SettlementWait {
     checked: std::time::Instant,
@@ -460,37 +431,22 @@ enum ProjectionWorker {
     #[default]
     Vacant,
     Running(tokio::task::JoinHandle<()>),
-    // Retained if a shutdown waiter is cancelled while joining the Source read.
     Joined(Result<(), tokio::task::JoinError>),
 }
 
-/// The shared Runtime Client host state.
 pub(crate) struct ClientInner {
     interaction_lifecycle: std::sync::OnceLock<Arc<dyn InteractionLifecycleSink>>,
     pub(super) conversation_id: ConversationId,
     agent_id: crate::runtime::identity::AgentId,
-    /// The live conversation runtime this host observes and controls. A
-    /// durable inspection host deliberately has no runtime owner here.
     runtime: Option<ConversationRuntime>,
-    /// The one durable authority used for transcript/bootstrap reads by both
-    /// live and read-only hosts.
     store: Arc<dyn ConversationStore>,
     read_store: Arc<dyn ConversationStore>,
-    /// Physical child inspection sockets/SQL workers across all root connections.
     pub(super) inspection_capacity: Arc<tokio::sync::Semaphore>,
-    /// Whether this host is a read-only attachment to durable conversation
-    /// state rather than a control adapter over a live runtime.
     read_only: bool,
-    /// The one projection synchronization boundary.
     state: Arc<Mutex<ClientState>>,
-    /// Serializes preparation and native folds; metadata I/O happens before
-    /// acquiring the Projection lock. Lock order: preparation -> Projection.
     observation_preparation: Arc<Mutex<()>>,
     publication_gate: Arc<PublicationGate>,
-    /// The observation queue shared with the conversation runtime (the
-    /// projection sink installed at construction).
     pending: Arc<PendingObservations>,
-    /// Whether the projection worker task was spawned.
     worker_started: AtomicBool,
     worker: tokio::sync::Mutex<ProjectionWorker>,
     projection_read: Arc<ProjectionReadSlot>,
@@ -512,7 +468,6 @@ pub(crate) struct ClientInner {
     cancellation_receipt_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     manual_compaction_response_gate: Mutex<Option<ManualCompactionResponseGate>>,
-    /// Test-only: advanced after every projection worker turn.
     #[cfg(test)]
     worker_turns: Arc<tokio::sync::watch::Sender<u64>>,
 }
@@ -551,9 +506,6 @@ fn publication_frame(
         })
 }
 
-/// Root-side publication authority installed into the parent subagent
-/// registry. It is a weak adapter over runtime projection binding, independent
-/// of external attachments, and is not an interaction owner.
 struct RootInteractionPublicationAuthority {
     inner: Weak<ClientInner>,
 }
@@ -652,11 +604,6 @@ impl RuntimeClientHost {
         self.inner.attach(protocol_version)
     }
 
-    /// Admits one explicitly read-only attachment to the live projection.
-    ///
-    /// The attachment can read the same projection as the Runtime Client
-    /// control owner, including disposable live state, but every semantic
-    /// mutation is rejected before it reaches the conversation runtime.
     #[cfg(test)]
     pub(crate) fn attach_read_only(
         &self,
@@ -728,13 +675,6 @@ impl RuntimeClientHost {
         self.inner.respond_interaction(interaction, response).await
     }
 
-    /// Reads the authoritative snapshot and its cursor, linearized
-    /// together.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeClientError::ProjectionExhausted`] once the cursor
-    /// space is exhausted.
     pub(crate) fn published_read_cut(
         &self,
     ) -> Result<crate::observation::cut::CheckpointReadCut, RuntimeClientError> {
@@ -885,8 +825,6 @@ impl RuntimeClientHost {
         self.inner.shutdown().await
     }
 
-    /// Convenience for tests: host-level conversation-state accessors that
-    /// forward to the conversation runtime.
     #[cfg(test)]
     pub(crate) fn host_ledger(&self) -> Option<Vec<crate::message::types::MessageBlock>> {
         self.inner
@@ -895,8 +833,6 @@ impl RuntimeClientHost {
             .and_then(ConversationRuntime::coordinator_ledger)
     }
 
-    /// The runtime's active Surface identities, or `None` while an attempt
-    /// owns the conversation state.
     #[cfg(test)]
     pub(crate) fn host_active_ids(&self) -> Option<Vec<crate::runtime::identity::MessageId>> {
         self.inner
@@ -913,7 +849,6 @@ impl RuntimeClientHost {
             .is_some_and(ConversationRuntime::has_current_attempt)
     }
 
-    /// Injects one derived Source failure at the current native dependency fence.
     #[cfg(test)]
     pub(crate) fn fail_projection_read_for_test(&self, message: &str) {
         commit_display(
@@ -961,8 +896,6 @@ impl RuntimeClientHost {
         Arc::downgrade(&self.inner)
     }
 
-    /// A non-owning handle to the shared conversation runtime state, for
-    /// lifetime tests.
     #[cfg(test)]
     pub(crate) fn weak_runtime_inner(
         &self,
@@ -974,8 +907,6 @@ impl RuntimeClientHost {
             .weak_inner()
     }
 
-    /// Waits until the projection has nothing left to publish without new
-    /// input (see [`ClientInner::projection_settled`]).
     #[cfg(test)]
     pub(crate) async fn projection_settled(&self) {
         self.inner.projection_settled().await;
@@ -1007,9 +938,6 @@ pub struct RuntimeClientHostConfig {
 /// Delivery is explicit in all four terminal shapes: a client can never
 /// confuse "nothing yet" with "the stream ended" or, critically, with
 /// "events were skipped".
-// The event variant is the overwhelmingly common one and is produced once
-// per delivered event; boxing it would add an allocation to every delivery
-// to shrink a short-lived stack value.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventDelivery {
@@ -1038,17 +966,10 @@ pub enum EventDelivery {
     Exhausted,
 }
 
-/// The shared registration of one event subscription.
-///
-/// Dropping the last handle removes the registration from the projection,
-/// which is the same release an explicit detach performs.
 struct SubscriptionInner {
     auxiliary: Option<crate::runtime::auxiliary::observer::AuxiliarySubscription>,
-    /// The host whose projection owns the registration.
     host: Weak<ClientInner>,
-    /// The opaque registration identity.
     subscriber_id: u64,
-    /// The edge-triggered wakeup handle of this subscriber.
     notify: Arc<tokio::sync::Notify>,
 }
 

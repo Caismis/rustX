@@ -44,10 +44,6 @@ struct Certificate {
 }
 pub struct Owner {
     epoch: AtomicU64,
-    /// Set once this connection observed a Ledger identity rewrite: an
-    /// identity update, a deletion, or a nested (trigger) insert. The durable
-    /// identity frontier then no longer proves the rows behind it, so every
-    /// later validation on this connection starts from the first row.
     identity_rewritten: AtomicBool,
     installed_schema: u64,
     identity_columns: Option<[i32; 2]>,
@@ -105,7 +101,6 @@ impl Owner {
         self.invalidate_by(1);
     }
     fn invalidate_by(&self, increment: u64) {
-        // Saturation permanently disables reuse; never wrap to an old proof.
         let _ = self
             .epoch
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -184,8 +179,6 @@ impl Owner {
                 } => new.get_query_depth() == 0,
                 PreUpdateCase::Unknown => false,
             };
-            // A nested/unknown mutation must exceed the native writer's two
-            // expected mutations even if a trigger suppresses a native write.
             self.invalidate_by(if direct { 1 } else { 3 });
         }
     }
@@ -197,7 +190,6 @@ pub struct Batch {
 }
 impl Batch {
     pub fn begin(owner: &Arc<Owner>) -> Self {
-        // Removing the seat means every early return/failed commit drops it.
         let proof = owner.committed.lock().ok().and_then(|mut seat| seat.take());
         Self {
             owner: Arc::clone(owner),
@@ -208,8 +200,6 @@ impl Batch {
         &mut self,
         transaction: &Transaction<'_>,
     ) -> Result<(SurfaceRevision, u64), ConversationStoreError> {
-        // Both version checks and validation refer to this pinned transaction.
-        // Recheck for DDL or unrecognized mutations between batch appends too.
         let versions = Versions::read(transaction)?;
         let epoch = self.owner.epoch.load(Ordering::Acquire);
         let (ledger, checkpoint) = head_frontier(transaction)?;
@@ -289,9 +279,6 @@ impl Batch {
             insert,
         )?;
         let epoch = self.owner.epoch.load(Ordering::Acquire);
-        // The shared native writer inserts exactly one Ledger identity and
-        // updates one Surface head. Other relevant writes (including triggers)
-        // make this proof unusable. Ledger/Pending uniqueness checks still run.
         self.proof = self.proof.and_then(|mut proof| {
             if proof.epoch.checked_add(2) != Some(epoch)
                 || epoch == u64::MAX
@@ -299,8 +286,6 @@ impl Batch {
             {
                 return None;
             }
-            // Preserve native admission timing for a new oversized identity:
-            // it receives no certificate; the next append uses the old validator.
             proof.epoch = epoch;
             proof.revision = head.0.next();
             Some(proof)
@@ -308,8 +293,6 @@ impl Batch {
         Ok(appended)
     }
     pub fn committed(self, connection: &Connection) {
-        // Call only after Transaction::commit succeeded. No fallible SQL after
-        // acceptance, and no certificate can escape an open transaction.
         if connection.is_autocommit() {
             self.after_commit();
         }

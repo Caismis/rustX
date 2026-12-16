@@ -1,5 +1,3 @@
-//! Durable child identity and activation-specific controls. All decisions use
-//! the registry mutex shared by message admission, sealing and settlement.
 use super::{
     AgentId, CancellationReason, CancellationSignal, ConversationId, GuidanceTicket, PoisonError,
     RegistryState, ResolvedSubagentSpec, SubagentExecutionProfile, SubagentId, SubagentLifecycle,
@@ -190,7 +188,6 @@ pub struct AgentListing {
 }
 
 impl RegistryState {
-    /// Whether a committed Agent or an in-flight ownership commit owns `name`.
     pub(super) fn task_name_taken(&self, name: &AgentTaskName) -> bool {
         self.inherited_names.contains(name)
             || self.agent_names.contains_key(name)
@@ -243,8 +240,6 @@ impl RegistryState {
             else {
                 return Ok(name);
             };
-            // A longer suffix can shorten the normalized prefix. Recheck at
-            // each digit boundary, at most 20 widths even for a full u64.
             let boundary = 10_u64.checked_pow(next.ilog10() + 1);
             next = match (range.end().checked_add(1), boundary) {
                 (Some(free), Some(limit)) => free.min(limit),
@@ -255,8 +250,6 @@ impl RegistryState {
         }
     }
 
-    /// Reserves the task name of a new Agent: the requested one, or the
-    /// first available default for the normalized profile.
     pub(super) fn reserve_task_name(
         &mut self,
         requested: Option<&AgentTaskName>,
@@ -276,7 +269,6 @@ impl RegistryState {
         Ok(name)
     }
 
-    /// Called once per durable identity, both at admission and on replay.
     pub(super) fn index_agent_creation(&mut self, id: &AgentId, sequence: u64) {
         let ordinal = self.agent_observation_order.len();
         self.agent_observation_index.insert(id.clone(), ordinal);
@@ -502,7 +494,6 @@ impl SubagentRegistry {
         Some((agent, activation))
     }
 
-    /// Read a Workflow execution without creating a durable Agent owner or control authority.
     pub(crate) fn workflow_inspection_snapshot(&self, id: &AgentId) -> Option<SubagentSnapshot> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state
@@ -515,10 +506,6 @@ impl SubagentRegistry {
             .map(SubagentRecord::snapshot)
     }
 
-    /// Fresh driver-owned execution evidence for this exact activation. Recovery
-    /// records have no driver lease; neither Stopping nor a missing terminal is
-    /// sufficient to invent live work. Read after durable folding, not before a
-    /// potentially blocked store read.
     pub(crate) fn execution_started_at(
         &self,
         id: &SubagentId,
@@ -565,8 +552,6 @@ impl SubagentRegistry {
         }
     }
 
-    /// Jobs belong to the child Conversation across activations. Use its
-    /// authenticated, atomically maintained set of unpublished executions.
     pub(crate) fn agent_background_job_ids(
         &self,
         activation: &SubagentId,
@@ -685,8 +670,6 @@ impl SubagentRegistry {
             let admission = reservation.completion.subscribe();
             if matches!(selection, ActivationSelection::InterruptIntent) {
                 reservation.cancellation.cancel();
-                // If canonical ownership is currently committing off-lock,
-                // preserve this exact interruption reason when it publishes.
                 if let Some((_, reason)) = state.ownership_committing.get_mut(&activation_id) {
                     reason.get_or_insert(CancellationReason::UserRequested);
                 }
@@ -696,7 +679,6 @@ impl SubagentRegistry {
                 admission: Some(admission),
             });
         }
-        // Reconciled crash interruptions have no confirmed result to wait for.
         let waitable_result = matches!(selection, ActivationSelection::Wait)
             && activation.lifecycle != SubagentLifecycle::Interrupted;
         Ok(CapturedAgentActivation {
@@ -837,7 +819,7 @@ impl SubagentRegistry {
     /// # Panics
     /// Panics if the internal invariant that durable Agents own an activation
     /// under the registry mutex is violated.
-    #[allow(clippy::too_many_lines)] // Keep arbitration and its owned continuation together.
+    #[allow(clippy::too_many_lines)]
     pub async fn send_message(
         &self,
         id: &AgentId,
@@ -849,8 +831,6 @@ impl SubagentRegistry {
         self.send_message_with_attachments(id, message, &[], origin, permissions, cancellation)
             .await
     }
-    /// Refuse a known unresolved owner before acquiring any new mutation authority.
-    /// This is a read of the same native predicate rechecked by control arbitration.
     pub(crate) fn check_message_target(&self, id: &AgentId) -> Result<(), AgentControlError> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let agent = state
@@ -870,7 +850,7 @@ impl SubagentRegistry {
     /// and admission/publication failures without replaying the mutation.
     /// # Panics
     /// Panics if a durable Agent loses its activation under the registry mutex.
-    #[allow(clippy::too_many_lines)] // One atomic arbitration and its owned continuation.
+    #[allow(clippy::too_many_lines)]
     pub async fn send_message_with_attachments(
         &self,
         id: &AgentId,
@@ -1010,8 +990,6 @@ impl SubagentRegistry {
                         _ => return Err(AgentControlError::Stopping),
                     };
                     let index = state.index[&state.agents[id].latest_activation];
-                    // In-memory reservation is the message/interruption arbitration boundary.
-                    // Its owner task installs recoverable authority and commits Reserved off-lock.
                     if matches!(&decision, Decision::Resume(..)) {
                         super::observation::publish_snapshot(
                             &mut state,
@@ -1080,8 +1058,6 @@ impl SubagentRegistry {
                 })
             }
             Decision::Resume(spec, mut identity, cancellation, completion, admission, activity) => {
-                // The owner retains staging/rollback even if the caller drops
-                // its response future after the reservation committed.
                 let registry = self.clone();
                 let owner_task = tokio::spawn(async move {
                     let _activity = activity;
@@ -1110,9 +1086,6 @@ impl SubagentRegistry {
                         if cancellation.is_cancelled() {
                             return Err(SubagentStartError::Cancelled);
                         }
-                        // Allocation admission: cancellation after this point follows
-                        // the existing physical proof/rollback path, even if no
-                        // Reserved event can be committed.
                         allocation_started = true;
                         #[cfg(test)]
                         let authority_hook =
@@ -1121,8 +1094,6 @@ impl SubagentRegistry {
                         if let Some(hook) = authority_hook {
                             hook.wait();
                         }
-                        // Authority exists before the first durable obligation. The same
-                        // locked open-file description is inherited by the physical child.
                         identity.physical_owner =
                             Some(std::sync::Arc::new(registry.finish_physical_reservation(
                                 &identity.conversation_id,
@@ -1151,8 +1122,6 @@ impl SubagentRegistry {
                             reservation.identity_persisted = true;
                             let latest = agent.latest_activation.clone();
                             let index = state.index[&latest];
-                            // This is the first public appearance of the reserved
-                            // activation ID. Its consumed allocation is already durable.
                             super::observation::publish_snapshot(
                                 &mut state,
                                 &registry.state_version,
@@ -1214,7 +1183,6 @@ impl SubagentRegistry {
                             .await?;
                         #[cfg(test)]
                         if let Some(gates) = test_gates.as_mut() {
-                            // Staging owns real physical resources, but ownership has not committed.
                             let (unused, _) = tokio::sync::oneshot::channel();
                             let _ = std::mem::replace(&mut gates.staged, unused).send(());
                             let _ = (&mut gates.release_staged).await;
@@ -1289,13 +1257,8 @@ impl SubagentRegistry {
                             .get_mut(&identity.agent_id)
                             .expect("durable Agent survives activation");
                         if unreserved {
-                            // Recovery now owns this consumed identity. Its exact
-                            // pending allocation keeps the Agent unavailable
-                            // without inventing Reserved.
                             agent.finish_resume(&identity.activation_id);
                         } else if matches!(&result, Err(SubagentStartError::Rollback { .. })) {
-                            // The unproven rollback stays this reservation's own
-                            // absorbing admission failure.
                             if let Some(reservation) = &mut agent.resuming {
                                 reservation
                                     .completion
@@ -1336,8 +1299,6 @@ impl SubagentRegistry {
                         }
                     }
                     let had_physical_owner = identity.physical_owner.is_some();
-                    // No executable handle survives the transfer. Reconciliation must
-                    // acquire native proof; dropping the parent alone is not settlement.
                     if allocation_started
                         && !reserved
                         && !matches!(&result, Ok(SubagentStartOutcome::Accepted(_)))
@@ -1356,8 +1317,6 @@ impl SubagentRegistry {
                         .recovery_pending
                         .contains(&identity.activation_id);
                     let completion_outcome = match &result {
-                        // A retired memory-only reservation acquired no physical
-                        // obligations. Its waiters must not invent uncertain cleanup.
                         _ if !allocation_started => AdmissionSettlement::RolledBack,
                         _ if recovery_pending || !had_physical_owner => AdmissionSettlement::Failed,
                         Err(SubagentStartError::Rollback { .. }) => AdmissionSettlement::Failed,
@@ -1367,7 +1326,6 @@ impl SubagentRegistry {
                     completion.send_replace(completion_outcome);
                     #[cfg(test)]
                     if let Some(gates) = test_gates {
-                        // Durable rollback and owner publication precede release of LifecycleAdmission.
                         let _ = gates.published.send(());
                         let _ = gates.release_published.await;
                     }
@@ -1403,7 +1361,6 @@ impl SubagentRegistry {
     }
 }
 
-/// Every Journal fact kind the subagent registry restores from.
 pub(super) const SUBAGENT_LIFECYCLE_KINDS: &[&str] = &[
     "agent_activation_admission",
     "subagent_ownership_committed",
@@ -1423,9 +1380,6 @@ fn load_durable_agent_authority(
                 "decode private Agent authority".to_owned(),
             )
         })?;
-    // The journal only escrows the credential values; hydration back into the
-    // resolved authority is the owner's concern, so a resumed activation
-    // materializes the same admitted provider binding after a restart.
     let credentials = crate::credentials::CredentialSnapshot::new(private.credentials);
     authority
         .resolved
@@ -1445,10 +1399,7 @@ fn load_durable_agent_authority(
 }
 
 impl SubagentRegistry {
-    /// Rebuild durable identity/activation relationships from committed facts.
-    /// Startup reconciliation has already terminalized orphaned activations.
-    /// No current settings or named-Agent definitions participate.
-    #[allow(clippy::too_many_lines)] // one ordered fold of durable ownership/resource facts
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn restore_agents(
         &self,
         store: &dyn crate::durable::JournalStore,
@@ -1459,8 +1410,6 @@ impl SubagentRegistry {
         let mut unsettled = std::collections::BTreeSet::new();
         let mut events = Vec::new();
         let mut authorities = std::collections::BTreeMap::new();
-        // Only the subagent lifecycle facts participate; they are read through
-        // the Journal kind index instead of decoding the whole history.
         for envelope in crate::durable::presentation::all_facts(store, SUBAGENT_LIFECYCLE_KINDS)? {
             if let RuntimeEvent::SubagentOwnershipCommitted {
                 admitted_authority: Some(agent_id),
@@ -1491,8 +1440,6 @@ impl SubagentRegistry {
             .map(|ordinal| ordinal.saturating_add(1))
             .max()
             .unwrap_or(1);
-        // Physical namespaces retain the Conversation even before the first
-        // logical Agent ownership exists. No absent record discharges a lease.
         let recorded: std::collections::BTreeSet<_> = events
             .iter()
             .filter_map(|envelope| match &envelope.event {
@@ -1506,7 +1453,6 @@ impl SubagentRegistry {
             })
             .collect();
         let inherited = store.inherited_addresses()?;
-        // The I/O phase above finishes before this startup-only replay cut.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for name in &inherited.agent_names {
             state.occupy_name(name);
@@ -1592,8 +1538,6 @@ impl SubagentRegistry {
                             child_agent_id.clone(),
                             AgentRecord {
                                 authority: Arc::new(authority),
-                                // The binding frozen by the creating ownership
-                                // fact, never current configuration.
                                 workspace: workspace.clone(),
                                 conversation_id: child_conversation_id.clone(),
                                 task_name: task_name.clone(),
@@ -1692,8 +1636,6 @@ impl SubagentRegistry {
                         state.records[index].lifecycle =
                             SubagentLifecycle::from_terminal(terminal, physical_settlement_proven);
                         if !physical_settlement_proven {
-                            // Only native proof for this exact activation
-                            // releases the Agent; see AgentRecord::unavailable.
                             state.recovery_pending.insert(subagent_id);
                         }
                     }

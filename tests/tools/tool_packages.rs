@@ -97,9 +97,6 @@ fn python_discovery_is_sorted_and_tracks_current_package_bytes() {
     );
 }
 
-/// A package that declares the rustX-managed `fastmcp` dependency is
-/// rejected in place with a diagnostic naming both the package and the
-/// managed pin (Issue #174).
 #[test]
 fn python_discovery_rejects_a_self_pinning_package_in_place() {
     let directory = tempfile::tempdir().expect("workspace");

@@ -1,5 +1,3 @@
-//! Bounded resource definition collections read through the admitted Client.
-
 use crate::catalog_index::PathIndex;
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::resources::RuntimeResourceLoadError;

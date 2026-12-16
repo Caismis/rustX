@@ -1,5 +1,4 @@
-//! Direct connection contracts. Provider gates prove overlap; no socket timing.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::app_server_conformance as conformance;
 use super::{Fixture, FixturePhase, bounded, input};
 use crate::app_server::connection::AppServerConnection;
@@ -116,7 +115,6 @@ impl crate::agent::PreToolPolicy for AskPolicy {
     }
 }
 
-/// Records only the existing fixture operation when its caller drops it.
 struct CallDiagnostic {
     id: i64,
     method: std::mem::Discriminant<Method>,
@@ -305,8 +303,6 @@ async fn materialize_source_fixture(
         projection.inline = Some(Box::new(
             crate::observation::structural_json::decode(serde_json::Value::Object(object)).unwrap(),
         ));
-        // This is loaded client fixture state. Only the original bounded
-        // server response above is serialized and schema-validated.
     }
     MethodResult::SourceSettings { projection }
 }
@@ -753,7 +749,6 @@ pub(super) async fn attach(
     target
 }
 
-/// Author `local/a` with exactly these Profiles through `sources/write`.
 async fn write_profiles(
     connection: &AppServerConnection,
     id: i64,
@@ -824,7 +819,6 @@ async fn write_profiles(
     };
 }
 
-/// The typed refusal of one App Server request.
 async fn refusal(connection: &AppServerConnection, id: i64, call: Method) -> ErrorData {
     let response = connection
         .handle_request(Request {
@@ -851,12 +845,6 @@ pub(super) fn wire_text(text: &str) -> Vec<UserInputBlock> {
     })]
 }
 
-/// Drains events until the named Session's current attempt settles: the
-/// deterministic "turn completed" signal (a settled attempt provably follows
-/// the canonical commit of its user boundary).
-/// Captures execution ownership before admission and waits for both the native
-/// handoff and its correlated display publication. Replacement checkpoints are
-/// authoritative only for the same native attempt, never an earlier settlement.
 pub(super) struct AttemptCompletion {
     runtime: crate::runtime::ConversationRuntime,
     after: u64,

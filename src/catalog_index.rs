@@ -1,4 +1,3 @@
-//! Private, disposable catalog indexes. SQLite owns the temporary file and removes it on close.
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     ffi::OsString,
@@ -15,7 +14,6 @@ pub(crate) fn open() -> io::Result<Connection> {
     Ok(db)
 }
 
-/// Configured page cache budget and logical database bytes, including indexes.
 #[cfg(test)]
 pub(crate) fn storage_bytes(db: &Connection) -> (usize, usize) {
     let pragma = |sql| {
@@ -38,7 +36,6 @@ pub(crate) struct PathIndex {
     len: usize,
 }
 
-/// Component separators sort before every valid filename byte, as in `Path::cmp`.
 fn key(path: &Path) -> Vec<u8> {
     let mut bytes = Vec::new();
     for part in path.components() {

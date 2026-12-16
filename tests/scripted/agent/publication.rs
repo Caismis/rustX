@@ -44,10 +44,6 @@ use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use support::fake::{FakeModel, FakeStep, fake_model};
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
 fn request(conversation: &str, model: &Arc<FakeModel>) -> AgentExecutionRequest {
     AgentExecutionRequest {
         agent_id: AgentId::new("agent-a"),
@@ -70,14 +66,11 @@ fn request(conversation: &str, model: &Arc<FakeModel>) -> AgentExecutionRequest 
     }
 }
 
-/// The outcome of one scripted publication run.
 struct Run {
     audit: common::DurableExecutionAudit,
     clock: Arc<ManualMonotonicClock>,
 }
 
-/// A policy that never flushes on bytes or latency by itself, so a test that
-/// wants no incidental flush gets none.
 fn quiet_policy() -> CoalescePolicy {
     CoalescePolicy {
         max_bytes: usize::MAX,
@@ -85,8 +78,6 @@ fn quiet_policy() -> CoalescePolicy {
     }
 }
 
-/// Drives one attempt with an explicitly installed publication policy over a
-/// caller-supplied durable store.
 async fn run_with(
     conversation: &str,
     model: &Arc<FakeModel>,
@@ -238,16 +229,8 @@ fn proposal_complete(call: &str) -> FakeStep {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Bounded coalescing (regressions 1 and 2)
-// ---------------------------------------------------------------------------
-
-/// **Regression 1.** Many provider deltas coalesce into far fewer durable
-/// publication writes under a byte threshold. Provider chunk size is not the
-/// publication unit, and no released byte is lost by the coalescing.
 #[tokio::test]
 async fn many_provider_deltas_coalesce_into_few_publication_writes() {
-    // 40 single-character deltas at a 10-byte threshold.
     let mut script = vec![started()];
     for index in 0..40u32 {
         script.push(text(&(index % 10).to_string()));
@@ -274,7 +257,6 @@ async fn many_provider_deltas_coalesce_into_few_publication_writes() {
         40,
         "coalescing loses no released byte"
     );
-    // The frame sequence is deterministic and gapless.
     let sequences: Vec<u64> = run
         .audit
         .publication_frames
@@ -284,8 +266,6 @@ async fn many_provider_deltas_coalesce_into_few_publication_writes() {
     assert_eq!(sequences, vec![0, 1, 2, 3]);
 }
 
-/// Committed partial frames preserve interleaved block arrival order, while
-/// the final canonical notification carries the complete blocks in index order.
 #[tokio::test]
 async fn partial_block_order_and_final_canonical_content_are_both_exact() {
     let delta = |index, value: &str| {
@@ -346,9 +326,6 @@ async fn partial_block_order_and_final_canonical_content_are_both_exact() {
     );
 }
 
-/// **Regression 2.** The latency flush is decided by the injected clock
-/// alone. A never-elapsing clock leaves final output to the canonical receipt;
-/// advancing the fake clock past the threshold produces one partial frame per delta.
 #[tokio::test]
 async fn latency_flush_is_driven_by_the_injected_clock() {
     let script = || {
@@ -361,7 +338,6 @@ async fn latency_flush_is_driven_by_the_injected_clock() {
         ]]
     };
 
-    // The clock never advances, so only the canonical receipt publishes content.
     let parked = run(
         "conv_3ca052fa-fbf2-72af-8f93-5d4c315a82b1",
         &fake_model(script()),
@@ -390,8 +366,6 @@ async fn latency_flush_is_driven_by_the_injected_clock() {
         )]
     );
 
-    // The same script under a clock that always reports the threshold as
-    // elapsed flushes on every delta instead.
     let flushing = run(
         "conv_d764b1ab-7946-7581-b9bd-fdd59d5af45c",
         &fake_model(script()),
@@ -407,13 +381,9 @@ async fn latency_flush_is_driven_by_the_injected_clock() {
         "an already-elapsed latency window flushes each delta; final content is canonical"
     );
     assert_eq!(flushing.audit.released_publication_text(), "alphabetagamma");
-    // The manual clock proves nothing waited on wall-clock time.
     assert_eq!(flushing.clock.now_millis(), 0);
 }
 
-/// The Agent Loop uses the oldest buffered payload's deadline rather than a
-/// fresh full-duration sleep. A second delta arriving at t=99 ms cannot move
-/// the first release past the original t=100 ms boundary.
 #[tokio::test]
 async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     let (first_release, first_receiver) = support::fake::model_release();
@@ -480,9 +450,6 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
         }
     }
 
-    // If the loop restarted a 100 ms timer here, this liveness guard would
-    // expire. It is only a guard; the exact boundary is controlled by the
-    // manual publication clock.
     clock.advance(1);
     tokio::time::timeout(Duration::from_secs(10), async {
         tokio::select! {
@@ -500,8 +467,6 @@ async fn chatty_provider_cannot_postpone_the_oldest_publication_deadline() {
     let _ = execution.await;
 }
 
-/// A quiet provider still wakes the Agent Loop at the coalescer deadline;
-/// another provider event is not required to trigger the latency flush.
 #[tokio::test]
 async fn quiet_provider_is_woken_by_the_publication_deadline() {
     let (release, receiver) = support::fake::model_release();
@@ -582,9 +547,6 @@ async fn quiet_provider_is_woken_by_the_publication_deadline() {
     );
 }
 
-/// A tool-call proposal start and completion are structural boundaries: each
-/// is released as its own frame rather than being coalesced into the
-/// surrounding text.
 #[tokio::test]
 async fn tool_proposal_boundaries_are_released_as_their_own_frames() {
     let model = fake_model(vec![vec![
@@ -635,14 +597,6 @@ async fn tool_proposal_boundaries_are_released_as_their_own_frames() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Release ordering (regression 3)
-// ---------------------------------------------------------------------------
-
-/// **Regression 3.** No frame is released before its staging commit. When the
-/// staging transaction fails, nothing reaches the observation seam and the
-/// attempt reports a publication durability failure rather than pretending
-/// the output was published.
 #[tokio::test]
 async fn no_frame_is_released_before_its_staging_commit() {
     let store = Arc::new(
@@ -687,9 +641,6 @@ async fn no_frame_is_released_before_its_staging_commit() {
     );
 }
 
-/// A failing publication terminal transaction (U) fails the attempt and
-/// releases no final payload: the buffered tail waits for a commit that never
-/// happened.
 #[tokio::test]
 async fn a_failed_publication_terminal_releases_no_final_payload() {
     let store = Arc::new(
@@ -727,7 +678,6 @@ async fn a_failed_publication_terminal_releases_no_final_payload() {
         1,
         "failed final acceptance leaves only input"
     );
-    // Ordinary P and U roll back together with canonical acceptance.
     assert!(
         !run.audit
             .event_history
@@ -737,16 +687,8 @@ async fn a_failed_publication_terminal_releases_no_final_payload() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Settlement per control-flow exit (regressions 9, 12, 14)
-// ---------------------------------------------------------------------------
-
-/// A structural `assembler.finish()` rejection can retain the visible prefix
-/// as aborted output without accepting the provider completion or the proposal.
 #[tokio::test]
 async fn assembler_finish_failure_retains_aborted_output_without_accepting_proposal() {
-    // The proposal starts and the stream terminates without completing it:
-    // `assembler.finish()` rejects the turn.
     let model = fake_model(vec![vec![
         started(),
         text("visible"),
@@ -789,12 +731,8 @@ async fn assembler_finish_failure_retains_aborted_output_without_accepting_propo
     )));
 }
 
-/// A complete proposal rejected at preflight is attributable, so the tool
-/// turn commits and settles as a failed `ToolResult` without execution.
 #[tokio::test]
 async fn preflight_rejection_settles_in_band_without_executing() {
-    // The tool registry is empty, so preflight rejects the proposed call as an
-    // unregistered tool after the model output is structurally complete.
     let model = fake_model(vec![
         vec![
             started(),
@@ -867,8 +805,6 @@ async fn preflight_rejection_settles_in_band_without_executing() {
     ));
 }
 
-/// **Regression 14.** A canonically accepted turn creates no publication
-/// audit at all, and the durable plane retains no staging for it.
 #[tokio::test]
 async fn a_canonically_accepted_turn_leaves_no_staging() {
     let store = Arc::new(
@@ -923,12 +859,6 @@ async fn a_canonically_accepted_turn_leaves_no_staging() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Event Journal write amplification (regression 16)
-// ---------------------------------------------------------------------------
-
-/// **Regression 16.** The Event Journal does not grow per Assistant streaming
-/// increment: a 200-delta turn journals exactly what a 2-delta turn does.
 #[tokio::test]
 async fn the_event_journal_is_independent_of_the_delta_count() {
     async fn journal_len(conversation: &str, deltas: usize) -> usize {
@@ -947,8 +877,6 @@ async fn the_event_journal_is_independent_of_the_delta_count() {
             },
         )
         .await;
-        // Every delta flushed under the one-byte threshold, so the publication
-        // plane really did do per-delta work.
         assert!(run.audit.publication_frames.len() >= deltas);
         run.audit.event_history.len()
     }
@@ -960,7 +888,3 @@ async fn the_event_journal_is_independent_of_the_delta_count() {
         "198 additional released increments cost zero additional Event Journal rows"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Request-pinned resource generation (regressions 17 and 18)
-// ---------------------------------------------------------------------------

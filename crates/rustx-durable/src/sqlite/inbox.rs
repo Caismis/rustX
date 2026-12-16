@@ -98,7 +98,6 @@ impl InboxStore for SqliteConversationStore {
             let change = write.change();
             let result = rustx_types::goal_lifecycle::transition(previous.as_ref(), write);
             let mut receipt = None;
-            // A successful idempotent command has no durable or publication effect.
             if let Ok(goal) = &result
                 && previous.as_ref() != Some(goal)
             {
@@ -122,8 +121,6 @@ impl InboxStore for SqliteConversationStore {
                 )?
                 .event;
                 if change == rustx_types::goal::GoalChange::Block {
-                    // Keep each blocker after resume or replacement without growing the
-                    // current Goal or bringing its history into an invocation result.
                     crate::records::documents::create_document_base(
                         tx,
                         store.conversation_id.as_str(),
@@ -327,12 +324,6 @@ impl InboxStore for SqliteConversationStore {
         reject_unaccounted_goal(&draft)?;
         let owner = self.clone();
         let (accepted, event, appended) = self.write_batch(move |transaction| {
-            // Issue #192: this generic compound transition owns exactly the
-            // detached background terminal domain. A normal subagent terminal
-            // fact has its own semantically closed authority
-            // (`accept_subagent_terminal`) and is rejected here, so no
-            // `SubagentTerminalPublished` can bypass the Issue #192
-            // terminal-publication contract.
             let RuntimeEvent::BackgroundTerminalPublished {
                 execution_id,
                 message_id: event_message_id,
@@ -417,7 +408,7 @@ impl InboxStore for SqliteConversationStore {
         }
         Ok((accepted, event))
     }
-    #[allow(clippy::too_many_lines)] // one durable linearization boundary
+    #[allow(clippy::too_many_lines)]
     fn accept_subagent_terminal(
         &self,
         notice: Option<InboundDraft>,
@@ -434,10 +425,6 @@ impl InboxStore for SqliteConversationStore {
         let _ownership = self.ownership_transition(&event.event)?;
         let store = self.clone();
         let result = self.write_batch(move |transaction| {
-            // The transition is semantically closed (Issue #192): every input
-            // is validated against the durable ownership fact and the canonical
-            // identities before anything is accepted, so no semantically
-            // unreachable durable state can be created.
             validate_subagent_terminal_publication(transaction, notice.as_ref(), &draft, &event)?;
             if event.event_id.as_str().is_empty()
                 && let RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } = &event.event
@@ -448,8 +435,6 @@ impl InboxStore for SqliteConversationStore {
                 RuntimeEvent::SubagentTerminalPublished { message_id, .. } => message_id.clone(),
                 _ => unreachable!("the payload was validated above"),
             };
-            // The notice is ordered first, so the terminal report remains the
-            // last item of the publication.
             let notice = notice
                 .map(|notice| accept_inbound_tx(&store, transaction, notice))
                 .transpose()?;
@@ -460,8 +445,6 @@ impl InboxStore for SqliteConversationStore {
                     event_message_id, accepted.message_id
                 )));
             }
-            // The notice/report pair is one atomic publication: a retry must
-            // find both sides already accepted, never exactly one.
             if let Some(notice) = &notice
                 && notice.retried != accepted.retried
             {
@@ -576,11 +559,6 @@ impl InboxStore for SqliteConversationStore {
         load_pending_rows(&connection)
     }
     fn has_accepted_inbound(&self) -> Result<bool, ConversationStoreError> {
-        // The durable acceptance watermark. `accept_inbound` advances it in
-        // the acceptance commit, adoption never touches it, and lineage
-        // seeding initializes it to zero without an acceptance, so a
-        // nonzero value is permanent proof that user work was durably
-        // accepted into this conversation.
         let connection = self.lock()?;
         let watermark: i64 = connection
             .query_row_cached(
@@ -719,7 +697,7 @@ pub fn accept_inbound_tx(
     accept_scheduled_inbound_tx(store, transaction, draft)
 }
 
-#[allow(clippy::too_many_lines)] // One acceptance transaction validates the full inbound contract.
+#[allow(clippy::too_many_lines)]
 pub fn accept_scheduled_inbound_tx(
     store: &SqliteConversationStore,
     transaction: &Transaction<'_>,
@@ -1000,7 +978,7 @@ pub fn load_pending_until(
 }
 
 impl SqliteConversationStore {
-    #[allow(clippy::too_many_lines)] // CAS, body mutation and observation receipt share one transaction.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn mutate_pending(
         &self,
         expected: &crate::PendingInboundRef,
@@ -1046,7 +1024,6 @@ impl SqliteConversationStore {
             let Some(mut item) = load_pending_exact(transaction, expected.sequence)? else {
                 return Ok(Outcome::NotPending);
             };
-            // Producer-correlated runtime work is not user-authored queue content.
             if !text.map_or_else(|| item.is_user_mutable(), |text| item.can_edit_text(text)) {
                 return Ok(Outcome::InvalidItem);
             }
@@ -1180,8 +1157,6 @@ fn reclassify_queued_row(
         .checked_add(1)
         .filter(|value| i64::try_from(*value).is_ok())
         .ok_or(ConversationStoreError::SequenceExhausted)?;
-    // A promotion follows inputs accepted so far. The mutation counter orders
-    // separate promotion gestures at the same acceptance watermark.
     let updated = transaction
         .execute_cached(
             concat!(

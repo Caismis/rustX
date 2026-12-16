@@ -1,5 +1,3 @@
-//! Programmatic child identity, admission, and invocation-local script replies.
-
 use std::sync::OnceLock;
 
 use serde_json::Value;
@@ -22,8 +20,6 @@ pub(crate) use rustx_types::tools::invocation::{
     ProgrammaticInvocationResult, ProgrammaticResultContent,
 };
 
-/// One caller-owned program. The input registrations are the frozen programmatic
-/// selection. Callers keep all polled leaf futures owned and drain them on stop.
 pub(crate) struct ProgrammaticInvocationScope<'a> {
     context: &'a ToolExecutionContext<'a>,
     review: super::Review,
@@ -37,7 +33,6 @@ pub(crate) struct ProgrammaticInvocationScope<'a> {
 }
 
 impl<'a> ProgrammaticInvocationScope<'a> {
-    /// Derives program authority from a real foreground composite execution.
     pub(crate) fn new(
         context: &'a ToolExecutionContext<'a>,
         review: super::Review,
@@ -106,11 +101,6 @@ impl<'a> ProgrammaticInvocationScope<'a> {
         self.stop.cancel(cause);
     }
 
-    /// Invokes the exact frozen registration once. The bridge resolves its
-    /// caller's source-local reference before submitting here and supplies a
-    /// sink for the native facts, including the parent occurrence in the ID.
-    /// The Started sink runs inside the cancellation commit gate and must not
-    /// reenter cancellation. A rejected Started fact prevents dispatch.
     pub(crate) async fn invoke_leaf(
         &self,
         sequence: u32,

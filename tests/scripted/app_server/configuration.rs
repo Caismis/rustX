@@ -1,6 +1,4 @@
-//! Headless configuration contracts. Watch edges acknowledge native commits;
-//! no delay or polling interval is used to establish ordering.
-#![allow(clippy::large_futures)] // bounded fixture futures; no recursive or unbounded stack growth
+#![allow(clippy::large_futures)]
 use super::*;
 use crate::local_runtime::configuration::application::{
     ApplyUnit, ConfigurationApplication, UnitApplication,
@@ -25,9 +23,6 @@ mod skill_transfer;
 mod source_documents;
 mod sources;
 
-/// Captures the native execution frontier before admitting or releasing work.
-/// The coordinator retains that exact receipt, so no late Notify waiter can
-/// lose a completed handoff.
 struct SettlementReceiptWait {
     runtime: crate::runtime::ConversationRuntime,
     after: u64,
@@ -90,8 +85,6 @@ pub(super) async fn settled(fixture: &Fixture, index: usize) -> ConfigurationApp
     }
 }
 
-/// Waits until the Session's runtime has committed every prepared unit: no
-/// unit is still preparing or staged for the runtime's safe boundary.
 pub(super) async fn applied(fixture: &Fixture, index: usize) -> ConfigurationApplication {
     let mut changed = fixture.manager.configuration_changes();
     loop {
@@ -109,7 +102,6 @@ pub(super) async fn applied(fixture: &Fixture, index: usize) -> ConfigurationApp
     }
 }
 
-/// [`applied`] for a Session addressed by identity.
 pub(super) async fn session_applied(
     fixture: &Fixture,
     id: &crate::local_runtime::session::SessionId,
@@ -128,7 +120,6 @@ pub(super) async fn session_applied(
     }
 }
 
-/// The Session-level configuration change facts the runtime recorded.
 pub(super) fn configuration_changes(
     runtime: &crate::runtime::ConversationRuntime,
 ) -> Vec<crate::runtime::configuration_commit::ConfigurationChange> {
@@ -141,8 +132,6 @@ pub(super) fn configuration_changes(
         .collect()
 }
 
-/// The installed catalog each change fact retains, read back in bounded
-/// ranges from `store` (which outlives the runtime that recorded it).
 pub(super) fn configuration_catalogs(
     store: &Arc<dyn crate::durable::ConversationStore>,
 ) -> Vec<serde_json::Value> {
@@ -236,7 +225,6 @@ async fn session_settled(
     }
 }
 
-/// Author `local/a` with exactly these Profiles (name, request parameters).
 fn issue459_profiles(
     authored: &crate::model::authoring::Model,
     default: &str,
@@ -297,8 +285,6 @@ fn issue459_text(text: &str) -> Vec<crate::message::types::UserContentBlock> {
     )]
 }
 
-/// Apply `edit` to the User source document as one source generation and
-/// reconcile it.
 async fn issue459_edit(fixture: &Fixture, edit: impl FnOnce(&mut toml::Value)) {
     use crate::local_runtime::configuration::settings::SourceTarget;
     let path = fixture
@@ -329,8 +315,6 @@ pub(super) fn set_file_guidance(fixture: &Fixture, text: &str) {
     std::fs::write(root.join("AGENTS.md"), text).unwrap();
 }
 
-/// Remove `local/a`; add `local/c` (wire id `c`, Profile `steady` with
-/// distinguishable parameters) and make it the new-Session default.
 fn issue459_replace_a_with_c(document: &mut toml::Value) {
     let models = document["models"].as_table_mut().unwrap();
     let mut replacement = models.remove("local/a").unwrap();
@@ -349,7 +333,6 @@ fn issue459_replace_a_with_c(document: &mut toml::Value) {
         .insert("model".into(), toml::toml! { model = "local/c" }.into());
 }
 
-/// Commit `text` as the root instructions and wait for the runtime commit.
 async fn issue459_apply_instructions(fixture: &Fixture, text: &str) {
     write_guidance(fixture, text.into()).await;
     applied(fixture, 0).await;
@@ -370,8 +353,6 @@ fn issue459_body(fixture: &Fixture, index: usize) -> serde_json::Value {
     serde_json::from_str(&fixture.provider.request_bodies()[index]).unwrap()
 }
 
-/// Write the Named Agent `reviewer` and the Workflow `review` whose one Agent
-/// node runs it. Root admits neither until a source names them.
 fn issue459_reviewer_sources(fixture: &Fixture) {
     issue459_write_reviewer(fixture, "issue459 reviewer", None);
     let workflow = fixture.workspaces[0].join(".agents/workflows/review.yaml");
@@ -390,8 +371,6 @@ fn issue459_reviewer_sources(fixture: &Fixture) {
     std::fs::write(&workflow, serde_json::to_string(&program).unwrap()).unwrap();
 }
 
-/// Make `review` a Global Workflow, so the User document that
-/// `issue459_admit_reviewer` edits enables it.
 fn issue459_global_review(fixture: &Fixture) {
     let user = fixture
         .manager
@@ -406,8 +385,6 @@ fn issue459_global_review(fixture: &Fixture) {
     .unwrap();
 }
 
-/// Author `reviewer` with `instructions`. Without `model` it names none and
-/// inherits the invoking Attempt's frozen model; with one it names its own.
 fn issue459_write_reviewer(fixture: &Fixture, instructions: &str, model: Option<&str>) {
     let agent = fixture.workspaces[0].join(".agents/agents/reviewer.toml");
     std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
@@ -419,8 +396,6 @@ fn issue459_write_reviewer(fixture: &Fixture, instructions: &str, model: Option<
     .unwrap();
 }
 
-/// Admit `reviewer` to Root: by name, and through the `review` Workflow that
-/// drives it, when `review` is Global (`issue459_global_review`).
 fn issue459_admit_reviewer(document: &mut toml::Value) {
     let agent = document["agent"].as_table_mut().unwrap();
     agent.insert("agents".into(), vec![toml::Value::from("reviewer")].into());

@@ -1,5 +1,3 @@
-//! The dispatch row is independent of the mutable definition. An acknowledged
-//! row only fences overlap and wakes the Session until native execution ends.
 use super::{
     AdmissionReceipt, DateTime, Definition, Invalid, LastDelivery, OptionalExtension, RRule,
     Result, ScheduleClaim, ScheduleFailure, ScheduleTriggerId, SchedulerStore, SchedulerStoreError,
@@ -14,8 +12,6 @@ use rustx_types::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowStart
 #[cfg(test)]
 mod tests;
 
-// Unacknowledged admissions are reconciled before further work for the same
-// definition. Acknowledged `new` targets have independent execution owners.
 const ELIGIBLE: &str = "FROM definitions d WHERE active=1 AND NOT EXISTS (
     SELECT 1 FROM dispatches p WHERE p.schedule=d.id AND (p.receipt IS NULL OR d.session IS NOT NULL))";
 
@@ -28,7 +24,6 @@ fn select_occurrence(
         .next
         .ok_or("Active schedule has no next occurrence")?;
     let rule = RRule::parse(&definition.rrule)?;
-    // A changed timezone database cannot move a committed due watermark backwards.
     let selected = rule
         .latest_at_or_before_cancellable(now, cancelled)?
         .map_or(due, |at| at.max(due));

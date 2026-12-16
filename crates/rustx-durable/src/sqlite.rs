@@ -80,8 +80,6 @@ pub fn conversation_store_opens_on_this_thread() -> u64 {
     CONVERSATION_STORE_OPENS_ON_THREAD.with(std::cell::Cell::get)
 }
 
-/// Records one store open on both the process-wide and the per-thread
-/// diagnostics counters.
 fn count_conversation_store_open() {
     CONVERSATION_STORE_OPENS.fetch_add(1, Ordering::Relaxed);
     #[cfg(any(test, feature = "test-hooks"))]
@@ -152,7 +150,6 @@ pub enum RequestStartFaultOperation {
     AfterContributionEventInsert,
 }
 
-/// Shared Journal observation binding retained by native scoped writers.
 type JournalObserverBinding = Option<(Arc<dyn super::presentation::JournalObserver>, u64)>;
 
 /// The native durable conversation authority for one conversation.
@@ -243,8 +240,6 @@ pub struct ConnectionOwner {
     response: Arc<observation_response::Owner>,
     request_read: Mutex<observation_request::RequestReadCache>,
     pub event_guard: event_insert::Guard,
-    /// Main-database writes since the current transaction/lease boundary.
-    /// Read-only ROLLBACK must not invalidate committed immutable evidence.
     transaction_writes: Arc<AtomicBool>,
 }
 
@@ -344,7 +339,6 @@ fn blocking_wait<T>(wait: impl FnOnce() -> T) -> T {
     }
 }
 
-/// The store's writer budget for a database another connection has locked.
 const BUSY_TIMEOUT_MS: i32 = 5000;
 
 /// SQLite's own busy-timeout schedule (`sqliteDefaultBusyCallback`) under
@@ -361,7 +355,6 @@ fn writer_busy(count: i32) -> bool {
     true
 }
 
-/// The sleep before retry `count`, or `None` once the budget is spent.
 fn writer_busy_delay(count: i32) -> Option<std::time::Duration> {
     const DELAYS: [i32; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
     const TOTALS: [i32; 12] = [0, 1, 3, 8, 18, 33, 53, 78, 103, 128, 178, 228];
@@ -410,7 +403,6 @@ pub mod busy_probe {
     }
 }
 
-/// Install the store's writer busy policy ([`writer_busy`]) on `connection`.
 fn writer_busy_policy(connection: &Connection) -> rusqlite::Result<()> {
     connection.busy_handler(Some(writer_busy))
 }
@@ -515,8 +507,6 @@ pub mod commit_counter {
         }
     }
 
-    /// Installs the counting hook on one owned connection. Called from every
-    /// non-test connection constructor in this crate.
     pub(crate) fn install(connection: &Connection, path: &Path) {
         let path = path.to_path_buf();
         connection
@@ -563,7 +553,6 @@ impl std::ops::DerefMut for ConnectionLease<'_> {
 }
 impl Drop for ConnectionLease<'_> {
     fn drop(&mut self) {
-        // Preserve the original connection mutex's fail-closed panic semantics.
         if std::thread::panicking() {
             self.owner.poisoned.store(true, Ordering::Release);
         }
@@ -659,8 +648,6 @@ impl Drop for StoreGuard<'_> {
         )
         .is_err()
         {
-            // Drop cannot return the retirement error. Fail closed so the
-            // next operation surfaces it instead of reusing uncertain state.
             self.connection
                 .owner
                 .poisoned
@@ -808,8 +795,6 @@ impl SqliteConversationStore {
                         #[cfg(any(test, feature = "test-hooks"))]
                         if progress_interval == 1 {
                             if start_probe::progress() {
-                                // Reset the ordinary cadence after the consumed
-                                // probe so rollback retains its production policy.
                                 probe_ticks = 0;
                             } else {
                                 probe_ticks += 1;
@@ -898,8 +883,6 @@ impl SqliteConversationStore {
         Ok(result)
     }
 
-    /// Runs `read` inside one native read snapshot: the leased connection opens
-    /// one deferred read transaction, and dropping it rolls the snapshot back.
     fn read_transaction<T>(
         &self,
         read: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError>,
@@ -914,9 +897,6 @@ impl SqliteConversationStore {
     pub fn arm_head_read_probe(&self, probe: impl FnOnce() + Send + 'static) {
         *self.head_read_probe.lock().unwrap() = Some(Box::new(probe));
     }
-    /// The bounded observation read-cut lifecycle: validate the authentic
-    /// native `cut` and run `read` in the same read snapshot, so no query can
-    /// observe state the cut does not own.
     fn read_at_cut<T>(
         &self,
         cut: &crate::observation::ObservationReadCut,
@@ -1229,7 +1209,6 @@ fn is_constraint_violation(error: &rusqlite::Error) -> bool {
     )
 }
 
-// Finite archive readers share the concrete durable schema, never transport DTOs.
 pub mod archive;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod auxiliary;
@@ -1374,8 +1353,6 @@ pub mod workflow_trace;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod workflow_trace;
 
-/// A missing derived value may be contained; cancellation and transaction
-/// loss must reach the native owner even in read-only preparation helpers.
 fn optional_display_value<T>(
     result: Result<T, ConversationStoreError>,
 ) -> Result<Option<T>, ConversationStoreError> {
@@ -1389,10 +1366,6 @@ fn optional_display_value<T>(
     }
 }
 
-/// Optional immutable read layout belongs to the native source transaction.
-/// Only a failure contained by its savepoint may retire the optional layout.
-/// Cancellation and loss of transaction integrity must reach the write owner
-/// before any subsequent authoritative SQL is issued.
 fn optional_display_layout<T>(
     connection: &Connection,
     build: impl FnOnce() -> Result<T, ConversationStoreError>,

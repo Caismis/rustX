@@ -386,7 +386,7 @@ fn settled(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep both Session lifetimes and their barriers on one real pair.
+#[allow(clippy::too_many_lines)]
 fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
     let rig = rig();
     let (_other, other) = private_dir();
@@ -513,8 +513,6 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
         settled(&mut connection, &process_a, deadline).disposition,
         SettledDisposition::Cancelled
     );
-    // The first control turn fences this cold key. The Server must follow
-    // Pending to a committed receipt before exposing the disposition.
     let mut cold = process_a.clone();
     cold.operation = OperationId::new();
     assert_eq!(
@@ -572,7 +570,7 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Run the two contexts and their settlement on the same pair.
+#[allow(clippy::too_many_lines)]
 fn unread_process_output_stays_bounded_while_the_other_context_browses_and_cancels() {
     let rig = rig();
     let (_other, other) = private_dir();
@@ -730,7 +728,7 @@ fn context_open_rechecks_the_registered_directory_identity() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Exercise both directory operations on one machine pair.
+#[allow(clippy::too_many_lines)]
 fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
     use std::os::unix::fs::symlink;
 

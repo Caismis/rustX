@@ -100,7 +100,6 @@ async fn sibling_mcp_settlement_failures_aggregate_through_one_runtime_drain() {
     assert_eq!(runtime.inner.capability.pending_mcp_retirements(), 2);
 }
 
-/// Shutdown closes further semantic admission.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_gates_further_admission() {
     let fixture = headless_fixture().await;
@@ -115,11 +114,6 @@ async fn shutdown_gates_further_admission() {
     ));
 }
 
-/// A user cancellation that wins the owning attempt must remain the cause
-/// of every runtime-driven interaction settlement. The waiter is parked
-/// after observing cancellation but before it can call the coordinator;
-/// shutdown therefore has to settle the pending map and propagate the
-/// `AgentCancellation` winner itself.
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction() {
@@ -296,9 +290,6 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     );
 
-    // Releasing the drain transition only hands the UserRequested result
-    // to the still-parked waiter. Quiescence remains impossible until the
-    // waiter releases its own cancellation gate and drops the payload.
     settle_gate.release();
     assert_eq!(
         shutdown_receiver.try_recv(),
@@ -435,8 +426,6 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
     );
 }
 
-/// Repeated concurrent shutdown calls join one drain completion and
-/// publish one lifecycle transition.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_shutdown_is_one_idempotent_drain() {
     let fixture = headless_fixture().await;
@@ -453,11 +442,6 @@ async fn concurrent_shutdown_is_one_idempotent_drain() {
     assert_eq!(third, Ok(()));
 }
 
-/// Issue #63 (Finding 1): a successful acceptance and shutdown have one
-/// total ordering. When acceptance linearizes first — proven by parking
-/// `submit_inbound` inside its coordinator-lock critical section while
-/// `shutdown` blocks on that same lock — the acceptance succeeds and
-/// shutdown follows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
     let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -486,9 +470,6 @@ async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
     .await;
     gate.arm();
 
-    // `submit_inbound` parks inside its critical section: the coordinator
-    // lock is held, the shutdown decision was read, but the durable
-    // acceptance has not yet committed.
     let submit_runtime = fixture.runtime.clone();
     let submit_task = tokio::task::spawn_blocking(move || {
         tokio::runtime::Handle::current()
@@ -519,8 +500,6 @@ async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
     });
     shutdown_arrival.notified().await;
 
-    // Release submit: the acceptance commits, then shutdown acquires the
-    // lock and linearizes after it.
     let release = {
         let gate = gate.clone();
         tokio::task::spawn_blocking(move || gate.release())
@@ -536,7 +515,6 @@ async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
     shutdown_rx
         .recv()
         .expect("shutdown completed after submit released the lock");
-    // Shutdown is now authoritative: no later acceptance succeeds.
     assert!(matches!(
         fixture.runtime.submit_inbound(text_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
@@ -582,7 +560,6 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
         ..CoordinatorProbe::default()
     }))
     .await;
-    // Freeze admission so the worker cannot adopt the pre-shutdown item.
     admission_gate.arm();
     let first = fixture
         .runtime
@@ -619,8 +596,6 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
         Err(InboundAdmissionError::Shutdown)
     ));
 
-    // The refused acceptance committed no pending item and consumed no
-    // sequence: exactly the one pre-shutdown acceptance remains durable.
     let batch = fixture
         .runtime
         .tool_runtime()
@@ -644,10 +619,6 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
     admission_gate.release();
 }
 
-/// The MCP failure transition is one coordinator critical section. The
-/// failure path is parked after both the latch and `Draining` are
-/// published; a competing submit reaches the boundary but cannot cross
-/// it until the failure path releases the coordinator lock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_failure_and_lifecycle_closure_are_atomic_before_inbound() {
     let failure_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -721,8 +692,6 @@ async fn mcp_failure_and_lifecycle_closure_are_atomic_before_inbound() {
     assert!(detail.contains("atomic MCP failure"));
 }
 
-/// A worker that is already poised to admit pending work cannot publish a
-/// new current attempt after the unified MCP failure transition wins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_failure_closes_attempt_admission_before_worker_boundary() {
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -775,9 +744,6 @@ async fn mcp_failure_closes_attempt_admission_before_worker_boundary() {
     );
 }
 
-/// Lifecycle Draining remains the generic admission authority for manual
-/// compaction after MCP failure publication; no compaction owner is
-/// created and no second MCP-specific gate is consulted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_failure_blocks_manual_compaction_through_lifecycle() {
     let fixture = headless_fixture().await;
@@ -800,15 +766,6 @@ async fn mcp_failure_blocks_manual_compaction_through_lifecycle() {
     assert!(detail.contains("compaction MCP failure"));
 }
 
-/// M9c (Fix C): a foreground execution that started **before** any
-/// cancellation existed must observe the cause that actually won the
-/// race, not the attempt's start-time default.
-///
-/// Happens-before: the executor asserts its context is not cancelled and
-/// only then publishes `started`; the test waits for `started` before
-/// calling `shutdown`, so runtime drain is provably the first
-/// cancellation of this attempt. The executor then reads the cause from
-/// the attempt authority through its context.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn foreground_executor_observes_the_winning_runtime_shutdown_cause() {
     let (tool, mut started, observed) = CauseProbeTool::new();
@@ -854,14 +811,6 @@ async fn foreground_executor_observes_the_winning_runtime_shutdown_cause() {
     );
 }
 
-/// M9c (Fix C, first-winner): a user cancellation that won first stays
-/// the absorbing cause; a later runtime drain never relabels it, and the
-/// executor reads the same first winner.
-///
-/// Happens-before: the executor publishes `started` before any
-/// cancellation exists; `cancel_current_attempt` then provably wins the
-/// first cancellation under the coordinator lock, and only afterwards
-/// does `shutdown` request `RuntimeShutdown` on the same handle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_cancellation_cause_survives_a_later_runtime_drain() {
     let (tool, mut started, observed) = CauseProbeTool::new();
@@ -1020,19 +969,6 @@ async fn shutdown_waits_for_executor_physical_settlement() {
     );
 }
 
-/// Issue #204 (drain, confirmed split settlement): runtime drain awaits
-/// the executor's settlement AUTHORITY, not the physical completion
-/// plane. The fixture's completion plane parks forever; its settlement
-/// plane reports `Confirmed` only after a test gate releases. While the
-/// gate is closed the shutdown future must still be pending; releasing
-/// it lets drain cross the settlement barrier and reach quiescence,
-/// with the canonical `Cancelled { RuntimeShutdown }` committed exactly
-/// once.
-///
-/// Happens-before: `cancel_observed` proves the drain's cancellation
-/// request already reached the executor and the settlement plane is
-/// parked on its gate, mid-settlement — the shutdown result channel is
-/// provably empty at that instant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_waits_for_confirmed_settlement_then_drains() {
     let (tool, mut started, mut cancel_observed, settle_release) = DetachedConfirmGateTool::new();
@@ -1130,26 +1066,8 @@ async fn shutdown_waits_for_confirmed_settlement_then_drains() {
     );
 }
 
-/// Issue #204 (drain, unconfirmed split settlement): drain waits for
-/// the attempt's canonical settlement — which awaits the executor's
-/// settlement authority — and an `Unconfirmed` settlement resolves that
-/// wait. The canonical `OutcomeUnknown` is committed and `shutdown`
-/// RETURNS with quiescence, which is honest exactly because the
-/// executor's `Unconfirmed` carried the local-ownership invariant: all
-/// rustX-owned local execution ownership of the call already settled
-/// (the fixture spawns no task or process), and only the remote
-/// external effect beyond rustX's ownership domain remains uncertain.
-/// External uncertainty never blocks local quiescence; local rustX
-/// execution would (see the settle-gate cuts above).
-///
-/// Happens-before: `cancel_observed` proves the drain's cancellation
-/// request reached the executor; the settlement plane then reports
-/// `Unconfirmed` without any further test input, so drain returning
-/// proves it required no physical completion. The terminal canonical
-/// state is absorbing: the journal never gains another fact for the
-/// call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one linear deterministic scenario
+#[allow(clippy::too_many_lines)]
 async fn shutdown_drains_past_unconfirmed_settlement() {
     let (tool, mut started, mut cancel_observed) = DetachedUnconfirmedTool::new();
     let (registry, script) = cause_probe_registry_and_script(Arc::new(tool));
@@ -1261,9 +1179,6 @@ async fn shutdown_drains_past_unconfirmed_settlement() {
     );
     let facts_before_cleanup = drain_call_facts(&events, &call_id);
 
-    // The executor left no rustX-owned local execution behind: the
-    // settled terminal state is absorbing and the journal never gains
-    // another fact for the call.
     let later: Vec<RuntimeEvent> = store
         .read_events(None, 256)
         .expect("events")
@@ -1278,26 +1193,6 @@ async fn shutdown_drains_past_unconfirmed_settlement() {
     );
 }
 
-/// Issue #204 (drain, settlement control-plane failure): a
-/// contract-violating executor whose settlement authority never returns
-/// cannot block runtime drain forever, and drain never lies about local
-/// ownership. The hard deadline fires on the manual clock, the
-/// cancellation request provably reaches the executor, the settlement
-/// control-plane guard expires, and the lifecycle commits one canonical
-/// `OutcomeUnknown` — journaled with the typed
-/// `ToolExecutionSettlementControlFailed` fact and NO
-/// `ToolExecutionSettlementObserved`, because no executor settlement
-/// evidence was ever observed. Before shutdown may report quiescence,
-/// the executor's remaining rustX-owned local ownership is consumed by
-/// dropping the handle (proven by the operation's drop guard), so
-/// `Quiescent` is honest: no rustX-owned local execution survives, and
-/// only the external effect frontier — here unprovable by construction —
-/// remains unknown.
-///
-/// Happens-before: `cancel_observed` proves the cancellation request
-/// reached the executor before the guard window is exhausted; the
-/// settlement waiter is registered before the clock advances, so the
-/// committed `OutcomeUnknown` cannot settle unobserved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_drains_after_settlement_control_plane_failure() {
     let (tool, mut started, mut cancel_observed, operation_dropped) = GuardViolationTool::new();
@@ -1311,7 +1206,6 @@ async fn shutdown_drains_after_settlement_control_plane_failure() {
     let settled = runtime.settlement_signal().notified();
     tokio::pin!(settled);
     settled.as_mut().enable();
-    // t=10_000: the hard deadline fires cancellation intent.
     clock.advance(10_000);
     within_liveness_guard(
         "the executor to observe the cancellation request",
@@ -1319,15 +1213,9 @@ async fn shutdown_drains_after_settlement_control_plane_failure() {
     )
     .await
     .expect("cancel-observation channel stays open");
-    // t=40_000: the settlement control-plane guard (30s from the
-    // intent) expires — the executor's settlement authority never
-    // returned, a settlement-contract violation with no evidence.
     clock.advance(30_000);
     within_liveness_guard("the admitted attempt to settle", settled).await;
 
-    // The bounded ownership rule of the guard path is real: dropping
-    // the handle consumed the executor's remaining local ownership, so
-    // drain's quiescence below is honest.
     assert!(
         operation_dropped.load(std::sync::atomic::Ordering::Acquire),
         "the guard path dropped the handle, consuming the executor's remaining local ownership"
@@ -1403,18 +1291,6 @@ async fn shutdown_drains_after_settlement_control_plane_failure() {
     );
 }
 
-/// M9c (Fix D): the current-attempt **slot** and the attempt **task**
-/// are distinct ownership facts. The slot is cleared inside
-/// `finish_attempt`, but the task still owes the coordinator its final
-/// admission callback, so quiescence must wait for the task itself.
-///
-/// Happens-before: `attempt_exit_gate` parks the settled attempt task
-/// after the coordinator lock is released and the slot is provably empty,
-/// and before the final callback runs. `drain_linearization` proves the
-/// drain transition committed while the task is parked there, and
-/// `mark_quiescent` — the one authority that publishes quiescence — is
-/// then invoked directly and must refuse. Releasing the gate is the only
-/// thing that lets the task return and shutdown complete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attempt_task_exit_belongs_to_the_quiescence_proof() {
     let attempt_exit_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -1483,8 +1359,6 @@ async fn attempt_task_exit_belongs_to_the_quiescence_proof() {
         ConversationLifecycleState::Quiescent
     );
 
-    // A stale handle to the runtime's own admission callback cannot
-    // produce a semantic effect after quiescence.
     let store = fixture.runtime.tool_runtime().durable_store();
     let events_before = store.read_events(None, 256).expect("events").events;
     let canonical_before = store.load_canonical().expect("canonical");
@@ -1525,8 +1399,6 @@ async fn drain_linearization_precedes_the_refused_acceptance() {
         ..CoordinatorProbe::default()
     }))
     .await;
-    // Freeze admission so the pre-shutdown item stays pending and the
-    // durable acceptance ledger is stable for the assertions below.
     admission_gate.arm();
     let first = fixture
         .runtime
@@ -1536,8 +1408,6 @@ async fn drain_linearization_precedes_the_refused_acceptance() {
     assert_eq!(first.inbound_sequence.get(), 1);
     admission_gate.wait_entered();
 
-    // The competing acceptance is released only after drain has provably
-    // linearized.
     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
     let (late_tx, late_rx) = tokio::sync::oneshot::channel();
     let late_runtime = fixture.runtime.clone();
@@ -1593,10 +1463,6 @@ async fn drain_linearization_precedes_the_refused_acceptance() {
     );
 }
 
-/// M9c: a conversation-owned background execution survives attempt
-/// settlement but not conversation lifetime. Drain requests cancellation,
-/// waits for the executor and its exactly-once terminal Pending Inbound
-/// publication, and only then becomes quiescent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn runtime_shutdown_drains_active_background_and_publishes_terminal_inbound() {
@@ -1681,9 +1547,6 @@ async fn runtime_shutdown_drains_active_background_and_publishes_terminal_inboun
     let terminal = background
         .snapshot(&execution_id)
         .expect("terminal background record");
-    // The executor raced past the drain's cancellation request and
-    // proved success: cancellation intent (including drain intent)
-    // cannot overwrite the executor-proven outcome (Issue #202).
     assert_eq!(
         terminal.state,
         crate::tools::background::BackgroundLifecycle::Succeeded
@@ -1957,8 +1820,6 @@ async fn abandoned_subagent_publication_cannot_hide_unproven_physical_settlement
         read_parent_frame(&mut peer).await.unwrap(),
         Some(ParentFrame::Delegate(_))
     ));
-    // The real driver holds an explicitly unprovable retained anchor.
-    // Publication fails only after that driver's physical classification.
     store.arm_fail_accept_times(3);
     write_child_frame(
         &mut peer,
@@ -2096,10 +1957,6 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
         !terminal.is_settled(),
         "semantic termination cannot prove containment"
     );
-    // Observe the actual registry -> RuntimeObserver -> PendingObservations
-    // -> RuntimeClientHost publication path. This stream receipt is the
-    // synchronization boundary: no snapshot read flushes the transition
-    // before the subscriber has independently received it.
     let streamed = loop {
         match subscription.next().await {
             EventDelivery::Event(event) => {
@@ -2186,8 +2043,6 @@ fn open_bash_test_fifo(path: &std::path::Path) -> std::fs::File {
         nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
     )
     .expect("create Bash gate");
-    // Open both directions without blocking so a failed assertion cannot
-    // leave a test thread stuck opening a FIFO.
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -2336,10 +2191,6 @@ async fn runtime_shutdown_waits_for_foreground_process_terminality() {
     );
 }
 
-/// M9c: the Agent Loop remains the foreground batch owner while runtime
-/// drain cancels it. A deterministic tool-start frontier parks after the
-/// first parallel sibling reaches dispatch. Both starts are already durable,
-/// and drain prevents either executor from being polled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
 async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
@@ -2469,10 +2320,6 @@ async fn runtime_shutdown_closes_parallel_foreground_start_frontier() {
     );
 }
 
-/// M9c: runtime drain uses the same M9b start gate as explicit attempt
-/// cancellation. Drain wins while the turn is parked before arbitration,
-/// so the attempt settles with the runtime-owned cause and no provider or
-/// durable request-start fact exists.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_shutdown_before_model_turn_start_never_starts_the_request() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -2611,10 +2458,6 @@ async fn runtime_shutdown_waits_for_started_model_settlement_and_blocks_late_eff
     ];
     let drain_linearization = Arc::new(tokio::sync::Notify::new());
     let drain_supervision = Arc::new(tokio::sync::Notify::new());
-    // Armed after the two scripted provider items — `Started` and the
-    // text delta — so the attempt parks with a durably started request it
-    // still owns, and before the arbitration that would let the drain's
-    // cancellation settle it.
     let (model_pause, mut model_pause_reached, model_pause_release) =
         ModelArbitrationPause::install(2);
     let (runtime, model) = headless_runtime(
@@ -2639,10 +2482,6 @@ async fn runtime_shutdown_waits_for_started_model_settlement_and_blocks_late_eff
         .await
         .expect("accepted");
 
-    // The provider stream is open and owned by the attempt, and the
-    // attempt is held at the exact arbitration barrier: it cannot settle
-    // until this test releases it, whatever cancellation is requested
-    // meanwhile.
     model_pause_reached
         .wait_for(|is_reached| *is_reached)
         .await
@@ -2695,11 +2534,6 @@ async fn runtime_shutdown_waits_for_started_model_settlement_and_blocks_late_eff
         "cancellation request is not provider settlement"
     );
 
-    // The provider emulator deliberately ignores cancellation until this
-    // explicit release. This is the physical settlement proof: releasing
-    // it first, and the arbitration barrier only afterwards, means the
-    // attempt's next arbitration observes the provider's own terminal
-    // event rather than a stream that is merely pending.
     release_tx.send_replace(true);
     let _ = model_pause_release.send(());
     done_rx
@@ -2742,18 +2576,13 @@ async fn runtime_shutdown_waits_for_started_model_settlement_and_blocks_late_eff
     .await
     .expect("stream-exit channel stays open");
 
-    // A stale release/callback handle retained by the old owner is now a
-    // no-op: it cannot start another provider request or append a fact.
     release_tx.send_replace(false);
     release_tx.send_replace(true);
-    // Give the runtime's executor a real scheduling opportunity: any
-    // task that *could* still act would run before this join returns.
     tokio::task::yield_now().await;
     tokio::spawn(async {})
         .await
         .expect("a scheduling opportunity for any surviving owner");
 
-    // A stale admission callback handle is refused too.
     let inner = runtime
         .weak_inner()
         .upgrade()
@@ -2946,7 +2775,6 @@ async fn shutdown_waits_for_reserved_resume_physical_and_durable_rollback() {
     assert!(!shutdown.is_finished());
     release_staged.send(()).unwrap();
     published_rx.await.unwrap();
-    // This gate is after rollback + durable publication and before admission Drop.
     assert!(
         !staged_root.exists(),
         "physical rollback removed its exact incarnation"

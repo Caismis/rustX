@@ -1,6 +1,3 @@
-//! Bounded passes over the retained source. Only request-sized lookbehind
-//! survives each exact-match window, even for a file with no newlines.
-
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -111,8 +108,6 @@ fn replay(
         if text.is_empty() {
             return Ok(());
         }
-        // A kept CR and an inserted LF (or a deletion between the two)
-        // must still denote two line breaks after splicing.
         if ends_with_cr && text.starts_with('\n') {
             output.write_all(b"\n")?;
         }
@@ -261,8 +256,6 @@ fn chunk_len(remaining: u64) -> usize {
     usize::try_from(remaining).unwrap_or(usize::MAX).min(CHUNK)
 }
 
-/// Hold an incomplete scalar and a trailing CR until the next read so
-/// even the first observed line ending can straddle two raw chunks.
 fn scan(
     source: &mut (impl Read + Seek),
     mut remaining: u64,
@@ -342,9 +335,6 @@ impl<'a> Exact<'a> {
         self.window.push_str(chunk);
         for (edit, hits) in self.edits.iter().zip(&mut self.hits) {
             let anchor = edit.old_text.as_ref();
-            // Only matches ending in the new chunk can be new. Resume past
-            // the previous match as well, preserving str::split's greedy,
-            // non-overlapping occurrence count for self-overlapping anchors.
             let resume =
                 usize::try_from(hits.end.saturating_sub(self.base)).expect("window offset");
             let start = self
@@ -406,8 +396,6 @@ impl<'a> Exact<'a> {
                 .into());
             }
         }
-        // Validate overlap even for a redundant edit. Keeping its source
-        // bytes avoids reformatting a mixed-ending range in a useful batch.
         plan.retain(|edit| {
             let input = &self.edits[edit.index];
             input.old_text != input.new_text || self.hits[edit.index].count == 0

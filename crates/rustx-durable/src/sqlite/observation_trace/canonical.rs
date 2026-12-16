@@ -1,4 +1,3 @@
-//! Trace summaries from the original canonical message.
 use super::{
     Connection, ConversationStoreError, HEADER_ENCODED_MAX, TraceCanonicalSummary, TraceFieldKind,
     TraceFieldSource, TraceToolProposalSummary, storage,

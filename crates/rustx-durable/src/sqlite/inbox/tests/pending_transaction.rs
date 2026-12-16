@@ -1,6 +1,3 @@
-//! Force both claim/mutation orders through the real Session writer. A probe
-//! holds the first transaction while the second batch reaches the writer queue.
-
 use crate::sqlite::*;
 use crate::{CanonicalStore, InboxStore, JournalStore};
 use crate::{InboundDraft, TranscriptItem};
@@ -128,8 +125,6 @@ pub fn claim_mutation_race(mutation: Operation, claim_first: bool, retain_anothe
     if retain_another {
         first.accept_inbound(draft("retained")).unwrap();
     }
-    // Deliberately retain the pre-mutation selection: only its finite watermark
-    // is passed to claim. It must never supply post-commit content or membership.
     let selected = first.select_pending_batch().unwrap().unwrap();
     let expected = PendingInboundRef {
         sequence: accepted.sequence,
@@ -190,8 +185,6 @@ pub fn claim_mutation_race(mutation: Operation, claim_first: bool, retain_anothe
                 .unwrap(),
         );
     }
-    // Full equality covers occurrence identity, order, content, revision, cursor
-    // and correlation; the old selected payload cannot leak into the receipt.
     assert_eq!(receipt, expected_receipt);
     assert_claim_read_models(&first, &second, &receipt, &path);
 }
@@ -251,8 +244,6 @@ pub fn assert_claim_read_models(
             }
         );
     }
-    // Reopen to assert only committed facts survived; stale remove did not
-    // delete canonical transcript state, successful remove left no phantom row.
     let reopened = SqliteConversationStore::open(
         ConversationId::new("conv_129ce50d-d90b-7244-8587-63d3f10932a9"),
         path,

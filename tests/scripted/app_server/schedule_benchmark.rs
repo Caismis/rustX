@@ -1,4 +1,3 @@
-//! Explicit resource measurement over native allocation/open/validate/read/close.
 #![allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 use super::*;
 use crate::durable::{CanonicalStore, SqliteConversationStore, conversation_store_open_count};
@@ -96,7 +95,6 @@ async fn measure_native_scheduler_reconciliation() {
         kind: InboundKind::Message,
         timestamp: Some(chrono::Utc::now()),
     });
-    // Seed the already-published fixture Session before the large catalog exists.
     let access = f
         .manager
         .sessions

@@ -1,6 +1,3 @@
-//! Terminal settlement regressions: durable inbound results, workflow output
-//! ordering, shared-workspace effects, and bounded terminal publication retry.
-
 use super::*;
 use crate::durable::ConversationInboundCapability;
 use crate::runtime::subagent::process::PhysicalOutcome;
@@ -71,14 +68,7 @@ async fn a_successful_child_settles_through_the_durable_inbound() {
         .await
         .expect("settled");
     assert_eq!(settled.state, SubagentState::Succeeded);
-    // Issue #178: the successful answer content never rides the live
-    // observation/control projection — `detail` is diagnostics-only,
-    // and the durable pending inbound below is the one result channel.
     assert_eq!(settled.detail, None);
-    // The result entered the parent's durable pending inbound with the
-    // child agent provenance, exactly once — preceded by the
-    // runtime-authored correlation notice of the same atomic
-    // publication (Issue #192).
     let pending = plane
         .store
         .select_pending_batch()
@@ -292,9 +282,6 @@ async fn a_workflow_child_closes_native_lifecycle_without_parent_inbound() {
         1,
         "the Workflow value is committed exactly once with the child terminal fact"
     );
-    // The live Workflow result channel is the registry's committed
-    // value, not the observation snapshot (Issue #178): the snapshot
-    // detail is diagnostics-only even for a successful Workflow child.
     assert_eq!(settled.detail, None);
     assert_eq!(
         plane.registry.workflow_agent_output(&accepted.subagent_id),
@@ -447,7 +434,6 @@ async fn cancellation_is_canonical_over_a_late_result() {
         .wait_until_settled(&accepted.subagent_id)
         .await
         .expect("settled");
-    // The committed cancellation intent wins over the late success.
     assert_eq!(settled.state, SubagentState::Cancelled);
     let pending = plane
         .store
@@ -460,11 +446,8 @@ async fn cancellation_is_canonical_over_a_late_result() {
     ));
 }
 
-/// A normal Agent works in the shared Session workspace: its file
-/// effects stay in place after settlement, and it publishes exactly one
-/// notice/report pair through canonical inbound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one cohesive retained-notice regression
+#[allow(clippy::too_many_lines)]
 async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjacent_notice() {
     let plane = plane(4);
     let child = stage_stubborn(&plane);
@@ -504,7 +487,6 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjac
         "the notice and the report, exactly once each"
     );
 
-    // The adjacent runtime-authored notice, ordered first.
     let notice = &pending.items[0];
     assert_eq!(
         notice.message.id,
@@ -542,7 +524,6 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjac
         "the inactive Agent workspace is not a disposable terminal handoff"
     );
 
-    // The terminal report remains last and purely child-authored.
     let report = &pending.items[1];
     assert!(
         notice.sequence < report.sequence,
@@ -569,16 +550,12 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjac
         "the child-authored report is never amended with runtime facts"
     );
 
-    // Exactly one terminal fact committed for the child.
     assert_eq!(
         published_terminal_states(&plane, &accepted.subagent_id),
         vec![SubagentTerminalState::Succeeded]
     );
 }
 
-/// A failed activation leaves its completed effects in the shared
-/// workspace (failure is not rollback) and publishes one runtime-authored
-/// failure notice, without physical paths.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_agent_leaves_shared_effects_and_publishes_one_runtime_notice() {
     let plane = plane(4);
@@ -624,7 +601,6 @@ async fn a_terminal_publication_failure_is_retried_then_abandoned() {
     let plane = plane(4);
     let child = stage_exit0(&plane);
     let accepted = start(&plane, &start_spec("inspect")).await;
-    // The initial publication plus both bounded retries fail.
     plane.store.arm_fail_accept_times(3);
     child
         .complete(ChildResultStatus::Succeeded, Some("the answer"))
@@ -639,8 +615,6 @@ async fn a_terminal_publication_failure_is_retried_then_abandoned() {
         SubagentPublication::Abandoned
     );
     assert_eq!(settled.state, SubagentState::PublishingTerminal);
-    // Issue #462 (B18): the child process was physically settled; that
-    // proof alone never clears the independent publication failure.
     assert_eq!(
         settled.settlement.physical,
         SubagentPhysicalSettlement::Proven
@@ -665,7 +639,6 @@ async fn a_terminal_publication_failure_is_retried_then_abandoned() {
         AgentState::Unavailable
     );
 
-    // Nothing reached the durable authority.
     assert!(
         plane
             .store
@@ -736,9 +709,6 @@ async fn physical_settlement_failure_keeps_terminal_retry_classification_stable(
     );
 }
 
-/// A physically settled child still owns its capacity while its frozen
-/// terminal candidate is unresolved. Once the identical publication is
-/// durably accepted, the slot is released and the next commit may win.
 #[tokio::test]
 async fn publishing_terminal_retains_capacity_until_durable_settlement() {
     let plane = plane(1);
@@ -802,9 +772,6 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         .wait_until_settled(&accepted.subagent_id)
         .await
         .expect("settled");
-    // A retry of the same correlated publication is an idempotent
-    // no-op, never a second message. Rebuild the byte-identical pair:
-    // the frozen candidate timestamp is the committed one.
     let first = plane
         .store
         .select_pending_batch()

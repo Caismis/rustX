@@ -1,5 +1,3 @@
-//! Admission and settlement of one fixed foreground leaf.
-
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -21,7 +19,6 @@ use super::{
     NativeInvocationServices, ProgrammaticOutput, authorize, terminal,
 };
 
-/// The exact leaf registrations and execution authority granted to one caller.
 pub(crate) struct NativeInvocationScope<'a> {
     pub(super) services: &'a NativeInvocationServices,
     registrations: &'a [ToolRegistration],
@@ -82,8 +79,6 @@ pub(crate) enum LeafInvocationEvent {
     Authorizing,
 }
 
-/// Only the Workflow compiler can request the Code transport. A field in a
-/// normal Tool's JSON must still pass the original model-facing schema.
 pub(crate) enum FixedLeafArguments {
     Native(Value),
     WorkflowCode(Value),
@@ -101,8 +96,6 @@ pub(super) struct LeafExecutionOptions<'a> {
     pub(super) code_review: Option<&'a Value>,
     pub(super) stdout: Option<BoundedStdoutCapture>,
     pub(super) programmatic_output: Option<&'a ProgrammaticOutput>,
-    /// The program owner must close admission as soon as a local guard fails.
-    /// The leaf then keeps driving its original settlement plane with capacity held.
     pub(super) on_control_failure: Option<&'a (dyn Fn(&str) + Send + Sync)>,
     pub(super) on_outcome_unknown: Option<&'a (dyn Fn() + Send + Sync)>,
 }
@@ -150,7 +143,7 @@ pub(crate) async fn invoke_fixed_leaf(
     .await
 }
 
-#[allow(clippy::too_many_lines)] // The preparation, authorization and execution frontiers are linear.
+#[allow(clippy::too_many_lines)]
 pub(super) async fn invoke(
     scope: &NativeInvocationScope<'_>,
     id: ToolInvocationId,
@@ -168,7 +161,6 @@ pub(super) async fn invoke(
         result,
         settlement: ToolSettlementCertainty::Confirmed,
     };
-    // Even a queued call may not prepare or authorize after its owner closes.
     if cancellation.is_cancelled() {
         let result = cancelled();
         observe(LeafInvocationEvent::Fact(NativeInvocationFact::Completed {
@@ -192,8 +184,6 @@ pub(super) async fn invoke(
             "Workflow Code runner changed during preparation".into(),
         ));
     }
-    // The exact same frozen object supplies permission, human approval,
-    // durable audit identity and, only after authorization, the stdin bytes.
     let reviewed = options
         .code_review
         .unwrap_or(&prepared.invocation.arguments);

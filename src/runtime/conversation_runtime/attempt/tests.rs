@@ -1,7 +1,5 @@
 use crate::runtime::conversation_runtime::test_support::*;
 
-/// Cancelling an unknown attempt identity fails explicitly and never
-/// cancels a different attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_unknown_attempt_fails_typed() {
     let fixture = headless_fixture().await;
@@ -13,12 +11,6 @@ async fn cancel_unknown_attempt_fails_typed() {
     );
 }
 
-/// Issue #12 (M9b), cancellation wins before start — through the real
-/// runtime control path. The attempt is parked immediately before the
-/// model-turn start arbitration; `cancel_current_attempt` fully
-/// completes while the execution is parked, so cancellation provably
-/// linearized first: no provider request, no `ModelRequestStarted`, no
-/// Request Snapshot, and no request-scoped context commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_before_model_turn_start_never_starts_the_request() {
     use crate::agent::execution::test_sync::StartBoundaryPause;
@@ -45,9 +37,6 @@ async fn cancellation_before_model_turn_start_never_starts_the_request() {
         .await
         .expect("accepted");
 
-    // The attempt is parked immediately before the cancellation-vs-start
-    // arbitration: preparation completed, nothing request-scoped
-    // committed, no provider request exists.
     pre_start.await_park(1).await;
     let attempt = AttemptId::for_conversation(
         &ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e"),
@@ -119,10 +108,6 @@ async fn cancellation_before_model_turn_start_never_starts_the_request() {
     );
 }
 
-/// Issue #12 (M9b), start wins, then cancellation: the durable start
-/// commit linearizes first, the provider request is in flight, and the
-/// later cancellation settles exactly that started request — it can
-/// never be reclassified as never-started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn started_request_then_cancellation_settles_the_in_flight_request() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -145,9 +130,6 @@ async fn started_request_then_cancellation_settles_the_in_flight_request() {
         .await
         .expect("accepted");
 
-    // The provider request is in flight and parked. The durable start
-    // commit therefore already won — the provider is only invoked after
-    // a successful start commit.
     let mut parked = model.parked();
     parked
         .wait_for(|is_parked| *is_parked)
@@ -204,7 +186,6 @@ async fn started_request_then_cancellation_settles_the_in_flight_request() {
         1,
         "no second provider request exists"
     );
-    // The partial is retained, and the cancellation terminal remains last.
     let journal = store.read_events(None, 128).expect("journal").events;
     assert!(
         matches!(

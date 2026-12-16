@@ -1,9 +1,3 @@
-//! The private, bounded content contract for a compaction summary.
-//!
-//! The model's JSON is temporary operation data. Only its deterministic
-//! Markdown rendering becomes the existing derived-summary content; neither
-//! the generated content nor its source labels confer any authority.
-
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -12,12 +6,8 @@ use serde_json::{Value, json};
 
 use crate::model::structured::{ResponseSchema, STRUCTURED_OUTPUT_BYTES_MAX};
 
-/// Escaping `&` costs at most five bytes per input byte. JSON punctuation
-/// covers list prefixes and indentation. Reserve 1 KiB for static headings
-/// and empty sections. The complete next request must still fit its model.
 pub(crate) const RENDERED_SUMMARY_BYTES_MAX: usize = 5 * STRUCTURED_OUTPUT_BYTES_MAX + 1024;
 
-/// The one schema used for both provider-native and prompted output.
 pub(crate) fn response_schema() -> ResponseSchema {
     static SCHEMA: OnceLock<ResponseSchema> = OnceLock::new();
     SCHEMA
@@ -82,12 +72,6 @@ struct SummaryProgress {
     blocked: Vec<String>,
 }
 
-/// Apply summary-domain limits and render a schema-validated Auxiliary value.
-/// The typed deserialization independently enforces the same closed shape.
-///
-/// Errors are deliberately static: generated content must not leak into
-/// routine diagnostics. The Auxiliary boundary validates the complete JSON
-/// text, including its byte limit, before calling this function.
 pub(crate) fn render(value: Value) -> Result<String, &'static str> {
     let summary: SummaryContent =
         serde_json::from_value(value).map_err(|_| "invalid structured summary shape")?;
@@ -159,8 +143,6 @@ fn append_section(output: &mut String, heading: &str, entries: &[String]) {
     }
 }
 
-/// Keep generated text inside its list item, even when it contains Markdown
-/// block delimiters or strings resembling trusted file metadata tags.
 fn append_item(output: &mut String, text: &str) {
     for (index, line) in text.trim().lines().enumerate() {
         output.push_str(if index == 0 { "- " } else { "  " });

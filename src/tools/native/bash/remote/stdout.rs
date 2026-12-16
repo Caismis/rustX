@@ -1,5 +1,3 @@
-//! Transfer one sealed Workflow stdout. Only the Client opens the capture, and
-//! only the invoking Session reserves and publishes the resulting artifact.
 use std::io::{self, Write as _};
 
 use base64::Engine as _;
@@ -30,7 +28,6 @@ impl RemoteBash {
         output: Option<BashCaptureState>,
         mut result: ToolExecutionResult,
     ) -> ToolExecutionResult {
-        // The raw file is private to this transfer, never a text continuation.
         result.managed_output = None;
         let mut discard = snapshot.physical_settlement_proven;
         if result.status == ToolExecutionStatus::Success {
@@ -53,8 +50,6 @@ impl RemoteBash {
                     stdout.publish(Ok(captured));
                 }
                 Err(error) if !context.cancellation.is_cancelled() => {
-                    // A transfer failure leaves the only sealed original with
-                    // the binding owner. A failed capture has no such original.
                     discard &= matches!(
                         output,
                         Some(BashCaptureState::Partial | BashCaptureState::Unavailable)
@@ -135,8 +130,6 @@ impl RemoteBash {
             writer
         } else {
             let captured = StdoutContent::Inline(inline);
-            // JSON escaping and the diagnostic fields also count toward the
-            // value budget. Never drop bytes just to make the envelope fit.
             if capture.format == StdoutFormat::Code
                 || matches!(result.content.as_slice(), [ToolResultContent::Json { value }] if capture.fits_inline(value, &captured))
             {
@@ -312,8 +305,6 @@ mod tests {
             .unwrap();
         assert!(publication.finish(4, digest.clone(), &active).is_err());
 
-        // Lose the destination before the durability barrier. Neither a failed
-        // publication nor an unavailable store can yield a successful reference.
         let publication = Publication::start(&store)
             .await
             .unwrap()

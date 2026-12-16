@@ -306,9 +306,8 @@ fn every_checkpoint_transaction_stage_fault_exposes_only_the_old_complete_state(
     }
 }
 
-/// The frozen request snapshot used by the request-start tests.
 #[test]
-#[allow(clippy::too_many_lines)] // One native checkpoint/start/recovery proof for all four typed pairings.
+#[allow(clippy::too_many_lines)]
 fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execution() {
     use rustx_types::context::checkpoint::{
         CheckpointBlockIndex, CheckpointCallCoordinate, CheckpointItem, CheckpointMessage,
@@ -613,7 +612,7 @@ fn request_start_is_atomic_and_reconstructs_from_durable_history() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One atomicity/replay scenario and its complete durable observations.
+#[allow(clippy::too_many_lines)]
 fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
     let store = store();
     let base = user_message("base", "base");
@@ -730,10 +729,6 @@ fn contribution_emission_is_atomic_with_start_and_exactly_replayed() {
     );
 }
 
-/// The Todo cooldown origin is assigned inside the same transaction that
-/// installs request-scoped context and the canonical Agent Status. Two
-/// context appends therefore produce one semantic progress unit, and the
-/// committed reminder starts with zero elapsed progress of its own.
 #[test]
 fn todo_origin_is_assigned_at_the_post_context_start_boundary() {
     let store = store();
@@ -802,8 +797,6 @@ fn todo_origin_is_assigned_at_the_post_context_start_boundary() {
         } if committed == &emission
     ));
 
-    // An exact replay verifies the same store-assigned origin and does
-    // not advance the sequence a second time.
     let replay = store
         .commit_model_turn_start(
             &[
@@ -829,10 +822,6 @@ fn todo_origin_is_assigned_at_the_post_context_start_boundary() {
     assert_eq!(store.current_logical_step_progress().unwrap(), 1);
 }
 
-/// Todo's four-unit window is measured from the committed origin, not
-/// from the status preparation snapshot. Later fresh primary starts add
-/// exactly one unit each; an overflow retry, a status-free retry, and
-/// request-scoped context do not create another unit.
 #[test]
 fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zero() {
     let store = store();
@@ -873,9 +862,6 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
         .logical_step_origin;
     assert_eq!(origin, 1);
 
-    // The overflow request belongs to the already-started first logical
-    // step. It is a real start snapshot, but it cannot consume cooldown
-    // progress or move the emission origin.
     let retry_revision = store.load_head().unwrap().revision;
     let mut overflow_retry =
         progress_request_snapshot("attempt-1", "1", 1, retry_revision, Vec::new());
@@ -941,9 +927,6 @@ fn logical_step_progress_counts_later_fresh_starts_once_and_overflow_retries_zer
     );
 }
 
-/// Typed projection compaction retires model-visible history, but it is not Todo
-/// progress. In particular, retiring the Agent Status message does not
-/// reset or consume the durable reminder window.
 #[test]
 fn compaction_does_not_reset_or_advance_logical_step_progress() {
     let store = store();
@@ -1015,9 +998,6 @@ fn compaction_does_not_reset_or_advance_logical_step_progress() {
     );
 }
 
-/// Time and Background are optional presentation modules in one status
-/// generation. Their canonical status membership is not another logical
-/// primary start, so enabling either one cannot move Todo's cadence.
 #[test]
 fn optional_status_modules_do_not_add_logical_step_progress_units() {
     let store = store();
@@ -1294,9 +1274,6 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
         )
         .unwrap();
     assert_eq!(snapshots, 0);
-    // Correcting only the injected damage proves the snapshot/context fixture
-    // is otherwise valid: the obsolete input is rejected, while freezing
-    // current history lets this actual-request identity start exactly once.
     store
         .lock()
         .unwrap()
@@ -1334,9 +1311,6 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     );
 }
 
-/// Issue #12 (M9b): the request-scoped context, the Request Snapshot,
-/// and the `ModelRequestStarted` fact commit in one transaction; the
-/// snapshot's Surface revision is the head the context appends created.
 #[test]
 fn model_turn_start_commits_context_snapshot_and_event_atomically() {
     let store = store();
@@ -1375,7 +1349,6 @@ fn model_turn_start_commits_context_snapshot_and_event_atomically() {
     assert_eq!(head.revision, base_revision.next());
     assert_eq!(head.active_message_ids.len(), 2);
     assert_eq!(store.load_canonical().unwrap().len(), 2);
-    // The snapshot's revision resolves to the post-context surface.
     let reconstructed = store
         .reconstruct_model_request(&snapshot.request_id)
         .expect("reconstruct");
@@ -1383,18 +1356,15 @@ fn model_turn_start_commits_context_snapshot_and_event_atomically() {
         reconstructed.messages.to_vec(),
         rustx_types::model::input::canonical_input(&[a.clone(), context.clone()])
     );
-    // An exact retry is idempotent and returns the original start fact.
     let retried = store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
         .expect("exact retry");
     assert_eq!(retried.started.sequence, started.started.sequence);
-    // A retry whose context differs from the committed facts fails.
     let different = request_context_message("ctx-1", "different content");
     assert!(matches!(
         store.commit_model_turn_start(std::slice::from_ref(&different), &snapshot, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    // A retry missing a committed context message fails.
     let missing = request_context_message("ctx-2", "never committed");
     assert!(
         store
@@ -1403,11 +1373,6 @@ fn model_turn_start_commits_context_snapshot_and_event_atomically() {
     );
 }
 
-/// Issue #12 (M9b): the durable request-start authority binds the exact
-/// ordered request-scoped context of a request. An idempotent retry must
-/// prove exact ordered equality — an empty retry, a prefix, a reorder, an
-/// extra message, and a same-ids/different-body retry all fail — so the
-/// retried start can never substitute a different context set.
 #[test]
 fn model_turn_start_retry_enforces_exact_ordered_context_equality() {
     let store = store();
@@ -1425,38 +1390,32 @@ fn model_turn_start_retry_enforces_exact_ordered_context_equality() {
         .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &snapshot, Utc::now())
         .expect("start commits");
 
-    // The exact ordered retry is idempotent and returns the original fact.
     let retried = store
         .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &snapshot, Utc::now())
         .expect("exact ordered retry");
     assert_eq!(retried.started.sequence, started.started.sequence);
 
-    // Empty retry fails: the complete ordered set is required.
     assert!(
         store
             .commit_model_turn_start(&[], &snapshot, Utc::now())
             .is_err()
     );
-    // Prefix retry fails.
     assert!(
         store
             .commit_model_turn_start(std::slice::from_ref(&ctx1), &snapshot, Utc::now())
             .is_err()
     );
-    // Reordered retry fails.
     assert!(
         store
             .commit_model_turn_start(&[ctx2.clone(), ctx1.clone()], &snapshot, Utc::now())
             .is_err()
     );
-    // Extra message fails.
     let extra = request_context_message("ctx-3", "extra");
     assert!(
         store
             .commit_model_turn_start(&[ctx1.clone(), ctx2.clone(), extra], &snapshot, Utc::now())
             .is_err()
     );
-    // Same ids with a different body fails.
     let different = request_context_message("ctx-1", "changed body");
     assert!(
         store
@@ -1465,26 +1424,12 @@ fn model_turn_start_retry_enforces_exact_ordered_context_equality() {
     );
 }
 
-/// Issue #12 (M9b): the fresh model-turn start validates the exact
-/// ordered request-scoped context against the snapshot's frozen
-/// `request_context_ids` BEFORE any durable mutation. The one input
-/// validation rule is shared with the retry path, so an invalid first
-/// commit can never append context while persisting a snapshot whose
-/// `request_context_ids` disagrees with what it just appended.
-///
-/// The frozen authority is the ordered `MessageId` set: the snapshot
-/// does not duplicate request-scoped message bodies, so on the fresh
-/// path the supplied bodies are the truth being committed (there is no
-/// prior fact to disagree with). Same-ids/different-body is therefore a
-/// retry-path invariant, proved by
-/// `model_turn_start_retry_enforces_exact_ordered_context_equality`.
 #[test]
 fn model_turn_start_fresh_commit_rejects_context_snapshot_mismatch() {
     let a = user_message("a", "A");
     let ctx1 = request_context_message("ctx-1", "first context");
     let ctx2 = request_context_message("ctx-2", "second context");
 
-    // A fresh start carrying the exact ordered context commits.
     let committed = store();
     committed.initialize(std::slice::from_ref(&a)).unwrap();
     let base_revision = committed.load_head().unwrap().revision;
@@ -1497,9 +1442,6 @@ fn model_turn_start_fresh_commit_rejects_context_snapshot_mismatch() {
         .commit_model_turn_start(&[ctx1.clone(), ctx2.clone()], &exact, Utc::now())
         .expect("the exact ordered fresh start commits");
 
-    // Every mismatched ordered id set is rejected up front: the Surface
-    // never advances, the canonical Ledger never gains the context, and
-    // no RequestSnapshot or ModelRequestStarted fact is committed.
     let mismatches: Vec<(Vec<MessageBlock>, Vec<MessageId>)> = vec![
         (vec![ctx1.clone(), ctx2.clone()], vec![]),
         (
@@ -1556,9 +1498,6 @@ fn model_turn_start_fresh_commit_rejects_context_snapshot_mismatch() {
     }
 }
 
-/// Issue #12 (M9b): a failure at any internal stage of the start
-/// transaction rolls back the request-scoped context, the snapshot, and
-/// the start fact together.
 #[test]
 fn model_turn_start_fault_at_each_stage_rolls_back_everything() {
     for fault in [
@@ -1604,7 +1543,6 @@ fn model_turn_start_fault_at_each_stage_rolls_back_everything() {
             store.read_events(None, 32).unwrap().events.is_empty(),
             "{fault:?}: no start fact exists"
         );
-        // The store recovers: the identical start commits cleanly.
         store
             .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
             .expect("the identical start commits after the injected failure");
@@ -1766,27 +1704,20 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
     let child_a = AgentId::new("agent-a");
     let child_b = AgentId::new("agent-b");
 
-    // A terminal for a child with no durable ownership fact is an
-    // invalid reference: the deterministic ownership-identity lookup
-    // finds no opening fact.
     assert!(matches!(
         publish(50, &child_a, &child_a, "missing-ownership"),
         Err(ConversationStoreError::InvalidReference(_))
     ));
 
-    // The event's repeated child identity is not authority: S owns A,
-    // so a success claiming B and authored by B is rejected.
     own(10, &child_a);
     assert!(matches!(
         publish(10, &child_b, &child_b, "wrong-child"),
         Err(ConversationStoreError::InvalidReference(_))
     ));
 
-    // Correct child provenance succeeds.
     own(11, &child_a);
     publish(11, &child_a, &child_a, "success").expect("correct Agent(A) success");
 
-    // Success must not be Runtime-authored.
     own(12, &child_a);
     {
         let subagent_id =
@@ -1800,7 +1731,6 @@ fn subagent_terminal_provenance_is_authorized_by_ownership_fact() {
         ));
     }
 
-    // A failed/cancelled/interrupted terminal must not be Agent-authored.
     own(13, &child_a);
     {
         let subagent_id =
@@ -1974,8 +1904,6 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
         .unwrap();
     {
         let connection = store.lock().unwrap();
-        // Deliberately corrupt retained original authority, bypassing the
-        // derived catalog FK that ordinarily prevents this deletion.
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
@@ -2315,8 +2243,6 @@ fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut(
     );
 }
 
-/// T14/T19/T20: hidden Context uses its actual immutable C source, and a
-/// giant `FreshInbound` identity keeps its native placement without body cloning.
 #[test]
 fn t14_t19_t20_status_receipt_preserves_giant_source_identity_and_placement() {
     let store = store();

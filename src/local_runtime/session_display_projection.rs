@@ -1,55 +1,9 @@
-//! The one-shot Session display-projection publisher (Issue #386).
-//!
-//! A fresh Session's persisted `display_preview` is `None` until its root
-//! lineage commits its first ordinary user message. The composition paths
-//! arm exactly one publisher per affected root runtime: a task that
-//! reads the runtime's finite canonical metadata slot. That slot preserves
-//! the first ordinary User boundary, including a settled absent preview,
-//! and publishes its source-derived bounded line
-//! through the same once-only catalog mutation every other publication seam
-//! uses.
-//!
-//! The projection is derived display metadata, so failure here must never
-//! touch the canonical path: a failed subscription, a failed render, or a
-//! failed catalog write is logged and forgotten — no replay, no resubmission,
-//! no error toward the turn. Publication is one-shot: after the first
-//! qualifying commit the task exits whether or not that commit rendered text
-//! or the write succeeded, and later inputs never retrigger it. When the
-//! metadata slot closes (runtime unloaded or dropped) before any
-//! qualifying commit, the task exits quietly.
-//!
-//! The publisher holds the Session's catalog through a *weak* handle, so an
-//! armed publisher never extends native product ownership past the Session's
-//! own lifetime: dropping the product releases the catalog immediately, and
-//! a publisher that observes its commit while teardown is already underway
-//! simply exits — the next composition's repair seam settles the projection.
-
 use std::sync::Weak;
 
 use crate::runtime::conversation_runtime::ConversationRuntime;
 
 use super::session::{SessionCatalog, SessionId};
 
-/// Arms the one-shot display-projection publisher on an inert root runtime.
-///
-/// `catalog` must come from [`super::session_controller::SessionController::downgrade_catalog`]:
-/// never a strong controller clone, so arming cannot keep native product
-/// ownership alive after the Session itself is gone.
-///
-/// **Precondition, enforced by the composition callers**: the Session's root
-/// conversation had no ordinary user boundary when this runtime was composed,
-/// so the first qualifying commit in this runtime's lifetime *is* the
-/// Session's first boundary — including a previously accepted-but-never-
-/// adopted pending inbound that activation recovers. Branch-node runtimes and
-/// subagent/child conversations are never armed: the projection is
-/// Session-level root-lineage metadata.
-///
-/// The subscription is taken while the runtime is still inert (pre-
-/// activation), which is exactly when
-/// [`ConversationRuntime::session_observation_metadata`] linearizes, so no commit
-/// can slip between arming and activation. Arming never fails the caller: a
-/// subscription error is logged and the Session simply keeps `None` until the
-/// explicit repair seam runs.
 pub(crate) fn arm_display_projection(
     catalog: Weak<tokio::sync::Mutex<SessionCatalog>>,
     session_id: SessionId,
@@ -85,22 +39,13 @@ pub(crate) fn arm_display_projection(
                 continue;
             };
             let Some(preview) = preview else {
-                // The Session's first ordinary user message has no renderable
-                // text. That is a settled `None`, not a reason to wait for a
-                // later message.
                 #[cfg(test)]
                 finish(&probe, false, false);
                 return;
             };
-            // The one test-only interleaving seam: the subject is derived and
-            // the projection is still known absent, and no Catalog lock is
-            // held. See `publication_test_support`.
             #[cfg(test)]
             publication_test_support::park(&session_id).await;
             let Some(catalog) = catalog.upgrade() else {
-                // The Session's native ownership is already gone: the runtime
-                // is being torn down with this commit still in flight. The
-                // next composition's repair seam derives the projection.
                 #[cfg(test)]
                 finish(&probe, true, false);
                 return;
@@ -116,8 +61,6 @@ pub(crate) fn arm_display_projection(
                     finish(&probe, true, published);
                 }
                 Err(error) => {
-                    // The committed canonical input is unaffected; the row
-                    // falls back to identity until the explicit repair seam.
                     tracing::warn!(
                         %session_id,
                         %error,
@@ -132,17 +75,11 @@ pub(crate) fn arm_display_projection(
     });
 }
 
-/// What the armed publisher did, observable by tests without sleeps.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct DisplayProjectionProbe {
-    /// The publisher task finished: it handled its first qualifying commit
-    /// (published, skipped, or failed) or exited on queue close.
     pub(crate) finished: bool,
-    /// A publish was attempted: the first qualifying commit rendered a line.
     pub(crate) attempted: bool,
-    /// The catalog accepted the projection (`false` on failure or on a lost
-    /// once-only race).
     pub(crate) published: bool,
 }
 
@@ -199,22 +136,6 @@ fn finish(
     });
 }
 
-/// The one test-only interleaving seam of display-projection publication.
-///
-/// Both publication paths — the one-shot publisher armed on a root runtime and
-/// the explicit repair seam — park here at exactly the same phase: **after**
-/// the subject has been derived (the store read is done, the projection is
-/// known absent) and **before** the Catalog mutex is acquired for the
-/// once-only write. That is the only window in which a competing rename,
-/// settings commit, deletion, or second repair can reach the Catalog first, so
-/// it is the only window a race regression needs.
-///
-/// Parking here deliberately holds no Catalog lock: a gate that held it would
-/// block the very reads whose staleness the regression is about.
-///
-/// Gates are keyed by Session identity and held by weak reference, so two
-/// fixtures running in parallel cannot park each other's Sessions and a gate
-/// whose test finished stops parking anything.
 #[cfg(test)]
 pub(crate) mod publication_test_support {
     use std::sync::{Arc, Mutex, Weak};
@@ -248,7 +169,6 @@ pub(crate) mod publication_test_support {
     }
 
     impl PublicationGate {
-        /// Resolves once `count` publications are parked at the seam together.
         pub(crate) async fn parked(&self, count: usize) {
             self.arrivals
                 .subscribe()
@@ -257,14 +177,11 @@ pub(crate) mod publication_test_support {
                 .expect("the gate outlives its parked publications");
         }
 
-        /// Releases every parked publication, and every later one.
         pub(crate) fn release(&self) {
             self.release.send_replace(true);
         }
     }
 
-    /// The production-side seam. Compiled only in test builds; an unarmed
-    /// Session never parks.
     pub(crate) async fn park(session_id: &SessionId) {
         let gate = GATES
             .lock()

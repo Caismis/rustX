@@ -383,7 +383,7 @@ fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Real compaction, later Tool admission, and client admission.
+#[allow(clippy::too_many_lines)]
 fn resumed_agent_origin_survives_creation_call_compaction() {
     use rustx_types::runtime::identity::SubagentId;
     use rustx_types::runtime::subagent::AgentActivationOrigin;
@@ -559,13 +559,6 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     assert!(store.load_agent_authority(&agent).is_ok());
 }
 
-/// A normal subagent terminal publication commits through
-/// `accept_subagent_terminal` — the one durable authority for
-/// `SubagentTerminalPublished` (Issue #192). The retry of a notice-free
-/// non-success publication is an idempotent no-op, a semantically
-/// different retry of the same child conflicts deterministically, and
-/// the obsolete generic `accept_inbound_with_event` path rejects the
-/// payload so it can never bypass the terminal-publication contract.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
@@ -577,7 +570,6 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
         rustx_types::runtime::identity::AgentId::new(format!("agent-{subagent_id}"));
     own_normal_subagent(&store, &subagent_id, &child_agent_id);
 
-    // A failed terminal: one runtime-authored message, no notice.
     let (report, event) = non_success_publication(
         &store,
         &subagent_id,
@@ -586,9 +578,6 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
         "subagent failed: boom",
     );
 
-    // The obsolete generic path can no longer publish a normal subagent
-    // terminal fact — for either a success-shaped or a failure-shaped
-    // payload.
     assert!(matches!(
         store.accept_inbound_with_event(report.clone(), event.clone(), None),
         Err(ConversationStoreError::InvalidReference(_))
@@ -609,7 +598,6 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
     assert!(!accepted.retried);
     assert_eq!(persisted.sequence, 2, "the ownership commit is sequence 1");
 
-    // The notice-free retry is an idempotent no-op.
     let (notice, retried, persisted_retry) = store
         .accept_subagent_terminal(None, report.clone(), event.clone())
         .unwrap();
@@ -617,9 +605,6 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
     assert!(retried.retried);
     assert_eq!(persisted_retry.sequence, persisted.sequence);
 
-    // A semantically different retry of the same child's terminal —
-    // same canonical identities, changed content — is a deterministic
-    // conflict, never a second publication.
     let (conflicting_report, _) = non_success_publication(
         &store,
         &subagent_id,
@@ -633,8 +618,6 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
     ));
     assert_eq!(store.load_pending().unwrap().len(), 1, "exactly once");
 
-    // Provenance: a failed terminal must be Runtime-authored — an
-    // Agent-authored one is rejected before anything is accepted.
     let other = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
     let other_child = rustx_types::runtime::identity::AgentId::new("agent-other");
     own_normal_subagent(&store, &other, &other_child);
@@ -655,11 +638,6 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
     assert_eq!(store.load_pending().unwrap().len(), 1);
 }
 
-/// The Issue #192 pair publication: a successful terminal commits the
-/// runtime-authored terminal notice (the parent-model execution
-/// correlation) and the child-authored report in one transaction —
-/// notice first, report (the terminal result) last, the event
-/// committed once.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
@@ -699,8 +677,6 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
         "the notice identifies the task and run without internal IDs: {notice_text}"
     );
 
-    // The retry of the identical pair is an idempotent no-op on both
-    // sides and never re-commits the event.
     let (notice, report, event) =
         success_publication(&store, &subagent_id, &child_agent_id, "the final report");
     let (notice_retry, report_retry, persisted_retry) = store
@@ -711,8 +687,6 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
     assert_eq!(persisted_retry.sequence, persisted.sequence);
     assert_eq!(store.load_pending().unwrap().len(), 2);
 
-    // A notice that is not runtime-authored is rejected before anything
-    // is accepted.
     let other = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
     let other_child = rustx_types::runtime::identity::AgentId::new("agent-other");
     own_normal_subagent(&store, &other, &other_child);
@@ -729,7 +703,6 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
         ),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    // A non-terminal event payload is rejected just as strictly.
     let wrong_event = envelope(
         &conversation_id,
         "not-a-terminal",
@@ -768,9 +741,6 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
     );
 }
 
-/// A durable failure between the pair's acceptances and the event commit
-/// commits nothing: the bounded retry then publishes the pair and the
-/// fact cleanly and exactly once.
 #[test]
 fn subagent_terminal_pair_publication_retries_atomically_after_a_fault() {
     let store = store();
@@ -807,10 +777,6 @@ fn subagent_terminal_pair_publication_retries_atomically_after_a_fault() {
     assert_eq!(store.load_pending().unwrap().len(), 2);
 }
 
-/// The subagent terminal transition is semantically closed (Issue #192):
-/// every combination of event, report, and notice that no legal runtime
-/// decision sequence could produce is rejected deterministically, and a
-/// rejection accepts nothing.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
@@ -836,7 +802,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         );
     };
 
-    // Both the source and exact inline bytes are part of the success receipt.
     let (subagent_id, child) = owned(30);
     let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     let RuntimeEvent::SubagentTerminalPublished {
@@ -864,12 +829,10 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // A success without its runtime-authored terminal notice.
     let (subagent_id, child) = owned(1);
     let (_, report, event) = success_publication(&store, &subagent_id, &child, "report");
     reject(store.accept_subagent_terminal(None, report, event), 0);
 
-    // A success whose notice names a different subagent.
     let (subagent_id, child) = owned(2);
     let (other_id, other_child) = owned(22);
     let (wrong_notice, _, _) = success_publication(&store, &other_id, &other_child, "other");
@@ -880,7 +843,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
     );
     let _ = other_child;
 
-    // A success with a non-canonical report message identity.
     let (subagent_id, child) = owned(3);
     let (notice, mut report, event) = success_publication(&store, &subagent_id, &child, "report");
     report.message_id = Some(MessageId::new("subagent-3-not-the-terminal"));
@@ -889,7 +851,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // A success with the wrong report producer correlation.
     let (subagent_id, child) = owned(4);
     let (notice, mut report, event) = success_publication(&store, &subagent_id, &child, "report");
     report.correlation = Some("subagent-terminal:someone-else".to_owned());
@@ -898,7 +859,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // A success whose notice carries the wrong producer correlation.
     let (subagent_id, child) = owned(5);
     let (mut notice, report, event) = success_publication(&store, &subagent_id, &child, "report");
     notice.correlation = Some("subagent-terminal-notice:someone-else".to_owned());
@@ -907,7 +867,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // A success whose notice has an invalid inbound kind.
     let (subagent_id, child) = owned(6);
     let (mut notice, report, event) = success_publication(&store, &subagent_id, &child, "report");
     notice.kind =
@@ -917,7 +876,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // A terminal event referencing the wrong report message.
     let (subagent_id, child) = owned(7);
     let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     let RuntimeEvent::SubagentTerminalPublished { message_id, .. } = &mut event.event else {
@@ -929,8 +887,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // A non-success terminal must not carry the successful-terminal
-    // notice.
     for (ordinal, state) in [
         (9, SubagentTerminalState::Failed),
         (10, SubagentTerminalState::Cancelled),
@@ -954,7 +910,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         );
     }
 
-    // A non-canonical event identity.
     let (subagent_id, child) = owned(12);
     let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     event.event_id = EventId::new("not-the-canonical-terminal-event");
@@ -963,7 +918,6 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         0,
     );
 
-    // An attempt/turn envelope is not a publication fact's shape.
     let (subagent_id, child) = owned(13);
     let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     event.attempt_id = Some(AttemptId::new("attempt-13"));
@@ -973,17 +927,11 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
     );
 }
 
-/// The notice/report pair is one atomic publication: a retry that finds
-/// exactly one side already durable — a state only a bypass could reach —
-/// is rejected, and the ambiguous conflicting retry of the same
-/// correlation is a deterministic conflict.
 #[test]
 fn subagent_terminal_pair_retry_must_be_unambiguous() {
     let store = store();
     let conversation_id = store.conversation_id().clone();
 
-    // Only the notice side is durable (committed through the plain
-    // acceptance seam): the pair retry must not complete.
     let subagent_id =
         rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 1);
     let child_agent_id =
@@ -1002,7 +950,6 @@ fn subagent_terminal_pair_retry_must_be_unambiguous() {
         "the mismatched pair retry accepted nothing further"
     );
 
-    // Only the report side is durable: symmetric rejection.
     let subagent_id =
         rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
     let child_agent_id =
@@ -1017,8 +964,6 @@ fn subagent_terminal_pair_retry_must_be_unambiguous() {
     ));
     assert_eq!(store.load_pending().unwrap().len(), 2);
 
-    // A committed pair retried with the same correlations but changed
-    // content is a deterministic correlation conflict.
     let subagent_id =
         rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 3);
     let child_agent_id =
@@ -1095,8 +1040,6 @@ fn workflow_ownership_requires_matching_kind_origin_and_parent_conversation() {
             _ => unreachable!(),
         }
         let result = if case == "normal_kind" {
-            // Supply legitimate private authority so this tests the kind/origin
-            // boundary, not an unrelated missing-authority rejection.
             let (event, authority) = admit_agent(invalid);
             target.append_agent_admission(event, &authority)
         } else {
@@ -1134,7 +1077,6 @@ fn workflow_ownership_requires_matching_kind_origin_and_parent_conversation() {
             )
             .unwrap();
         assert_eq!(lifecycle_count, 0, "no partial lifecycle: {case}");
-        // The same exact identity is still admissible after rejection.
         target.append_event(ownership).unwrap();
         let committed = target
             .commit_workflow_agent_terminal(terminal.clone(), output.clone())
@@ -1268,8 +1210,6 @@ fn workflow_agent_value_and_child_terminal_are_one_atomic_transition() {
     );
     assert_eq!(store.read_events(None, 10).unwrap().events.len(), 1);
 
-    // A fault after both event rows are staged must roll the pair back;
-    // the ownership fact is the only durable state left.
     store.arm_fail_event_times(1);
     assert!(
         store
@@ -1285,8 +1225,6 @@ fn workflow_agent_value_and_child_terminal_are_one_atomic_transition() {
     assert_eq!(committed.1.sequence, 3);
     assert_eq!(store.read_events(None, 10).unwrap().events.len(), 3);
 
-    // An ambiguous/idempotent retry returns the same two durable facts and
-    // cannot allocate another lifecycle terminal or value event.
     let retried = store
         .commit_workflow_agent_terminal(terminal, output)
         .expect("idempotent compound retry");
@@ -1294,8 +1232,6 @@ fn workflow_agent_value_and_child_terminal_are_one_atomic_transition() {
     assert_eq!(store.read_events(None, 10).unwrap().events.len(), 3);
 }
 
-/// Every rejection leaves the exact committed prefix untouched; the valid
-/// pair can then commit and retry, including repeated/nested instances.
 #[test]
 fn workflow_terminal_rejects_inconsistent_and_substituted_typed_identities() {
     use rustx_types::runtime::workflow::{WorkflowId, test_instance};
@@ -1364,7 +1300,6 @@ fn workflow_terminal_rejects_inconsistent_and_substituted_typed_identities() {
         );
         let after = store.read_events(None, 100).unwrap().events;
         assert_eq!(after.len(), before.len() + 2);
-        // The retry fast path must not bypass identity validation either.
         assert!(
             matches!(
                 store.commit_workflow_agent_terminal(terminal, invalid),
@@ -1376,8 +1311,6 @@ fn workflow_terminal_rejects_inconsistent_and_substituted_typed_identities() {
     }
 }
 
-/// The frozen Session execution binding in an ownership fact is one
-/// absolute directory; a relative binding is refused before any write.
 #[test]
 fn subagent_ownership_rejects_a_relative_session_workspace_binding() {
     let store = store();
@@ -1421,20 +1354,12 @@ fn subagent_ownership_rejects_a_relative_session_workspace_binding() {
     );
 }
 
-/// The durable identity of a `SubagentOwnershipCommitted` fact is
-/// canonical: the `EventId` must be the deterministic
-/// `subagent-committed-event:{id}` derived from the very `SubagentId`
-/// embedded in the payload. A mismatched pair is malformed and must
-/// never enter durable authority — no Event Journal row and no
-/// lifecycle opening.
 #[test]
 fn subagent_ownership_rejects_a_mismatched_event_identity() {
     let store = store();
     let conversation_id = store.conversation_id().clone();
     let s1 = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 1);
     let s2 = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
-    // The body names S1 but the EventId is the canonical identity of S2:
-    // the pair must be rejected by the write-side validation.
     let malformed = envelope(
         &conversation_id,
         crate::subagent_facts::subagent_ownership_event_id(&s2).as_ref(),
@@ -1475,7 +1400,6 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
             .is_empty(),
         "no Event Journal row was committed"
     );
-    // The correct canonical binding for the same body succeeds.
     let canonical = envelope(
         &conversation_id,
         crate::subagent_facts::subagent_ownership_event_id(&s1).as_ref(),
@@ -1509,11 +1433,6 @@ fn subagent_ownership_rejects_a_mismatched_event_identity() {
         .expect("canonical binding succeeds");
 }
 
-/// Even when a malformed ownership fact exists (reachable only through
-/// a raw database row, since the write path rejects it), the
-/// deterministic terminal-provenance lookup defensively revalidates the
-/// embedded `SubagentId` before trusting `child_agent_id`: the located
-/// fact must actually belong to the requested child.
 #[test]
 fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
     let store = store();
@@ -1521,9 +1440,6 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
     let conversation_id = store.conversation_id().clone();
     let s1 = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 1);
     let s2 = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
-    // Raw-insert a fact whose EventId is canonical for S1 but whose
-    // embedded SubagentId is S2 — the state only a bypass of the write
-    // path could produce.
     let malformed = envelope(
         &conversation_id,
         crate::subagent_facts::subagent_ownership_event_id(&s1).as_ref(),
@@ -1576,8 +1492,6 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
         transaction.commit().expect("commit raw row");
     }
 
-    // A terminal for S1 resolves the ownership fact by S1's canonical
-    // EventId and must reject the embedded-S2 mismatch.
     let (notice, report, event) =
         success_publication(&store, &s1, &AgentId::new("agent-b"), "terminal");
     assert!(
@@ -1701,9 +1615,6 @@ fn event_journal_enforces_dependencies_order_and_terminal_absorption() {
             late.turn_id = Some(TurnId::new("turn-events"));
             late
         }),
-        // The event is rejected at the new request-correlation boundary
-        // before lifecycle absorption can be checked: this fixture has
-        // no durable failed request with that identity.
         Err(ConversationStoreError::InvalidReference(_))
     ));
 
@@ -1816,7 +1727,7 @@ fn journal_cut_observer_reports_commits_but_never_reads_or_rollbacks() {
     event.turn_id = Some(TurnId::new("1"));
     let committed = store.append_event(event.clone()).unwrap();
     assert_eq!(*observer.0.lock().unwrap(), vec![Some(committed.sequence)]);
-    assert!(store.append_event(event).is_err()); // Rejected duplicate is not a new cut.
+    assert!(store.append_event(event).is_err());
     store.presentation_frontier().unwrap();
     store.load_head().unwrap();
     {
@@ -1965,9 +1876,6 @@ fn loop_lifecycle_facts_round_trip_without_executable_state() {
     );
 }
 
-/// Both typed cancellation phases are durable canonical facts. They must
-/// survive a close/reopen round trip without a compatibility default or
-/// prose-based reconstruction.
 #[test]
 fn issue136_cancellation_phases_survive_durable_reload() {
     let directory = tempfile::tempdir().unwrap();

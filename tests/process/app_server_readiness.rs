@@ -1,5 +1,3 @@
-//! The listening record is readiness; diagnostics are not. One buffered reader
-//! owns stderr before and after startup, including bytes read ahead with it.
 use std::{
     collections::VecDeque, future::Future, io, net::SocketAddr, process::ExitStatus, time::Duration,
 };
@@ -95,8 +93,6 @@ async fn listening(
 
 pub(super) async fn websocket_startup(child: &mut Child) -> (String, BufReader<ChildStderr>) {
     let mut stderr = BufReader::new(child.stderr.take().expect("owned stderr"));
-    // Child::wait closes its stored stdin. Keep that pipe with its existing
-    // owner while using exit as a competing readiness event.
     let stdin = child.stdin.take();
     let result = listening(
         &mut stderr,
@@ -115,8 +111,6 @@ mod tests {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
 
-    /// The bind conflict diagnostic names the attempted loopback address and
-    /// the process still fails instead of shifting ports.
     #[tokio::test]
     async fn occupied_loopback_address_reports_in_use_and_exits_non_zero() {
         let root = tempfile::tempdir().unwrap();

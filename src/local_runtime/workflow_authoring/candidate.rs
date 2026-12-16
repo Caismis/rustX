@@ -1,11 +1,3 @@
-//! Canonical candidate bytes of one Workflow source mutation.
-//!
-//! Called by the native source commit transaction while it holds the
-//! destination's writer lock and has verified the expected revision. As a
-//! Dify draft, a definition the compiler rejects is still written: the file
-//! is then listed and loaded as invalid until it is finished. Only what the
-//! file cannot hold exactly is refused, so a rejected candidate leaves the
-//! original file untouched.
 use super::{SourceDirectory, WorkflowDiagnostic, file_name};
 use crate::local_runtime::configuration::settings::SettingsError;
 use crate::runtime::resources::SourceScope;
@@ -47,14 +39,12 @@ fn invalid(diagnostic: WorkflowDiagnostic) -> SettingsError {
     SettingsError::InvalidWorkflow(Box::new(diagnostic))
 }
 
-/// The minimal valid program a new file starts from.
 fn minimal(
     description: &str,
     display: Option<crate::workflow_file::WorkflowDisplay>,
 ) -> Result<WorkflowFileDocument, SettingsError> {
     let empty =
         serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false});
-    // Omitting `timeout_seconds` takes the native default exactly as a file would.
     let mut document: WorkflowFileDocument = serde_json::from_value(serde_json::json!({
         "description": description,
         "block": {
@@ -71,10 +61,6 @@ fn minimal(
     Ok(document)
 }
 
-/// Serialize `definition` canonically. The serialized bytes must parse
-/// back to exactly the definition. These are exactly the bytes a `replace`
-/// of `definition` commits, so their revision is the candidate's native
-/// identity. Whether it compiles is the check's concern, not the file's.
 pub(in crate::local_runtime) fn encode(
     definition: &WorkflowFileDocument,
 ) -> Result<Vec<u8>, SettingsError> {
@@ -86,12 +72,6 @@ pub(in crate::local_runtime) fn encode(
         .map_err(|error| invalid(super::presentation_diagnostic(&error)))
 }
 
-/// The candidate bytes of `edit` (`None` removes the file).
-///
-/// `original` is the destination's current content, already verified
-/// against the expected revision. A copy source is read through the same
-/// admitted directory handle, so it is the same scope's file and is never
-/// reached through a redirected path.
 pub(in crate::local_runtime) fn candidate(
     id: &WorkflowId,
     edit: WorkflowEdit,
@@ -129,8 +109,6 @@ pub(in crate::local_runtime) fn candidate_from_source(
             if original.is_none() {
                 return Err(SettingsError::Invalid);
             }
-            // A browser-authored document: it must not carry a number the
-            // browser could not have preserved (see `unrepresentable_number`).
             if let Some(diagnostic) = super::unrepresentable_number(&document) {
                 return Err(invalid(diagnostic));
             }

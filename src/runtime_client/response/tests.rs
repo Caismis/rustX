@@ -370,7 +370,6 @@ fn conversation_totals_and_clock_are_native_and_independent_of_loaded_rows() {
                 tool_id: tool_id.clone(),
             },
         );
-        // Calls pair within their Attempt; each Attempt reuses the provider call id.
         let mut settled = event(
             &store,
             attempt,
@@ -623,7 +622,6 @@ fn context_measurement_survives_pending_and_failed_compaction() {
     assert_eq!(read.input_tokens, 100);
     assert_eq!(read.context_window_tokens, 4096);
     assert_eq!(read.model, "historical-model");
-    // The `"system"` prompt prices at ceil(8 / 4); messages are the measured remainder.
     assert_eq!(
         read.breakdown,
         crate::context::occupancy::ContextBreakdown {
@@ -632,13 +630,11 @@ fn context_measurement_survives_pending_and_failed_compaction() {
             message_tokens: 98
         }
     );
-    // Streaming has no new provider sample yet, including after reopening a read.
     start_request(&store, "a", 1);
     assert_eq!(
         crate::context::occupancy::read(&store, store.presentation_frontier().unwrap()).unwrap(),
         Some(read.clone())
     );
-    // Usage-free terminals must not erase the measurement, even across pages.
     for retry in 2..=2049 {
         request(&store, "a", retry, None);
     }
@@ -810,8 +806,6 @@ fn real_compaction_preserves_response_identity_cut_and_cumulative_usage() {
         )
         .unwrap()
     );
-    // Totals travel with the inherited turn; its pre-compaction context
-    // reading does not, because the retained Surface compacted after it.
     assert_eq!(
         inherited.statistics,
         Some(ConversationStatistics {
@@ -970,7 +964,6 @@ fn terminal_turns_survive_reconstruction_later_attempts_and_paging() {
         assert_eq!(members.entries[0].cursor, turn.control_cursor);
         expected = page(&store, None, 64).entries.into_owned();
     }
-    // A later successful Attempt and a new running Attempt cannot rewrite history.
     assistant(&store, "later", "later-response");
     finish(&store, "later");
     append(
@@ -989,7 +982,6 @@ fn terminal_turns_survive_reconstruction_later_attempts_and_paging() {
         let mut paged = Vec::new();
         loop {
             let current = page(&reopened, before, size);
-            // Reverse each ascending page, then reverse the newest-to-oldest walk.
             paged.extend(current.entries.into_iter().rev());
             before = current.next_cursor.map(Into::into);
             if before.is_none() {
@@ -999,13 +991,11 @@ fn terminal_turns_survive_reconstruction_later_attempts_and_paging() {
         paged.reverse();
         assert_eq!(paged, *full.entries);
     }
-    // Repeated resubscription reads are identical, with no live Attempt involved.
     assert_eq!(full, page(&reopened, None, 64));
     let wire = serde_json::to_string(&full).unwrap();
     assert_eq!(full, serde_json::from_str(&wire).unwrap());
 }
 
-/// Real committed reasoning, canonical Tool occurrence/result and intermediate text.
 fn process_content(store: &dyn ConversationStore, attempt: &str) {
     use crate::message::types::{
         ContentBlockIndex, ReasoningBlock, ToolCallOccurrenceRef, ToolMessageBlock,
@@ -1234,7 +1224,6 @@ fn exact_window_decoration_keeps_attempt_tool_occurrences_and_response_identity(
         retained, expected,
         "the exact old native cut remains immutable after unrelated commits"
     );
-    // The four rows of Attempt a: the page before Attempt b's location.
     let read = store
         .read_window_headers(
             &crate::durable::reading::ConversationWindowAt::Older {
@@ -1337,7 +1326,7 @@ fn model_failure_keeps_normalized_diagnostics_without_provider_fields() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One native history proves identical live and replayed statistics.
+#[allow(clippy::too_many_lines)]
 fn agent_statistics_replays_incrementally_with_full_native_metrics() {
     use crate::observation::statistics::StatisticsFold;
     let directory = tempfile::tempdir().unwrap();
@@ -1400,7 +1389,6 @@ fn agent_statistics_replays_incrementally_with_full_native_metrics() {
     assert_eq!(first.duration.settled_ms, 10_000);
     assert_eq!(first, fold.read(&store, cut, || None).unwrap());
 
-    // A later activation accumulates work, never the ninety-second idle gap.
     append_at(
         "two",
         100,
@@ -1425,7 +1413,6 @@ fn agent_statistics_replays_incrementally_with_full_native_metrics() {
     assert_eq!(live.duration.settled_ms, 10_000);
     let frozen = fold.read(&store, cut, || None).unwrap();
     assert!(!frozen.duration.active.as_ref().unwrap().running);
-    // A new activation must not restart the abandoned previous clock.
     assert!(
         !fold
             .read(&store, cut, || Some(base + chrono::Duration::seconds(200)))
@@ -1486,7 +1473,6 @@ fn occupancy_compaction_absence_invalid_window_and_failed_usage_are_boundaries()
             .unwrap()
             .estimated
     );
-    // The same native atomic compaction transition owns an explicit absent estimate.
     user(&store, "compacted-input");
     assistant(&store, "a", "compacted-response");
     store
@@ -1517,7 +1503,7 @@ fn occupancy_compaction_absence_invalid_window_and_failed_usage_are_boundaries()
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One inherited window/occupancy cut sequence across reopen and local compaction.
+#[allow(clippy::too_many_lines)]
 fn occupancy_reopens_and_inherits_without_local_requests_or_events() {
     let directory = tempfile::tempdir().unwrap();
     let id = ConversationId::generate();
@@ -1619,8 +1605,6 @@ fn occupancy_reopens_and_inherits_without_local_requests_or_events() {
     );
 }
 
-/// Capacity suite: this test's value comes from its scale, so FAST skips
-/// `::scale::` and FULL runs it (tests/README.md, "Capacity tests").
 mod scale {
     use super::*;
     use crate::durable::JournalStore;

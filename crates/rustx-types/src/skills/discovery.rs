@@ -71,7 +71,6 @@ impl Scanner<'_> {
     fn visit(&mut self, path: &Path, depth: usize) -> std::io::Result<()> {
         crate::package_io::check_cancelled(self.signal)?;
         let canonical = self.tree.canonical(path)?;
-        // Following links must not turn an ancestor link into infinite recursion.
         if !self.ancestors.insert(canonical.clone()) {
             return Ok(());
         }

@@ -115,8 +115,6 @@ fn pending_grants(
                 .sources
                 .iter()
                 .filter_map(move |(source, route)| {
-                    // A Workflow or hook may already have prepared an otherwise
-                    // lazy source. Such a catalog belongs in the frozen entries.
                     if route.script != RouteStatus::Pending || route.demand != SourceDemand::Lazy {
                         return None;
                     }
@@ -384,8 +382,6 @@ impl Directory {
         cancellation: &ExecutionCancellation,
     ) -> Result<Arc<McpCatalogSnapshot>, HostError> {
         let connection = grant.runtime.connection();
-        // A frozen instance whose source revision changed can still bind its
-        // own transport. Shared metadata must belong to the captured authority.
         let publication = connection
             .catalog_publication()
             .filter(|authority| authority.eligible());

@@ -257,8 +257,6 @@ fn pre_reserved_allocation_blocks_destructive_deletion_until_exact_proof() {
     let target = DeletionTargetSnapshot::inspect(root.path(), &session).unwrap();
     let error = DeletionExclusion::acquire(root.path(), &target).unwrap_err();
     assert!(error.to_string().contains("physical activation"), "{error}");
-    // Explicitly unlock the test-owned open-file description. Unlike drop,
-    // this also releases any transient duplicate inherited by another spawn.
     duplicate.unlock().unwrap();
     drop(duplicate);
     let exclusion = DeletionExclusion::acquire(root.path(), &target).unwrap();

@@ -276,8 +276,6 @@ pub trait TokenEstimator: Send + Sync {
             &request.effective_system_prompt,
             &request.tools,
         );
-        // Prompt schemas are already priced in the exact system instruction.
-        // Native schemas and their envelope are additional provider-visible input.
         let schema_tokens = request
             .response_schema
             .as_ref()
@@ -350,15 +348,10 @@ impl DefaultTokenEstimator {
             .map(|m| m.view().model_visible())
             .collect::<Result<Vec<_>, _>>()
         else {
-            // Unsupported Tool content must never be priced as an empty input.
             return u64::MAX;
         };
         let items = encoded_bytes(&visible);
         let tools = encoded_bytes(tool_definitions);
-        // An empty prompt means that no request-time prompt section exists;
-        // do not charge the JSON representation's two quote bytes as model
-        // input. Non-empty prompts remain part of the frozen deterministic
-        // request estimate.
         let system_prompt = if effective_system_prompt.is_empty() {
             0
         } else {
@@ -387,8 +380,6 @@ impl DefaultTokenEstimator {
     }
 }
 
-/// Price semantic role/content directly into a counting sink. Message IDs,
-/// source digests and projection provenance never enter model token accounting.
 fn encoded_bytes(value: &(impl serde::Serialize + ?Sized)) -> u64 {
     struct Count(u64);
     impl std::io::Write for Count {
@@ -488,8 +479,6 @@ impl TokenEstimator for DefaultTokenEstimator {
         } else {
             encoded_bytes(effective_system_prompt)
         };
-        // Array brackets and commas are already included. Round once over the
-        // complete exact byte total, never once per leaf or subtree.
         bytes_to_tokens(items + encoded_bytes(tool_definitions) + prompt)
     }
 
@@ -568,7 +557,7 @@ mod tests {
     use crate::tools::types::ModelToolDefinition;
 
     #[test]
-    #[allow(clippy::too_many_lines)] // All hidden metadata variants share the same bounded visible fixture.
+    #[allow(clippy::too_many_lines)]
     fn tool_accounting_ignores_runtime_metadata_and_truncated_tail() {
         use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef, ToolMessageBlock};
         use crate::runtime::identity::ToolCallId;
@@ -764,7 +753,6 @@ mod tests {
         );
     }
 
-    /// The frozen estimator formula: `ceil(bytes / 4)`.
     #[test]
     fn bytes_to_tokens_is_ceil_division_by_four() {
         assert_eq!(bytes_to_tokens(0), 0);
@@ -776,24 +764,18 @@ mod tests {
         assert_eq!(bytes_to_tokens(9), 3);
     }
 
-    /// The default estimator maps the same input to the same estimate and
-    /// counts messages, tool definitions, and the Effective System Prompt as
-    /// full-request input while never counting the Effective System Prompt
-    /// toward the conversation-only estimate.
     #[test]
     fn default_estimator_sees_only_provider_visible_input() {
         let estimator = DefaultTokenEstimator;
         let canonical_messages = vec![user_message("msg-1", "hello")];
         let messages = canonical_input(&canonical_messages);
 
-        // Messages affect the estimate.
         assert!(estimator.estimate_input(&messages, "", &[]) > 0);
         assert!(
             estimator.estimate_input(&[], "", &[]) < estimator.estimate_input(&messages, "", &[]),
             "messages must contribute to the request estimate"
         );
 
-        // Tool definitions affect the full input estimate.
         let without_tools = estimator.estimate_input(&messages, "", &[]);
         let with_tools = estimator.estimate_input(&messages, "", &[tool_definition()]);
         assert!(
@@ -801,7 +783,6 @@ mod tests {
             "tool definitions must contribute to the planned request estimate"
         );
 
-        // The Effective System Prompt affects the full input estimate...
         let without_prompt = estimator.estimate_input(&messages, "", &[]);
         let with_prompt =
             estimator.estimate_input(&messages, "runtime status\n\nskill guidance", &[]);
@@ -810,10 +791,6 @@ mod tests {
             "the Effective System Prompt must contribute to the full request estimate"
         );
 
-        // ...but it is not an input to conversation-only estimation at all:
-        // the conversation estimate is a pure function of the ordered
-        // messages, so the Effective System Prompt can never satisfy
-        // `keep_recent_tokens`.
         assert_eq!(
             estimator.estimate_conversation_input(&canonical_messages),
             bytes_to_tokens(DefaultTokenEstimator::conversation_bytes(

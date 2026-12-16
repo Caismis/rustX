@@ -1,4 +1,3 @@
-//! Folding of native Journal facts, Tool witnesses, compaction and Attempt lifecycle.
 use super::{
     AttemptId, AttemptModelView, ForegroundSettlement, ForegroundToolState, RuntimeClientAttempt,
     RuntimeClientAttemptPhase, RuntimeClientCompactionView, RuntimeClientEvent,
@@ -8,7 +7,7 @@ use super::{
 };
 
 impl RuntimeClientProjection {
-    #[allow(clippy::too_many_lines)] // Exhaustive owner-scoped Journal folding.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn fold_journal_fact(
         &mut self,
         witness: crate::durable::observation::ObservationEventWitness,
@@ -57,8 +56,6 @@ impl RuntimeClientProjection {
             .unwrap_or_default();
         if let Some(reading) = &witness.occupancy {
             let context = &self.snapshot.context;
-            // Manual settlement publishes its receipt after returning the Conversation
-            // to the coordinator. The Journal can observe the durable commit sooner.
             let manual_unreleased = context
                 .manual_compaction
                 .as_ref()
@@ -98,10 +95,6 @@ impl RuntimeClientProjection {
             }
             return Vec::new();
         };
-        // Request terminal witnesses deliberately retain only the finite owner
-        // kind, not the full primary RequestIdentity required by RuntimeEvent.
-        // Consume their bounded Usage directly instead of treating the reduced
-        // witness as a complete event.
         if matches!(
             witness.owner,
             Some(crate::durable::observation::RequestOwnerKind::Agent)
@@ -309,27 +302,6 @@ impl RuntimeClientProjection {
         }]
     }
 
-    /// The explicit `RuntimeEvent` mapping policy of the Runtime Client
-    /// protocol.
-    ///
-    /// Classification (see the module documentation):
-    ///
-    /// - PROJECT: attempt lifecycle/settlement, foreground tool lifecycle,
-    ///   and progress. Streaming assistant output and tool-call assembly are
-    ///   no longer `RuntimeEvent` facts at all: they arrive as durably
-    ///   committed publication frames (Issue #108) and fold through
-    ///   [`RuntimeClientProjection::fold_publication_frame`];
-    /// - PROJECT: turn counting and final request usage, carrying the exact
-    ///   values folded into the attempt view;
-    /// - READ DOMAIN: primary request boundaries and retry schedules refresh
-    ///   the transcript retry projection at the committed Journal cut;
-    /// - PROJECT: compaction start/failure and committed completion, carrying
-    ///   attempt attribution when automatic and no attempt identity when
-    ///   manual.
-    // The mapping table is one explicit classification policy; identical
-    // `Vec::new()` bodies mark intentionally distinct classes (the remaining
-    // fold-only/internal observations) that must remain separately
-    // documented.
     #[allow(clippy::too_many_lines, clippy::match_same_arms)]
     pub(super) fn fold_event(
         &mut self,
@@ -337,7 +309,6 @@ impl RuntimeClientProjection {
         event: &RuntimeEvent,
     ) -> Vec<RuntimeClientEvent> {
         match event {
-            // Request auditing does not cross the execution-start frontier.
             RuntimeEvent::ToolCallRequested { .. } => Vec::new(),
             RuntimeEvent::ModelRequestStarted {
                 owner: crate::model::snapshot::ModelRequestOwner::Auxiliary { .. },
@@ -369,14 +340,6 @@ impl RuntimeClientProjection {
                     execution_settings: execution_settings.clone(),
                 }))
                 .into();
-                // The Agent Status window is deliberately untouched: a status
-                // composed by an earlier attempt is a historical fact of this
-                // conversation, not attempt-scoped live state, so a new
-                // attempt neither retracts nor relocates it.
-                //
-                // The published event carries the same frozen model the
-                // attempt read model carries, so an incremental subscriber
-                // and a snapshot reader agree without inference.
                 vec![RuntimeClientEvent::AttemptStarted {
                     attempt_id: attempt_id.clone(),
                     model,
@@ -422,7 +385,6 @@ impl RuntimeClientProjection {
                 }
                 Vec::new()
             }
-            // Read-domain projection joins request facts at the native cut.
             RuntimeEvent::TurnCompleted
             | RuntimeEvent::ModelRequestStarted { .. }
             | RuntimeEvent::ModelRequestFailed { .. }
@@ -431,14 +393,8 @@ impl RuntimeClientProjection {
             RuntimeEvent::ModelRequestCompleted { usage, .. } => {
                 self.fold_request_usage(attempt_id, usage.as_ref())
             }
-            // The durable Journal event carries identity only; the projection
-            // already receives the canonical body from the commit
-            // observation and never copies body content into the Journal.
             RuntimeEvent::AssistantMessageCommitted { .. }
             | RuntimeEvent::ToolMessageCommitted { .. } => Vec::new(),
-            // The adopted turn reaches a client as the committed `UserMessage`
-            // it names. The obligation itself is durable recovery authority,
-            // never a client-facing execution fact.
             RuntimeEvent::InboundTurnAdopted { .. } => Vec::new(),
             RuntimeEvent::ToolExecutionStarted {
                 tool_call_id,
@@ -499,12 +455,6 @@ impl RuntimeClientProjection {
                     progress: progress.clone(),
                 }]
             }
-            // A deadline fact is durable liveness *intent* evidence only
-            // (Issue #204): the terminal `ToolExecutionCompleted` carries the
-            // client-facing settlement, so the projection has nothing to add.
-            // The cancellation-request, settlement-observation, and
-            // settlement-control-plane-failure facts are the same kind of
-            // durable evidence.
             RuntimeEvent::ToolExecutionDeadlineFired { .. }
             | RuntimeEvent::ToolExecutionCancellationRequested { .. }
             | RuntimeEvent::ToolExecutionSettlementObserved { .. }
@@ -574,10 +524,6 @@ impl RuntimeClientProjection {
             | RuntimeEvent::CompactionFailed { .. } => {
                 self.fold_compaction_event(Some(attempt_id), event)
             }
-            // The background/subagent ownership/terminal publication facts
-            // are durable execution facts; the client projection learns the
-            // resulting snapshot and inbound message through its native
-            // background/subagent/mailbox/message projections.
             RuntimeEvent::BackgroundExecutionCommitted { .. }
             | RuntimeEvent::BackgroundTerminalPublished { .. }
             | RuntimeEvent::AgentActivationAdmission { .. }
@@ -585,29 +531,14 @@ impl RuntimeClientProjection {
             | RuntimeEvent::SubagentTerminalPublished { .. }
             | RuntimeEvent::SubagentTerminalSettled { .. }
             | RuntimeEvent::SubagentPhysicalSettlementProven { .. } => Vec::new(),
-            // The interaction requested/settled facts are durable audit
-            // evidence (Issue #109). The client already learns the live
-            // pending/settled transitions from the coordinator's own
-            // observation seam, so replaying the Journal fact here would
-            // publish the same prompt twice under two different vocabularies.
             RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. } => {
                 Vec::new()
             }
-            // Goal journal facts are audit-only. The authoritative bounded
-            // view enters through GoalChanged, never replay.
             RuntimeEvent::Goal { .. } => Vec::new(),
-            // A Session-level configuration commit owns no Attempt; its
-            // transcript position is the client's publication.
             RuntimeEvent::HookStopBoundary { .. }
             | RuntimeEvent::HookRunStarted { .. }
             | RuntimeEvent::HookRunSettled { .. }
             | RuntimeEvent::ConfigurationApplied { .. } => Vec::new(),
-            // Workflow lifecycle/join facts are best-effort observability;
-            // the successful child value and native terminal pair are the
-            // separate durable authority. The Runtime Client continues to
-            // project the bounded parent Tool call/result and does not expose
-            // workflow-local values or child transcripts as a second
-            // conversation surface.
             RuntimeEvent::WorkflowStarted { .. }
             | RuntimeEvent::WorkflowBlockStarted { .. }
             | RuntimeEvent::WorkflowBlockSettled { .. }
@@ -652,10 +583,7 @@ impl RuntimeClientProjection {
             .and_then(|slot| slot.metadata_ref.clone())
     }
 
-    /// Folds the shared automatic/manual compaction lifecycle. Manual
-    /// maintenance carries no attempt identity; both paths update the exact
-    /// same context read model and publish the same client vocabulary.
-    #[allow(clippy::too_many_lines)] // One exhaustive native operation lifecycle fold.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn fold_compaction_event(
         &mut self,
         attempt_id: Option<&AttemptId>,
@@ -857,9 +785,6 @@ impl RuntimeClientProjection {
         attempt_id: Option<&AttemptId>,
         reading: &crate::durable::observation::OccupancyObservation,
     ) -> Vec<RuntimeClientEvent> {
-        // The original completion owns both the generation and its eligible
-        // projection head. A later asynchronous read may refine other domains,
-        // but cannot be required to make this published completion coherent.
         self.snapshot.context.projection_head = Some(reading.projection_head.clone());
         self.fold_compaction_completed(attempt_id, &reading.compaction, reading.value.as_ref())
     }
@@ -880,7 +805,6 @@ impl RuntimeClientProjection {
             self.snapshot.context.compaction_in_progress = false;
             self.snapshot.context.compaction_progress = None;
         }
-        // The native receipt and journal reader can report the same completion.
         if self
             .snapshot
             .context
@@ -908,8 +832,6 @@ impl RuntimeClientProjection {
         }]
     }
 
-    /// Folds one terminal attempt settlement: the attempt view settles and
-    /// exactly one terminal client event is published.
     pub(super) fn settle_attempt(
         &mut self,
         attempt_id: &AttemptId,
@@ -930,8 +852,6 @@ impl RuntimeClientProjection {
         }]
     }
 
-    /// Ensures the attempt view exists with a running phase (used by unit
-    /// tests applying raw event sequences without prior admission).
     pub(super) fn ensure_attempt(&mut self, attempt_id: &AttemptId) {
         if self
             .snapshot
@@ -955,12 +875,6 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// The model view an attempt froze at admission.
-    ///
-    /// Rebuilding the attempt view (for example when the loop's
-    /// `AttemptStarted` arrives after admission) must never lose the frozen
-    /// model: while the same attempt is described, the already-frozen view
-    /// wins over live session state.
     pub(super) fn frozen_execution_settings(
         &self,
         attempt_id: &AttemptId,

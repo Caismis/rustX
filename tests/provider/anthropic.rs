@@ -60,10 +60,6 @@ fn request_with_tools(prompt: &str) -> ModelRequest {
     request
 }
 
-/// The recorded malformed and unknown-tool fixtures stop at
-/// `content_block_stop` because they were authored for the old acceptance
-/// failure. Append the ordinary tool-use terminal so the now-accepted call
-/// can complete the generation.
 fn with_tool_use_terminal(mut reply: crate::common::FixtureReply) -> crate::common::FixtureReply {
     reply.chunks[0].bytes.extend_from_slice(
         b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":20,\"input_tokens\":80}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
@@ -91,10 +87,6 @@ fn anthropic_state_of(event: &ModelEvent) -> &AnthropicContinuation {
     continuation
 }
 
-/// Basic text streaming: provider `text_delta` fragments stream incrementally
-/// as they arrive (never buffered until `message_stop`), usage combines the
-/// cumulative snapshots including every provider input-token category, and
-/// the stream completes with Stop.
 #[tokio::test]
 async fn text_stream_normalizes() {
     let server =
@@ -142,8 +134,6 @@ async fn text_stream_normalizes() {
     assert_eq!(events.len(), 4, "{}", describe_events(&events));
 }
 
-/// Non-empty text/thinking values in `content_block_start` are real output,
-/// not placeholders, and are emitted before later deltas.
 #[tokio::test]
 async fn content_block_start_values_are_not_lost() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -177,8 +167,6 @@ async fn content_block_start_values_are_not_lost() {
     )));
 }
 
-/// A complete tool input carried by `content_block_start` produces the same
-/// canonical start/delta/completion lifecycle without requiring JSON deltas.
 #[tokio::test]
 async fn initial_tool_input_is_mapped_completely() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -202,7 +190,6 @@ async fn initial_tool_input_is_mapped_completely() {
     ));
 }
 
-/// Multiple text blocks keep distinct canonical indexes.
 #[tokio::test]
 async fn multiple_text_blocks_keep_separate_indexes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -230,8 +217,6 @@ async fn multiple_text_blocks_keep_separate_indexes() {
     ));
 }
 
-/// A thinking block becomes a canonical reasoning block with its signature
-/// preserved as rustX-owned opaque continuation state.
 #[tokio::test]
 async fn thinking_block_preserves_signature_state() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -270,8 +255,6 @@ async fn thinking_block_preserves_signature_state() {
     ));
 }
 
-/// A thinking block with no visible deltas (display omitted) still creates a
-/// reconstructable reasoning block through [`ContinuationState`] alone.
 #[tokio::test]
 async fn signature_only_thinking_is_reconstructable() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -307,7 +290,6 @@ async fn signature_only_thinking_is_reconstructable() {
     ));
 }
 
-/// Multiple thinking blocks remain separate canonical reasoning blocks.
 #[tokio::test]
 async fn multiple_thinking_blocks_stay_separate() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -338,8 +320,6 @@ async fn multiple_thinking_blocks_stay_separate() {
     assert_eq!(states[1].1.opaque["signature"], "sig-2");
 }
 
-/// Thinking deltas stream incrementally; the signature closes the block and
-/// the continuation state is emitted at block stop.
 #[tokio::test]
 async fn thinking_deltas_stream_incrementally() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -378,8 +358,6 @@ async fn thinking_deltas_stream_incrementally() {
     ));
 }
 
-/// `thinking -> tool_use -> thinking -> text` keeps canonical order and
-/// independent indexes.
 #[tokio::test]
 async fn thinking_tool_thinking_text_sequence() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -421,8 +399,6 @@ async fn thinking_tool_thinking_text_sequence() {
         "{}",
         describe_events(&events)
     );
-    // Canonical indexes: reasoning(0), tool(1), reasoning(2), text(3), plus
-    // the state event targets the second reasoning block.
     let tool_start_index = events
         .iter()
         .find_map(|event| match event {
@@ -453,8 +429,6 @@ async fn thinking_tool_thinking_text_sequence() {
     );
 }
 
-/// Tool use streams start, raw fragments, and one parsed completion at block
-/// stop, with finish reason `ToolCalls`.
 #[tokio::test]
 async fn tool_use_streams_and_completes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -501,7 +475,6 @@ async fn tool_use_streams_and_completes() {
     ));
 }
 
-/// Multiple tool calls keep independent canonical indexes.
 #[tokio::test]
 async fn multiple_tool_calls_keep_independent_indexes() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -525,12 +498,6 @@ async fn multiple_tool_calls_keep_independent_indexes() {
     assert_eq!(completed[1].1, "list_directory");
 }
 
-/// A provider `fallback` block is not disposable transport metadata: it
-/// carries positional/replay semantics rustX cannot preserve losslessly, so
-/// the adapter terminates immediately with `Unsupported`. Prior streamed
-/// content stays provisional output; no canonical fallback block exists, no
-/// continuation state is fabricated, and nothing is emitted after the
-/// terminal event.
 #[tokio::test]
 async fn fallback_block_is_unsupported() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -588,7 +555,6 @@ async fn fallback_block_is_unsupported() {
     assert_eq!(terminals.len(), 1, "exactly one terminal event");
 }
 
-/// Ordinary `stop_sequence` and `max_tokens` finish reasons remain successful.
 #[tokio::test]
 async fn stop_reasons_map_explicitly() {
     for (fixture, expected) in [
@@ -618,8 +584,6 @@ async fn stop_reasons_map_explicitly() {
     }
 }
 
-/// An explicit provider context-window stop is a recoverable failure, not an
-/// ordinary output-length completion, so the agent loop can compact/retry.
 #[tokio::test]
 async fn context_window_stop_reason_is_a_typed_failure() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -641,8 +605,6 @@ async fn context_window_stop_reason_is_a_typed_failure() {
     );
 }
 
-/// `pause_turn` is preserved with its continuation semantics, never mapped to
-/// an ordinary stop.
 #[tokio::test]
 async fn pause_turn_is_other_not_stop() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -663,11 +625,6 @@ async fn pause_turn_is_other_not_stop() {
     ));
 }
 
-/// A refusal is a successful stop condition, not a failure. The provider's
-/// partial streamed output is reported as provisional `TextDelta` output (M2
-/// never becomes a commit/rollback agent loop), the `stop_details.explanation`
-/// streams as `RefusalDelta` on its own deterministic block, and the finish
-/// reason is Refusal.
 #[tokio::test]
 async fn refusal_is_a_successful_stop_condition() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -706,8 +663,6 @@ async fn refusal_is_a_successful_stop_condition() {
     assert_eq!(events.len(), 4, "{}", describe_events(&events));
 }
 
-/// A refusal without a `stop_details.explanation` emits no fabricated refusal
-/// text; only the Refusal finish reason is reported.
 #[tokio::test]
 async fn refusal_without_explanation_does_not_fabricate_text() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -904,8 +859,6 @@ async fn citations_and_invalid_block_lifecycles_fail_explicitly() {
     }
 }
 
-/// Unknown top-level events and pings do not crash the parser; output after
-/// them still normalizes.
 #[tokio::test]
 async fn unknown_top_level_events_are_tolerated() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -929,8 +882,6 @@ async fn unknown_top_level_events_are_tolerated() {
     ));
 }
 
-/// Provider-hosted tool blocks (`server_tool_use`) are rejected explicitly and
-/// never become rustX tool calls.
 #[tokio::test]
 async fn server_tool_use_is_unsupported() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -950,8 +901,6 @@ async fn server_tool_use_is_unsupported() {
     );
 }
 
-/// Truncated argument JSON becomes the `{}` placeholder with a bounded error
-/// instead of being repaired or refusing the whole generation.
 #[tokio::test]
 async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1085,8 +1034,6 @@ async fn missing_stop_reason_fails() {
     assert_terminal_failed(&events, &ModelErrorKind::ProviderError);
 }
 
-/// An unknown tool name keeps the model's name under the reserved undeclared
-/// identity, so preflight can settle it as a failed result in band.
 #[tokio::test]
 async fn unknown_tool_name_becomes_an_undeclared_call() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1188,8 +1135,6 @@ fn failed_argument_call_history(prompt: &str) -> ModelRequest {
     request
 }
 
-/// A call whose arguments were never valid replays only its `{}` placeholder;
-/// the diagnostic recorded in `arguments_error` never reaches the provider.
 #[tokio::test]
 async fn failed_argument_call_replays_only_the_placeholder() {
     let server =
@@ -1402,8 +1347,6 @@ async fn model_profiles_produce_their_exact_configured_overlay() {
         for (key, value) in configured {
             assert_eq!(&body[key], value, "profile {label} key {key}");
         }
-        // Nothing beyond the runtime-owned structural fields and the exact
-        // configured overlay appears.
         let allowed: std::collections::BTreeSet<&str> =
             ["model", "max_tokens", "messages", "stream"]
                 .into_iter()
@@ -1418,8 +1361,6 @@ async fn model_profiles_produce_their_exact_configured_overlay() {
     }
 }
 
-/// Previous signed thinking is replayed from its opaque provider state, never
-/// reconstructed from canonical text.
 #[tokio::test]
 async fn previous_thinking_replays_from_opaque_state() {
     let server =
@@ -1431,8 +1372,6 @@ async fn previous_thinking_replays_from_opaque_state() {
         "thinking": "Previous chain.",
         "signature": "sig-prev",
     });
-    // The canonical history contains a prior Assistant message with a signed
-    // thinking block whose state was captured by the adapter.
     request.messages.insert(
         0,
         rustx::model::ModelInputMessage::Canonical(rustx::message::types::MessageBlock::Assistant(
@@ -1466,8 +1405,6 @@ async fn previous_thinking_replays_from_opaque_state() {
     assert_eq!(assistant["content"].as_array().map(Vec::len), Some(1));
 }
 
-/// Previous thinking without provider state cannot be replayed as a signed
-/// block; it fails explicitly instead of flattening into text.
 #[tokio::test]
 async fn stateless_previous_thinking_fails_explicitly() {
     let server =
@@ -1496,8 +1433,6 @@ async fn stateless_previous_thinking_fails_explicitly() {
     assert_eq!(server.attempt_count(), 0);
 }
 
-/// Tool results merge consecutive canonical tool messages into one provider
-/// user message of `tool_result` blocks.
 #[tokio::test]
 async fn tool_results_merge_into_one_user_message() {
     let server =
@@ -1639,7 +1574,6 @@ async fn incomplete_or_changed_native_thinking_never_dispatches() {
     assert_eq!(server.attempt_count(), 0);
 }
 
-/// The stream lifecycle has exactly one terminal event.
 #[tokio::test]
 async fn lifecycle_has_one_terminal_event() {
     let server =
@@ -1701,9 +1635,6 @@ async fn redacted_thinking_preserves_opaque_data() {
     ));
 }
 
-/// The preserved `redacted_thinking` provider object replays verbatim in the
-/// next request's assistant message: opaque state → canonical serialization →
-/// provider replay, without loss.
 #[tokio::test]
 async fn redacted_thinking_replays_losslessly() {
     let server =
@@ -1755,10 +1686,6 @@ async fn redacted_thinking_replays_losslessly() {
     );
 }
 
-/// Effective input usage includes every provider input-token category
-/// (`input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`),
-/// thinking tokens map to `UsageDetails.reasoning_tokens`, and cumulative
-/// `message_delta` snapshots are used as-is, never summed over time.
 #[tokio::test]
 async fn usage_accounts_for_cache_categories_and_thinking_tokens() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1800,9 +1727,6 @@ async fn usage_accounts_for_cache_categories_and_thinking_tokens() {
     );
 }
 
-/// A provider content-block event with a missing index is a hard protocol
-/// failure: it is never reinterpreted as index 0 and no canonical block
-/// events are emitted.
 #[tokio::test]
 async fn missing_block_index_is_a_provider_failure() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1823,8 +1747,6 @@ async fn missing_block_index_is_a_provider_failure() {
     );
 }
 
-/// A provider content-block event with a non-integer index is a hard protocol
-/// failure with the same guarantees.
 #[tokio::test]
 async fn invalid_block_index_is_a_provider_failure() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
@@ -1867,8 +1789,6 @@ async fn redacted_thinking_without_data_is_a_provider_failure() {
     );
 }
 
-/// Compatible Messages APIs return empty or absent signatures. Preserve the
-/// original native block through streaming and the next request.
 #[tokio::test]
 async fn unsigned_thinking_round_trips_without_fabricating_a_signature() {
     for signature in [Some(""), None] {
@@ -1952,9 +1872,6 @@ async fn signature_fragments_are_concatenated() {
     );
 }
 
-/// `Assistant tool call → Tool result → User A → User B` translates in logical
-/// order: the complete tool-result group flushes before the inbound
-/// messages, and A/B stay separate wire user messages (never merged).
 #[tokio::test]
 async fn tool_then_consecutive_inbound_users_translate_in_order() {
     use rustx::message::types::{AssistantMessageBlock, ToolMessageBlock, UserMessageBlock};
@@ -2040,7 +1957,6 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     assert_eq!(messages[3]["content"][0]["text"], "B");
 }
 
-/// Provider adapters preserve the compiled Bash parameter schema.
 #[tokio::test]
 async fn bash_background_flag_schema_reaches_the_provider_verbatim() {
     let server =

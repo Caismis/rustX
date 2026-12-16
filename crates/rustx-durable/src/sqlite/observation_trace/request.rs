@@ -1,4 +1,3 @@
-//! Immutable request relationships, separate from own lifecycle facts.
 use super::{
     Connection, ConversationStoreError, ObservationReadCut, OptionalExtension, TraceFactData,
     TraceFieldKind, TraceFieldSource, TraceRequestContextPage, TraceRequestPredecessorHeader,

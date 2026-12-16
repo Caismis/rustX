@@ -1,4 +1,3 @@
-//! Observer-backed cuts must expose live Model progress before provider completion.
 use super::*;
 use crate::runtime::workflow::read_model::{
     WorkflowInstanceView, WorkflowNodeKind, WorkflowRevision, WorkflowSnapshot, WorkflowState,
@@ -179,7 +178,6 @@ async fn fourth_model_capacity_wait_is_published_while_all_providers_are_held() 
         visit: waiting.visit.unwrap(),
     };
     let events = plane.store.read_events(None, 128).unwrap().events;
-    // Other branches may have already recovered from lifecycle contention.
     assert_eq!(
         events
             .iter()
@@ -197,7 +195,6 @@ async fn fourth_model_capacity_wait_is_published_while_all_providers_are_held() 
 
     signal.cancel();
     for provider in held {
-        // Cancellation may already have dropped the held provider stream.
         let _ = provider.release.send(());
     }
     assert!(run.await.unwrap().unwrap_err().is_cancelled());

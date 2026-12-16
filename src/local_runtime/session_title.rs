@@ -1,6 +1,3 @@
-//! One root-local automatic title operation and a coalesced native wake. Durable
-//! source/start facts authorize generation; the Catalog alone owns the label.
-
 use std::sync::{Arc, Weak};
 
 use crate::agent::AgentCancellation;
@@ -59,14 +56,11 @@ pub(crate) fn arm(
         tracing::warn!(%session_id, "Title source subscription unavailable");
         return;
     };
-    // Both finite source slots are armed before activation and before any read.
     let capacity = runtime.external_auxiliary().capacity_changes();
     if recover_title_source(runtime).is_err() {
         tracing::warn!(%session_id, "Title source recovery remains unresolved");
         return;
     }
-    // The task spawns only inside the admitted critical section: a refused
-    // install never detaches a title owner the caller already lost.
     if runtime
         .install_host_task(|| {
             tokio::spawn(owner(
@@ -83,8 +77,6 @@ pub(crate) fn arm(
     }
 }
 
-/// Exact durable source query for the title business (Issue #606): moved off
-/// `ConversationRuntime`; the runtime only provides the store and probe.
 pub(crate) fn first_title_source(
     runtime: &ConversationRuntime,
 ) -> Result<
@@ -104,8 +96,6 @@ pub(crate) fn first_title_source(
     runtime.store().first_human_source()
 }
 
-/// Exact terminal and request facts distinguish a released zero-request Call
-/// from preflight rejection; mere absence never confirms an uncertain write.
 pub(crate) fn title_zero_request_settled(
     runtime: &ConversationRuntime,
     call_id: &AuxiliaryCallId,
@@ -121,8 +111,6 @@ pub(crate) fn title_zero_request_settled(
             .is_empty())
 }
 
-/// Composition has excluded the old runtime owner before this is called.
-/// Recovery may retire a stranded zero-request Call, never replay one.
 pub(crate) fn recover_title_source(runtime: &ConversationRuntime) -> Result<(), ()> {
     let store = runtime.store();
     if let Some(source) = store.first_human_source().map_err(|_| ())?
@@ -135,24 +123,16 @@ pub(crate) fn recover_title_source(runtime: &ConversationRuntime) -> Result<(), 
     Ok(())
 }
 
-/// The title admission bundle: full ownership is held from `Call → Call
-/// Settlement → SessionCatalog title publication` (Issue #606), so the
-/// business admission and resource snapshot never release early.
 struct PreparedTitle {
     reservation: crate::runtime::auxiliary::executor::AuxiliaryReservation,
     scope: Arc<crate::runtime::auxiliary::executor::AuxiliaryScope>,
     invocation: crate::model::ResolvedModelInvocation,
     timeout: crate::model::ModelTimeoutPolicy,
     resource_revision: u64,
-    // The business owner remains counted after the physical Call retires.
     _admission: crate::runtime::types::LifecycleAdmission,
     _resources: Arc<crate::runtime::resources::RuntimeResourceSnapshot>,
 }
 
-/// Title admission through the generic atomic auxiliary admission
-/// (Issue #606): invocation freeze, capacity reservation and the business
-/// `LifecycleAdmission` all happen inside the one coordinator critical
-/// section.
 fn prepare_title(
     runtime: &ConversationRuntime,
     cancellation: &crate::runtime::cancellation::CancellationSignal,
@@ -228,9 +208,6 @@ pub(crate) fn owner(
                     TitleProgress::WaitingAfterCall => {
                         model_only = false;
                         lifecycle_only = false;
-                        // wait_closed proves exactly one release belongs to this
-                        // Call. Preserve any coalesced release from another Call;
-                        // suppressing our own release must not erase its wake.
                         check_eligibility =
                             consume_own_capacity_release(&mut capacity, observed_capacity);
                     }
@@ -244,9 +221,6 @@ pub(crate) fn owner(
                         lifecycle_only = true;
                     }
                 }
-                // Re-arm the lifecycle notification after this operation's own
-                // admission enter/drop. Running-to-Running activity is not a
-                // new Title trigger. The level read above still observes drain.
                 continue;
             }
             tokio::select! {
@@ -387,8 +361,6 @@ async fn generate(
     if output.refused {
         return TitleProgress::Finished;
     }
-    // Execution settlement is confirmed before the separate Catalog visibility
-    // transaction. The native admission and resource owner survive this tail.
     #[cfg(test)]
     {
         let gate = runtime
@@ -398,8 +370,6 @@ async fn generate(
             .as_ref()
             .and_then(|probe| probe.title_publication_gate.clone());
         if let Some(gate) = gate {
-            // The host task parks between the settled Call and the
-            // catalog publication — the exact tail a drain must wait on.
             tokio::task::block_in_place(|| gate.enter());
         }
     }
@@ -408,8 +378,6 @@ async fn generate(
     TitleProgress::Finished
 }
 
-/// Drives the real `generate` path for tests that install it as the host
-/// task the drain must wait on (Issue #606).
 #[cfg(test)]
 pub(crate) async fn generate_for_test(
     weak_catalog: &Weak<tokio::sync::Mutex<SessionCatalog>>,
@@ -460,9 +428,6 @@ fn publish_title(
         call_id,
         text,
     ) {
-        // A committed-error result already retained the candidate and published
-        // its invalidation. Confirm that exact candidate once under the same
-        // Catalog lock; this never rewrites metadata or re-arms the model.
         let confirmed = error.committed()
             && catalog
                 .publish_generated_title(

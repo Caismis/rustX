@@ -37,7 +37,6 @@ pub struct AuthoredConfiguration {
 }
 
 impl ProspectiveSessionConfig {
-    /// The redacted authored record of this complete capture.
     pub(crate) fn authored(&self) -> AuthoredConfiguration {
         AuthoredConfiguration {
             component_revisions: self.component_revisions.clone(),
@@ -50,7 +49,6 @@ impl ProspectiveSessionConfig {
         }
     }
 
-    /// The complete runtime configuration of this capture over `models`.
     pub(crate) fn runtime_configuration(
         &self,
         models: ModelBindingRegistry,
@@ -64,7 +62,6 @@ impl ProspectiveSessionConfig {
         }
     }
 
-    /// Binds this complete capture's context as a candidate's own context.
     pub(crate) fn context_binding(&self, models: ModelBindingRegistry) -> ContextBinding {
         ContextBinding {
             configuration: self.runtime_configuration(models),
@@ -75,11 +72,6 @@ impl ProspectiveSessionConfig {
         }
     }
 
-    /// Composes this capture's Instructions and Provider units over `base`,
-    /// an adopted generation. The units' values, provenance and component
-    /// revisions move; every other unit of `base` is retained. The capture may
-    /// itself be composed (C1+I2): its diagnostic source baseline is carried,
-    /// never the newest authored source manifest.
     pub(crate) fn compose_context_binding(
         &self,
         base: &RuntimeConfiguration,
@@ -110,8 +102,6 @@ impl ProspectiveSessionConfig {
         authored.effective.models.clone_from(&self.effective.models);
         authored.effective.providers = redact(self.effective.clone()).providers;
         authored.source_revisions.clone_from(&self.source_revisions);
-        // The inert Skill inventory follows the same safe, no-preparation
-        // publication as context. Other resource families retain their owners.
         configuration
             .resource_definitions
             .retain(|entry| entry.family != ResourceFamily::Skill);
@@ -153,11 +143,6 @@ impl ProspectiveSessionConfig {
         }
     }
 
-    /// Composes a newly published Model Catalog — the whole Provider unit —
-    /// over `base`, the way independent policy units are composed: the unit's
-    /// values, provenance and component revision move, while
-    /// `source_revisions` stays the baseline the adopted context was resolved
-    /// from.
     pub(crate) fn compose_model_catalog(
         &self,
         base: &RuntimeConfiguration,
@@ -192,8 +177,6 @@ impl ProspectiveSessionConfig {
 }
 
 impl IndependentPolicy {
-    /// Composes the shared child capacity unit over `base`; `None` when that
-    /// changes nothing the generation carries.
     pub(crate) fn compose_runtime_shared_capacity(
         &self,
         base: &RuntimeConfiguration,
@@ -209,8 +192,6 @@ impl IndependentPolicy {
         changed(base, configuration)
     }
 
-    /// Composes the execution policy unit over `base`; `None` when that
-    /// changes nothing the generation carries.
     pub(crate) fn compose_runtime_execution_policy(
         &self,
         base: &RuntimeConfiguration,
@@ -227,9 +208,6 @@ impl IndependentPolicy {
     }
 }
 
-/// A composed independent unit is published only when it changes the
-/// executed configuration, the authored document or its provenance; a
-/// revision-only difference is not a new generation.
 fn changed(
     base: &RuntimeConfiguration,
     configuration: RuntimeConfiguration,

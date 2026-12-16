@@ -207,18 +207,11 @@ impl SurfaceAccess {
 /// historical inclusion, exclusion and occurrence order.
 #[derive(Debug, Default)]
 pub struct ConversationSurface {
-    /// The current canonical selection sharing Ledger allocations.
     active: CanonicalSelection,
-    /// The current revision, maintained as head metadata.
     revision: SurfaceRevision,
-    /// The first revision represented by the bounded hot operation suffix.
-    /// Revisions before this base remain durable-store reads after restart.
     history_base_revision: SurfaceRevision,
-    /// Length of the immutable selection prefix at `history_base_revision`.
     history_base_len: usize,
-    /// The installed durable projection activation, cached as head metadata.
     compaction_generation: u64,
-    /// Read instrumentation for historical access.
     access: Arc<SurfaceAccess>,
 }
 
@@ -325,15 +318,6 @@ impl ConversationSurface {
         self.compaction_generation
     }
 
-    /// Appends one message identity to the active order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SurfaceError::AlreadyActive`] when the identity is already
-    /// active; an identity is never active twice.
-    ///
-    /// # Panics
-    /// Panics if the supplied body is not canonical.
     #[cfg(test)]
     pub(crate) fn append(
         &mut self,
@@ -350,9 +334,6 @@ impl ConversationSurface {
         Ok(self.append_after_validation(message))
     }
 
-    /// Applies an append after the caller has validated the current Surface
-    /// under exclusive ownership. This is infallible so an ordinary Ledger
-    /// append cannot be followed by a recoverable Surface error.
     pub(crate) fn append_after_validation(
         &mut self,
         message: Arc<rustx_types::model::input::ModelInputMessage>,
@@ -535,8 +516,6 @@ mod tests {
             if ![32, 512, 4096].contains(&count) {
                 continue;
             }
-            // Only this probe, the selected body and the selection index own
-            // the identity. Historical operations retain no extra reference.
             assert_eq!(Arc::strong_count(&first.0), 3, "history={count}");
             assert_eq!(
                 identities

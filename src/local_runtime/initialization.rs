@@ -1,5 +1,3 @@
-//! Minimal configuration publication. Every destination is create-only.
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,9 +40,7 @@ pub struct InitializationResult {
     pub reason: Option<String>,
 }
 
-/// Build the minimal CFG3 document from explicit declarations.
-/// No model capability is inferred from identity or endpoint.
-#[allow(clippy::too_many_lines)] // finite explicit template declarations, not an extensible wizard
+#[allow(clippy::too_many_lines)]
 pub(super) fn documents(request: &InitializationRequest) -> Result<[Vec<u8>; 1], String> {
     let provider = request.provider.as_str();
     let credential = request.credential_env.as_str();
@@ -199,8 +195,6 @@ pub(super) fn initialize(host: &HostEnvironment, documents: &[Vec<u8>; 1]) -> In
     result
 }
 
-/// The hook runs after complete preflight and before each publication. Tests
-/// control races/failures here with channels rather than timing assumptions.
 fn publish(
     directory: &Path,
     documents: &[Vec<u8>; 1],
@@ -295,7 +289,7 @@ mod tests {
         assert_eq!(result.failed, Some(root.path().join("rustx.toml")));
         assert!(!root.path().join("rustx.toml").exists());
         assert_eq!(std::fs::read(existing).unwrap(), b"existing user content");
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2); // unrelated content and persistent writer lock
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
     }
 
     #[tokio::test]
@@ -474,7 +468,6 @@ mod tests {
             HostEnvironment::from_paths(workspace.clone(), root.path().join("home")).unwrap();
         let documents = documents(&declarations()).unwrap();
         let catalog = std::str::from_utf8(&documents[0]).unwrap();
-        // An initialized Model declares no native parameters and no profiles.
         assert!(!catalog.contains("request_params"));
         assert!(!catalog.contains("profile"));
         assert!(!catalog.contains("compat"));

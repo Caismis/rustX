@@ -16,8 +16,6 @@ pub fn set_process_effect_observer(observer: fn()) {
     let _ = PROCESS_EFFECT_OBSERVER.set(observer);
 }
 
-/// Records one entry into the physical process boundary when the host
-/// installed an observer.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn observe_process() {
     if let Some(observer) = PROCESS_EFFECT_OBSERVER.get() {

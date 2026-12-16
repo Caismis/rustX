@@ -58,12 +58,6 @@ use crate::process_runner::{MAX_PROCESS_OUTPUT_BYTES, SupervisorEvent, Superviso
 use crate::supervised_unit::{EmergencyContainment, emergency_contain_group};
 use crate::supervised_unit::{MSG_START, send_owner_attached, send_terminal_ack, send_terminate};
 
-/// The published physical settlement of one interactive supervisor unit.
-///
-/// The two states are not interchangeable: only [`Self::PhysicallySettled`]
-/// claims that the owned process tree is provably terminal. Process-control
-/// failures are a separate axis and are reported inside the unproven
-/// reason, never as a successful settlement.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UnitSettlement {
@@ -79,8 +73,6 @@ enum UnitSettlement {
     TerminalityUnproven(String),
 }
 
-/// The rustX-side ownership state of one interactive supervisor unit
-/// (mirrors the M5 `ProcessLifecycle`).
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnitLifecycle {
@@ -97,7 +89,6 @@ enum UnitLifecycle {
     Terminal,
 }
 
-/// The settlement publication cell shared by the driver and the handle.
 #[cfg(unix)]
 struct SettlementCell {
     state: Mutex<Option<UnitSettlement>>,
@@ -115,7 +106,6 @@ impl SettlementCell {
         }
     }
 
-    /// Publishes the one settlement of the unit; later calls are ignored.
     fn publish(&self, settlement: UnitSettlement) {
         let mut state = self.state.lock().expect("interactive settlement lock");
         if state.is_none() {
@@ -158,29 +148,20 @@ struct InteractiveTestControl {
     inner_stall_before_anchor: Option<String>,
     #[cfg(test)]
     fail_pre_anchor_reap: bool,
-    /// Enables the supervisors' passive stderr lifecycle trace.
     #[cfg(test)]
     trace: bool,
-    /// Forces the emergency containment of a lost unit to report
-    /// [`EmergencyContainment::AnchorUnavailable`].
     #[cfg(test)]
     pub(crate) force_emergency_anchor_unavailable: Arc<std::sync::atomic::AtomicBool>,
-    /// Forces the runtime-facing `accept()` to fail while the outer
-    /// supervisor is still alive and gated.
     #[cfg(test)]
     pub(crate) force_accept_failure: Arc<std::sync::atomic::AtomicBool>,
-    /// The supervisor events the driver observed, in arrival order.
     #[cfg(test)]
     pub(crate) observed_events: Arc<Mutex<Vec<String>>>,
-    /// Scopes a nested containment authority to exactly this unit
-    /// (Issue #145); see the equivalent seam on `RunnerTestControl`.
     #[cfg(test)]
     pub(crate) nested_authority: Option<Arc<dyn crate::nested_containment::NestedAnchorAuthority>>,
 }
 
 #[cfg(unix)]
 impl InteractiveTestControl {
-    /// A control bundle without injected failures.
     #[cfg(test)]
     fn new() -> Self {
         Self {
@@ -199,8 +180,6 @@ impl InteractiveTestControl {
         }
     }
 
-    /// A control bundle without injected failures (non-test build: a
-    /// fieldless shell).
     #[cfg(not(test))]
     fn new() -> Self {
         Self {}
@@ -240,7 +219,6 @@ impl InteractiveTestControl {
         }
     }
 
-    /// The observed supervisor events, in arrival order.
     #[cfg(test)]
     pub(crate) fn observed_events(&self) -> Vec<String> {
         self.observed_events
@@ -250,7 +228,6 @@ impl InteractiveTestControl {
     }
 }
 
-/// Records one observed supervisor event for the in-crate regressions.
 #[cfg(all(unix, test))]
 fn record_event(control: &InteractiveTestControl, event: &str) {
     control
@@ -263,9 +240,6 @@ fn record_event(control: &InteractiveTestControl, event: &str) {
 #[cfg(all(unix, not(test)))]
 fn record_event(_control: &InteractiveTestControl, _event: &str) {}
 
-/// Records one observed `NoOwnership` event together with the pid the
-/// supervisor proved reaped, so a regression can verify that the
-/// proof-carrying frame really followed the direct-child reap.
 #[cfg(all(unix, test))]
 fn record_no_ownership(control: &InteractiveTestControl, reaped_child: Option<i32>) {
     record_event(control, "no_ownership");
@@ -297,8 +271,6 @@ pub struct InteractiveProcessSpec {
 #[cfg(unix)]
 impl std::fmt::Debug for InteractiveProcessSpec {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Values may contain resolved credentials at this physical boundary.
-        // Borrow and sort only keys; debugging never copies or renders values.
         let mut environment_keys: Vec<&str> = self
             .environment
             .iter()
@@ -332,8 +304,6 @@ pub struct SupervisedInteractiveProcess {
     stderr_complete: tokio::sync::watch::Receiver<Option<bool>>,
     settlement: Arc<SettlementCell>,
     shutdown: Option<tokio::sync::mpsc::Sender<()>>,
-    /// Test-only: the pid of the direct supervisor child (observability for
-    /// the direct-reap regression).
     #[cfg(any(test, feature = "test-support"))]
     supervisor_child_pid: Option<u32>,
 }
@@ -484,10 +454,6 @@ impl SupervisedInteractiveProcess {
         let settlement = Arc::new(SettlementCell::new());
         #[cfg(any(test, feature = "test-support"))]
         let supervisor_child_pid = child.id().expect("the spawned supervisor child has a pid");
-        // The runtime-owned driver is the physical settlement owner from
-        // the moment the spawn succeeded. Dropping the JoinHandle detaches
-        // it; the driver completes the terminal exchange and reaps the
-        // direct supervisor child regardless of the business handles.
         std::mem::drop(tokio::spawn(futures_util::FutureExt::map(
             drive_interactive_unit(
                 child,
@@ -628,8 +594,6 @@ impl Drop for SupervisedInteractiveProcess {
     }
 }
 
-/// The detached driver of one interactive supervisor unit: the single
-/// physical settlement owner of the supervisor child.
 #[cfg(unix)]
 async fn drive_interactive_unit(
     mut child: tokio::process::Child,
@@ -659,7 +623,6 @@ async fn drive_interactive_unit(
     settlement.publish(outcome);
 }
 
-/// The runtime-facing startup outcome of one supervisor unit.
 #[cfg(unix)]
 enum StartupOutcome {
     /// The outer control connection was accepted, retained, and gated open.
@@ -669,7 +632,6 @@ enum StartupOutcome {
     Concluded(UnitSettlement),
 }
 
-/// The three distinguishable runtime-facing accept results.
 #[cfg(unix)]
 enum AcceptOutcome {
     /// `accept()` succeeded.
@@ -683,13 +645,6 @@ enum AcceptOutcome {
     AcceptFailed(String),
 }
 
-/// Establishes the runtime-facing control connection and opens the
-/// runtime->outer startup gate.
-///
-/// The three post-spawn outcomes are strictly distinguished: a successful
-/// accept, a reaped outer exit, and an accept error that leaves the outer
-/// possibly alive. Only the second one may claim the child was reaped; the
-/// third transfers into the explicit containment/reap path below.
 #[cfg(unix)]
 async fn establish_outer_control(
     child: &mut tokio::process::Child,
@@ -703,9 +658,6 @@ async fn establish_outer_control(
     #[cfg(not(test))]
     let forced_accept_failure = false;
     let outcome = if forced_accept_failure {
-        // The injected seam models an accept error with a live, gated outer:
-        // the listener is never polled, so the outer stays at its startup
-        // gate and owns nothing.
         AcceptOutcome::AcceptFailed("injected interactive control accept failure".to_owned())
     } else {
         tokio::select! {
@@ -725,8 +677,6 @@ async fn establish_outer_control(
     };
     match outcome {
         AcceptOutcome::Accepted(mut control) => {
-            // The startup gate is opened only now: the outer control
-            // connection is accepted and retained by this driver.
             if let Err(error) = send_owner_attached(&mut control).await {
                 return StartupOutcome::Concluded(contain_gated_outer(child, &error).await);
             }
@@ -734,10 +684,6 @@ async fn establish_outer_control(
             StartupOutcome::Attached(control)
         }
         AcceptOutcome::OuterExitedAndReaped => {
-            // The outer exited before connecting, so it never received the
-            // startup gate and never created any part of the hierarchy; the
-            // same wait reaped it. This is a proven pre-ownership
-            // settlement.
             record_event(test_control, "outer_exited_before_connecting");
             StartupOutcome::Concluded(UnitSettlement::PhysicallySettled)
         }
@@ -751,17 +697,8 @@ async fn establish_outer_control(
     }
 }
 
-/// The explicit containment/reap path of a still-gated outer supervisor.
-///
-/// The runtime->outer startup gate is written only after a successful
-/// accept, so a gated outer provably has not spawned the inner and no
-/// server-owned process tree can exist. Terminating and reaping the direct
-/// child is therefore the complete physical ownership of the unit: nothing
-/// is claimed reaped that was not.
 #[cfg(unix)]
 async fn contain_gated_outer(child: &mut tokio::process::Child, cause: &str) -> UnitSettlement {
-    // A start_kill error only means the child is already terminal; the
-    // reap below is the authority.
     let _ = child.start_kill();
     match child.wait().await {
         Ok(_) => UnitSettlement::PhysicallySettled,
@@ -771,8 +708,6 @@ async fn contain_gated_outer(child: &mut tokio::process::Child, cause: &str) -> 
     }
 }
 
-/// A complete START frame and cancellation exclude one another under
-/// the same gate. Readiness polling cannot consume the grant.
 async fn guarded_start(
     writer: &mut tokio::net::unix::OwnedWriteHalf,
     signal: &crate::signal::ProcessSignal,
@@ -802,9 +737,8 @@ async fn guarded_start(
     }
 }
 
-/// Runs one interactive supervisor unit to its single settlement.
 #[cfg(unix)]
-#[allow(clippy::too_many_lines)] // one coherent accept/relay/contain/reap pipeline
+#[allow(clippy::too_many_lines)]
 async fn run_interactive_unit(
     child: &mut tokio::process::Child,
     listener: tokio::net::UnixListener,
@@ -837,8 +771,6 @@ async fn run_interactive_unit(
                 if command.is_some() {
                     let _ = send_terminate(&mut control_write).await;
                 }
-                // A dropped sender is not a shutdown request: the business
-                // handle requests shutdown explicitly.
             }
             anchored = anchor_gate.settle_offer(), if anchor_gate.is_pending() => {
                 started = true;
@@ -850,9 +782,6 @@ async fn run_interactive_unit(
                         }
                     }
                     Err(error) => {
-                        // The server was never started: the unit is asked to
-                        // terminate and its ordinary settlement proves the
-                        // empty unit terminal.
                         if control_failure.is_none() {
                             control_failure = Some(error.to_string());
                         }
@@ -870,8 +799,6 @@ async fn run_interactive_unit(
                             Some("invalid interactive ownership anchor transition".to_owned());
                     }
                     if !started && pgid > 0 {
-                        // START waits for the nested containment gate; see
-                        // the arm below.
                         #[cfg(test)]
                         let authority = test_control.nested_authority.clone();
                         #[cfg(not(test))]
@@ -892,17 +819,6 @@ async fn run_interactive_unit(
                 }
                 Ok(Some(SupervisorEvent::NoOwnership { reaped_child })) => {
                     record_no_ownership(test_control, reaped_child);
-                    // Pre-anchor: the outer emits `NoOwnership` only after
-                    // it has proven that every pre-anchor child it created
-                    // is gone and reaped (or that none was ever created), so
-                    // this frame is proof-carrying — no owned process tree
-                    // exists and none can ever be created (M5 parity).
-                    //
-                    // Post-anchor it is inner-local information only (the
-                    // outer suppresses it; this arm is defense in depth):
-                    // an anchored unit's terminality is the outer's
-                    // group-scoped `AllChildrenReaped` proof, so it must
-                    // never make the lifecycle terminal earlier.
                     if lifecycle == UnitLifecycle::PreOwnership {
                         lifecycle = UnitLifecycle::Terminal;
                     }
@@ -915,7 +831,6 @@ async fn run_interactive_unit(
                     if message.starts_with(SERVER_SPAWN_FAILURE) {
                         settlement.spawn_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                    // Test evidence from the actual failure frame, never lifecycle state.
                     #[cfg(test)]
                     if message == "injected setsid failure after the inner control connection" {
                         record_event(test_control, "injected_setsid_failure_received");
@@ -929,9 +844,6 @@ async fn run_interactive_unit(
                     }
                 }
                 Ok(Some(SupervisorEvent::AllChildrenReaped)) => {
-                    // The authoritative terminal event of the unit. The
-                    // direct supervisor child is still reaped below before
-                    // physical settlement is published.
                     record_event(test_control, "all_children_reaped");
                     lifecycle = UnitLifecycle::Terminal;
                     let () = send_terminal_ack(&mut control_write).await;
@@ -960,8 +872,6 @@ async fn run_interactive_unit(
     }
     drop(control_read);
     drop(control_write);
-    // The direct supervisor child is reaped before physical settlement is
-    // published, on every path.
     record_event(test_control, "direct_child_wait");
     if let Err(error) = child.wait().await {
         return UnitSettlement::TerminalityUnproven(unproven_reason(
@@ -970,12 +880,7 @@ async fn run_interactive_unit(
         ));
     }
     record_event(test_control, "direct_child_reaped");
-    // Release the parent's retained anchor only against this unit's own
-    // proven physical terminality; an unproven settlement deliberately
-    // keeps the parent's retention alive.
     let settlement = match lifecycle {
-        // The owned tree is provably terminal: the authoritative terminal
-        // event, or an explicit proof-carrying `NoOwnership`.
         UnitLifecycle::Terminal => UnitSettlement::PhysicallySettled,
         // The startup gate already opened, so the outer may have spawned an
         // inner whose identity rustX never received: there is no anchor to
@@ -999,21 +904,11 @@ async fn run_interactive_unit(
     if matches!(settlement, UnitSettlement::PhysicallySettled) {
         anchor_gate.release().await;
     } else {
-        // Keep the anchor retained in the parent: this process could not
-        // prove the unit terminal, so the parent's catastrophic containment
-        // authority for that exact group must survive.
         anchor_gate.retain_unproven();
     }
     settlement
 }
 
-/// The catastrophic fallback settlement of a unit whose supervisor was lost
-/// while an owned process tree could exist.
-///
-/// Only [`EmergencyContainment::TerminalProven`] settles the unit. An
-/// unavailable anchor, a containment failure, and a containment-task
-/// failure are process-control outcomes without a terminal proof, so they
-/// are published as [`UnitSettlement::TerminalityUnproven`].
 #[cfg(unix)]
 async fn emergency_settlement(
     pgid: i32,
@@ -1039,8 +934,6 @@ async fn emergency_settlement(
             UnitSettlement::PhysicallySettled
         }
         Ok(Ok(EmergencyContainment::AnchorUnavailable)) => {
-            // Anchor loss is never itself a terminal proof: the owned group
-            // may still exist, so no physical settlement may be published.
             record_event(test_control, "emergency_anchor_unavailable");
             UnitSettlement::TerminalityUnproven(unproven_reason(
                 "the emergency containment anchor is unavailable: the owned unit group's \
@@ -1065,8 +958,6 @@ async fn emergency_settlement(
     }
 }
 
-/// Composes the unproven-terminality reason, keeping the process-control
-/// failure a separate, explicitly labelled fact.
 #[cfg(unix)]
 fn unproven_reason(reason: &str, control_failure: Option<&str>) -> String {
     control_failure.map_or_else(
@@ -1168,13 +1059,6 @@ mod interactive_tests {
         }
     }
 
-    /// A recording nested anchor authority whose acknowledgement the test
-    /// releases explicitly (Issue #145).
-    ///
-    /// The gate is a **level-triggered** `watch` subscribed synchronously
-    /// inside `offer`, before the test can observe the offer; an
-    /// edge-triggered notification would be lost whenever the returned
-    /// future had not been polled yet.
     #[derive(Debug)]
     struct GatedAuthority {
         offers: tokio::sync::mpsc::UnboundedSender<(crate::identity::ProcessUnitId, i32)>,
@@ -1255,11 +1139,6 @@ mod interactive_tests {
         assert!(!marker.exists());
     }
 
-    /// The MCP stdio path is a **supervised interactive unit**, and #145
-    /// routes it through exactly the same generic nested containment gate as
-    /// the short-lived command runner: the long-lived server may not start
-    /// before the parent acknowledges its anchor, and the anchor is released
-    /// only against the unit's proven physical terminality.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_interactive_unit_uses_the_same_nested_anchor_gate() {
         let fixture = Fixture::new();
@@ -1287,7 +1166,6 @@ mod interactive_tests {
         );
 
         gate.send_replace(true);
-        // The server now starts; its own marker is the proof.
         let deadline = Instant::now() + DEADLINE;
         while !marker.exists() {
             assert!(
@@ -1337,7 +1215,6 @@ mod interactive_tests {
     fn proc_pgid(pid: i32) -> Option<i32> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let close = stat.rfind(')')?;
-        // After ") ": state, ppid, pgrp, ...
         stat[close + 2..].split_whitespace().nth(2)?.parse().ok()
     }
 
@@ -1383,7 +1260,6 @@ mod interactive_tests {
             .expect("the unit must publish proven physical settlement");
     }
 
-    /// Waits until the driver published its settlement and returns it.
     async fn published_settlement(
         process: &SupervisedInteractiveProcess,
         description: &str,
@@ -1510,8 +1386,6 @@ mod interactive_tests {
         assert!(!fixture.path("user-value").exists());
     }
 
-    /// Normal server shutdown: `request_shutdown` runs the TERM sequence and
-    /// the whole unit settles.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn normal_server_shutdown_settles_the_unit() {
         let fixture = Fixture::new();
@@ -1531,9 +1405,6 @@ mod interactive_tests {
         assert_eq!(process.complete_stderr_preview(), Some(String::new()));
     }
 
-    /// A server child that outlives its server parent stays owned: the unit
-    /// does not settle while the in-group descendant lives, and shutdown
-    /// terminates it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn server_child_outliving_server_parent_is_contained() {
         let fixture = Fixture::new();
@@ -1601,7 +1472,6 @@ mod interactive_tests {
         );
     }
 
-    /// Quotes one argument for `/bin/sh -c` as a single-quoted word.
     #[cfg(target_os = "linux")]
     fn shell_single_quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "'\\''"))
@@ -1625,8 +1495,6 @@ mod interactive_tests {
         assert_escape_is_denied("setpgid(0, 0)").await;
     }
 
-    /// A TERM-resistant server is killed by the grace-period KILL, and the
-    /// unit settles only after the owned group is terminal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn term_resistant_server_is_killed_after_the_grace_period() {
         let fixture = Fixture::new();
@@ -1644,10 +1512,6 @@ mod interactive_tests {
         wait_for_reaped(server_pid, "TERM-resistant server after KILL");
     }
 
-    /// Inner/supervisor control failure: the inner is killed while the
-    /// server lives. The outer observes the abnormal anchor exit, issues
-    /// the fallback containment while the anchor is retained, and the unit
-    /// settles with the owned group terminal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn inner_supervisor_loss_is_contained_by_the_outer() {
         let fixture = Fixture::new();
@@ -1665,9 +1529,6 @@ mod interactive_tests {
         wait_for_file(&marker, "server start marker");
         let server_pid = read_pid(&server_pid_file);
         let inner_pid = read_pid(&anchor_pid_file);
-        // Kill the inner supervisor: the outer's dedicated anchor
-        // observation sees the abnormal exit and performs the fallback
-        // containment of the owned group.
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(inner_pid),
             nix::sys::signal::Signal::SIGKILL,
@@ -1679,9 +1540,6 @@ mod interactive_tests {
         wait_for_reaped(server_pid, "server after inner-supervisor loss");
     }
 
-    /// Dropping the business-facing handle requests shutdown and never
-    /// abandons the physical process owner: the unit settles and the server
-    /// is terminated.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dropping_the_business_handle_requests_shutdown_and_settles() {
         let fixture = Fixture::new();
@@ -1699,8 +1557,6 @@ mod interactive_tests {
         wait_for_reaped(server_pid, "server after business-handle drop");
     }
 
-    /// A post-spawn handshake failure (the outer dies before connecting)
-    /// settles the unit instead of stranding a raw child.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn post_spawn_handshake_failure_settles_without_stranding() {
         let fixture = Fixture::new();
@@ -1714,8 +1570,6 @@ mod interactive_tests {
             .expect("a gated outer that exited owns nothing: settlement is proven");
     }
 
-    /// The direct supervisor child is reaped before physical settlement is
-    /// published.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn direct_supervisor_child_is_reaped_before_settlement() {
         let fixture = Fixture::new();
@@ -1746,9 +1600,6 @@ mod interactive_tests {
             marker.display()
         );
         let mut process = fixture.spawn(&script).expect("spawn");
-        // The marker appears only if the stderr pipe keeps being drained
-        // past the 64 KiB preview bound; a drain that stopped at the bound
-        // would block the server on a full pipe forever.
         tokio::time::timeout(DEADLINE, async {
             while !marker.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1773,8 +1624,6 @@ mod interactive_tests {
         assert!(process.complete_stderr_preview().is_none());
     }
 
-    /// An injected signaling failure escalates to containment: the unit
-    /// still settles with the owned group terminal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn injected_signal_failure_escalates_to_containment() {
         let fixture = Fixture::new();
@@ -1794,15 +1643,6 @@ mod interactive_tests {
         wait_for_reaped(server_pid, "server after injected signal failure");
     }
 
-    /// An unavailable emergency anchor is never successful physical
-    /// settlement.
-    ///
-    /// The outer supervisor is killed while the owned group is provably
-    /// executing, so the driver escalates to the shared adopted-anchor
-    /// emergency containment; the injected seam makes that containment
-    /// report `AnchorUnavailable`. The driver must publish an explicit
-    /// unproven-terminality settlement — never `PhysicallySettled` — and no
-    /// process-group signal may be issued against the unproven numeric id.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unavailable_emergency_anchor_never_publishes_physical_settlement() {
@@ -1810,8 +1650,6 @@ mod interactive_tests {
         let marker = fixture.path("started");
         let anchor_pid_file = fixture.path("anchor.pid");
         let server_pid_file = fixture.path("server.pid");
-        // `exec` replaces the shell, so the owned group holds exactly the
-        // inner supervisor and one server process with known pids.
         let script = format!(
             "echo $$ > {}; echo started > {}; exec sleep 30",
             server_pid_file.display(),
@@ -1834,8 +1672,6 @@ mod interactive_tests {
                 .expect("test-only supervisor pid"),
         )
         .expect("pid fits i32");
-        // Catastrophic supervisor loss with a live owned group: the driver
-        // reaps the lost outer and escalates to emergency containment.
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(outer_pid),
             nix::sys::signal::Signal::SIGKILL,
@@ -1865,15 +1701,10 @@ mod interactive_tests {
                 .any(|event| event == "emergency_terminal_proven"),
             "no terminal proof may be recorded: {events:?}"
         );
-        // The owned group is provably still executing: the unproven state is
-        // real, and it was never signalled through the lost anchor.
         assert!(
             proc_state(server_pid).is_some(),
             "the owned server must still exist when the anchor is unavailable"
         );
-        // Test-side cleanup: the emergency path correctly consumed nothing,
-        // so the test terminates the owned group and reaps the adopted
-        // processes directly.
         nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(inner_pid),
             nix::sys::signal::Signal::SIGKILL,
@@ -1885,13 +1716,6 @@ mod interactive_tests {
             .expect("reap the adopted server");
     }
 
-    /// The inner supervisor exits before connecting its control socket.
-    ///
-    /// The outer's pre-ownership state machine must observe the inner's
-    /// exit instead of blocking forever on an accept that can never
-    /// complete: the inner is reaped, the outcome is reported, the outer
-    /// exits cleanly and is reaped, no server-owned tree ever exists, and
-    /// the runtime reaches a proven pre-ownership settlement.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn inner_exit_before_connecting_reaches_proven_pre_ownership_settlement() {
         let fixture = Fixture::new();
@@ -1909,14 +1733,12 @@ mod interactive_tests {
                 .expect("test-only supervisor pid"),
         )
         .expect("pid fits i32");
-        // No hang: the bounded ownership state machine settles the unit.
         published_settlement(
             &process,
             "a one-shot blocking inner accept would hang here forever",
         )
         .await
         .expect("a unit that never owned a process tree settles physically");
-        // The inner wrote its pid before exiting; the outer reaped it.
         let inner_pid = read_pid(&inner_pid_file);
         wait_for_reaped(inner_pid, "the pre-ownership inner supervisor");
         wait_for_reaped(outer_pid, "the outer supervisor");
@@ -1938,21 +1760,12 @@ mod interactive_tests {
             !events.iter().any(|event| event == "anchor_ready"),
             "no unit anchor may exist: {events:?}"
         );
-        // Everything the unit could have spawned is provably reaped, so the
-        // absent server marker is conclusive: no server tree ever existed.
         assert!(
             !server_marker.exists(),
             "no server-owned process tree may escape the pre-ownership state"
         );
     }
 
-    /// A runtime-facing accept failure never claims the outer was reaped.
-    ///
-    /// The startup gate is written only after a successful accept, so the
-    /// injected accept failure leaves a live outer that owns nothing. The
-    /// driver must transfer into the explicit containment/reap path: the
-    /// gated outer is terminated and reaped, no hierarchy is ever created,
-    /// and settlement is proven.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn accept_failure_contains_and_reaps_the_gated_outer() {
         let fixture = Fixture::new();
@@ -2018,8 +1831,6 @@ mod interactive_tests {
         published_settlement(&process, "the pre-anchor unit must settle, never hang")
             .await
             .expect("a pre-anchor inner proven reaped by pid is a proven physical settlement");
-        // The inner wrote its pid after connecting and before failing, so
-        // this is the exact direct child the outer had to reap by pid.
         let inner_pid = read_pid(&inner_pid_file);
         wait_for_reaped(inner_pid, "the pre-anchor inner supervisor");
         wait_for_reaped(outer_pid, "the outer supervisor");
@@ -2030,9 +1841,6 @@ mod interactive_tests {
                 .any(|event| event == "process_control_failure"),
             "the inner's pre-anchor setup failure must be reported: {events:?}"
         );
-        // The proof carrier: the outer writes `NoOwnership` with the reaped
-        // pid only on the success branch of the direct-child reap, so this
-        // event can exist only after that pid was provably reaped.
         assert!(
             events
                 .iter()
@@ -2058,13 +1866,6 @@ mod interactive_tests {
         );
     }
 
-    /// The outer is lost after the inner exists but before `AnchorReady`.
-    ///
-    /// rustX attached the outer (the startup gate opened) and the outer
-    /// spawned and connected an inner, but the anchor was never announced,
-    /// so rustX never learned the unit's identity. Losing the control
-    /// channel here is never a physical settlement: there is no anchor to
-    /// contain and no proof that the pre-anchor inner is gone.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn outer_lost_before_the_anchor_is_terminality_unproven() {
@@ -2083,15 +1884,7 @@ mod interactive_tests {
                 .expect("test-only supervisor pid"),
         )
         .expect("pid fits i32");
-        // The ordering proof is the pid file the inner writes immediately
-        // after connecting its control socket — never a sleep: once it
-        // exists, the inner provably exists and is attached, and it
-        // provably cannot have announced the anchor.
         let inner_pid = read_pid(&inner_pid_file);
-        // The premise of the whole pre-anchor phase, observed on the live
-        // inner: a connected inner that has not announced the anchor is not
-        // the leader of a process group whose id is its pid, so its pid may
-        // never be used as one.
         assert_ne!(
             proc_pgid(inner_pid),
             Some(inner_pid),
@@ -2178,15 +1971,8 @@ mod interactive_tests {
         );
     }
 
-    /// A pre-anchor cleanup that cannot prove the direct-inner reap.
-    ///
-    /// The injected seam models exactly the forbidden state: the outer's
-    /// pre-anchor cleanup cannot prove that its direct child was reaped. It
-    /// must report the process-control failure and must **not** emit the
-    /// proof-carrying `NoOwnership`, so no successful physical settlement
-    /// is ever published.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::too_many_lines)] // One causal inner/outer/driver ownership scenario.
+    #[allow(clippy::too_many_lines)]
     async fn unprovable_pre_anchor_reap_never_settles_physically() {
         let fixture = Fixture::new();
         let inner_pid_file = fixture.path("inner.pid");
@@ -2273,7 +2059,5 @@ mod interactive_tests {
             !events.iter().any(|event| event == "anchor_ready"),
             "no anchor commit may occur in the pre-anchor failure: {events:?}"
         );
-        // The exact foreign reaper consumed the inner before the owner's
-        // failing wait. There is no orphan or test-side cleanup obligation.
     }
 }

@@ -127,7 +127,6 @@ pub struct InputNode {
     stored: Option<Arc<StoredBody>>,
     pub count: usize,
     pub height: u8,
-    // A complete skew tree has 2^k-1 occurrences; other nodes link the forest.
     skew: bool,
     pub frozen_count: usize,
     metrics: OnceLock<InputMetrics>,
@@ -470,9 +469,6 @@ impl InputNode {
             digest: OnceLock::new(),
         })
     }
-    /// Reverse of Okasaki's skew-binary cons: at most one carry, hence at
-    /// most three new branches, even when every historical root is retained.
-    /// The binary encoding preserves the existing ordered occurrence reader.
     fn append(root: Arc<Self>, leaf: Arc<Self>) -> Arc<Self> {
         if !root.skew
             && let InputNodeKind::Branch { left, right } = &root.kind
@@ -951,9 +947,6 @@ fn actual_leaf(node: &InputNode, index: usize) -> &InputNode {
         }
     }
 }
-/// Positions of every occurrence derived from one produced message, carried
-/// forward across immutable input appends so continuation validation only
-/// touches the appended suffix.
 #[derive(Default)]
 struct ContinuationIndex {
     derived: imbl::Vector<usize>,
@@ -1011,7 +1004,6 @@ impl SelectedModelInput {
         &self.1
     }
 
-    /// Model positions whose canonical identity is produced by `id`.
     pub(crate) fn continuation_candidates(
         &self,
         id: &crate::runtime::identity::MessageId,
@@ -1038,7 +1030,6 @@ impl SelectedModelInput {
             if let ModelInputMessage::Derived(derived) = message
                 && !derived.sources.is_empty()
             {
-                // One candidate per occurrence. Its proof can span many pages.
                 cache.derived.push_back(index);
             }
         }

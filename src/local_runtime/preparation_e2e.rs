@@ -49,29 +49,16 @@ use crate::runtime::subagent::{
     SubagentStartSpec,
 };
 
-/// The liveness guard of one end-to-end run. Every ordering in this module
-/// is established by the gate rendezvous, the wire, or a returned
-/// settlement — never by a duration; this bound exists only so a broken
-/// child fails loudly instead of hanging the suite.
 const LIVENESS: std::time::Duration = std::time::Duration::from_mins(1);
 
-/// Selects the child entry point in a re-executed test binary.
 const CHILD_ENTRY_ENV: &str = "RUSTX_ISSUE145_CHILD_ENTRY";
 
-/// The libtest path of the child entry point, used by the generated wrapper.
 const CHILD_ENTRY_TEST: &str = "local_runtime::preparation_e2e::child_process_entry";
 
-/// The gate socket env var (consumed by the composition seam).
 const GATE_ENV: &str = "RUSTX_ISSUE145_PREPARATION_GATE";
 
-/// The Ready-marker env var (consumed by the child driver seam).
 const READY_MARKER_ENV: &str = "RUSTX_ISSUE145_READY_MARKER";
 
-/// The one child entry point of this module.
-///
-/// The parent re-executes this test binary as a real subagent child running
-/// the production
-/// `run_subagent_child` stack.
 #[test]
 #[ignore = "fixture subprocess, invoked by its parent test"]
 fn child_process_entry() {
@@ -85,8 +72,6 @@ fn child_process_entry() {
     std::process::exit(code);
 }
 
-/// The lab of one end-to-end run: the wrapper script the registry spawns as
-/// the child program, the gate listener, and the proof files.
 struct Lab {
     _dir: tempfile::TempDir,
     registry: SubagentRegistry,
@@ -98,9 +83,6 @@ struct Lab {
 }
 
 impl Lab {
-    /// Builds the lab: a real registry whose spawn plan points at a
-    /// generated wrapper script re-executing this test binary in child
-    /// mode.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("lab");
         let workspace = dir.path().join("workspace");
@@ -113,10 +95,6 @@ impl Lab {
         let gate_listener =
             tokio::net::UnixListener::bind(&gate_path).expect("the gate listener binds");
 
-        // The child program: a wrapper that re-executes this test binary in
-        // child mode with the test seams armed. The registry's spawn appends
-        // `--subagent-child` to argv; the wrapper deliberately does not
-        // forward it — the libtest entry point *is* the child mode.
         let wrapper = dir.path().join("child.sh");
         let current = std::env::current_exe().expect("the test binary");
         std::fs::write(
@@ -178,9 +156,6 @@ impl Lab {
         }
     }
 
-    /// The frozen start specification of the child under test: one real
-    /// admitted Builtin capability, no external selection (the gate seam
-    /// stands in for external preparation).
     fn spec() -> SubagentStartSpec {
         let definition = crate::tools::native::subagent_child_definition(
             "read",
@@ -240,8 +215,6 @@ impl Lab {
         }
     }
 
-    /// Parks until the child announces it entered external preparation, then
-    /// returns the release channel.
     async fn await_external_preparation(&self) -> tokio::net::UnixStream {
         use tokio::io::AsyncBufReadExt;
         let (stream, _) = self
@@ -267,7 +240,6 @@ impl Lab {
             .expect("the gate stream reunites")
     }
 
-    /// Every durable event committed in the parent's conversation.
     fn durable_events(&self) -> Vec<RuntimeEvent> {
         let mut all = Vec::new();
         let mut cursor = None;
@@ -284,7 +256,6 @@ impl Lab {
         }
     }
 
-    /// The complete post-settlement assertions shared by both regressions.
     fn assert_never_owned(&self) {
         assert!(
             !self.ready_marker.exists(),
@@ -357,10 +328,6 @@ impl Lab {
     }
 }
 
-/// Attempt cancellation while a real child is inside external preparation:
-/// the child never reaches `Ready`, never begins semantic work, every
-/// staged physical resource settles before the start decision returns, and
-/// no ownership fact survives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attempt_cancellation_during_external_preparation_settles_everything() {
     let lab = Lab::new();
@@ -372,10 +339,8 @@ async fn attempt_cancellation_during_external_preparation_settles_everything() {
         async move { registry.prepare(&spec, &cancellation).await }
     });
 
-    // 1. The child provably entered external preparation.
     let _gate = lab.await_external_preparation().await;
 
-    // 2. The invoking attempt's cancellation commits now.
     attempt_cancellation.cancel();
 
     // 3. The start decision returns only after every staged physical

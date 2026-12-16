@@ -94,8 +94,6 @@ pub struct MessageLedger {
 }
 
 impl PartialEq for MessageLedger {
-    /// Two Ledgers are equal when they hold the same committed facts in the
-    /// same commit order; read instrumentation is not part of identity.
     fn eq(&self, other: &Self) -> bool {
         self.records == other.records
     }
@@ -112,9 +110,6 @@ impl MessageLedger {
         if Arc::ptr_eq(&self.bodies, &bodies) {
             return;
         }
-        // Durable bootstrap already leases actual allocations. Register only
-        // the finite new tail for standalone seeds; never walk a hot prefix at
-        // the per-attempt binding boundary.
         for record in self.records.iter().rev().take(64) {
             if let CanonicalRecord::Live(body) = record {
                 bodies.admit(Arc::clone(body));
@@ -141,13 +136,6 @@ impl MessageLedger {
         self.records.is_empty()
     }
 
-    /// Appends one committed conversational fact.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LedgerError::DuplicateMessageId`] when the identity was
-    /// already committed. Identity is unique and deterministic within one
-    /// conversation state.
     #[cfg(test)]
     pub(crate) fn append(&mut self, message: MessageBlock) -> Result<MessageId, LedgerError> {
         let id = message_id_of(&message);
@@ -157,13 +145,6 @@ impl MessageLedger {
         Ok(self.append_after_validation(message))
     }
 
-    /// Appends a commit after the caller has already validated that the
-    /// identity is absent under exclusive ownership.
-    ///
-    /// This is the infallible half of the prepare→install canonical-commit
-    /// seam (Issue #63): once a caller has validated the Ledger and Surface
-    /// identities against the current state, the ordinary [`MessageLedger::append`]
-    /// failure can no longer occur.
     pub(crate) fn append_after_validation(&mut self, message: MessageBlock) -> MessageId {
         self.append_shared_after_validation(self.bodies.share(message))
     }
@@ -206,7 +187,6 @@ impl MessageLedger {
         self.index.get(id).map(|position| &self.records[*position])
     }
 
-    /// Share the immutable Ledger allocation with the canonical Surface.
     pub(crate) fn shared(
         &self,
         id: &MessageId,
@@ -286,7 +266,6 @@ mod tests {
         })
     }
 
-    /// Appends preserve commit order and stay keyed-addressable.
     #[test]
     fn appends_preserve_order_and_keyed_lookup() {
         let mut ledger = MessageLedger::new();
@@ -309,7 +288,6 @@ mod tests {
         assert!(ledger.get(&MessageId::new("ghost")).is_none());
     }
 
-    /// A duplicate identity is rejected; the Ledger stays unchanged.
     #[test]
     fn duplicate_message_ids_are_rejected() {
         let mut ledger = MessageLedger::new();
@@ -321,7 +299,6 @@ mod tests {
         assert_eq!(ledger.len(), 1);
     }
 
-    /// The read instrumentation separates keyed lookups from enumerations.
     #[test]
     fn read_instrumentation_separates_keyed_reads_from_enumerations() {
         let mut ledger = MessageLedger::new();

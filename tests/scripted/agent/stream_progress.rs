@@ -1,11 +1,3 @@
-//! Deterministic Issue #168 regressions.
-//!
-//! These tests cover the one provider-independent model stream contract from
-//! both sides of the adapter boundary. Adapter fixtures prove that buffered
-//! provider generation becomes ephemeral progress, while the in-crate fake
-//! drives the real Agent Loop, native tool lifecycle, publication, durable
-//! history, and summary path under a manual monotonic clock.
-
 use super::super::{common, support};
 use support::user;
 
@@ -71,8 +63,6 @@ fn assert_provider_progress_keeps_deadline_alive(items: &[ModelStreamItem]) {
     let mut deadline = ModelRequestDeadline::new(timeout_policy(100, 10), clock.now_millis());
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
-            // Every provider item is less than stream-idle apart, while the
-            // cumulative fixture duration crosses that timeout.
             clock.advance(6);
         }
         if matches!(
@@ -104,9 +94,6 @@ fn request_with_tools(protocol: ModelProtocol) -> ModelRequest {
     request
 }
 
-/// The same small context runtime used by the deadline regressions. The
-/// summary implementation is inert because these tests do not trigger
-/// compaction in the primary large-tool scenario.
 fn context_runtime() -> ContextRuntime {
     let engine = ContextEngine::new(
         ContextConfig {
@@ -432,9 +419,6 @@ async fn responses_function_call_arguments_done_refreshes_stream_idle_after_star
     assert_eq!(deadline.phase(), ModelDeadlinePhase::Streaming);
     assert_eq!(deadline.deadline_millis(), Some(10));
 
-    // The provider's known finalization event arrives just before the old
-    // stream-idle boundary. Its ephemeral Generation item must move that
-    // boundary forward even though it emits no canonical argument delta.
     clock.advance(9);
     deadline.observe(&items[done_progress_index], clock.now_millis());
     assert_eq!(deadline.phase(), ModelDeadlinePhase::Streaming);
@@ -557,8 +541,6 @@ async fn true_silence_after_generation_times_out_once_without_adapter_retry() {
             .wait_for(|count| *count >= 1)
             .await
             .expect("timed-out stream exits");
-        // Stop the Agent Loop's ordinary transient retry before a second
-        // request is admitted. The timeout itself never touches this signal.
         controller_cancellation.cancel();
         drop(release);
     });
@@ -596,8 +578,6 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
     const GENERATION_GAP_MS: u64 = 6;
     const STREAM_IDLE_MS: u64 = 10;
 
-    // This regression isolates provider progress and Write execution;
-    // approval ordering is covered by the native policy boundary suite.
     let fixture = common::native_fixture_with_execution(Vec::new());
     let content = "0123456789abcdef".repeat(4097);
     let arguments = serde_json::json!({
@@ -679,12 +659,6 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
                 .wait_for(|observed| *observed >= count)
                 .await
                 .expect("large-write item pause remains open");
-            // `reached == count` is the linearization point after the current
-            // provider item has been processed and before the next provider
-            // item can be admitted. Advance the clock while the Agent Loop is
-            // held at that point, then release exactly one next item.
-            // The five explicit Generation items are six logical milliseconds
-            // apart: total generation time is 30ms while stream idle is 10ms.
             if (1..=5).contains(&count) {
                 let before = controller_clock.now_millis();
                 controller_clock.advance(GENERATION_GAP_MS);
@@ -696,8 +670,6 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
         }
     });
     let publication = common::RecordingPublicationObserver::default();
-    // The manual clock above verifies the provider deadline. This wall-clock
-    // watchdog only detects a hung write or controller under test-suite load.
     let audit = tokio::time::timeout(Duration::from_secs(15), async {
         execution.observe(&publication);
         common::durable_agent_result_with_publication(

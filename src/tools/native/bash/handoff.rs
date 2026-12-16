@@ -56,11 +56,8 @@ pub(crate) async fn drive_private_bash(
                         return result;
                     }
                     Err(BackgroundDispatchError::GoalAdmissionInProgress) => {
-                        // Keep the same process in the foreground until it settles.
                     }
                     Ok(BackgroundDispatchOutcome::RolledBack) | Err(_) => {
-                        // Ownership is still here. Ask the process to stop,
-                        // then take its actual settlement and output.
                         stopping = true;
                         stage.cancel(if cancellation.is_cancelled() {
                             cancellation.reason()
