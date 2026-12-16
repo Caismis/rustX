@@ -1,9 +1,6 @@
 import type { Translate } from '../locale/translation';
 import type { CollectionFrontier, RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask, UserContentBlock, UserInputBlock } from '../../../protocol/app-server/v96';
 
-/** Current composer-context docks read only the replaceable authoritative
- * snapshot. Transcript, Trace and historical Tool results never enter here. */
-
 /** `todos` is present exactly when the attached runtime composes Todo. An
  * empty list under a composed runtime is a current fact, not an absence. */
 export type TodoDockState = { kind: 'absent' } | { kind: 'current'; tasks: readonly TodoTask[]; deferred?: boolean };

@@ -18,7 +18,6 @@
  * @module
  */
 
-// Model and operations.
 export type {
   ApplyResult, DockMode, DockZone, FloatRect, LayoutNode, LayoutOp, LayoutState, NodeId,
   PaneAttachment, PaneHost, PaneId, PaneNode, SplitAxis, SplitDirection, SplitId,
@@ -34,7 +33,6 @@ export {
   dockPaneIds, findParent, findTabPane, getNode, getPane, getSplit, getTab, topRightPaneId,
 } from './engine/tree.ts'
 
-// Interaction limits and geometry.
 export {
   canSplit, clampSizes, DOCK_EDGE_FRACTION, DOCK_ZONES, dockPaneCount,
   FLOAT_DEFAULT_SIZE, FLOAT_MIN_SIZE, MAX_DOCK_PANES, MIN_PANE_FRACTION, zoneAt, zoneSplit,
@@ -45,7 +43,6 @@ export {
 } from './engine/geometry.ts'
 export type { DropTarget, HalvesFit, PaneMeasure, Rect, Size, SplitMinimums } from './engine/geometry.ts'
 
-// Intent planning: the shared decisions, as pure functions.
 export {
   activeDockPaneId, findContentTab, findPaneContentTab, planAddTab, planDropTab, planDuplicateTab, planFloatTab,
   planOpenContent, planPlaceTab, planResizeSplit, planSetExpanded, planSetMode,
@@ -53,16 +50,13 @@ export {
 } from './engine/planner.ts'
 export type { Mint, OpenContentInput, PlannedTab } from './engine/planner.ts'
 
-// The intent layer's stateful embedding, and its seeds.
 export { DockController } from './engine/controller.ts'
 export type { DockControllerOptions, DockSnapshot } from './engine/controller.ts'
 export { createIdMinter, createInitialState } from './engine/initial.ts'
 export type { IdMinter, TabFactory } from './engine/initial.ts'
 
-// Outward contracts.
 export type { DockIntents, DockLabels, TabMenuExtras, TabRenderer } from './contract/adapter.ts'
 
-// React surface.
 export { DockSurface } from './components/DockSurface.tsx'
 export type { DockSurfaceProps } from './components/DockSurface.tsx'
 export { FloatLayer } from './components/FloatLayer.tsx'

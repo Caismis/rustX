@@ -31,7 +31,6 @@ it('eligible double Escape sends exactly one native target; a gated reply and se
   expect(request).toMatchObject({ method: 'turn/interrupt', params: { turnId:'attempt-A', target: server.target('A') } }); expect(cancels()).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.cancellation).toEqual({ attemptId: 'attempt-A', status: 'in-flight' });
   expect(server.client.getSnapshot().views.A.threadStatus?.status.type).toBe('active');
-  // A stop request is visible, and it stays distinct from settlement.
   expect(screen.getByLabelText('Session status').textContent).toContain('Stopping…');
   for (let i = 0; i < 4; i++) escape(); expect(cancels()).toHaveLength(1);
   expect(input().value).toBe('keep draft'); expect([input().selectionStart, input().selectionEnd]).toEqual([2, 5]);
@@ -46,7 +45,6 @@ it('eligible double Escape sends exactly one native target; a gated reply and se
   expect(server.client.getSnapshot().views.A.cancellation).toBeUndefined(); expect(input().value).toBe('replacement draft');
   expect(screen.queryByLabelText('Session status')).toBeNull();
   expect(screen.getByRole('button', { name: 'Remove kept.txt' })).toBeTruthy(); expect(cancels()).toHaveLength(1);
-  // Cancellation never consumes the receipt. The existing Send operation still owns it.
   await act(async () => fireEvent.keyDown(input(), { key: 'Enter' }));
   expect(server.requests.filter(row => row.request.method === 'inbound/queue').map(row => row.request)).toMatchObject([{ params: { content: [{ type: 'upload', ...receipt }, { type: 'text', text: 'replacement draft' }] } }]);
 });
@@ -113,7 +111,6 @@ it.each(['button', 'Escape'] as const)('%s captures cancellation authority after
   const before = server.client.getSnapshot().views.A;
   expect(before.observationState).toBe('unavailable');
   expect(server.client.isAttachmentControlCurrent('A', before.attachmentObservation)).toBe(false);
-  // Capture happens after failure, as the rendered gesture does, not before it.
   expect(server.client.cancellationTarget('A')?.target).toEqual(target);
   expect(input().disabled).toBe(false); expect(input().readOnly).toBe(true);
   act(() => input().focus()); expect(document.activeElement).toBe(input());
@@ -299,7 +296,6 @@ it('ordinary RPC saturation cannot block exact lifecycle cancellation or its ack
   const occupied = Array.from({ length: 6 }, () => server.client.request({ method: 'server/info', params: {} }, 'server_info'));
   await server.waitFor('server/info', 6);
   const cancellation = server.client.cancelTurn(expected);
-  // No reply or capacity release occurs before this synchronous wire assertion.
   expect(cancels()).toHaveLength(1);
   expect(cancels()[0]).toMatchObject({ method: 'turn/interrupt', params: { turnId:'attempt-A', target: expected.target } });
   expect(server.client.getSnapshot().views.A.cancellation).toEqual({ attemptId: expected.attemptId, status: 'in-flight' });
@@ -314,7 +310,6 @@ it('ordinary RPC saturation cannot block exact lifecycle cancellation or its ack
   expect(server.client.getSnapshot().views.A.cancellation?.status).toBe('acknowledged');
   await cancellation;
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(reads);
-  // The receipt needs no ordinary RPC slot or observation refresh.
   for (const { request } of server.requests.filter(row => row.request.method === 'server/info')) server.reply(request);
   await Promise.all(occupied);
   expect(server.client.getSnapshot().views.A.cancellation).toEqual({ attemptId: expected.attemptId, status: 'acknowledged' });
@@ -347,7 +342,7 @@ it('full bounded control capacity refuses cancellation locally and releases only
   releaseControls(); await Promise.all(occupied);
   const available = server.client.cancellationTarget('A')!; expect(available).toEqual(expected);
   expect(server.client.getSnapshot().views.A.snapshot?.attempt?.phase.type).toBe('running');
-  expect(cancels()).toHaveLength(0); // Capacity release never replays a refused gesture.
+  expect(cancels()).toHaveLength(0);
   server.held.add('turn/interrupt'); const accepted = server.client.cancelTurn(available);
   expect(cancels()).toHaveLength(1); expect(cancels()[0].params).toEqual({ target: available.target,turnId:available.attemptId });
   await server.client.cancelTurn(available); expect(cancels()).toHaveLength(1);
@@ -361,7 +356,7 @@ it('a retired attachment response cannot clear a successor cancellation operatio
   const expectedA = server.client.cancellationTarget('A')!;
   const older = server.client.cancelTurn(expectedA);
   const requestA = cancels()[0];
-  server.commit(requestA); // Commit A's receipt before retiring its attachment; hold only delivery.
+  server.commit(requestA);
   expect(server.client.getSnapshot().views.A.cancellation).toEqual({ attemptId: 'attempt-A', status: 'in-flight' });
   await server.client.release('A');
   expect(server.client.getSnapshot().views.A.cancellation).toBeUndefined();

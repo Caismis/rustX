@@ -20,7 +20,6 @@ export function TaskCreateDialog({ client, creation, open, close, created, sessi
   const [draft, setDraft] = useState(() => creation.getSnapshot().operation?.draft ?? initial());
   const subscribe = useCallback((notify: () => void) => {
     if (!open) return creation.subscribe(notify);
-    // A receipt can arrive while the dialog is closed or the route is unmounted.
     const onChange = () => {
       const { receipt } = creation.getSnapshot();
       if (!receipt) return notify();

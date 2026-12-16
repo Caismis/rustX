@@ -88,13 +88,6 @@ function tooltipLabel(tx: Translate, span: TrajectorySpan): string {
   return [span.label, range, timing].filter(value => value !== null && value !== '').join('\n');
 }
 
-/**
- * The share of a Model block spent before its first output.
- *
- * Duration blocks place it from the native phase bridge; equal-width blocks
- * show the measured TTFT/decoding ratio. Without that evidence the block is
- * drawn as decoding alone rather than an invented split.
- */
 function ttftFraction(span: TrajectorySpan, mode: TrajectoryTimelineMode): number | null {
   if (span.kind !== 'request') return null;
   if (mode === 'duration') {
@@ -117,14 +110,6 @@ function LaneLabels() {
   );
 }
 
-/**
- * The earlier-history marker at the track's left edge.
- *
- * Harness holds its own pending flag because its callback returns a promise;
- * rustX does not, because the Trace cache already owns loading and the
- * finite limit. Pointer events stop here so pressing the marker cannot also
- * start a drag on the track underneath it.
- */
 function EarlierHistoryBoundary({ loading, enabled, onHover, onLoad }: {
   loading: boolean;
   enabled: boolean;
@@ -191,9 +176,6 @@ export interface TrajectoryTimelineProps {
  * @returns the overview element, or an explicit empty state.
  */
 export function TrajectoryTimeline(props: TrajectoryTimelineProps) {
-  // React commits the projection and its interaction owner atomically. A press
-  // can finish only in the instance where it began; removed DOM/capture and
-  // refs cannot deliver a P1 gesture to P2. Equivalent projections keep state.
   return <TimelineInteraction key={timelineProjectionRevision(props.model, props.mode)} {...props} />;
 }
 
@@ -221,7 +203,6 @@ function TimelineInteraction({
   const [panning, setPanning] = useState(false);
   const [viewport, setViewport] = useState<TrajectoryTimeRange | null>(null);
   const [animateViewport, setAnimateViewport] = useState(false);
-  // A selection made in the ledger scrolls a zoomed viewport to its block.
   useEffect(() => {
     if (model === null || selectedId === null) return;
     const selected = model.spans.find(span => span.id === selectedId);
@@ -264,10 +245,6 @@ function TimelineInteraction({
     return () => { root.removeEventListener('wheel', onWheel); };
   }, [domainDuration, domainStart, fullDuration, mode, model]);
 
-  // Native `TraceTiming.started_at` is mandatory, so every projected record
-  // places a span and this branch means the loaded window holds no record at
-  // all. A page with no records carries no cursor either, so there is no
-  // earlier history to offer here.
   if (model === null) {
     return (
       <section ref={rootRef} className={trajectoryTimelineCss.root} aria-label={tx('trajectory:timeline.aria')}>
@@ -289,9 +266,6 @@ function TimelineInteraction({
     ? rangeFraction(draft, domainStart, domainDuration, model.start, model.end)
     : range === null ? null : rangeFraction(range, domainStart, domainDuration, model.start, model.end);
   const activeRange = draft ?? range;
-  // Only at the earliest edge of the projection, exactly as the Harness
-  // overview gates its boundary: zoomed away from the start, the marker would
-  // point at history that is not adjacent to it.
   const showsEarlierBoundary = hasEarlierRecords && domainStart === model.start;
   const minimumSelectionDuration = Math.min(domainDuration, fullDuration / model.spans.length);
 
@@ -360,8 +334,6 @@ function TimelineInteraction({
       const moved = pan.moved || Math.abs(event.clientX - pan.anchorClientX) >= MINIMUM_DRAG_PX;
       panRef.current = null;
       setPanning(false);
-      // A right-button click with no travel clears the focus interval; a
-      // right-button drag pans instead and must not also clear it.
       if (!moved) onRangeChange(null);
       return;
     }

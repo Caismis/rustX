@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Sequence behavior: linear history, exact inverses, the focus-run undo step, and
- * the redo branch a new operation discards.
- */
 import { describe, expect, it } from 'vitest'
 import { replay } from '../../src/presentation/dockkit/engine/operations.ts'
 import { createIdMinter, createInitialState } from '../../src/presentation/dockkit/engine/initial.ts'
@@ -137,7 +133,7 @@ describe('stepping back and forward', () => {
       type: 'float', tabId: guideTabId, newPaneId: floatId, rect: { x: 5, y: 6, width: 200, height: 100 },
     })
     sequencer.dispatch({ type: 'moveFloat', paneId: floatId, x: 50, y: 60 })
-    while (sequencer.undo()) { /* step back to the beginning */ }
+    while (sequencer.undo()) {  }
     expect(sequencer.state).toEqual(initial)
     expect(sequencer.cursor).toBe(0)
   })
@@ -160,8 +156,6 @@ describe('a floating panel\'s drag as one step', () => {
     expect(sequencer.state.floats).toEqual([upper, lower])
     expect(sequencer.state.activePaneId).toBe(lower)
 
-    // One step back restores the rectangle, the z order, and the focus; the
-    // preceding focus-only entry is its own step.
     expect(sequencer.undo()).toBe(true)
     expect(sequencer.state).toEqual(before)
     expect(sequencer.redo()).toBe(true)

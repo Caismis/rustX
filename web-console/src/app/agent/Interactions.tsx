@@ -24,8 +24,6 @@ export function Interactions({ client, state, view }: {
   const pending=client.pendingInteractions(view.id);
   const selected=pending===view.interactionPage?.rows?view.interactionPage:undefined;
   const cut=selected?.page.read_cut??view.checkpoint?.read_cut;
-  // Unrelated publication cuts do not replace the immutable pending body.
-  // Retain its original read cut while fencing the exact attachment and source.
   const identity=JSON.stringify([state.generation,state.authorityRevision,view.id,view.target,view.attachmentObservation,
     cut?.conversation_id,cut?.activation_id,cut?.domain_revisions.pending_interactions??cut?.revision,
     cut?.collection_cuts?.pending_primary,cut?.collection_cuts?.pending_children,selected?.offset??0,

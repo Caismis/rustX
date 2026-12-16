@@ -23,7 +23,6 @@
  * capture, reference files and artifacts live in `test/e2e/screenshot.ts`. */
 import { PNG } from 'pngjs';
 
-/** A decoded RGBA image: `data` holds `width * height * 4` channel bytes. */
 export interface RgbaImage {
   width: number;
   height: number;
@@ -32,10 +31,8 @@ export interface RgbaImage {
 
 export type Rgba = [number, number, number, number];
 
-/** One measured rasterizer-noise pixel: `[x, y, reference, observed]`. */
 export type MeasuredNoisePixel = [number, number, Rgba, Rgba];
 
-/** A bounded rectangle of approved rasterizer noise for one reference. */
 export interface NoiseRegion {
   label: string;
   x: number;
@@ -48,22 +45,18 @@ export interface NoiseRegion {
   maxChannelDelta: number;
 }
 
-/** The comparison-policy manifest entry for exactly one reference image. */
 export interface NoisePolicyEntry {
   /** Full snapshot file name, e.g. `settings-agent-narrow-dark-linux.png`. */
   reference: string;
-  /** Where the allowance came from (CI run ids, capture provenance). */
   evidence: string;
   regions: NoiseRegion[];
   /** Raw measured changes the regions were derived from; ignored at compare time. */
   pixels?: MeasuredNoisePixel[];
 }
 
-/** The explicit exception contract. Absent entry → strict exact comparison. */
 export type NoisePolicy = readonly NoisePolicyEntry[];
 
 export interface CompareScreenshotInput {
-  /** The reference file name the actual capture is being judged against. */
   referenceName: string;
   expected: RgbaImage;
   actual: RgbaImage;
@@ -72,7 +65,6 @@ export interface CompareScreenshotInput {
   renderDiff?: boolean;
 }
 
-/** Per-region outcome, reported on both pass and failure. */
 export interface RegionOutcome {
   label: string;
   x: number;
@@ -89,7 +81,6 @@ export interface RegionOutcome {
 export interface ScreenshotComparison {
   ok: boolean;
   referenceName: string;
-  /** Deterministic, bounded failure/pass description. Never dumps raw pixels. */
   report: string;
   expectedWidth: number;
   expectedHeight: number;
@@ -99,18 +90,14 @@ export interface ScreenshotComparison {
   totalChanged: number;
   /** Changed pixels outside every approved region (zero tolerance by default). */
   changedOutsideRegions: number;
-  /** Largest absolute RGBA channel delta observed anywhere in the image. */
   maxObservedDelta: number;
-  /** First unexpected (outside-region) coordinates, row-major, capped at 10. */
   firstUnexpected: { x: number; y: number; delta: number }[];
   regions: RegionOutcome[];
-  /** Failure-only marking: red = unexpected, orange = over-delta, gold = in policy. */
   diff?: RgbaImage;
 }
 
 const MAX_REPORTED_COORDINATES = 10;
 
-/** Decode a PNG buffer into RGBA bytes (`pngjs`, a direct dev dependency). */
 export function decodePng(buffer: Buffer): RgbaImage {
   const png = PNG.sync.read(buffer);
   if (png.data.length !== png.width * png.height * 4)
@@ -118,7 +105,6 @@ export function decodePng(buffer: Buffer): RgbaImage {
   return { width: png.width, height: png.height, data: png.data };
 }
 
-/** Encode an RGBA image as a PNG buffer (failure artifacts and diff images). */
 export function encodePng(image: RgbaImage): Buffer {
   const png = new PNG({ width: image.width, height: image.height });
   png.data.set(image.data);
@@ -148,7 +134,6 @@ function formatRegions(outcomes: RegionOutcome[]): string[] {
   );
 }
 
-/** Exact pixel comparison plus the explicit bounded rasterizer-noise policy. */
 export function compareScreenshot(input: CompareScreenshotInput): ScreenshotComparison {
   const { referenceName, expected, actual, noisePolicy, renderDiff } = input;
   const policy = noisePolicy.find(entry => entry.reference === referenceName);

@@ -7,7 +7,6 @@ import {
 } from './code-file-types.ts'
 import type { IconProps } from './icons/props.ts'
 
-/** File categories with distinct 28px glyphs. */
 const FILE_TYPE_COLORS = {
   code: '[--dsh-file-type-default-color:var(--primary)]',
   excel: '[--dsh-file-type-default-color:var(--success-foreground)]',
@@ -274,7 +273,6 @@ function glyph(type: TraditionalFileType, size: number, className: string | unde
   }
 }
 
-/** Closed-union exhaustiveness guard for traditional file artwork. */
 /* v8 ignore next 3 -- only reachable when an untyped caller forges a traditional file type */
 function assertNever(value: never): never {
   throw new Error(`unreachable traditional file type: ${String(value)}`)

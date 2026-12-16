@@ -68,7 +68,6 @@ for (const width of [1440, 390])
         await activate('list');
         await panel.getByRole('switch', { name: 'Filter', exact: true }).click();
         const operator = panel.getByRole('combobox', { name: 'Operator', exact: true });
-        // The native analysis of the prefilled input can finish after the Inspector opens.
         await expect(async () => {
           const options = await readCossOptions(operator);
           expect(options).toContain('greater_equal');
@@ -81,8 +80,6 @@ for (const width of [1440, 390])
         await expect(picker).toBeVisible();
         const threshold = picker.getByRole('button', { name: /^args \/ threshold / });
         await expect(threshold).toBeEnabled();
-        // Native numeric List operands accept numbers and numeric text; objects
-        // remain incompatible. Await a real choice before checking exclusions.
         await expect(picker.getByRole('button', { name: /^args \/ query / })).toBeEnabled();
         await expect(picker.getByRole('button', { name: /^args \/ memo / })).toHaveCount(0);
         await threshold.click();
@@ -98,7 +95,6 @@ for (const width of [1440, 390])
         await expect(take).toHaveValue('21');
         await panel.getByRole('switch', { name: 'Sort', exact: true }).click();
         await panel.getByRole('radio', { name: 'Descending', exact: true }).click();
-        // Switching input resets type-specific conditions; no user-controlled value-type selector.
         await panel.getByRole('button', { name: 'Choose a variable', exact: true }).first().click();
         await picker.getByRole('button', { name: /^args \/ words / }).click();
         await selectCossOption(operator, 'empty');

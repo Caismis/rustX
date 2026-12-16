@@ -14,8 +14,6 @@ const text = (key: TranslationKey) => translator(localeController.getSnapshot().
 
 it('switches the complete active shell and General through Language, preserving the composer and making zero server requests', async () => {
   server = new Server();
-  // Automatic defaults select the advertised registration. Returning Home
-  // reauthorizes it, so this locale fixture must provide its real directory.
   server.workspaceHost.resolveWorkspace = async () => ({ cwd: '/workspace' });
   await server.connect();
   await act(async () => { render(<App client={server!.client} workspaceHost={server!.workspaceHost}/>); });
@@ -25,7 +23,6 @@ it('switches the complete active shell and General through Language, preserving 
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Settings' })));
   const before = [...server.requests];
   fireEvent.click(screen.getByRole('combobox', { name: /Language$/ }));
-  // General preferences apply the moment they are picked; no save exists.
   const zh = screen.getByRole('option', { name: '中文' });
   fireEvent.pointerDown(zh);
   await act(async () => fireEvent.click(zh));
@@ -162,7 +159,6 @@ it.each(['en', 'zh'] as const)('resource permission choices preserve exact nativ
   act(() => localeController.setLocale(locale));
   const change = vi.fn(), tx = translator(locale);
   render(<ResourcePermissionFields value={undefined} change={change}/>);
-  // Issue #544: MCP/resource overrides author complete three-mode objects.
   fireEvent.click(screen.getByRole('combobox', { name: new RegExp(`${tx('settings:permission.plan')}$`) }));
   const deny = screen.getByRole('option', { name: tx('settings:permission.deny') });
   fireEvent.pointerDown(deny);

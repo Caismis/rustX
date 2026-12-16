@@ -80,9 +80,6 @@ export function SkillDetail({ client, target, executionSession, name, display, o
     return () => { alive = false; };
   }, [client, target, executionSession, name]);
 
-  // After acknowledgement the catalog can still show the pre-save revision.
-  // Keep subsequent field edits separate so the matching listing can supply
-  // all untouched fields, including the path generated for an uploaded icon.
   const [base, setBase] = useState<SkillDisplay | null | undefined>(display);
   const [pending, setPending] = useState<{ catalog: SkillDisplay; uploaded: boolean }>();
   const [edits, setEdits] = useState<SkillDisplayWrite>({});
@@ -156,8 +153,6 @@ export function SkillDetail({ client, target, executionSession, name, display, o
         try {
           let fields = display.revision === expected_revision ? display.authored : base.authored;
           if (pending?.uploaded && display.revision !== expected_revision) {
-            // Save was pressed again before the catalog caught up. Read the
-            // descriptor for normalized fields; the write still uses our fence.
             const generation = client.getSnapshot().generation;
             const current = () => client.getSnapshot().generation === generation;
             const { content } = await client.request({ method: 'skills/read', params: {

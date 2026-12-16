@@ -19,9 +19,6 @@ export interface ModelPickerState {
 export function ModelPicker({ state, close, chosen }: { state: ModelPickerState; close: () => void; chosen: () => void }) {
  const tx = useTranslation();
  const [query, setQuery] = useState('');
- // The configured selection's own row: its pinned Profile, else its default-
- // Profile row, else the Model row — also for an unavailable pinned Profile,
- // which has no row.
  const selected = state.choices.find(choice => choice.id === state.current);
  const stale = selected && profileUnavailable(selected, state.profile);
  const [active, setActive] = useState<string | undefined>(() => JSON.stringify(state.profile !== undefined && !stale ? [state.current, state.profile]

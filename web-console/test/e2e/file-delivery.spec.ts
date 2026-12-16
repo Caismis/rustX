@@ -58,10 +58,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await expect(canonical.locator('a[download]')).toHaveCount(0);
     writeFileSync(join(fixture.workspaceA, 'large.txt'), Array.from({ length: 12000 }, (_, index) => `Preview line ${index} ${'x'.repeat(80)}`).join('\n'));
     await fixture.release('delivery-before-declaration');
-    // Releasing the gate still leaves three native Tool/Request settlements;
-    // allow their bounded completion before checking the rendered final reply.
     await expect(canonical.getByText('Delivery finished.', { exact: true })).toBeVisible({ timeout: 30_000 }); await expectSettled(page, wire);
-    // Harness summary: one Turn row, latest declaration per path, four cards.
     await expect(canonical.locator('[data-delivery-card]')).toHaveCount(4);
     const all = canonical.getByRole('button', { name: 'Show all 6 delivered files', exact: true });
     await expect(all).toHaveAttribute('aria-expanded', 'false');
@@ -73,11 +70,9 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
       const cards = root.querySelector('[data-turn-deliveries]')!, actions = root.querySelector('[data-turn-tail]')!;
       return !!(prose.compareDocumentPosition(cards) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(cards.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING);
     })).toBe(true);
-    // The present call rows report runtime-owned phases; cards come only from committed results.
     await expect(canonical.locator('[data-tool="present"][data-present-phase="error"]')).toHaveCount(1);
     await expect(canonical.locator('[data-tool="present"][data-present-phase="ok"]')).toHaveCount(2);
     expect(await canonical.innerText()).not.toContain('Duplicate discarded');
-    // Cards remain visible while completed activity is folded.
     await expect(card('报告 file.md')).toBeVisible();
     const modelRequests = (await fixture.control('requests')).requests.length; expect(modelRequests).toBe(6);
     const original = readFileSync(join(fixture.workspaceA, '报告 file.md'));
@@ -120,8 +115,6 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
         } else if (reply.id === 4195) { observed.ownDelivery = reply.result; socket.close(); resolve(observed); }
       };
     }), { endpoint: fixture.endpoint, token: fixture.token, read: { target: deliveryRead.target, locator: deliveryRead.locator, delivery_index: deliveryRead.delivery_index }, cwd: fixture.workspaceA });
-    // Ordinary API eligibility is shared. Attachment authority remains physical-
-    // connection owned, and caller roots cannot revive the removed Host method.
     expect(admission.deliveryAccess).toBe(true);
     expect(admission.removedMethod).toBe(-32601);
     expect(admission.copiedTarget).toBe('stale_attachment');
@@ -173,7 +166,6 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await card('报告 file.md').getByRole('button', { name: 'Preview 报告 file.md in sidebar', exact: true }).click();
     await download(panel.getByRole('button', { name: 'Download artifact', exact: true }), '报告 file.md', original);
     await expect(panel.getByRole('heading', { name: 'Delivered report' })).toBeVisible(); await close();
-    // The existing measured conversation and turn navigator remain the scroll owners.
     const viewport = page.locator('[data-conversation-scroll]').first();
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 1000 });
@@ -221,6 +213,6 @@ test('managed Artifact Markdown/text/code previews download original bytes throu
     await page.getByRole('button', { name: 'Close preview', exact: true }).click();
   }
   const methods = await page.evaluate(() => (window as any).managedPreviewRequests.map((value: any) => value.request.method));
-  expect(methods.filter((method: string) => method === 'artifact/read')).toHaveLength(6); // Preview and Download each authorize a fresh read.
+  expect(methods.filter((method: string) => method === 'artifact/read')).toHaveLength(6);
   expect(methods.filter((method: string) => method === 'session/fileRead' || method === 'inbound/queue')).toHaveLength(0);
 });

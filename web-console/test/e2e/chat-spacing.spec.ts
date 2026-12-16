@@ -2,7 +2,6 @@ import { expect, test, type Locator } from '@playwright/test';
 
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 const gap = async (a: Locator, b: Locator) => {
-  // Focus can scroll the mobile reader between separate remote measurements.
   return a.evaluate((first, next) => next!.getBoundingClientRect().top - first.getBoundingClientRect().bottom, await b.elementHandle());
 };
 test('completed disclosure precedes the deferred tool and its approval record', async ({ page }) => {
@@ -70,7 +69,6 @@ for (const width of [1440, 390]) test(`steer preserves workflow and background j
   const reply = page.getByText('Current reply', { exact: true });
   const job = page.locator('[data-inbound-source="job"]');
   await expect(job).toBeVisible();
-  // Reserved steer seats stay out of the chat until provider receipt.
   await expect(page.getByText('Change direction', { exact: true })).toHaveCount(0);
   await expect(page.getByText('One more instruction', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-pending-steering]')).toHaveCount(0);
@@ -98,8 +96,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    // Intermediate replies stay visible under the default foldedReplies='all';
-    // this case explicitly opts into the final-only preference it exercises.
     await page.addInitScript(({ theme, foldedReplies }) => {
       localStorage.setItem('rustx-appearance-v1', theme);
       localStorage.setItem('rustx-locale-v1', 'en');
@@ -125,8 +121,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
         await headers.nth(index).press('Enter'); await headers.nth(index).press('Enter');
         expect(await clearance()).toEqual([16, 16]);
       }
-      // Keep both Turns expanded, as in the reported comparison. Their last
-      // visible process summaries must have the same gap to the Workflow.
       for (const header of await headers.all()) await header.press('Enter');
       const summaries = [0, 1].map(index => page.locator(`[data-turn-process-owner='["conversation-A","workflow-turn-${index + 1}"]'] [data-process-activity]:visible`).last());
       for (const summary of summaries) await expect(summary).toBeVisible();

@@ -57,10 +57,8 @@ export const CanvasActions = createContext<{
   geometryStart(): void;
 }>({ editable: false, addAfter() {}, insertEdge() {}, addBefore() {}, addIn() {}, menu() {}, resize() {}, geometryStart() {} });
 
-// Compound conditions stay text; Dify's card lists only flat comparisons.
 const simple = (predicate: Predicate) => predicate.type !== 'not' && predicate.type !== 'and' && predicate.type !== 'or';
 
-/** As Dify's NodeSourceHandle: click "+" to add a node here, drag to connect. */
 function SourcePort({ id, port, label, title, adding, connected, outcome, className, style }: {
   id: string; port: ControlPort; label: string; title: string; adding: boolean; connected: boolean; outcome?: boolean; className?: string; style?: CSSProperties;
 }) {
@@ -92,15 +90,11 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected, isC
   if (data.view === 'note' && data.note) return <NoteNode id={id} note={data.note} selected={selected}
     resizer={<NodeResizer isVisible={actions.editable && selected} minWidth={240} minHeight={88} maxWidth={8192} maxHeight={8192} onResizeStart={() => actions.geometryStart()} onResizeEnd={(_, geometry) => actions.resize(id, geometry)} />} />;
   const adding = isConnectable && actions.editable, entered = connections.some(connection => connection.target === id);
-  // As Dify's LoopStartNode: a body's Start is a small square with a home
-  // glyph and its one exit.
   if (data.view === 'start' && data.path.length) return <div className={clsx(editorCss.bodyStart, selected && editorCss.nodeSelected)} title={data.title || tx('workflows:canvas.nested-start')}>
     <span className={editorCss.bodyStartIcon}><IconHome size={12} /></span>
     <SourcePort id={id} port="next" label={tx('workflows:canvas.start')} title={tx('workflows:canvas.start')} adding={adding} style={{ top: 21 }}
       connected={connections.some(connection => connection.source === id && connection.sourceHandle === 'next')} />
   </div>;
-  // A fail branch's port sits on the card's error row and each Agent route's
-  // on its own row, not beside the head.
   const routes = node?.type === 'agent' ? node.routes ?? [] : node?.type === 'classifier' ? node.classes : [];
   const choices = node?.type === 'review' ? [...node.actions.map(action => action.id), TIMEOUT_PORT] : [];
   const exits = ports.filter(port => port !== 'fail' && !routes.some(route => route.id === port) && !choices.includes(port));
@@ -164,6 +158,5 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected, isC
         outcome={!!node && node.type !== 'branch' && exits.length > 1} connected={connections.some(connection => connection.source === id && connection.sourceHandle === port)} />;
     })}
   </div>;
-  // As Dify's EntryNodeContainer: the Workflow's Start carries a badge above it.
   return data.view === 'start' && !data.path.length ? <div className={editorCss.entryFrame}><span className={editorCss.entryBadge}>{tx('workflows:canvas.start')}</span>{card}</div> : card;
 });

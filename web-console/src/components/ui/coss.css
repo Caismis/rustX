@@ -338,9 +338,6 @@ body {
     border: 0;
     background: transparent;
   }
-  /* Tailwind Preflight's button reset, layered so utilities and CSS Modules
-     always win: without preflight the UA `buttonface` gray shows through on
-     ghost/link buttons, tab triggers and autocomplete controls. */
   button,
   [type="button"],
   [type="reset"],
@@ -353,9 +350,6 @@ body {
   *, ::before, ::after {
     border-color: var(--border);
   }
-  /* Without preflight the UA `[hidden] { display: none }` loses to display
-     utilities (flex/grid/block) on the same element; the HTML semantics must
-     win or `hidden` buttons and rows keep rendering. */
   [hidden]:not([hidden="until-found"]) {
     display: none !important;
   }
@@ -400,8 +394,6 @@ body {
     gap: 12px;
     padding: 0;
     border: 0;
-    /* Stacked cards are narrow: unbreakable identifiers (tool ids, paths)
-       must wrap instead of widening the card beyond the container. */
     min-width: 0;
     overflow-wrap: anywhere;
   }

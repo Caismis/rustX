@@ -137,8 +137,6 @@ export async function preparePreviews(jobs: PreviewJob[], deadline: number) {
       data = pack(output, job.positions, relative * simplifier.getScale(job.positions, 3), 0, job.normals, undefined, !job.indices);
     }
     if (data && performance.now() < deadline - 50) {
-      // Chunk borders are locked for crack-free construction. Once joined,
-      // remove their now-internal redundancy with attribute-aware simplification.
       data = refineJoined(data, simplifier);
     }
     if (data) { used += data.sourceVertices.length * 32; triangles += data.sourceVertices.length / 3; previews.push({ mesh: job.mesh, data }); }

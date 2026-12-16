@@ -1,12 +1,7 @@
 import ts from 'typescript';
 
-/** A bounded syntax check of presentation positions. It parses TSX, including
- * multiline expressions, but deliberately does not infer arbitrary data flow. */
-// `prefix`/`suffix` are affixes a component splices into its visible label,
-// so a literal there is product copy exactly like `label` itself.
 const copyProps = /^(?:prefix|suffix|alt|aria-label|aria-description|aria-valuetext|title|label|placeholder|description|hint|tooltip|emptyLabel|confirm|confirmLabel|confirmText|cancelLabel|subtitle|emptyText|triggerLabel|closeLabel|copy|copied|collapse|collapseAria|expandAria|noOutput|noExitCode|running|failed|done|copyLabel|copiedLabel|footnotes|note|copyValue|copyJson|copyPath|copyPretty|copyCompact|collapseNode|expandNode)$/;
 export interface CopyLiteral { start: number; end: number; text: string; line: number; kind: 'text' | 'attribute' | 'expression' | 'identity' }
-// Exact language-independent tokens; never wildcard files or English phrases.
 const tokens = new Set(['rustX', 'rX', 'JSON', 'JSON-RPC', 'HTTP', 'HTTPS', 'URL', 'ID', 'API', 'UTF-8', 'UTF-16', 'TOML', 'MCP', 'PNG', 'SVG', 'HTML', 'PDF', 'English', '中文', 'true', 'false', 'null', 'undefined', 'Symbol', 'Function', 'function()']);
 export function findCopy(file: string, source: string): CopyLiteral[] {
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
@@ -14,7 +9,6 @@ export function findCopy(file: string, source: string): CopyLiteral[] {
   function report(node: ts.Node, text: string, kind: CopyLiteral['kind']) {
     text = text.replace(/\s+/g, ' ').trim();
     if (!/\p{L}/u.test(text.replace(/\{\w+\}/g, '')) || tokens.has(text) || /^(?:common|sidebar|workspace|settings|agent|tools|interactions|commands|trajectory|inspector|artifacts):[a-zA-Z][a-zA-Z0-9._ -]*$/.test(text)) return;
-    // One adjacent exemption with a written reason, attached to one literal.
     const prefix = source.slice(node.getFullStart(), node.getStart(ast));
     if (/\/\* i18n-raw: [^*\n]+ \*\//.test(prefix)) return;
     found.set(node.getStart(ast), { start: node.getStart(ast), end: node.end, text, kind, line: ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1 });
@@ -41,8 +35,6 @@ export function findCopy(file: string, source: string): CopyLiteral[] {
       }
     }
   }
-  // Choice and its Enum form wrapper own [semantic value, visible label] tuples.
-  // Follow only inline syntax (including spreads/const assertions), not data flow.
   function optionLabels(node: ts.Node) {
     if (ts.isArrayLiteralExpression(node)) {
       for (const option of node.elements) {

@@ -40,7 +40,7 @@ export function terminalProcess(binary: string, shell: string, cwd: string, outp
         if (size < 1 || size > 65536) { fail(new Error('Invalid terminal supervisor frame')); connection.destroy(); return; }
         if (input.length < 4 + size) break;
         const kind = input[4], payload = input.subarray(5, size + 4); input = input.subarray(size + 4);
-        if (kind === 0x06) { // Native anchor retained; admit the shell only while owned.
+        if (kind === 0x06) {
           if (payload.length !== 4 || payload.readInt32LE() <= 0) { fail(new Error('Invalid terminal anchor')); connection.destroy(); return; }
           send(stopping ? 0x10 : 0x11);
         } else if (kind === 0x07) {
@@ -62,14 +62,12 @@ export function terminalProcess(binary: string, shell: string, cwd: string, outp
   });
   server.on('error', error => {
     ready.reject(error);
-    // A listen failure precedes spawn and owns no process capacity.
     if (pty) done.reject(error);
     else { done.resolve(); rmSync(directory, { recursive: true, force: true }); }
   });
   server.listen(path, () => {
     try {
       const environment = { ...desktopEnvironment(process.env), TERM: 'xterm-256color', COLORTERM: 'truecolor' };
-      // The process owner retains this private snapshot until the outer exits.
       const snapshot = join(directory, 'environment.json');
       writeFileSync(snapshot, JSON.stringify(Object.entries(environment)), { flag: 'wx', mode: 0o600 });
       pty = spawn(binary, ['outer', shell, '-i'], { cwd, cols: 80, rows: 24, name: 'xterm-256color', env: {

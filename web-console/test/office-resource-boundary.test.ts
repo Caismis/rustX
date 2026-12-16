@@ -37,8 +37,6 @@ it('records the upstream clearenv kernel-memory behavior using only a synthetic 
   if (process.platform !== 'linux') return;
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
-  // Deliberately bypass the clean exec only in this harmless upstream probe.
-  // No manager or Host environment enters this control process.
   const { stdout } = await promisify(execFile)('/usr/bin/bwrap', ['--unshare-all', '--unshare-user', '--disable-userns',
     '--die-with-parent', '--new-session', '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr',
     '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--clearenv',
@@ -59,7 +57,6 @@ it('manager secrets cannot survive the pre-bwrap exec in any kernel-visible sand
   const { promisify } = await import('node:util');
   const { randomUUID } = await import('node:crypto');
   const exec = promisify(execFile);
-  // Unique synthetic keys avoid changing or printing any existing manager secret.
   const key = `RUSTX_OFFICE_SECRET_SENTINEL_${randomUUID().replaceAll('-', '_')}`;
   const secret = 'must-not-enter-office-sandbox';
   const connection = Object.fromEntries(['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'].flatMap(name => process.env[name] ? [[name, process.env[name]!]] : []));
@@ -67,8 +64,6 @@ it('manager secrets cannot survive the pre-bwrap exec in any kernel-visible sand
     '--', '/usr/bin/python3', '-c', `import os;print(int(os.environ.get('${key}')=='${secret}'))`], { env: connection });
   try {
     await exec('/usr/bin/systemctl', ['--user', 'set-environment', `${key}=${secret}`], { env: connection });
-    // Positive control: the secret reaches a real user service, although the
-    // systemd-run client's environment contains only connection inputs.
     expect((await service()).stdout.trim()).toBe('1');
     const output = await run(`import os,glob,json
 expected={'PATH':'/usr/bin','HOME':'/tmp/home','LANG':'C.UTF-8','SAL_USE_VCLPLUGIN':'svp','TMPDIR':'/tmp','PWD':'/tmp'}
@@ -92,7 +87,6 @@ print('kernel environments clean')`);
     expect(output.toString().trim()).toBe('kernel environments clean');
   } finally {
     await exec('/usr/bin/systemctl', ['--user', 'unset-environment', key], { env: connection });
-    // Await the manager operation and prove the next service no longer inherits it.
     expect((await service()).stdout.trim()).toBe('0');
   }
 });
@@ -162,8 +156,6 @@ for i in range(${count}):
  pid,status=os.wait();assert status==0
 print('all allocations resident')`);
   expect((await allocate(1)).toString()).toContain('all allocations resident');
-  // Each child requests the same legal 200 MiB allocation. Three concurrent
-  // descendants exceed the operation's 512 MiB, rather than a per-child limit.
   await expect(allocate(3)).rejects.toThrow('converter_failure');
 });
 it.each(['cancel', 'external timeout', 'launcher failure'] as const)('%s settles only after the complete descendant cgroup is empty', async mode => {

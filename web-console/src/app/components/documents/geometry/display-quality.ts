@@ -1,8 +1,6 @@
 import { Box3, BufferGeometry, LineSegments, Matrix4, Mesh, ShaderMaterial, type Camera, type Object3D, type Scene } from 'three';
 import { takeGeometryPreview } from './scene-resources';
 
-/** Upper bound on affine displacement amplification, including shear. Scaling
- * before A^T A avoids overflow/underflow; its absolute row sums bound lambdaMax. */
 function displacementScale(matrix: Matrix4) {
   const m = matrix.elements, maximum = Math.max(Math.abs(m[0]),Math.abs(m[1]),Math.abs(m[2]),Math.abs(m[4]),Math.abs(m[5]),Math.abs(m[6]),Math.abs(m[8]),Math.abs(m[9]),Math.abs(m[10]));
   if (maximum === 0) return 0;
@@ -36,8 +34,6 @@ export function createDisplayQuality(root: Object3D) {
     if (!Number.isFinite(error) || (error === 0 && lod.error !== 0 && scale !== 0)) return original;
     if (error === 0) return lod.geometry;
     const local=original.boundingBox, magnitude=Math.max(Math.abs(local.min.x),Math.abs(local.min.y),Math.abs(local.min.z),Math.abs(local.max.x),Math.abs(local.max.y),Math.abs(local.max.z));
-    // Include transform roundoff when large source coordinates and camera
-    // translations cancel; both source and approximated points may round.
     const roundoff=64*Number.EPSILON*(3*scale*magnitude+Math.max(Math.abs(m[12]),Math.abs(m[13]),Math.abs(m[14]))/Math.abs(m[15]));
     error += 2*roundoff;
     if (!Number.isFinite(error)) return original;
@@ -45,9 +41,6 @@ export function createDisplayQuality(root: Object3D) {
     bounds.copy(local).applyMatrix4(viewFromLocal).expandByScalar(roundoff);
     const depth=-bounds.max.z, radial=Math.hypot(Math.max(Math.abs(bounds.min.x),Math.abs(bounds.max.x)),Math.max(Math.abs(bounds.min.y),Math.abs(bounds.max.y)));
     if (!Number.isFinite(depth) || !Number.isFinite(radial) || !Number.isFinite(error) || depth <= error) return original;
-    // For camera-space p and displacement d:
-    // delta(p.xy/p.z) = (d.xy - p.xy*d.z/p.z) / (p.z+d.z).
-    // Bound its operator norm and denominator over the complete source box.
     const relative=error/(depth-error), pixels=relative*focal;
     if (relative === 0 || pixels === 0) return original;
     const projected=pixels*Math.hypot(1,radial/depth)*(1+64*Number.EPSILON);

@@ -20,7 +20,6 @@ export function Content({ blocks, messageId, markdown = false, streaming = false
   const [preferences] = useConversationPreferences();
   const tx = useTranslation();
   return blocks.map((block, index) => {
-    // A step piece renders listed blocks at their canonical indices, which Tool lookup keys on.
     const blockIndex = 'block_index' in block ? block.block_index : index;
     if (include && !include.includes(blockIndex)) return null;
     if (block.type === 'text') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} aborted={aborted}/>;
@@ -33,15 +32,12 @@ export function Content({ blocks, messageId, markdown = false, streaming = false
       const indexInMessage='block_index' in block?block.block_index:index;
       const id = 'block_index' in block ? block.call_id : block.id;
       const tool = tools.find(tool => tool.block_index === indexInMessage && (id==null||tool.call_id==null||tool.call_id===id) && (block.tool_id==null||tool.tool_id==null||tool.tool_id===block.tool_id));
-      // Harness leaves streamed proposals to the process indicator until a
-      // Tool row exists, without a temporary assembly-text row in the reply.
       return tool ? <Tool key={indexInMessage} tool={tool} messageId={messageId}/> : messageId && !streaming ? <CanonicalTool key={indexInMessage} messageId={messageId} blockIndex={indexInMessage} name={block.name}/> : null;
     }
     return null;
   });
 }
 
-/** Separate attachment and text seats without changing canonical block indices. */
 function UserMessageContent({ message, label, actions, editor }: { message: Extract<MessageBlock, { role: 'user' }>; label: string; actions?: ReactNode; editor?: ReactNode }) {
   const { presentation } = useContentSource();
   const attachments: number[] = [], text: number[] = [];
@@ -56,8 +52,6 @@ function UserMessageContent({ message, label, actions, editor }: { message: Extr
 function MessageText({ messageId, index, text, markdown, streaming, aborted, renderText }: { messageId?: string; index: number; text: string; markdown: boolean; streaming: boolean; aborted?: boolean; renderText?: (text: string) => ReactNode }) {
   const { source, read, presentation } = useContentSource(), binding = messageId ? messageContentBinding(presentation, messageId, index) : undefined;
   const render = renderText ?? ((value: string) => markdown ? <AssistantMarkdown text={value} streaming={streaming}/> : <span>{value}</span>);
-  // Native metadata describes its own header. The browser's finite live-byte
-  // cache can omit an otherwise inline native field, so compare actual bytes.
   const deferred = binding && (binding.deferred || new TextEncoder().encode(text).length !== binding.content_ref.readable_end);
   return <SourceContent bindings={binding ? [{ ...binding, deferred: !!deferred }] : []} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner} aborted={aborted} inlineText={deferred ? undefined : text} fallback={render(text)}>{render}</SourceContent>;
 }

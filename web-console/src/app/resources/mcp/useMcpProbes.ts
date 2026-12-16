@@ -82,7 +82,7 @@ export function useMcpProbes(client: AppServerClient, host: ProductHostWorkspace
         }, 'mcp_probe', undefined, current)).result;
       }
       if (result.id === id && result.revision === revision) state = result.outcome;
-    } catch { /* Admission failures provide no connectivity evidence. */ }
+    } catch {  }
     if (current()) publish(state);
   };
   const states = owner.current?.key === key && owner.current.host === host && observation?.key === key ? observation.states : {};

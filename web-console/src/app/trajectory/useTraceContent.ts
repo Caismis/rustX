@@ -64,7 +64,6 @@ export function useTraceContent(
   const generation = latest.current.generation + Number(latest.current.reader !== reader);
   latest.current = { identity, reader, generation };
 
-  // A new cut or reader for the same selection refreshes behind the resident view.
   const displayed = useReadSnapshot<{ identity: string; reader: typeof reader; view?: CollectionView; content?: Content; original?: PagedOriginal; error?: string; errorKind?: TraceReadErrorKind }>((signal, publish, previous) => {
     if (cachedContent) {
       publish({ identity, reader, content: cachedContent });
@@ -113,7 +112,6 @@ export function useTraceContent(
           const locator = item.context.locator;
           const domain = `messages.ledger:${locator.position}.blocks`;
           const first = await activeReader.page(cut, domain, 0, current);
-          // The selected native locator fixes its blocks extent before the bounded reads.
           const blocks = await readTraceBlocks(activeReader, cut, [{ domain, total: first.total, revision: '1', loaded: '0' }], current, first, locator, view);
           return { content: { blocks, attachments: item.context.attachments }, view };
         }

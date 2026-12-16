@@ -63,20 +63,16 @@ export function Inspector({ document, block, selection, onSelect, edit, navigate
       <span className={editorCss.nodeText}><DraftTextField compact label={tx('workflows:panel.title')} placeholder={tx('workflows:panel.title-placeholder')} value={metadata?.title || id} address={{ ...nodeField(path, id, ['title']), domain: { kind: 'node_presentation' } }} /></span>
     </div>;
     description = <DraftTextField bare label={tx('workflows:panel.description')} placeholder={tx('workflows:panel.description-placeholder')} value={metadata?.description ?? ''} multiline address={{ ...nodeField(path, id, ['description']), domain: { kind: 'node_presentation' } }} />;
-    // As Dify: duplicate and delete live on the canvas menu, not the panel.
     body = <NodePanel document={document} block={path} id={id} port={port} vocabulary={vocabulary} edit={edit} navigate={navigate} onSelect={onSelect} />;
   } else {
     const startId = owner && startOf(owner), entry = selection.kind === 'start' && startId ? nodePresentation(document, path, startId) : undefined;
     const startTitle = tx(path.length ? 'workflows:canvas.nested-start' : 'workflows:canvas.start-title');
     const entryField = (field: 'title' | 'description'): FieldAddress => ({ block: path, node: startId, path: [field], role: 'value', domain: { kind: 'node_presentation' } });
     head = selection.kind === 'start'
-      // As a node: the title is an inline heading that reverts to its default when cleared.
       ? <div className={editorCss.inspectTitle}><span className={clsx(editorCss.nodeIcon, editorCss.startIcon)}><IconEntry size={17} /></span><span className={editorCss.nodeText}>
         <DraftTextField compact label={tx('workflows:panel.title')} placeholder={startTitle} value={entry?.title || startTitle} address={entryField('title')} /></span></div>
       : <div className={editorCss.inspectTitle}><span className={editorCss.nodeIcon}><IconBlock size={17} /></span><span className={editorCss.nodeText}><span className={editorCss.nodeTitle}>{tx(path.length ? 'workflows:inspector.block-title' : 'workflows:inspector.workflow-title')}</span></span></div>;
     if (selection.kind === 'start') description = <DraftTextField bare label={tx('workflows:panel.description')} placeholder={tx('workflows:panel.description-placeholder')} value={entry?.description ?? ''} multiline address={entryField('description')} />;
-    // As Dify's Loop and Iteration Start: a body has no input of its own; it
-    // reads the variables around it.
     body = owner && (path.length ? <p className={editorCss.noteCls}>{tx('workflows:inspector.body-start')}</p>
       : <BlockForm document={document} block={path} edit={edit} onSelect={onSelect} tools={vocabulary?.builtin_tools ?? []} start={selection.kind === 'start'} />);
   }

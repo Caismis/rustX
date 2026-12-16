@@ -5,7 +5,7 @@ export class SessionPins {
   private key: string;
   constructor(scope: string, private storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     this.key = `rustx-session-pins-v1:${scope}`;
-    try { this.read(storage?.getItem(this.key)); } catch { /* Browser preferences may be unavailable. */ }
+    try { this.read(storage?.getItem(this.key)); } catch {  }
   }
   private read(raw?: string | null) {
     const value: unknown = JSON.parse(raw ?? '[]');
@@ -16,7 +16,7 @@ export class SessionPins {
     this.listeners.add(listener);
     const changed = (event: StorageEvent) => {
       if (event.key !== this.key) return;
-      try { this.read(event.newValue); this.listeners.forEach(notify => notify()); } catch { /* Ignore malformed presentation preferences. */ }
+      try { this.read(event.newValue); this.listeners.forEach(notify => notify()); } catch {  }
     };
     globalThis.addEventListener?.('storage', changed);
     return () => { this.listeners.delete(listener); globalThis.removeEventListener?.('storage', changed); };
@@ -25,7 +25,7 @@ export class SessionPins {
   remove(id: string) { if (this.ids.includes(id)) this.save(this.ids.filter(value => value !== id)); }
   private save(ids: readonly string[]) {
     this.ids = ids;
-    try { this.storage?.setItem(this.key, JSON.stringify(ids)); } catch { /* Still applies for this page. */ }
+    try { this.storage?.setItem(this.key, JSON.stringify(ids)); } catch {  }
     this.listeners.forEach(listener => listener());
   }
 }

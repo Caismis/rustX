@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-/**
- * Embedded square code-icon artwork. The adjacent manifest records the design
- * export digests; the 48 keys match CODE_FILE_TYPES exactly.
- */
 import type { CodeFileType } from './code-file-types.ts'
 
 /** Placeholder replaced with one React-instance id before SVG insertion. */

@@ -1,13 +1,5 @@
 import type { Translate } from '../../locale/translation';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/timeline.ts; see PROVENANCE.md. */
-/**
- * Timing projections for the Trajectory overview.
- *
- * Generation phases use request-relative monotonic offsets supplied by Trace,
- * anchored through the native runtime's paired durable-start clock reading.
- * Journal wall spans and dispatch-origin numeric metrics cannot supply that
- * relationship. Missing bridge evidence leaves a request as a marker, with separate numeric metrics.
- */
 import { trajectoryItems, isInspectable, compactionModeLabel, type TrajectoryProjection } from './layout';
 import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v96';
 
@@ -70,14 +62,12 @@ export function timelineProjectionRevision(model: TrajectoryTimelineModel | null
   ]]);
 }
 
-/** Lanes group related activity, exactly as the Harness overview does. */
 function laneOf(kind: TraceKind): number {
   if (kind === 'tool' || kind === 'workflow') return 2;
   if (kind === 'request' || kind === 'compaction') return 1;
   return 0;
 }
 
-/** Kinds whose failure state should read as an error in the overview. */
 function isError(record: TraceRecord): boolean {
   return record.state === 'failed' || record.state === 'timed_out' || record.state === 'denied';
 }
@@ -108,7 +98,6 @@ export function wireCount(value: string | number | null | undefined): number | u
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-/** The recorded facts one record contributes to the overview. */
 function timingOf(record: TraceRecord, live?: { requestId?: string | null; firstOutput?: string | null }) {
   const generation = record.request?.generation ?? undefined;
   return {
@@ -148,8 +137,6 @@ export function trajectoryTimeline(tx: Translate,
   });
   const displayKey = (id: string) => items.find(item => item.owner_record_id === id && (item.type === 'RequestBoundary' || item.type === 'RecordRow'))?.display_key;
 
-  // Derive boundaries only after projection (including idle compression).
-  // Membership comes from the shared Turn model, never timestamps or adjacency.
   const boundaries = (): TrajectoryBoundary[] => {
     const starts = new Map(spans.map(span => [span.id, span.start]));
     return projection.sections.flatMap(section => {
@@ -197,8 +184,6 @@ export function trajectoryTimeline(tx: Translate,
       label: label(tx, record),
       error: isError(record),
       start: timing.startedAt,
-      // Endpoints must belong to the rendered domain. Even a Journal-terminal
-      // Request stays a marker without the native provider timeline bridge.
       end: timing.startedAt + (record.kind === 'request' ? wireCount(timing.timeline?.terminal_ms) ?? 0 : timing.durationMs ?? 0),
       ...phasePositions(timing.startedAt, timing.timeline),
       startedAt: timing.startedAt,
@@ -212,8 +197,6 @@ export function trajectoryTimeline(tx: Translate,
     if (at !== undefined) spans.push(inputSpan(item, at));
   }
   if (spans.length === 0) return null;
-  // One union-of-occupied-time transform for every lane. Overlapping work
-  // shares coordinates; summing parent/child durations is never an aggregate.
   const gaps: { start: number; end: number }[] = [];
   let covered = Math.min(...spans.map(span => span.start));
   for (const span of [...spans].sort((a, b) => a.start - b.start)) {
@@ -235,7 +218,6 @@ export function trajectoryTimeline(tx: Translate,
   };
 }
 
-/** Only the native bridge authorizes positions; metrics alone never do. */
 function phasePositions(start: number, timeline: ReturnType<typeof timingOf>['timeline']):
   Pick<TrajectorySpan, 'dispatchAt' | 'firstOutputAt' | 'lastOutputAt' | 'providerTerminalAt'> {
   if (timeline == null) return {};

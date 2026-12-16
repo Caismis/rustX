@@ -252,7 +252,6 @@ it.each([{ image: true, mimeType: undefined }, { image: false, mimeType: 'image/
   const ui = render(<ArtifactPreview artifact={{ source: lease.source, name: 'artifact_1', image, mimeType }} resources={lease} {...viewState}/>);
   await act(async () => {});
   expect(lease.content!.getSnapshot().mode).toBe('bytes');
-  // Browser image decoding owns readiness; no intrinsic-size flash before load.
   const pending = ui.getByRole('img', { name: 'artifact_1', hidden: true });
   expect(pending.closest('[hidden]')).not.toBeNull();
   Object.defineProperty(pending, 'naturalWidth', { value: 1 });
@@ -589,7 +588,7 @@ it('active derivation reserves a shared read slot so pane and Download transfers
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   try {
     const download = f.resources.download(source, file.name);
-    expect(f.calls).toHaveLength(1); // derivation reserves the other Host/native read permit
+    expect(f.calls).toHaveLength(1);
     f.reply(0); await read; expect(f.calls).toHaveLength(2);
     f.reply(1); await download;
     held.resolve({ digest: 'a'.repeat(64), file, preview: { kind: 'pdf', data: new TextEncoder().encode('%PDF') } }); await derive;

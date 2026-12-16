@@ -209,8 +209,6 @@ it.each((['skipped', 'cancelled'] as const).flatMap(status =>
     manual_compaction: { request_id: requestId, released: true, skipped: status === 'skipped', cancelled: status === 'cancelled', error: null } } });
   expect(server.client.getSnapshot().views.A.compactionRequest?.status).toBe(status);
 
-  // An idle snapshot passes through real client reconciliation. No running
-  // notification arrives to clear the earlier terminal request.
   const generation = server.client.getSnapshot().generation;
   const latest = newerCommit ? receipt('1') : undefined;
   const next = { ...snapshot(), context: { compaction_count: newerCommit ? 1 : 0,

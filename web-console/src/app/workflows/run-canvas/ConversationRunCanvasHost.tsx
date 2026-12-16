@@ -142,8 +142,6 @@ export function ConversationRunCanvasHost({
     checkLive: checkLiveObservation,
   };
 
-  // Synchronous render-time ownership gate: a replacement/revoked/retired scope never
-  // renders even a single stale frame from a previous conversation or attachment.
   const activeTarget = openState && scopeValidNow && openState.scope === currentScope
     ? openState.target
     : null;
@@ -153,7 +151,6 @@ export function ConversationRunCanvasHost({
   const latestOpenSeq = useRef(activeOpenSeq);
   latestOpenSeq.current = activeOpenSeq;
 
-  // Release any superseded state cleanly after commit.
   useEffect(() => {
     if (openState && (!scopeValidNow || openState.scope !== currentScope)) {
       setOpenState(null);
@@ -194,7 +191,6 @@ export function ConversationRunCanvasHost({
     && activeTraceLookupConv,
   );
 
-  // View-scoped bounded instance hydration ONLY for the open run while the modal is open.
   const openRunContent = useWorkflowContent(
     client,
     activeTarget ? liveWorkflowView : undefined,
@@ -203,7 +199,6 @@ export function ConversationRunCanvasHost({
     activeTarget?.runId ? { hydrateRunId: activeTarget.runId, maxInstancePages: 4 } : undefined,
   );
 
-  // Lazily resolve authoritative TraceRecord + immutable read cut on open and when live trace frontier advances.
   useEffect(() => {
     if (!activeTarget || activeOpenSeq === null) return;
     if (targetHasCompleteTrace && !hasNewerTraceFrontier) return;
@@ -271,7 +266,6 @@ export function ConversationRunCanvasHost({
       })
       .catch(error => {
         if (!owned()) return;
-        // Preserve the last coherent committed trace separately from the latest frontier refresh failure.
         setTraceResolution(prev => {
           const retained = prev && prev.scope === currentScope && prev.openSeq === activeOpenSeq
             ? prev.resolved

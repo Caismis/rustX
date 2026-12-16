@@ -27,16 +27,12 @@ afterEach(cleanup);
 const noop = () => {};
 const modelProbeFixture = { client: cfg3Client().client, target: userSettingsTarget };
 
-/** An editor bound to a real Workspace source projection, so the unit forms see
- * the same authored/effective/provenance facts they see inside Settings. */
 function workspaceSource(resolved: Record<string, unknown> = {}) {
   const source = cfg3Source();
   source.target = { kind: 'workspace', directory: '/workspace/A' };
   source.resolved = resolved as never;
   return source;
 }
-/** One scope's authored catalog document, bound to a source projection that
- * resolves to exactly the same document, as a single-scope catalog does. */
 function catalogSource(scope: SourceScope, document: Record<string, unknown>) {
   const source = cfg3Source();
   source.target = scope === 'user' ? { kind: 'user' } : { kind: 'workspace', directory: '/workspace/A' };
@@ -44,11 +40,8 @@ function catalogSource(scope: SourceScope, document: Record<string, unknown>) {
   source.resolved = document as never;
   return source;
 }
-/** The Models page focused on one Model's detail, which is where a Model's
- * complete typed contract is authored. */
 const modelDetail = (source: SourceSettings, scope: SourceScope, revision: string, id: string) =>
   <ModelsPage {...modelProbeFixture} source={source} scope={scope} revision={revision} models={[]} profiles={{}} focus={{ kind: 'model', id }} onFocus={noop} onRefresh={noop} />;
-/** The Tools & Permissions page, bound to one authored `rustx.toml`. */
 const toolsPage = (source: SourceSettings, document: RuntimeLayer, scope: SourceScope, revision: string) =>
   <ToolsPage source={source} document={document} scope={scope} revision={revision} />;
 
@@ -128,8 +121,6 @@ it('preserves source-authored protocol overrides when editing unrelated Model fi
   const source = catalogSource('workspace', { models: { main: model } });
   source.user.authored!.models = { main: model };
   const { writes: write, rerender } = await renderEditor(modelDetail(source, 'workspace', 'exact', 'main'), { source, context: source });
-  // One unrelated field changes; everything else must survive the complete
-  // object replacement untouched.
   fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'new-wire' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save Model main' }));
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: { ...model, id: 'new-wire' } } }, 'exact'));
@@ -174,8 +165,6 @@ it('authors general Model Profiles as complete presets, moving model parameters 
   fireEvent.change(screen.getByLabelText('New profile identity'), { target: { value: 'precise' } });
   fireEvent.keyDown(screen.getByLabelText('New profile identity'), { key: 'Enter' });
   const precise = within(screen.getByRole('group', { name: 'Profile precise' }));
-  // The Model's own parameters seed the first profile; the Model no longer
-  // declares any, and the new profile is the default.
   expect(JSON.parse(readJson(precise.getByLabelText('API parameters (JSON)')))).toEqual({ temperature: 0.2 });
   expect(precise.getByRole('button', { name: 'Format JSON: API parameters (JSON)' })).toBeTruthy();
   expect(precise.getByLabelText('Profile output limit (optional)')).toHaveProperty('value', '');
@@ -186,10 +175,7 @@ it('authors general Model Profiles as complete presets, moving model parameters 
   fireEvent.change(screen.getByLabelText('New profile identity'), { target: { value: 'creative' } });
   fireEvent.keyDown(screen.getByLabelText('New profile identity'), { key: 'Enter' });
   const creative = within(screen.getByRole('group', { name: 'Profile creative' }));
-  // A later profile starts empty: profiles never inherit from one another.
   expect(JSON.parse(readJson(creative.getByLabelText('API parameters (JSON)')))).toEqual({});
-  // Switching or adding a chip must not unmount an invalid JSON buffer and
-  // silently restore the last valid parameters.
   changeJson(creative.getByLabelText('API parameters (JSON)'), '{"request_params":');
   fireEvent.click(screen.getByRole('button', { name: 'Profile precise' }));
   expect(readJson(screen.getByLabelText('API parameters (JSON)'))).toBe('{"request_params":');
@@ -210,7 +196,6 @@ it('authors general Model Profiles as complete presets, moving model parameters 
     precise: preciseValue,
     creative: creativeValue,
   } } } });
-  // Removing the default profile moves the default to a remaining one.
   fireEvent.click(screen.getByRole('button', { name: 'Delete profile precise' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save Model main' }));
   await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
@@ -227,12 +212,9 @@ it.each(['all', 'none', 'exact'] as const)('changes one Skill from native %s mem
 });
 
 it('keeps automatically composed Agent controls out of settings', async () => {
-  // Issue #462 D03: native composes the group from the Available subagents alone.
   const controls = ['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'];
   const source = workspaceSource();
   await renderEditor(toolsPage(source, {}, 'workspace', 'c1'), { source, context: source });
-  // Tool selection is all/none/exact-identities — no per-tool checkboxes for
-  // the composed Agent controls to leak into.
   expect(screen.queryByRole('checkbox')).toBeNull();
   for (const name of controls) expect(screen.queryByText(name)).toBeNull();
   // Issue #544 removed per-tool execution-policy authoring; Agent controls stay
@@ -352,8 +334,6 @@ it('round-trips an independent Agent profile with guidance and model', async () 
   const authored = { description: 'Review', instructions: 'Inspect', model: { model: 'main', profile: 'deep', max_output_tokens: { mode: 'catalog_default' as const }, auxiliary: { mode: 'session' as const }, request_params: { temperature: .5, nested: [null] } }, tools: { native: { read: 'code_mode' as const }, mode: 'code_only' as const, sources: { 'python:analysis': { exposure: 'direct' as const, selection: 'all' as const }, search: { exposure: 'disabled' as const, selection: ['lookup'] as [string] } } }, skills: 'all' as const, agents_md: { inherit: false }, timeout_seconds: '30', context: { time: { enabled: false } } };
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-r1', authored } }];
   const { writes: write } = await renderEditor(<AgentEditor source={source} target={{ kind: "workspace", id: "A", displayName: "A" }} onClose={() => {}} models={['main']} profiles={{}} name="reviewer" />, { source, context: source });
-  // Opening an authored profile authors nothing new, so a no-op Save is
-  // unavailable; an edit back to the same text still round-trips every field.
   expect((screen.getAllByRole('button', { name: 'Save' }).pop()! as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Review draft' } });
   fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Review' } });
@@ -484,7 +464,6 @@ it('a named Agent preserves and edits the complete explicit Auxiliary Model inde
     await waitFor(() => expect(write).toHaveBeenCalledTimes(before + 1));
     expect(write.mock.calls.at(-1)).toEqual([{ kind: 'agent', name: 'reviewer', authored: { model: expected } }, 'r1']);
   };
-  // Changing identity must not discard any nested authored intent.
   await chooseOption('Auxiliary model', 'summary-b');
   await commit({ ...model, auxiliary: { ...summary, model: 'summary-b' } });
   const nested = within(screen.getByRole('group', { name: 'Auxiliary model settings' }));
@@ -560,10 +539,6 @@ it.each([{}, { description: 'Review' }, { instructions: 'Inspect' }])('saves an 
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'optional', authored: { ...authored, tools: { native: { read: 'direct' } } } }, 'optional-r1'));
 });
 
-// ── A request-parameter object's JSON text is a buffer, never a second draft ──
-
-/** A User Model with native request parameters, opened on its detail with the
- * request-parameter editor expanded. */
 async function requestParameters() {
   const main = { ...cfg3Effective().document.models!.main, request_params: { temperature: 1, top_p: 0.5 } };
   const source = catalogSource('user', { models: { main } });
@@ -608,15 +583,11 @@ it('a pasted object with nested values, arrays and null becomes the structured d
 
 it('an actor-owned reset replaces a mounted JSON buffer, its error and its validity, and a later edit starts from it', async () => {
   const { writes: write, main, input } = await requestParameters();
-  // A complete object becomes the actor's draft; incomplete text after it
-  // stays in the editor with its error and its invalid state.
   changeJson(input, '{"temperature": 2}');
   changeJson(input, '{"temperature": 2');
   expect(readJson(input)).toBe('{"temperature": 2');
   expect(screen.getByText(invalidJson)).toBeTruthy();
   expect(jsonValidity(input).validity.valid).toBe(false);
-  // Discarding the draft is the transaction owner's reset; the same editor
-  // stays mounted across it and follows the owner's value.
   fireEvent.click(screen.getByRole('button', { name: 'Reset form' }));
   await waitFor(() => expect((screen.getByRole('button', { name: 'Reset form' }) as HTMLButtonElement).disabled).toBe(true));
   expect(screen.getByLabelText('Model request parameters')).toBe(input);
@@ -624,7 +595,6 @@ it('an actor-owned reset replaces a mounted JSON buffer, its error and its valid
   expect(screen.queryByText(invalidJson)).toBeNull();
   expect(jsonValidity(input).validity.valid).toBe(true);
   expect(jsonValidity(input).validationMessage).toBe('');
-  // Following the owner wrote nothing back and began no draft.
   expect(save().disabled).toBe(true);
   changeJson(input, readJson(input).replace('0.5', '0.25'));
   fireEvent.click(save());
@@ -632,16 +602,12 @@ it('an actor-owned reset replaces a mounted JSON buffer, its error and its valid
   expect(write.mock.calls[0][0]).toEqual({ kind: 'config', mutation: { unit: 'model', id: 'main', authored: { ...main, request_params: { temperature: 1, top_p: 0.25 } } } });
 });
 
-/** One deferred value, resolved explicitly by the test. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(settle => { resolve = settle; });
   return { promise, resolve };
 }
 const canonical = '{\n  "temperature": 1,\n  "top_p": 0.5\n}';
-/** The same Model detail as `requestParameters`, with the native write and the
- * reads after the first under the test's control, so source observations and
- * post-commit rereads arrive exactly when the test says. */
 async function ownedRequestParameters() {
   const main = { ...cfg3Effective().document.models!.main, request_params: { temperature: 1, top_p: 0.5 } };
   const source = catalogSource('user', { models: { main } });
@@ -653,13 +619,10 @@ async function ownedRequestParameters() {
     reread: () => { const next = deferred<SourceSettings>(); reads.push(next); return next.promise; },
   });
   const input = screen.getByLabelText('Model request parameters') as HTMLElement;
-  /** A native source revision carrying `models`, as the authoritative read
-   * and the Settings page that renders it both see it. */
   const revision = (name: string, models: Record<string, unknown>) => {
     const next = sameRevision(catalogSource('user', { models }), name);
     return next;
   };
-  /** Deliver one authoritative observation to the actor and the page. */
   const observe = async (next: SourceSettings) => {
     await act(async () => { editor.actor.send({ type: 'REFRESH' }); });
     await waitFor(() => expect(reads.length).toBeGreaterThan(0));
@@ -669,8 +632,6 @@ async function ownedRequestParameters() {
   };
   return { ...editor, main, input, revision, observe, reads, nativeWrites: writes };
 }
-/** The editor shows exactly the owner's value again: canonical text, no
- * diagnostic, valid, and the same mounted element. */
 function restored(input: HTMLElement, text = canonical) {
   expect(screen.getByLabelText('Model request parameters')).toBe(input);
   expect(readJson(input)).toBe(text);
@@ -679,7 +640,6 @@ function restored(input: HTMLElement, text = canonical) {
   expect(jsonValidity(input).validity.valid).toBe(true);
   expect(jsonValidity(input).validationMessage).toBe('');
 }
-/** Unparsed text held by the editor alone, diagnosed and invalid. */
 function unparsed(input: HTMLElement, text = '{"temperature": 2') {
   changeJson(input, text);
   expect(readJson(input)).toBe(text);
@@ -692,7 +652,6 @@ const discardButton = () => screen.queryAllByRole('button', { name: 'Reset form'
 
 it('Discard resets unparsed JSON even when the discarded draft never changed request_params', async () => {
   const { writes: write, main, input } = await requestParameters();
-  // The draft is an unrelated field; the JSON text never became part of it.
   fireEvent.change(contextWindow(), { target: { value: '64000' } });
   unparsed(input);
   fireEvent.click(discardButton()!);
@@ -700,7 +659,6 @@ it('Discard resets unparsed JSON even when the discarded draft never changed req
   restored(input);
   expect(contextWindow().value).toBe(String(main.context_window));
   expect(save().disabled).toBe(true);
-  // A later valid edit starts from the owner's value and is the only write.
   changeJson(input, '{"temperature": 0.3}');
   fireEvent.click(save());
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
@@ -709,22 +667,16 @@ it('Discard resets unparsed JSON even when the discarded draft never changed req
 
 it('an unrelated source observation keeps unparsed JSON, and the explicit reviewed revision resets it', async () => {
   const { main, input, revision, observe, nativeWrites } = await ownedRequestParameters();
-  // No draft yet: only unparsed text. A new source revision that leaves this
-  // Model's request_params untouched is not an owner reset of the text.
   unparsed(input);
   await observe(revision('r2', { main: { ...main, max_output_tokens: main.max_output_tokens - 1 } }));
   expect(readJson(input)).toBe('{"temperature": 2');
   expect(screen.getByText(invalidJson)).toBeTruthy();
   expect(jsonValidity(input).validity.valid).toBe(false);
-  // A draft of another field, then a conflicting external revision: the
-  // unparsed text still survives the observation itself…
   fireEvent.change(contextWindow(), { target: { value: '64000' } });
   unparsed(input, '{"top_p": ');
   await observe(revision('r3', { main: { ...main, max_output_tokens: main.max_output_tokens - 2 } }));
   expect(await screen.findByRole('button', { name: 'Use latest setting' })).toBeTruthy();
   expect(readJson(input)).toBe('{"top_p": ');
-  // …and the explicit review gesture is the owner reset: the editor shows the
-  // draft's own request_params, which the draft keeps, fenced on r3.
   fireEvent.click(screen.getByRole('button', { name: 'Use latest setting' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Use latest setting' })).toBeNull());
   restored(input);
@@ -738,15 +690,11 @@ it('an unrelated source observation keeps unparsed JSON, and the explicit review
 
 it('the authoritative observation that settles a commit resets unparsed JSON even when request_params never changed', async () => {
   const { writes: write, main, input, revision, nativeWrites, reads, rerender } = await ownedRequestParameters();
-  // The committed draft is an unrelated field, so request_params presents the
-  // same value before the commit, after it, and in the reread.
   fireEvent.change(contextWindow(), { target: { value: '64000' } });
   fireEvent.click(save());
   await waitFor(() => expect(nativeWrites).toHaveLength(1));
   const committed = revision('r2', { main: { ...main, context_window: '64000' } });
   await act(async () => { nativeWrites[0]!.resolve({ acknowledgement: sourceReceipt(committed) }); });
-  // Until the commit is observed the unit accepts no edit; text typed now is
-  // the editor's alone.
   unparsed(input, '{"temperature": 3');
   await waitFor(() => expect(reads.length).toBeGreaterThan(0));
   await act(async () => { reads.shift()!.resolve(structuredClone(committed)); });
@@ -756,7 +704,6 @@ it('the authoritative observation that settles a commit resets unparsed JSON eve
   expect(contextWindow().value).toBe('64000');
   expect(discardButton()).toBeNull();
   expect(write).toHaveBeenCalledTimes(1);
-  // Editing resumes from the committed value, fenced on its revision.
   changeJson(input, '{"temperature": 4}');
   fireEvent.click(save());
   await waitFor(() => expect(nativeWrites).toHaveLength(2));
@@ -764,7 +711,6 @@ it('the authoritative observation that settles a commit resets unparsed JSON eve
 });
 
 it('an unrelated Model edit resubmits binary64-exact request parameters exactly as native emitted them', async () => {
-  // The projection exactly as the App Server client decodes response text.
   const emitted = '{"seed":9007199254740992,"floor":-9007199254740991,"big":10000000000000000000,"tiny":5.357830195732913e-76,"huge":1e300,"nested":{"list":[0.1,{"n":-2.5e-7}]}}';
   const main = { ...cfg3Effective().document.models!.main, request_params: JSON.parse(emitted) as Record<string, unknown> };
   const source = catalogSource('user', JSON.parse(JSON.stringify({ models: { main } })) as Record<string, unknown>);
@@ -772,8 +718,6 @@ it('an unrelated Model edit resubmits binary64-exact request parameters exactly 
   fireEvent.change(screen.getByLabelText('Context window'), { target: { value: '64000' } });
   fireEvent.click(save());
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-  // The mutation text the client sends carries every number unchanged, so
-  // native reads back the very values it emitted.
   const sent = JSON.stringify(write.mock.calls[0][0]);
   const params = (JSON.parse(sent) as { mutation: { authored: { request_params: unknown } } }).mutation.authored.request_params;
   expect(JSON.stringify(params)).toBe(JSON.stringify(JSON.parse(emitted)));
@@ -790,9 +734,7 @@ it.each([
   ['null', 'Request parameters must be a JSON object.'],
   ['{"a": 1, "a": 2}', duplicate(1, 10)],
   ['{"outer": {"list": [{"k": 1, "k": 1}]}}', duplicate(1, 30)],
-  // A key is located, never quoted: it may itself hold a secret.
   ['{"sk-SECRET [x] \\"q\\"": 1, "sk-SECRET [x] \\"q\\"": 2}', duplicate(1, 28)],
-  // A number JSON.parse would round is refused on its text, before parsing.
   ['{"seed": 9007199254740993}', inexact(1, 10)],
   ['{\n  "a": [1.5, {"b": -9007199254740993}]\n}', inexact(2, 20)],
   ['{"t": 0.12345678901234567890}', inexact(1, 7)],
@@ -803,10 +745,8 @@ it.each([
   expect(screen.getByText(diagnostic)).toBeTruthy();
   expect(jsonValidity(input).validationMessage).toBe(diagnostic);
   expect(jsonValidity(input).validity.valid).toBe(false);
-  // No draft exists: the invalid text was never offered to the actor.
   expect(save().disabled).toBe(true);
   expect((screen.getByRole('button', { name: 'Reset form' }) as HTMLButtonElement).disabled).toBe(true);
-  // Correcting it is an ordinary edit; the buffer is not reset by its own echo.
   changeJson(input, '{"budget": 32}');
   expect(readJson(input)).toBe('{"budget": 32}');
   expect(screen.queryByText(diagnostic)).toBeNull();

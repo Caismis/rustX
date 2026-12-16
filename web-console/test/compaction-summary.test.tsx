@@ -58,14 +58,11 @@ it('a replacement checkpoint never borrows the previous expanded summary', () =>
   expect(view.getByText('FIRST COMPLETE SUMMARY')).toBeTruthy();
   view.rerender(<CompactionCheckpoint head={second}/>);
   expect(view.queryByText('FIRST COMPLETE SUMMARY')).toBeNull();
-  // Expansion is a view preference, so the replacement record keeps the open
-  // marker and shows only its own summary.
   expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('true');
   expect(view.getByText('SECOND COMPLETE SUMMARY')).toBeTruthy();
 });
 
 it('never names a compacted range from retained projection counts', () => {
-  // original_items counts originals still in the projection, not what the summary covered.
   const head = { ...projectionHead('kept body'), original_items: 2, derived_items: 3 };
   const ui = render(<CompactionCheckpoint head={head}/>);
   const trigger = ui.getByRole('button', { name: 'Context compacted · View compaction summary' });

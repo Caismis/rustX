@@ -59,8 +59,6 @@ export function projectCompactionSeat(context: RuntimeClientContextView | undefi
       if (!background || operation.status.waiting_attempt_id != null) nodes.push({ placement: 'center', kind: 'failed', operation });
       continue;
     }
-    // foreground_waiting holds the main request regardless of the operation's
-    // own mode. Everything else is foreground only for a blocking mode.
     const foreground = phase === 'foreground_waiting'
       || mode === 'blocking' || mode === 'overflow' || mode === 'manual';
     if (foreground) {
@@ -70,8 +68,6 @@ export function projectCompactionSeat(context: RuntimeClientContextView | undefi
     } else if ((phase === 'generating' || phase === 'retrying') && operation.live) {
       nodes.push({ placement: 'periphery', kind: 'background', operation });
     }
-    // ready / cancelled / superseded / no_effect are scheduler bookkeeping, not
-    // Chat facts: they never surface here.
   }
   const synthetic = !!context?.compaction_in_progress
     && !operations.some(operation => operation.status.operation_id === progress?.operation_id);
@@ -82,13 +78,10 @@ export function projectCompactionSeat(context: RuntimeClientContextView | undefi
       copy: runningCopy(progress?.mode), operationId: progress?.operation_id,
       uncertain: joinedRequest && request?.status === 'uncertain' });
   }
-  // Compaction in the journal can start before the command's own receipt.
   const pendingRequest = request?.status === 'submitting' || request?.status === 'uncertain';
   const manualStarting = progress?.mode === 'manual' && request?.status === 'submitting';
   const presentation = synthetic && (joinedRequest || manualStarting || !pendingRequest)
     ? undefined : compactionPresentation(context && { ...context, compaction_in_progress: false }, request);
-  // A committed checkpoint owns its own history; a success card beside it would
-  // be a second seat for the same fact.
   const manual = presentation?.state === 'succeeded' && context?.projection_head ? undefined : presentation;
   if (manual) {
     nodes.push({ placement: 'center', kind: 'command', state: manual.state, diagnostic: 'diagnostic' in manual ? manual.diagnostic : undefined });

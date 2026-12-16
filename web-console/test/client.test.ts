@@ -13,8 +13,6 @@ import { capabilities, endpoint, interaction, Server, snapshot, TOKEN } from './
 const servers: Server[] = [];
 const server = () => { const value = new Server(); servers.push(value); return value; };
 afterEach(() => { for (const s of servers.splice(0)) s.client.disconnect(); vi.useRealTimers(); });
-/** Observe the exact publication; initialized transport readiness does not
- * imply that a Session's independent restoration has settled. */
 function publication(s: Server, matches: () => boolean): Promise<void> {
   if (matches()) return Promise.resolve();
   return new Promise(resolve => {
@@ -41,7 +39,6 @@ describe('native App Server connection', () => {
     expect(other.params).toMatchObject({target: s.target('B')});
     expect(s.requests.filter(row => row.request.method === 'agent/observe' && row.request.params.target.session_id === 'A')).toHaveLength(1);
     s.reply(other); await unrelated;
-    // The cancel receipt alone cannot release the old request association.
     expect(s.requests.filter(row => row.request.method === 'agent/observe' && row.request.params.target.session_id === 'A')).toHaveLength(1);
     s.reply(original); await old;
     const successor = await s.waitFor('agent/observe', 3);
@@ -173,7 +170,7 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().interactionOperations[key]).toBeUndefined();
     expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([a]);
     await s.client.refresh('B');
-    expect(s.replies).toHaveLength(1); // reconnect did not replay a decision
+    expect(s.replies).toHaveLength(1);
     s.holdCallbackReplies=false;
     await s.client.answer('A', a.interaction, { type: 'approval', decision: { type: 'deny',reason:'Explicit replacement decision' } });
     expect(s.client.getSnapshot().interactionOperations[key]).toBeUndefined();
@@ -264,7 +261,6 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A).toMatchObject({ attachmentIntent: 'wanted', attachment: 'attached' });
     expect(s.coldLoads.get('A')).toBe(1);
     expect(s.requests.slice(baseline).filter(({ request }) => request.method === 'thread/resume' && s.sessionForThread(request.params.threadId) === 'A')).toHaveLength(1);
-    // A new explicit attachment cannot prove the old request's outcome.
     expect(s.client.getSnapshot().uncertain).toHaveLength(1);
   });
   it('more than 32 historical open/close owners retain only live external claims', async () => {
@@ -400,7 +396,7 @@ it.each(['not_found', 'committed_cleanup_pending', 'committed_durability_uncerta
     : s.client.getSnapshot().views.A?.deletionRecovery === status);
   expect(s.requests.filter(row => row.request.method === 'session/delete')).toHaveLength(1);
   expect(s.requests.slice(before).filter(row => row.request.method === 'session/deletePreview')).toHaveLength(1);
-  expect(s.requests.slice(before).filter(row => row.request.method === 'thread/resume')).toHaveLength(0); // Unknown deletion never creates another attachment mutation.
+  expect(s.requests.slice(before).filter(row => row.request.method === 'thread/resume')).toHaveLength(0);
   if (status === 'not_found') expect(s.client.getSnapshot().views.A).toBeUndefined();
   if (status === 'committed_cleanup_pending' || status === 'committed_durability_uncertain') expect(s.client.getSnapshot().views.A.deletionRecovery).toBe(status);
   if (status === 'committed_durability_uncertain') expect(s.client.getSnapshot().views.A.deleting).toBe(true);
@@ -485,7 +481,7 @@ it('ACK observer exceptions cannot strand a mutation or block queued request dis
   expect((await created).session.id).toBe(facts[0]);
   expect(facts).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(2);
-  s.socket.success(mutation, result); // Duplicate wire delivery cannot notify or dispatch again.
+  s.socket.success(mutation, result);
   expect(facts).toHaveLength(1);
   for (const row of s.requests.filter(row => row.request.method === 'session/settings')) s.reply(row.request);
   await Promise.all(reads);
@@ -543,8 +539,6 @@ it.each(['before attachment', 'after attachment', 'after release'] as const)('a 
   const history = await s.waitFor('session/history', 1), attach = await s.waitFor('thread/resume', 1);
   const historyCall = requests.mock.calls.findIndex(([operation]) => operation.method === 'session/history');
   expect(historyCall).toBeGreaterThanOrEqual(0);
-  // Observe the real request's settlement, rather than waiting a fixed number
-  // of microtasks after delivering the native Loading-boundary refusal.
   const rejected = expect(requests.mock.results[historyCall].value).rejects.toMatchObject({
     error: { data: { kind: 'stale_runtime' } },
   });
@@ -630,7 +624,7 @@ it('native attach acknowledgement after Release and queued Open retains detach i
   const admission = s.client.getSnapshot().views.A.attachmentObservation;
   expect(admission?.target).not.toEqual(retained);
   expect(s.client.isAttachmentObservationCurrent('A', admission)).toBe(true);
-  s.reply(request); // Duplicate old acknowledgement cannot overwrite the new claim.
+  s.reply(request);
   expect(s.client.target('A')).toEqual(admission?.target);
   expect(s.claims()).toEqual([admission?.target]); expect(s.maxClaims).toBe(1);
   expect(attachmentRequests(s).map(request => request.method)).toEqual(['thread/resume', 'session/detach', 'thread/resume']);
@@ -703,7 +697,6 @@ it('Release revokes an Open waiting for RPC capacity before final dispatch', asy
   expect(attachmentRequests(s).map(request => request.method)).toEqual(['thread/resume']);
   expect(s.claims()).toEqual([s.client.target('A')]); expect(s.maxClaims).toBe(1);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
-  // Every original RPC slot is reusable after refusal and settlement.
   s.held.add('session/summary');
   const count = s.requests.filter(({ request }) => request.method === 'session/summary').length;
   const reused = Array.from({ length: 6 }, () => s.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary'));
@@ -733,7 +726,6 @@ it('Release revokes an Open during final asynchronous validation', async () => {
 
 it.each([true, false])('alternating queued gestures leave only the final Open claim: %s', async finalOpen => {
   const s = server(); await s.attached('A');
-  // More than one queue capacity over successive settled batches proves reuse.
   for (let batch = 0; batch < 3; batch++) {
     s.held.add('session/detach');
     const work = [s.client.release('A')];
@@ -770,7 +762,7 @@ it('terminal Release after held Host admission settles proven absence and restor
   const opening = s.client.attach('A'); await entered.promise;
   expect(s.client.getSnapshot().views.A.attachment).toBe('attaching'); expect(attachmentRequests(s)).toEqual([]);
   const closing = s.client.release('A'); gate.resolve(); await Promise.all([opening, closing]);
-  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']); // Identity and cold reads are native evidence; no mutation was sent.
+  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']);
 });
 
 it('terminal local Release permits a later explicit Open through normal native admission', async () => {
@@ -894,16 +886,15 @@ it('terminal Release cannot turn a lost transmitted attach outcome into local ab
   const s = server(); await s.connect(); s.held.add('thread/resume');
   const opening = s.client.attach('A'), uncertain = expect(opening).rejects.toBeInstanceOf(OutcomeUncertain);
   const attach = await s.waitFor('thread/resume', 1), closing = s.client.release('A');
-  s.commit(attach); expect(s.claims()).toHaveLength(1); // Native success, deliberately lost ACK.
+  s.commit(attach); expect(s.claims()).toHaveLength(1);
   expect(s.client.getSnapshot().views.A.target).toBeUndefined(); expect(s.client.getSnapshot().views.A.attachment).toBe('attaching');
   s.socket.close(); await Promise.all([uncertain, closing]);
   expect(s.client.getSnapshot().views.A).toMatchObject({ attachmentIntent: 'released', attachment: 'stale' });
   expect(s.client.getSnapshot().uncertain).toEqual([expect.objectContaining({ method: 'thread/resume', sessionId: 'A' })]);
-  expect(s.claims()).toEqual([]); // The fixture's native connection-close path released its claim.
+  expect(s.claims()).toEqual([]);
   await s.connect(); await s.client.release('A');
   expect(s.client.getSnapshot().views.A.attachment).toBe('stale');
   expect(s.client.getSnapshot().uncertain).toHaveLength(1);
-  // A new unsent Open proves nothing about the preceding connection's outcome.
   const entered = deferred<void>(), gate = deferred<void>();
   s.client.setSessionAdmission(async () => { entered.resolve(); await gate.promise; return { current: () => true, validate: async () => true }; });
   const next = s.client.attach('A'); await entered.promise;
@@ -1003,7 +994,6 @@ it('sendContent catches exact steer_unavailable refusal and falls back to inboun
   expect(queued.params.target).toEqual(expectedTarget);
   expect(dispatchCurrent.mock.calls.length).toBeGreaterThanOrEqual(2);
 
-  // If dispatchCurrent turns false before queue dispatch, fallback does not send.
   allowed = true;
   s.handlers.set('turn/steer', () => {
     allowed = false;
@@ -1017,18 +1007,15 @@ it('sendContent never retries uncertain outcomes or non-steer_unavailable refusa
   const s = server(); await s.attached('A');
   await s.update('A', { ...snapshot(), attempt: { attempt_id: 'attempt-A', turn: 1, phase: { type: 'running' } } });
 
-  // 1. outcome_unknown RPC failure is never retried.
   s.handlers.set('turn/steer', () => { throw new RpcFailure({ code: -32000, message: 'uncertain', data: { kind: 'outcome_unknown' } }); });
   await expect(s.client.sendContent('A', [{ type: 'text', text: 'uncertain rpc' }], 'steer')).rejects.toBeInstanceOf(RpcFailure);
   expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
   expect(s.client.getSnapshot().uncertain).toHaveLength(1);
 
-  // 2. Other typed refusals (e.g. invalid_state) are never retried.
   s.handlers.set('turn/steer', () => { throw new RpcFailure({ code: -32000, message: 'invalid state', data: { kind: 'invalid_state' } }); });
   await expect(s.client.sendContent('A', [{ type: 'text', text: 'invalid state' }], 'steer')).rejects.toBeInstanceOf(RpcFailure);
   expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
 
-  // 3. Socket close before reply (OutcomeUncertain) is never retried.
   s.handlers.delete('turn/steer');
   s.held.add('turn/steer');
   const pending = s.client.sendContent('A', [{ type: 'text', text: 'lost socket' }], 'steer');

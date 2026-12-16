@@ -7,7 +7,6 @@ export interface WorkspaceAuthorityObservation {
   readonly current: () => boolean;
   readonly currentWorkspace?: (id: string) => boolean;
 }
-/** Authority scope: one Product Host process bound to one normalized rustX endpoint. */
 const sameAuthority = (left: WorkspaceCatalog | undefined, right: WorkspaceCatalog) =>
   !!left && left.authorityId === right.authorityId && sameEndpoint(left.endpoint, right.endpoint);
 /** App-lifetime Product Host authority, independent of all display consumers.
@@ -39,7 +38,6 @@ export class WorkspaceAuthority {
       || (catalog.workspaceManagement !== undefined && catalog.workspaceManagement !== true)) throw new Error('Invalid Workspace catalog');
     const replaced = !sameAuthority(this.catalog, catalog);
     if (replaced && epoch !== this.epoch) throw new WorkspaceHostError('Obsolete Workspace authority observation', 'authority_replaced');
-    // A late confirmation can still serve its caller without rolling back the shared catalog.
     if (replaced || request > this.acceptedCatalogRequest) {
       this.acceptedCatalogRequest = request;
       this.catalog = catalog;

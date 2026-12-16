@@ -3,8 +3,6 @@ import { useTranslation } from '../../locale/react';
 import { IconChevronDownOutline14 } from '../primitives/icons';
 export function TurnProcess({ id, open, toggle, tools, messages, start, end, outcome, stopped, durationMs }: { id: string; open: boolean; toggle?: () => void; tools: number; messages: number; start?: string; end?: string; outcome?: string; stopped?: boolean; durationMs?: number }) {
  const tx = useTranslation();
- // Running work has one status at the tail. The duration header appears only
- // after native settlement, without a second clock above streaming content.
  if (outcome === 'running') return null;
  const seconds = outcome === 'incomplete_at_cut' ? undefined : durationMs !== undefined ? Math.max(1, Math.floor(durationMs / 1000)) : start && end ? Math.max(1, Math.floor((Date.parse(end) - Date.parse(start)) / 1000)) : undefined;
  const duration = seconds === undefined ? undefined : seconds < 60 ? tx('agent:duration.seconds', { n: seconds }) : tx('agent:duration.minutes-seconds', { m: Math.floor(seconds / 60), s: seconds % 60 });

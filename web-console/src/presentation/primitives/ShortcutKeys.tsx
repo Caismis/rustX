@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Shared shortcut keycaps; callers supply the effective platform presentation. */
 import clsx from 'clsx'
 import { Kbd } from '@/components/ui/kbd'
 

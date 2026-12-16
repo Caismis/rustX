@@ -44,7 +44,6 @@ export function stepActivity(name: string): StepActivity {
   return 'tools';
 }
 
-/** Page-cut Attempts stay ungrouped until their ownership is complete. */
 const SETTLED: ReadonlySet<TurnProcessOutcome> = new Set(['completed', 'cancelled', 'failed', 'timed_out', 'limit_exceeded']);
 
 /**
@@ -127,14 +126,10 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     const process = entry.turn_process;
     const item = entry.item;
     if (item.type === 'message' && item.message.role === 'assistant' && item.message.aborted) { flush(); continue; }
-    // Interaction audits carry their Attempt but no process membership; they stay
-    // inside the settled Attempt whose rows surround them.
     const audit = !process && (item.type === 'interaction_requested' || item.type === 'interaction_settled') && ownerAttempt != null && item.attempt_id === ownerAttempt;
     const key = audit ? owner : process && (SETTLED.has(process.outcome) || process.outcome === 'running') ? attemptOwnerKey(process) : undefined;
     if (key !== owner) { flush(); owner = key; ownerAttempt = key ? process?.attempt_id ?? undefined : undefined; }
     if (!key) continue;
-    // Frozen partial prose stays in transcript order like an Assistant reply,
-    // never inside a Tool/reasoning group or a raw recovery disclosure.
     if (item.type === 'attempt_terminal' || item.type === 'message' && item.message.role === 'tool') continue;
     const seat: StepPiece[] = [];
     pieces.set(entry.cursor, seat);

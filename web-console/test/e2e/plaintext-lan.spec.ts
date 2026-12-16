@@ -8,7 +8,6 @@ import { Launcher } from '../../../dev/src/launcher.ts';
 import { parseArguments } from '../../../dev/src/arguments.ts';
 import { spawnOwned } from '../../../dev/src/process.ts';
 
-/** A real non-loopback IPv4 interface; loopback stays a secure context. */
 function lanAddress() {
   for (const addresses of Object.values(networkInterfaces())) for (const address of addresses ?? []) {
     if (address.family === 'IPv4' && !address.internal && !address.address.startsWith('169.254.')) return address.address;
@@ -71,7 +70,6 @@ compat = { chat_reasoning_replay = "omit" }
     await expect.poll(() => uploads().length).toBe(1);
     expect(new URL(uploads()[0]!).host).toBe(`${address}:${port}`);
 
-    // The unreachable provider fails the turn; a busy Session refuses export.
     await expect(page.locator('[data-turn-error]')).toBeVisible({ timeout: 30_000 });
     const download = page.waitForEvent('download', { timeout: 30_000 });
     await page.getByRole('button', { name: 'Session actions', exact: true }).click();
@@ -79,7 +77,6 @@ compat = { chat_reasoning_replay = "omit" }
     const archive = await download;
     expect(new URL(archive.url()).origin).toBe(origin);
     expect(new URL(archive.url()).pathname).toMatch(/^\/session-archive\/[A-Za-z0-9_-]{43}$/);
-    // A capability is single-use: the browser download itself proves the relay streamed it.
     expect(await archive.failure()).toBeNull();
     const saved = join(directory, 'lan-archive.zip');
     await archive.saveAs(saved);

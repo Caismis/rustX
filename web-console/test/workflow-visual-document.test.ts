@@ -58,7 +58,6 @@ describe('Dify Loop and Iteration bodies', () => {
     expect(blockAt(container, [{ node: 'refine' }])!.nodes.inner).toMatchObject({ arguments: { fields: { text: { path: ['refine', 'text'] } } } });
     const inner = renameNode(document, [{ node: 'repeat' }], 'inner', 'check');
     expect(inner.block.nodes.repeat).toMatchObject({ break_condition: { value: { path: ['check'] } } });
-    // As Dify's ids, a body never hides a node around it, nor the reverse.
     expect(() => renameNode(document, [{ node: 'repeat' }], 'inner', 'first')).toThrow('duplicate_identifier');
     expect(() => renameNode(document, [], 'first', 'inner')).toThrow('duplicate_identifier');
     expect(freshNodeId(document, [{ node: 'repeat' }], 'first')).toBe('first_2');
@@ -102,8 +101,6 @@ describe('atomic insertion and bounded clipboard', () => {
     const twice = pasteFragment(next, 'file-owner', [], parseFragment(copyFragment(next, 'file-owner', [], ['repeat_copy']))).document;
     expect(twice.editor?.notes?.[2]).toMatchObject({ block: [{ node: 'repeat_copy_copy' }], position: { x: 32, y: 300 } });
     expect(sameDocument(pasteFragment(document, 'file-owner', [], fragment).document, next)).toBe(true);
-    // A copied fragment can move scopes only when all of its external root
-    // references are supplied by copied producers. Private args stay private.
     expect(() => pasteFragment(document, 'other-file', [], fragment)).not.toThrow();
     const partial = parseFragment(copyFragment(document, 'file-owner', [], ['repeat']));
     expect(() => pasteFragment(document, 'other-file', [], partial)).toThrow('cross_scope');

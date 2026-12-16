@@ -100,11 +100,6 @@ export function AdvancedPage({
 }
 
 
-/** Explicit token cap editing keeps the empty intermediate string local:
- * an incomplete edit authors nothing, while a valid positive integer commits
- * through the surrounding page transaction. */
-
-/** The semantic-unit editors of this scope's parsed `rustx.toml`. */
 function AdvancedEditors({ source, scope, document, revision }: {
   source: SourceSettings; scope: SourceScope; document: RuntimeLayer; revision: string;
 }) {
@@ -121,8 +116,6 @@ function AdvancedEditors({ source, scope, document, revision }: {
   }, [setLocal]);
   const [environment, setEnvironment] = useState('');
   const [selectedEnvironment, setSelectedEnvironment] = useState('');
-  // Every variable opened on this page keeps its editor mounted while it
-  // stages a value, so the page Save owns each staged replacement it lists.
   const [openedEnvironments, setOpenedEnvironments] = useState<readonly string[]>([]);
   const selectEnvironment = (name: string) => {
     setSelectedEnvironment(name);
@@ -249,9 +242,6 @@ function AdvancedEditors({ source, scope, document, revision }: {
   );
 }
 
-/** One environment variable's value editor. It stays mounted while it is the
- * selected variable or while it holds a staged value, never as a hidden draft
- * that the page Save would skip. */
 function EnvironmentEditor({ name, selected, authored, revision }: {
   name: string; selected: boolean; authored: string | undefined; revision: string;
 }) {

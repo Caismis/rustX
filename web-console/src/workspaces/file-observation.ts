@@ -35,7 +35,7 @@ export class FileObservationFeed {
             }
           }
         } finally { reader.releaseLock(); }
-      } catch { /* Lost transport is not a physical target-retirement witness. */ }
+      } catch {  }
       finally {
         this.lost = true; fail(new Error('File observation unavailable'));
         for (const record of this.records.values()) record.finish();

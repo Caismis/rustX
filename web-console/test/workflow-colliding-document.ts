@@ -2,10 +2,6 @@ import type { WorkflowFileDocument } from '../../protocol/app-server/v96';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { exampleSource } from './workflow-fixtures';
 
-/** A complete, natively valid Workflow whose Tool arguments hold both a
- * direct field named `a.fields.b` and a field `a` constructing `{ b }`:
- * two fields a dotted path would conflate. JSON is YAML, so the same text
- * is written as a native file by the browser acceptance test. */
 export const COLLIDING_FIELDS: WorkflowFileDocument = {
   description: 'Two object fields a dotted path would conflate.',
   block: {

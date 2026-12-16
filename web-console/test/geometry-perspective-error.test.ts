@@ -9,7 +9,6 @@ import type { GeometryModel } from '../src/app/components/documents/geometry/mod
 it.each([false, true])('keeps the admitted original when actual panned perspective surface displacement exceeds one CSS pixel (shear: %s)', async sheared => {
   const source = new PlaneGeometry(2,2,151,151), positions = source.getAttribute('position');
   for (let index = 0; index < positions.count; index++) { const x = positions.getX(index), y = positions.getY(index); positions.setZ(index, 0.004 * (1-x*x) * (1-y*y)); }
-  // Keep the plane's authored flat normals while varying its geometry.
   const model: GeometryModel = { meshes: [{ name: 'shallow surface', positions: Float32Array.from(positions.array), normals: Float32Array.from(source.getAttribute('normal').array), indices: Uint32Array.from(source.index!.array), groups: [] }], root: { name: '', meshes: [0], children: [] } };
   const previews = await preparePreviews(previewJobs(model, 'step', new Uint8Array()), Infinity);
   expect(previews).toHaveLength(1); const preview = previews[0].data;
@@ -33,7 +32,6 @@ it.each([false, true])('keeps the admitted original when actual panned perspecti
     quality.draw(scene,true,camera,width,height,()=>expect(mesh.geometry === original).toBe(true)); expect(mesh.geometry).toBe(original);
     camera.position.set(0,0,3); camera.lookAt(0,0,0);
     quality.draw(scene,true,camera,width,height,()=>expect(mesh.geometry === original).toBe(false));
-    // Selection must use this pose before the renderer updates camera matrices.
     camera.position.set(-3,0,0.9); camera.lookAt(-3,0,0);
     quality.draw(scene,true,camera,width,height,()=>expect(mesh.geometry === original).toBe(true));
     camera.position.set(0,0,0.001); camera.lookAt(0,0,-1);

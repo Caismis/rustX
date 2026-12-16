@@ -46,7 +46,6 @@ test('portaled Menu placement, flip, shift, bounded height and anchor tracking',
   const box = async () => (await list.boundingBox())!;
   const anchor = async () => (await trigger.boundingBox())!;
   const viewport = () => page.viewportSize()!;
-  /** Pin the anchor's wrapper to one viewport position. */
   const pin = (style: string) => trigger.evaluate((el, css) => { el.parentElement!.setAttribute('style', css); }, style);
   const open = async () => { await trigger.click(); await expect(page.getByRole('menuitem', { name: 'Alpha' })).toBeFocused(); };
   /** Floating UI rounds coordinates to device pixels; the contract is the
@@ -54,15 +53,12 @@ test('portaled Menu placement, flip, shift, bounded height and anchor tracking',
   const near = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
   const close = async () => { await page.keyboard.press('Escape'); await expect(list).toHaveCount(0); await expect(trigger).toBeFocused(); };
 
-  // Default: bottom-start, 4px below the anchor, left edges aligned.
   await open();
   let a = await anchor(), m = await box();
   near(m.y, a.y + a.height + 4);
   near(m.x, a.x);
   await close();
 
-  // Anchored in the bottom-right corner: no room below, so the list flips
-  // above the anchor, and it shifts left to stay 12px inside the viewport.
   await pin('position: fixed; right: 2px; bottom: 2px;');
   await open();
   a = await anchor(); m = await box();
@@ -78,10 +74,7 @@ test('portaled Menu placement, flip, shift, bounded height and anchor tracking',
   near(m.y + m.height, a.y - 4);
   await close();
 
-  // A viewport too short for the rows: the list takes only the height the
-  // viewport leaves and scrolls its rows inside itself.
   await page.setViewportSize({ width: 700, height: 150 });
-  // The permanent 56px primary rail owns its pointer region.
   await pin('position: fixed; left: 64px; top: 8px;');
   await open();
   m = await box();
@@ -92,28 +85,20 @@ test('portaled Menu placement, flip, shift, bounded height and anchor tracking',
   expect(errors).toEqual([]);
 });
 
-/** Shared geometry probes for the nested-menu fixture: every floating surface
- * is measured against the real viewport and its real anchor row. */
 function nestedMenu(page: Page) {
   const trigger = page.getByRole('button', { name: 'Nested actions', exact: true });
   const row = (name: string) => page.getByRole('menuitem', { name, exact: true });
   const parent = page.getByRole('menu').filter({ has: row('Tango') });
   const submenu = page.getByRole('menu').filter({ hasNot: row('Tango') });
   const rect = (locator: Locator) => locator.evaluate(el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; });
-  /** Pin the anchor's wrapper to one viewport position. */
   const pin = (style: string) => trigger.evaluate((el, css) => { el.parentElement!.setAttribute('style', css); }, style);
   const open = async () => { await trigger.click(); await expect(row('A deliberately long dynamic label that must truncate at the design width of the shared menu card')).toBeFocused(); };
-  /** Whether a surface lies wholly inside the viewport's 12px margin. */
   const inside = async (locator: Locator) => {
     const r = await rect(locator);
     const { width, height } = page.viewportSize()!;
     return r.left >= 12 - 0.5 && r.top >= 12 - 0.5 && r.right <= width - 12 + 0.5 && r.bottom <= height - 12 + 0.5;
   };
-  /** Whether the rows of a surface scroll inside it. */
   const scrolls = (locator: Locator) => locator.evaluate(el => { const rows = el.firstElementChild!; return rows.scrollHeight > rows.clientHeight; });
-  /** The side the submenu opened on, when it sits beside its row: across the
-   * design's 10px row-to-card gap and ending 4px below the row (the parent
-   * card's inset), or null while it does not. */
   const besideRow = async (name: string) => {
     const s = await rect(submenu), r = await rect(row(name));
     const bottomAligned = Math.abs(s.bottom - (r.bottom + 4)) <= 1;
@@ -136,11 +121,8 @@ function nestedMenu(page: Page) {
  * `stop` ends the probe and returns both records.
  */
 async function anchorProbe(page: Page, { surface, anchor, clip }: {
-  /** The surface's selector. */
   surface: string
-  /** The anchor's exact text, among buttons. */
   anchor: string
-  /** The anchor's clipping region's selector. */
   clip: string
 }) {
   await page.evaluate(({ surface, anchor, clip }) => {
@@ -166,11 +148,9 @@ async function anchorProbe(page: Page, { surface, anchor, clip }: {
       record.frames.push({ anchorHidden, surfaceLive: card !== null && card.checkVisibility({ visibilityProperty: true }), keyboard: describe(document.activeElement) });
       requestAnimationFrame(frame);
     };
-    // Armed once it has sampled the frame before the transition.
     return new Promise<void>(resolve => requestAnimationFrame(() => { frame(); resolve(); }));
   }, { surface, anchor, clip });
   return {
-    /** Stop after the next two frames have been sampled, so the record ends on the settled state. */
     stop: () => page.evaluate(async () => {
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       const record = (window as unknown as { rustxAnchorProbe: { frames: { anchorHidden: boolean; surfaceLive: boolean; keyboard: string }[]; moves: string[]; watching: boolean } }).rustxAnchorProbe;
@@ -180,7 +160,6 @@ async function anchorProbe(page: Page, { surface, anchor, clip }: {
   };
 }
 
-/** Design dimensions decide the card; the viewport can only take room away. */
 test('portaled Menu keeps its 218–360px design width inside the viewport', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -189,8 +168,6 @@ test('portaled Menu keeps its 218–360px design width inside the viewport', asy
   const long = menu.row('A deliberately long dynamic label that must truncate at the design width of the shared menu card');
   await menu.pin('position: fixed; left: 8px; top: 8px;');
   await menu.open();
-  // A wide viewport leaves far more than 360px: the long label still stops at
-  // the design cap, on one line, cut off by the ellipsis.
   const wide = await menu.rect(menu.parent);
   expect(wide.width).toBeLessThanOrEqual(360 + 0.5);
   expect(wide.width).toBeGreaterThanOrEqual(218 - 0.5);
@@ -203,8 +180,6 @@ test('portaled Menu keeps its 218–360px design width inside the viewport', asy
   expect(label).toEqual({ truncated: true, whiteSpace: 'nowrap', textOverflow: 'ellipsis', lines: 1 });
   await page.keyboard.press('Escape'); await expect(menu.parent).toHaveCount(0);
 
-  // A viewport narrower than the design minimum: the room wins, and the card
-  // stays wholly inside it.
   await page.setViewportSize({ width: 200, height: 800 });
   await menu.open();
   const narrow = await menu.rect(menu.parent);
@@ -214,48 +189,37 @@ test('portaled Menu keeps its 218–360px design width inside the viewport', asy
   expect(errors).toEqual([]);
 });
 
-/** A submenu is a floating surface of its own, placed against its real row. */
 test('Menu submenu flips, bounds its height, scrolls and follows its row', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`${fixtureOrigin}/test/fixtures/foundation.html`);
   const menu = nestedMenu(page);
   const close = async () => { await page.keyboard.press('Escape'); await expect(page.getByRole('menu')).toHaveCount(0); await expect(menu.trigger).toBeFocused(); };
-  /** Keyboard-show a row's submenu: focusing the row shows it. */
   const show = async (name: string, steps: number) => {
     for (let step = 0; step < steps; step += 1) await page.keyboard.press('ArrowDown');
     await expect(menu.row(name)).toBeFocused();
     await expect(menu.row(name)).toHaveAttribute('aria-expanded', 'true');
   };
 
-  // Room on the right: the submenu opens there, beside its row.
   await menu.pin('position: fixed; left: 300px; top: 8px;');
   await menu.open(); await show('Sort by', 2);
   expect(await menu.besideRow('Sort by')).toBe('right');
   expect(await menu.inside(menu.submenu)).toBe(true);
 
-  // B. Moved against the right edge while open: the submenu follows its row
-  // and flips to the side that fits instead of overflowing the viewport.
   await menu.pin('position: fixed; right: 8px; top: 8px;');
   await expect.poll(() => menu.besideRow('Sort by')).toBe('left');
   expect(await menu.inside(menu.submenu)).toBe(true);
   expect(await menu.inside(menu.parent)).toBe(true);
 
-  // D. The viewport resizes under the open menus: parent and submenu follow
-  // the moving anchor and row.
   await page.setViewportSize({ width: 900, height: 800 });
   await expect.poll(async () => (await menu.rect(menu.parent)).right).toBeLessThanOrEqual(900 - 12 + 0.5);
   await expect.poll(() => menu.besideRow('Sort by')).toBe('left');
   expect(await menu.inside(menu.submenu)).toBe(true);
 
-  // Back on the left, a layout change moves the row down and right.
   await menu.pin('position: fixed; left: 200px; top: 120px;');
   await expect.poll(() => menu.besideRow('Sort by')).toBe('right');
   await close();
 
-  // C. A viewport too short for either card: each takes only the height the
-  // viewport leaves and scrolls its own rows — the submenu no longer costs
-  // the parent its bound.
   await page.setViewportSize({ width: 900, height: 300 });
   await menu.pin('position: fixed; left: 200px; top: 8px;');
   await menu.open();
@@ -266,14 +230,12 @@ test('Menu submenu flips, bounds its height, scrolls and follows its row', async
   expect(await menu.scrolls(menu.submenu)).toBe(true);
   expect(await menu.inside(menu.parent)).toBe(true);
   expect(await menu.scrolls(menu.parent)).toBe(true);
-  // The submenu's last row is reachable inside its own scroll.
   await page.keyboard.press('ArrowRight'); await expect(menu.row('Option 1')).toBeFocused();
   await page.keyboard.press('End'); await expect(menu.row('Option 40')).toBeFocused();
   expect(await menu.inside(menu.row('Option 40'))).toBe(true);
   await page.keyboard.press('Escape'); await expect(menu.submenu).toHaveCount(0); await expect(menu.row('More options')).toBeFocused();
   await close();
 
-  // D. Scrolling the parent's rows moves the row; its submenu follows.
   await menu.open(); await show('Sort by', 2);
   expect(await menu.besideRow('Sort by')).toBe('right');
   const before = (await menu.rect(menu.submenu)).top;
@@ -284,11 +246,6 @@ test('Menu submenu flips, bounds its height, scrolls and follows its row', async
   expect(errors).toEqual([]);
 });
 
-/** A floating surface lives only while its reference is a visible
- * interaction anchor: when the reference leaves rendered layout, the surface
- * settles closed. This menu's host names no focus owner, so the keyboard the
- * menu held is released to the document — the one generic fallback — rather
- * than left on a removed row or on the hidden trigger. */
 test('Menu surfaces close when their anchor leaves layout', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -297,15 +254,10 @@ test('Menu surfaces close when their anchor leaves layout', async ({ page }) => 
   const hideAnchor = (hidden: boolean) => page.getByRole('button', { name: 'Actions', exact: true, includeHidden: true }).evaluate((el, value) => { el.parentElement!.style.display = value ? 'none' : ''; }, hidden);
   const keyboard = () => page.evaluate(() => { const active = document.activeElement!; return active === document.body ? 'body' : active.getAttribute('role') ?? active.textContent; });
 
-  // The anchor leaves layout while the list holds the keyboard: the list
-  // closes through its owner, and with no owner named the keyboard is
-  // released: on no row and not on the hidden trigger.
   await trigger.click(); await expect(page.getByRole('menuitem', { name: 'Alpha' })).toBeFocused();
   await hideAnchor(true);
   await expect(page.getByRole('menu')).toHaveCount(0);
   expect(await keyboard()).toBe('body');
-  // The owner's state settled closed with it: the anchor back in layout does
-  // not bring the list back, and one press opens it again.
   await hideAnchor(false);
   await expect(page.getByRole('menu')).toHaveCount(0);
   await trigger.click(); await expect(page.getByRole('menuitem', { name: 'Alpha' })).toBeFocused();
@@ -313,12 +265,6 @@ test('Menu surfaces close when their anchor leaves layout', async ({ page }) => 
   expect(errors).toEqual([]);
 });
 
-/** A trigger scrolled out of its clipping region is still mounted and
- * focusable, but it is no longer a visible anchor: its menu settles closed
- * without handing the keyboard back to it, because focusing it would scroll
- * the pane back and undo the scroll that hid it. The keyboard goes to the
- * owner the host named — not to the focusable row around the trigger, which
- * scrolled out with it, and not to the page body. */
 test('a Menu whose trigger scrolls out of view closes without undoing the scroll', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -328,8 +274,6 @@ test('a Menu whose trigger scrolls out of view closes without undoing the scroll
   const owner = page.getByRole('button', { name: 'Scrolled pane header' });
   await trigger.scrollIntoViewIfNeeded();
   await expect(trigger).toBeInViewport();
-  /** The pane's scroll and on-screen position, whether the trigger lies wholly
-   * above the pane's clipping region, and where the keyboard is. */
   const observe = () => pane.evaluate(el => {
     const trigger = Array.from(el.querySelectorAll('button')).find(button => button.textContent === 'Scrolled actions')!;
     const row = el.querySelector('[aria-label="Scrolled row"]')!;
@@ -342,43 +286,28 @@ test('a Menu whose trigger scrolls out of view closes without undoing the scroll
     };
   });
 
-  // Opened from the keyboard: a row of the list holds focus.
   await trigger.focus(); await page.keyboard.press('Enter');
   await expect(page.getByRole('menuitem', { name: 'Alpha' })).toBeFocused();
   const opened = await observe();
   expect(opened).toMatchObject({ scrollTop: 0, clipped: false });
 
-  // The pane scrolls the trigger wholly out of its clipping region, under a
-  // frame probe.
   const probe = await anchorProbe(page, { surface: '[role="menu"]', anchor: 'Scrolled actions', clip: '[aria-label="Scrolled pane"]' });
   const scrolledTo = await pane.evaluate(el => { el.scrollTop = 300; return el.scrollTop; });
   expect(scrolledTo).toBe(300);
   await expect(page.getByRole('menu')).toHaveCount(0);
   const { frames, moves } = await probe.stop();
-  // The probe saw the list live, holding the keyboard, over its visible
-  // trigger; from the first frame whose placement finds the trigger clipped,
-  // no frame has the list live or the keyboard in it, on the trigger or on
-  // the body: the keyboard is already on the owner.
   expect(frames[0]).toEqual({ anchorHidden: false, surfaceLive: true, keyboard: 'surface' });
   const hidden = frames.filter(frame => frame.anchorHidden);
   expect(hidden.length).toBeGreaterThan(0);
   expect(frames.slice(frames.indexOf(hidden[0]!))).toEqual(hidden);
   expect(new Set(hidden.map(frame => JSON.stringify(frame)))).toEqual(new Set([JSON.stringify({ anchorHidden: true, surfaceLive: false, keyboard: 'Scrolled pane header' })]));
-  // The keyboard moved exactly once, straight to the owner: never released to
-  // the document and never back to the hidden trigger. The owner was asked to
-  // close exactly once.
   expect(moves).toEqual(['Scrolled pane header']);
   await expect(page.getByLabel('Scrolled closes')).toHaveText('1');
-  // The scroll stands, the page did not move to the trigger, and the keyboard
-  // is on the named owner: not the clipped trigger or its clipped row, no
-  // removed row, not the page body.
   expect(await observe()).toEqual({ scrollTop: 300, paneTop: opened.paneTop, clipped: true, keyboard: 'owner' });
   await expect(owner).toBeFocused(); await expect(owner).toBeInViewport();
-  // The keyboard continues from the owner: Tab enters the pane's content.
   await page.keyboard.press('Tab');
   await expect(pane.getByRole('group', { name: 'Scrolled row' })).toBeFocused();
 
-  // An ordinary close still hands the keyboard back to a visible trigger.
   await pane.evaluate(el => { el.scrollTop = 0; });
   await expect(page.getByRole('menu')).toHaveCount(0);
   await trigger.focus(); await page.keyboard.press('Enter');
@@ -388,19 +317,13 @@ test('a Menu whose trigger scrolls out of view closes without undoing the scroll
   expect(errors).toEqual([]);
 });
 
-/** A submenu row scrolled out of the parent list closes only the submenu. The
- * keyboard settles on the still-open list, not on the clipped row, so the
- * list's scroll stands; Escape then closes the list as usual. */
 test('a submenu whose row scrolls out of the list closes without undoing the scroll', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 900, height: 220 });
   await page.goto(`${fixtureOrigin}/test/fixtures/foundation.html`);
   const menu = nestedMenu(page);
   await menu.pin('position: fixed; left: 200px; top: 8px;');
-  /** Scroll the parent's rows to their end, returning where they landed. */
   const scrollRowsAway = () => menu.parent.evaluate(el => { const rows = el.firstElementChild!; rows.scrollTop = rows.scrollHeight; return rows.scrollTop; });
-  /** The parent rows' scroll, whether the Sort by row lies wholly above
-   * their clipping region, and where the keyboard is. */
   const observe = () => menu.parent.evaluate(el => {
     const rows = el.firstElementChild!;
     const row = Array.from(el.querySelectorAll('[role="menuitem"]')).find(item => item.textContent === 'Sort by')!;
@@ -413,8 +336,6 @@ test('a submenu whose row scrolls out of the list closes without undoing the scr
   });
   await menu.open();
 
-  // The keyboard inside the submenu: scrolling its row away closes only the
-  // submenu, the scroll stands, and the keyboard is on the list.
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
   await expect(menu.row('Sort by')).toBeFocused();
   await page.keyboard.press('ArrowRight'); await expect(menu.row('Name')).toBeFocused();
@@ -423,23 +344,16 @@ test('a submenu whose row scrolls out of the list closes without undoing the scr
   expect(away).toBeGreaterThan(0);
   await expect(menu.submenu).toHaveCount(0);
   const { frames, moves } = await probe.stop();
-  // The probe saw the submenu live, holding the keyboard, beside its visible
-  // row; from the first frame whose placement finds the row clipped, no frame
-  // has the submenu live or the keyboard in it, on the row or on the body:
-  // the keyboard is already on the parent list.
   expect(frames[0]).toEqual({ anchorHidden: false, surfaceLive: true, keyboard: 'surface' });
   const hidden = frames.filter(frame => frame.anchorHidden);
   expect(hidden.length).toBeGreaterThan(0);
   expect(frames.slice(frames.indexOf(hidden[0]!))).toEqual(hidden);
   expect(new Set(hidden.map(frame => JSON.stringify(frame)))).toEqual(new Set([JSON.stringify({ anchorHidden: true, surfaceLive: false, keyboard: 'menu' })]));
-  // One keyboard move, straight to the list; the list itself stayed open.
   expect(moves).toEqual(['menu']);
   await expect(menu.row('Sort by')).toHaveAttribute('aria-expanded', 'false');
   await expect(menu.parent).toBeVisible();
   expect(await observe()).toEqual({ scrollTop: away, clipped: true, keyboard: 'list' });
 
-  // The keyboard on the row, its submenu shown by focus: the same close
-  // moves the keyboard off the clipped row to the list.
   await menu.parent.evaluate(el => { el.firstElementChild!.scrollTop = 0; });
   await menu.row('Sort by').focus(); await expect(menu.submenu).toBeVisible();
   expect(await scrollRowsAway()).toBe(away);
@@ -448,13 +362,10 @@ test('a submenu whose row scrolls out of the list closes without undoing the scr
   await expect(menu.parent).toBeVisible();
   expect(await observe()).toEqual({ scrollTop: away, clipped: true, keyboard: 'list' });
 
-  // The list still owns the keyboard: Escape closes it and returns focus to
-  // its trigger.
   await page.keyboard.press('Escape'); await expect(page.getByRole('menu')).toHaveCount(0); await expect(menu.trigger).toBeFocused();
   expect(errors).toEqual([]);
 });
 
-/** One keyboard and pointer contract across the two layers. */
 test('Menu submenu keyboard layers, pointer crossing and focus return', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -463,10 +374,6 @@ test('Menu submenu keyboard layers, pointer crossing and focus return', async ({
   const selection = page.getByLabel('Nested choice');
   await menu.pin('position: fixed; left: 300px; top: 8px;');
 
-  // Focus shows a submenu without entering it; ArrowRight enters it, the
-  // arrows then walk only the submenu (skipping its disabled row and
-  // wrapping inside it), and ArrowLeft hands the keyboard back to the row
-  // with the submenu closed.
   await menu.open();
   await page.keyboard.press('ArrowDown'); await expect(menu.row('More options')).toHaveAttribute('aria-expanded', 'true');
   await page.keyboard.press('ArrowDown'); await expect(menu.row('Sort by')).toBeFocused();
@@ -477,12 +384,9 @@ test('Menu submenu keyboard layers, pointer crossing and focus return', async ({
   await page.keyboard.press('ArrowLeft');
   await expect(menu.row('Sort by')).toBeFocused(); await expect(menu.submenu).toHaveCount(0);
   await expect(menu.row('Sort by')).toHaveAttribute('aria-expanded', 'false');
-  // Enter enters it too; Escape closes only the topmost layer.
   await page.keyboard.press('Enter'); await expect(menu.row('Name')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(menu.row('Sort by')).toBeFocused(); await expect(menu.submenu).toHaveCount(0); await expect(menu.parent).toBeVisible();
-  // Tab settles the row by entering; End and Enter select; both layers close
-  // and the keyboard returns to the trigger.
   await page.keyboard.press('Tab'); await expect(menu.row('Name')).toBeFocused();
   await page.keyboard.press('End'); await expect(menu.row('Date')).toBeFocused();
   await page.keyboard.press('Enter');
@@ -497,9 +401,6 @@ test('Menu submenu keyboard layers, pointer crossing and focus return', async ({
   await expect(menu.row('Option 1')).toBeFocused();
   await page.keyboard.press('Shift+Tab'); await expect(page.getByRole('menu')).toHaveCount(0); await expect(menu.trigger).toBeFocused();
 
-  // Pointer: hovering shows the submenu, the pointer crosses the row-to-card
-  // gap without closing it, a disabled row neither selects nor closes, and a
-  // selection returns focus to the trigger.
   await menu.open();
   await menu.row('Sort by').hover(); await expect(menu.submenu).toBeVisible();
   const from = await menu.rect(menu.row('Sort by')), to = await menu.rect(menu.row('Date'));
@@ -512,20 +413,13 @@ test('Menu submenu keyboard layers, pointer crossing and focus return', async ({
   await menu.row('Name').click();
   await expect(selection).toHaveText('name'); await expect(page.getByRole('menu')).toHaveCount(0); await expect(menu.trigger).toBeFocused();
 
-  // A press outside both surfaces closes them.
   await menu.open(); await menu.row('More options').hover(); await expect(menu.submenu).toBeVisible();
-  // Left of the parent card; the submenu opened on its right.
   const card = await menu.rect(menu.parent);
   await page.mouse.click(card.left - 20, card.bottom - 10);
   await expect(page.getByRole('menu')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
-/** A submenu the keyboard has entered belongs to the keyboard: passive pointer
- * movement across the parent's other rows — one with its own submenu, one
- * with none — never replaces or closes it. Only a pointer press on a parent
- * row takes it over, and that press moves the keyboard to the pressed row
- * first. */
 test('a keyboard-owned submenu survives passive pointer hover until a pointer press takes it over', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -533,8 +427,6 @@ test('a keyboard-owned submenu survives passive pointer hover until a pointer pr
   const menu = nestedMenu(page);
   const selection = page.getByLabel('Nested choice');
   await menu.pin('position: fixed; left: 300px; top: 8px;');
-  // Every keyboard move from here on: the element that took it, or
-  // `released` when it fell to the document.
   await page.evaluate(() => {
     const record = window as unknown as { rustxMoves: string[] };
     record.rustxMoves = [];
@@ -542,7 +434,6 @@ test('a keyboard-owned submenu survives passive pointer hover until a pointer pr
     document.addEventListener('focusout', event => { if (event.relatedTarget === null) record.rustxMoves.push('released'); });
   });
   const moves = () => page.evaluate(() => { const record = window as unknown as { rustxMoves: string[] }; return record.rustxMoves.splice(0); });
-  /** Move the pointer onto a row's middle in steps, crossing every row on the way. */
   const glide = async (name: string) => {
     const r = await menu.rect(menu.row(name));
     await page.mouse.move(r.left + 24, (r.top + r.bottom) / 2, { steps: 12 });
@@ -550,17 +441,12 @@ test('a keyboard-owned submenu survives passive pointer hover until a pointer pr
   };
   const hovered = (name: string) => menu.row(name).evaluate(el => el.matches(':hover'));
 
-  // The keyboard enters Sort by's submenu.
   await menu.open();
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
   await expect(menu.row('Sort by')).toBeFocused();
   await page.keyboard.press('ArrowRight'); await expect(menu.row('Name')).toBeFocused();
   await moves();
 
-  // The pointer glides from above the card over More options (a row with its
-  // own submenu) and Sort by down to Tango (a row with none), and then back
-  // up onto More options. Each crossing would have replaced or closed the
-  // submenu; none does, and the keyboard never moves.
   const card = await menu.rect(menu.parent);
   await page.mouse.move(card.left + 24, card.top - 4);
   await glide('Tango');
@@ -571,26 +457,19 @@ test('a keyboard-owned submenu survives passive pointer hover until a pointer pr
   await expect(menu.row('Option 1')).toHaveCount(0);
   await expect(menu.row('Sort by')).toHaveAttribute('aria-expanded', 'true');
   await expect(menu.row('More options')).toHaveAttribute('aria-expanded', 'false');
-  // The pointer leaves both cards altogether: still the keyboard's.
   await page.mouse.move(card.left - 40, card.bottom + 40, { steps: 6 });
   await expect(menu.submenu).toBeVisible(); await expect(menu.row('Name')).toBeFocused();
   expect(await moves()).toEqual([]);
 
-  // The keyboard still drives the submenu: the arrows walk it past its
-  // disabled row, and ArrowLeft closes only it and returns to its row.
   await page.keyboard.press('ArrowDown'); await expect(menu.row('Date')).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(menu.row('Sort by')).toBeFocused(); await expect(menu.submenu).toHaveCount(0);
   await expect(menu.parent).toBeVisible();
   expect(await moves()).toEqual(['Date', 'Sort by']);
 
-  // With the keyboard back on the parent list, hover shows submenus again.
   await glide('More options'); await expect(menu.row('Option 1')).toBeVisible();
   await glide('Tango'); await expect(menu.submenu).toHaveCount(0);
 
-  // Pointer takeover: with the keyboard inside Sort by's submenu, a press on
-  // More options moves the keyboard to that row, then shows its submenu in
-  // place of Sort by's. The row, not the document, holds the keyboard.
   await menu.row('Sort by').focus(); await page.keyboard.press('ArrowRight');
   await expect(menu.row('Name')).toBeFocused();
   await moves();
@@ -601,15 +480,11 @@ test('a keyboard-owned submenu survives passive pointer hover until a pointer pr
   await expect(menu.row('More options')).toHaveAttribute('aria-expanded', 'true');
   await expect(menu.row('Sort by')).toHaveAttribute('aria-expanded', 'false');
   expect(await moves()).toEqual(['More options']);
-  // That submenu is the pointer's: hover moves on from it as usual, and the
-  // keyboard continues from the pressed row.
   await glide('Tango'); await expect(menu.submenu).toHaveCount(0);
   await expect(menu.row('More options')).toBeFocused();
   await page.keyboard.press('ArrowDown'); await expect(menu.row('Sort by')).toBeFocused();
   await expect(menu.row('Name')).toBeVisible();
 
-  // A press on a row with no submenu, from inside a keyboard-owned submenu,
-  // selects it; both layers close and the keyboard returns to the trigger.
   await page.keyboard.press('ArrowRight'); await expect(menu.row('Name')).toBeFocused();
   expect(await hovered('Tango')).toBe(true);
   await menu.row('Tango').click();
@@ -647,7 +522,6 @@ for (const locale of ['en', 'zh'] as const) for (const dark of [false, true]) {
     await page.waitForTimeout(250);
     await expect(card).toBeVisible();
     await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as unknown as { copiedDetails: string }).copiedDetails = text; } } }); });
-    // A selection is preserved; clicking selected text does not trigger Copy.
     await path.evaluate(el => { const selection = window.getSelection()!; const range = document.createRange(); range.selectNodeContents(el); selection.removeAllRanges(); selection.addRange(range); });
     await card.dispatchEvent('click');
     expect(await page.evaluate(() => (window as unknown as { copiedDetails?: string }).copiedDetails)).toBeUndefined();
@@ -658,7 +532,6 @@ for (const locale of ['en', 'zh'] as const) for (const dark of [false, true]) {
     expect(await page.evaluate(() => (window as unknown as { copiedDetails: string }).copiedDetails)).toBe(text);
     expect((await card.boundingBox())!.height).toBeCloseTo(beforeCopy.height, 0);
     await expect(path).toHaveText(text);
-    // Keep the pointer within the card's old and new bounds while resizing.
     await card.hover({ position: { x: 24, y: 48 } });
     await page.setViewportSize({ width: 1100, height: 780 });
     await expect.poll(async () => { const rect = (await card.boundingBox())!; return rect.x + rect.width; }).toBeLessThanOrEqual(1093);

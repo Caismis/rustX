@@ -47,9 +47,6 @@ export function AutoRepairSection({ receipt, malformed, focused, inspection, pre
   const report = useRef(presented);
   report.current = presented;
   useEffect(() => { if (focused) section.current?.scrollIntoView?.({ block: 'start' }); }, [focused]);
-  // After commit, the details of `receipt` are on screen: report them for the
-  // pending inspection, which the navigation machine completes only when the
-  // receipt and source are exactly the ones it asked for.
   const receiptId = receipt?.id;
   const reportable = !!presented;
   useEffect(() => {

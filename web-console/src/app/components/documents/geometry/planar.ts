@@ -81,7 +81,6 @@ export function planarMesh(mesh: GeometryMesh, deadline: number): GeometryMesh {
     next[vertex] = to[slot]; boundary.push(vertex);
   }
   if (boundary.length < 3 || performance.now() > deadline) return mesh;
-  // Monotone hull certification also rejects self-intersecting/star boundaries.
   boundary.sort((a, b) => p[a * 3 + x] - p[b * 3 + x] || p[a * 3 + y] - p[b * 3 + y]);
   const hull: number[] = [];
   for (const vertex of boundary) { while (hull.length >= 2 && cross(hull[hull.length - 2], hull[hull.length - 1], vertex) <= 0) hull.pop(); hull.push(vertex); }
@@ -89,8 +88,6 @@ export function planarMesh(mesh: GeometryMesh, deadline: number): GeometryMesh {
   for (let i = boundary.length - 2; i >= 0; i--) { const vertex = boundary[i]; while (hull.length > lower && cross(hull[hull.length - 2], hull[hull.length - 1], vertex) <= 0) hull.pop(); hull.push(vertex); }
   hull.pop();
   if (hull.length < 3 || (hull.length - 2) * 3 >= indices.length) return mesh;
-  // Admission frames ALL coordinates, including unreferenced indexed vertices.
-  // Do not silently narrow those bounds when building the rendered fan.
   let hullMinX = Infinity, hullMinY = Infinity, hullMaxX = -Infinity, hullMaxY = -Infinity;
   for (const i of hull) {
     hullMinX = Math.min(hullMinX, p[i * 3 + x]); hullMinY = Math.min(hullMinY, p[i * 3 + y]);
@@ -109,8 +106,6 @@ export function planarMesh(mesh: GeometryMesh, deadline: number): GeometryMesh {
     } while (vertex !== b);
     if (edge > 0 && edge < hull.length - 1) hullArea += cross(hull[0], a, b);
   }
-  // Exact orientation and the single convex manifold boundary certify the disk.
-  // Double-precision area equality is an extra conservative numerical filter.
   if (vertex !== hull[0] || traversed !== boundary.length || area !== hullArea || performance.now() > deadline) return mesh;
   const triangles = new Uint32Array((hull.length - 2) * 3);
   for (let i = 1; i < hull.length - 1; i++) triangles.set([0, i, i + 1], (i - 1) * 3);

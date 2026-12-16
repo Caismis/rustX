@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Filename-to-parser selection kept outside the heavy spreadsheet chunk. */
 import { ExcelPreviewError } from './error.ts'
 
 /** File formats admitted by the spreadsheet preview. */

@@ -15,7 +15,6 @@ export function schemaTemplate(type: string): Schema {
   return { type };
 }
 
-/** The metadata target of exactly this schema, independent of JSON map order. */
 /** A Model's declared schema is its `structured_output`; an Agent's fields
  * are its own variables, as in Dify. */
 export function schemaTarget(address: FieldAddress, document?: WorkflowDocument): Extract<WorkflowOrderTarget, { path: WorkflowSchemaStep[] }> | undefined {
@@ -42,8 +41,6 @@ export function schemaTarget(address: FieldAddress, document?: WorkflowDocument)
   return kind === 'node_output' ? { kind, address: { block: [...address.block], node: address.node! }, path } : { kind, block: [...address.block], path };
 }
 
-/** Model output metadata addresses the derived result envelope; schema edits
- * address the declaration inside output.schema. */
 function declaredSchemaPath(document: WorkflowDocument, address: FieldAddress, target: NonNullable<ReturnType<typeof schemaTarget>>): WorkflowSchemaStep[] {
   return target.path.slice(address.node && address.path[0] === 'output' && address.path[1] === 'schema' && blockAt(document, address.block)?.nodes[address.node]?.type === 'model' ? 1 : 0);
 }
@@ -53,8 +50,6 @@ function mappingKey(value: Value, path: readonly string[], from: string, to: str
   // Only an explicit Object construction gives this command movable keys.
   if (value.type === 'reference') throw new CommandRejected('unsupported_schema_rename');
   if (value.type === 'literal') {
-    // Literal data stays authored, but a known occupied destination cannot be
-    // adopted by a contract/reference rename either.
     let current: unknown = value.value;
     for (const key of path) {
       const object = schemaObject(current);
@@ -66,8 +61,6 @@ function mappingKey(value: Value, path: readonly string[], from: string, to: str
   }
   if (value.type !== 'object') return value;
   if (!path.length) {
-    // This construction belongs to the contract. Skipping an occupied key
-    // would still rebind consumers to the unrelated destination value.
     if (Object.hasOwn(value.fields, to)) throw new CommandRejected('duplicate_identifier');
     return Object.hasOwn(value.fields, from)
       ? { ...value, fields: Object.fromEntries(Object.entries(value.fields).map(([key, item]) => [key === from ? to : key, item])) } : value;
@@ -76,8 +69,6 @@ function mappingKey(value: Value, path: readonly string[], from: string, to: str
   return Object.hasOwn(value.fields, head) ? { ...value, fields: { ...value.fields, [head]: mappingKey(value.fields[head], rest, from, to) } } : value;
 }
 
-/** Finite schema values describe the contract itself. Unlike arbitrary authored
- * literals, their property/item path has an exact schema owner. */
 function renameFiniteValue(value: unknown, path: readonly WorkflowSchemaStep[], from: string, to: string): unknown {
   if (path[0]?.kind === 'items') return Array.isArray(value) ? value.map(item => renameFiniteValue(item, path.slice(1), from, to)) : value;
   const object = schemaObject(value);
@@ -86,8 +77,6 @@ function renameFiniteValue(value: unknown, path: readonly WorkflowSchemaStep[], 
     const key = (path[0] as Extract<WorkflowSchemaStep, { kind: 'property' }>).name;
     return Object.hasOwn(object, key) ? { ...object, [key]: renameFiniteValue(object[key], path.slice(1), from, to) } : value;
   }
-  // A destination-only extra property is already owned by the finite value;
-  // renaming into it would adopt its value under a different declaration.
   if (Object.hasOwn(object, to)) throw new CommandRejected('duplicate_identifier');
   if (!Object.hasOwn(object, from)) return value;
   return Object.fromEntries(Object.entries(object).map(([key, item]) => [key === from ? to : key, item]));
@@ -112,8 +101,6 @@ function renameContract(schema: Schema, path: readonly WorkflowSchemaStep[], fro
   return next;
 }
 
-/** Native value constructions owned by a Block contract. These are the only
- * construction keys a contract rename can identify and move with certainty. */
 function schemaConstructions(document: WorkflowDocument, target: NonNullable<ReturnType<typeof schemaTarget>>): FieldAddress[] {
   if (target.kind === 'node_output') return [];
   const step = target.block.at(-1); if (!step) return [];
@@ -166,7 +153,6 @@ export function renameSchemaField(document: WorkflowDocument, address: FieldAddr
   if (!target) return next;
   const oldOrder = orderedKeys(document, target, Object.keys(properties));
   next = setOrder(next, target, oldOrder.map(key => key === from ? to : key));
-  // Orders belonging to a renamed descendant follow the schema property too.
   next = { ...next, editor: { ...next.editor, orders: next.editor?.orders?.map(order => {
     const candidate = order.target;
     const sameOwner = candidate.kind === target.kind && ('address' in candidate && 'address' in target ? sameDocument(candidate.address, target.address) : 'block' in candidate && 'block' in target && sameDocument(candidate.block, target.block));

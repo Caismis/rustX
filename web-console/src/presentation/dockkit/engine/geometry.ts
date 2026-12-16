@@ -1,10 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Pure geometry for the drag interaction: point tests, dock-zone resolution
- * against a real element rectangle, and tab-strip insertion slots. Kept free of
- * React and DOM types so the drop rules can be asserted without a browser; the
- * component layer measures rectangles and calls in.
- */
 import type { DockZone, FloatRect, PaneId } from '../contract/types.ts'
 import { DOCK_EDGE_FRACTION, zoneAt } from './constraints.ts'
 
@@ -18,7 +12,6 @@ export interface Rect {
 
 /** Where a drag would land if released now. */
 export type DropTarget =
-  /** Into a tab strip at an explicit slot: a reorder or a cross-pane move. */
   | { readonly kind: 'strip'; readonly paneId: PaneId; readonly index: number }
   /** Onto a pane body: the centre moves the tab in, an edge splits the pane. */
   | { readonly kind: 'zone'; readonly paneId: PaneId; readonly zone: DockZone }
@@ -218,5 +211,4 @@ export function floatRectAt(x: number, y: number, size: Size): FloatRect {
   return { x: Math.max(0, x - GRAB_OFFSET.x), y: Math.max(0, y - GRAB_OFFSET.y), ...size }
 }
 
-/** How far the new panel's origin sits above and left of the drop point. */
 const GRAB_OFFSET = { x: 60, y: 14 } as const

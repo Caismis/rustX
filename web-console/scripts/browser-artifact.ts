@@ -102,7 +102,6 @@ export function expectedIdentity(root = repository): Identity {
     node: { version: process.version, abi: process.versions.modules },
     pnpm: run('pnpm', ['--version'], web),
     playwright: JSON.parse(readFileSync(join(web, 'node_modules/@playwright/test/package.json'), 'utf8')).version,
-    // Cargo configuration the repository may carry is part of the build.
     sources: Object.fromEntries(['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'web-console/package.json', 'web-console/pnpm-lock.yaml', 'web-console/vite.config.ts']
       .map(file => [file, existsSync(join(root, file)) ? sha256(join(root, file)) : 'absent'])),
   };
@@ -177,8 +176,6 @@ export function pack(stage: string, root = repository) {
     const target = join(stage, file);
     mkdirSync(dirname(target), { recursive: true });
     if (EXECUTABLES.includes(file)) {
-      // Debug info is most of a debug executable and never read by a test;
-      // symbols stay, so panics and backtraces keep their names.
       execFileSync('strip', ['--strip-debug', '-o', target, join(root, file)]);
       chmodSync(target, 0o755);
     } else copyFileSync(join(root, file), target);

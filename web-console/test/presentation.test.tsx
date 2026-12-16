@@ -99,7 +99,7 @@ it('closing A immediately emits exactly its detach, preserving B, runtime work a
   expect(server.client.getSnapshot().views.A.attachmentIntent).toBe('released');
   const detach = await server.waitFor('session/detach', 1);
   expect(server.requests.slice(baseline).filter(({ request }) => !['session/settings', 'session/configuration', 'session/turns', 'session/models'].includes(request.method)).map(({ request }) => ({ method: request.method, params: request.params }))).toEqual([{ method: 'session/detach', params: { target } }]);
-  expect(server.client.getSnapshot().views.A.attachment).toBe('attached'); // No optimistic server fact.
+  expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
   await act(async () => { server.reply(detach); await server.client.release('A'); });
   expect(server.claims().map(item => item.session_id)).toEqual(['B']);
   expect(server.client.getSnapshot().views.A.snapshot).toBe(beforeA);

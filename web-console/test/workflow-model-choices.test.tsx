@@ -32,7 +32,6 @@ it('pages exactly one bounded native choice page and fences every continuation b
   expect(source.requests[1]).toMatchObject({ query: { type: 'models', offset: 32 }, expected: 'catalog-1' });
   await act(async () => source.requests[1].result.resolve(page(['model-32'])));
   expect(view.result.current.state?.choices).toEqual(page(['model-32']));
-  // Prior pages are not accumulated into another unbounded catalog.
   expect(JSON.stringify(view.result.current.state?.choices)).not.toContain('model-0');
 });
 

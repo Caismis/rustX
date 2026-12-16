@@ -43,7 +43,6 @@ export function formatExactTokens(value: TokenCount, tx: Translate): string {
   return groups.join(tx('agent:usage.group-separator'));
 }
 
-/** Positive ties round up, without converting native quantities to floats. */
 function roundedPercentUnits(cached: bigint, prompt: bigint, scale: bigint): bigint {
   return (cached * scale * 2n + prompt) / (prompt * 2n);
 }
@@ -65,8 +64,6 @@ export function formatCacheHitPercent(cacheReadTokens: TokenCount, promptTokens:
   const cached = integer(cacheReadTokens), prompt = integer(promptTokens);
   if (prompt === 0n || cached < 0n || cached > prompt) return null;
   if (cached === prompt) return '100';
-  // At most 22 decimal places distinguish a partial hit over the entire u64
-  // domain. Retain the exact native input and make this display choice locally.
   for (let places: number = decimalPlaces; places <= 22; places++) {
     const scale = 100n * 10n ** BigInt(places);
     const units = roundedPercentUnits(cached, prompt, scale);

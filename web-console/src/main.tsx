@@ -9,7 +9,6 @@ import './presentation/theme/scrollbar.css';
 import './presentation/theme/reset.css';
 import './components/ui/coss.css';
 import './app/console.css';
-// One connection per page, outside React component lifecycle.
 const client = new AppServerClient();
 const connection = new ConnectionController(client);
 createRoot(document.getElementById('root')!).render(<App client={client} connection={connection} />);

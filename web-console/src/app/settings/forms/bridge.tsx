@@ -124,18 +124,10 @@ export function usePageTransaction(): PageTransaction | null {
 export function PageTransactionProvider({ children, onAllSaved }: { children: ReactNode; onAllSaved?: () => void }) {
   const actor = useSettingsActor();
   const guard = useNavigationGuard();
-  // Latest UnitEditing handle per registered identity — never a stale
-  // snapshot, because `useUnitEditing` refreshes `handle.current` each render.
   const handles = useRef(new Map<string, Set<PageUnitHandle>>());
-  // A unit unregistered while its draft was still live: the editor is gone
-  // but the transaction actor still owns intent this page's Save, Cancel and
-  // navigation guard must reach. The detached handle keeps submitting and
-  // discarding it; a subscription releases it once the draft resolves.
   const detached = useRef(new Map<string, PageUnitHandle>());
   const detachedSubs = useRef(new Map<string, { unsubscribe(): void }>());
   const [moduleReset, setModuleResetState] = useState<readonly SourceMutation[]>();
-  // The staged reset mirrored into a ref: savePage reads the ref, so a
-  // gesture that stages and saves in the same tick never races React state.
   const moduleResetRef = useRef<readonly SourceMutation[] | undefined>(undefined);
   const stageModuleReset = useCallback((mutations: readonly SourceMutation[] | undefined) => {
     const next = mutations && mutations.length > 0 ? mutations : undefined;
@@ -143,9 +135,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     setModuleResetState(next);
   }, []);
   const moduleResetCancelRef = useRef<(() => void) | undefined>(undefined);
-  // Module-reset mutations refused during the current save run. They are
-  // re-staged when the queue drains: a refused removal is still the user's
-  // intent, so the switch stays pending and Save can retry it.
   const resetFailuresRef = useRef<SourceMutation[]>([]);
   const [moduleResetError, setModuleResetError] = useState<PageTransaction['moduleResetError']>();
   const [queue, setQueue] = useState<
@@ -154,9 +143,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   const dispatchedRef = useRef(new Set<string>());
   const [conflict, setConflict] = useState<PageTransaction['conflict']>();
   const [generation, setGeneration] = useState(0);
-  // Page-local drafts (client preferences, unsaved imports) carry only their
-  // dirty flag in state; the save/cancel gestures live in refs so reporting
-  // the same dirty state twice never triggers a render.
   const [localDirty, setLocalDirty] = useState(false);
   const localEntryRef = useRef<{ save?: () => void; cancel?: () => void; beforeSave?: () => boolean | void } | undefined>(undefined);
   const localSaveRef = useRef<(() => void | Promise<void>) | undefined>(undefined);
@@ -185,13 +171,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     });
   }, []);
 
-  // Each unit reports its own unsaved-intent flag: registered refs alone
-  // leave the guard blind to a draft that was restored while its editor was
-  // unmounted, because registration produces no actor event to re-run a
-  // selector on. The flag is `unsavedIntent`, not a bare draft flag: a draft
-  // already submitted (in-flight or awaiting its settling observation) is
-  // owned by the app-level actor and survives page unmount, so leaving must
-  // not ask about it — that was the post-Save guard race.
   const [draftFlags, setDraftFlags] = useState<ReadonlyMap<string, boolean>>(new Map());
   const reportDraft = useCallback((identity: string, hasDraft: boolean) => {
     setDraftFlags(current => current.get(identity) === hasDraft ? current : new Map(current).set(identity, hasDraft));
@@ -208,10 +187,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
       liveHandle(item.id)?.current.submit(false);
       return;
     }
-    // A module reset is removal intent on the semantic unit itself, keyed by
-    // the mutation shape. A leftover transaction of an earlier gesture (a
-    // refused reset never discarded) still pins its stale CAS base — release it
-    // first so this submit starts from the current revision.
     actor.send({ type: 'UNIT.DISCARD', identity: item.id });
     const obs = ctx.observation ?? ctx.staleObservation;
     const rev = obs ? selectedRevision(obs, item.selector) : '';
@@ -245,27 +220,14 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     if (!head) return 'idle' as const;
     if (!dispatchedRef.current.has(head.id)) return 'waiting' as const;
     const ref = target.context.units[head.id];
-    // A queued submission refused by admission spawns no unit actor —
-    // `ensureUnit` only runs on the accepted transition — so an absent ref
-    // means 'settled' only while submission is also free to proceed now.
-    // Otherwise the head waits for the barrier and retries, never silently
-    // dropping its mutation.
     if (!ref) return admitsSourceMutation(target.context) ? 'settled' as const : 'waiting' as const;
     const snapshot = ref.getSnapshot();
-    // `acknowledged` is a definitive commit still owed an observation — that
-    // debt is the unit's, not the queue's: the write already answered.
     if (snapshot.matches({ mutation: 'settled' }) || snapshot.matches({ mutation: 'acknowledged' })) return 'settled' as const;
     const outcome = unitOutcome(target, head.id);
     if (outcome.kind === 'conflict' || outcome.kind === 'rejected' || outcome.kind === 'uncertain') return outcome.kind;
-    // 'waiting' is only a unit whose submission was refused while another held
-    // the barrier — it never entered a mutation. A unit still mutating stays
-    // 'pending' even in the transient where `context.submission` has already
-    // cleared; retrying there would resubmit it forever.
     if (snapshot.matches({ mutation: 'idle' }) && target.context.submission?.identity !== head.id) return 'waiting' as const;
     return 'pending' as const;
   });
-  // The submission barrier is held while `submission` or `unobservedSettlement`
-  // is set (see `admitsSourceMutation`); when both clear a refused head retries.
   const barrierFree = useSelector(actor, target =>
     target.context.submission === undefined && target.context.unobservedSettlement === undefined);
   useEffect(() => {
@@ -280,25 +242,17 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
       submitItem(item);
     } else if (headStatus === 'conflict' || headStatus === 'rejected' || headStatus === 'uncertain') {
       dispatchedRef.current.delete(item.id);
-      // A refused module reset has no unit draft to keep: it is re-staged
-      // when the queue drains (see finishSave) so the gesture is not lost, and
-      // the refusal is surfaced to the control that staged it.
       saveFailedRef.current = true;
       if (item.kind === 'mutation' && headStatus !== 'conflict') {
         resetFailuresRef.current.push(item.mutation);
         const outcome = unitOutcome(actor.getSnapshot(), item.id);
         setModuleResetError({ kind: headStatus, detail: outcome.kind === 'rejected' ? outcome.detail : undefined });
       }
-      // One unit's failure is its own: the remaining independent units still
-      // submit, and the failed one keeps its draft for the footer gesture.
       if (headStatus === 'conflict') {
         if (item.kind === 'unit') {
           const handle = liveHandle(item.id);
           offerConflict(handle ? {
             identity: item.id,
-            // Adopt the authoritative revision: abandon this browser's intent
-            // entirely. `retry` keeps the intent but rebases it on the
-            // reviewed revision first, so its resubmission carries a real CAS.
             adopt: () => { handle.current.discard(); dismissConflict(); },
             retry: () => { handle.current.review(); handle.current.submit(false); dismissConflict(); },
           } : { identity: item.id, adopt: dismissConflict, retry: dismissConflict });
@@ -312,8 +266,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
               stageModuleReset(undefined);
               setConflict(undefined);
             },
-            // submitItem discards the leftover transaction and resubmits on
-            // the current observed revision — the kept intent rebases.
             retry: () => {
               dismissConflict();
               setQueue(current => [item, ...current]);
@@ -329,9 +281,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
 
   const savePage = useCallback(() => {
     if (saveActiveRef.current || localSavingRef.current) return;
-    // A local `beforeSave` may veto (invalid buffers stay on the page) or
-    // seed a unit draft synchronously — read the actors, not the React
-    // snapshots captured before it ran.
     if (localBeforeSaveRef.current?.() === false) return;
     resetFailuresRef.current = [];
     saveFailedRef.current = false;
@@ -339,11 +288,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     setModuleResetError(undefined);
     const units = actor.getSnapshot().context.units;
     const items: (typeof queue)[number][] = [];
-    // Save commits exactly the intent of the editors this page currently
-    // presents. A draft detached behind an unmounted editor stays pending —
-    // its flag still arms the navigation guard and it re-registers on remount
-    // — but it is not this editing task's to commit: submitting it here
-    // would write a hidden draft the user can no longer see.
     for (const identity of handles.current.keys()) {
       const ref = units[identity];
       if (ref && ref.getSnapshot().context.draft !== undefined) items.push({ kind: 'unit', id: identity });
@@ -351,10 +295,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     const stagedReset = moduleResetRef.current;
     if (stagedReset?.length) {
       stagedReset.forEach(mutation => {
-        // The reset is the semantic unit's removal intent, so its transaction
-        // identity is the mutation shape — the same identity its field editor
-        // uses — never a positional index that would leak a stale CAS pin
-        // across pages and gestures.
         items.push({ kind: 'mutation', id: JSON.stringify(mutation), mutation, selector: revisionSelector(mutation) });
       });
       stageModuleReset(undefined);
@@ -377,8 +317,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   const cancelPage = useCallback(() => {
     discardDrafts();
     dispatchedRef.current.clear();
-    // Release the CAS pins staged/failed reset mutations own on their semantic
-    // units, so a later gesture on another page starts from current authority.
     for (const mutation of [...(moduleResetRef.current ?? []), ...resetFailuresRef.current]) {
       actor.send({ type: 'UNIT.DISCARD', identity: JSON.stringify(mutation) });
     }
@@ -401,13 +339,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   const saveRef = useRef(savePage);
   saveRef.current = savePage;
 
-  // Leaving a dirty page — another settings page, another scope, a detail
-  // back gesture, a primary-nav switch or closing the window — asks first.
-  // A queued item counts until its own submission is sent: the head is safe
-  // once it is pending/settled (on the wire); every item behind it, and a
-  // refused head, is still unsubmitted intent the unmount would drop. Draft
-  // units report their own flag; only staged-removal units (no draft) need
-  // this queue accounting.
   const unsubmitted = queue.filter((_, index) => index > 0 || headStatus === 'waiting').length;
   const token = useRef<object | undefined>(undefined);
   if (!token.current) token.current = {};
@@ -431,7 +362,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   }, []);
 
   const register = useCallback((identity: string, handle: PageUnitHandle) => {
-    // A remounting editor takes back a detached registration for its unit.
     detachedSubs.current.get(identity)?.unsubscribe();
     detachedSubs.current.delete(identity);
     detached.current.delete(identity);
@@ -446,8 +376,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
       currentRegistrations?.delete(handle);
       if (currentRegistrations?.size === 0) handles.current.delete(identity);
       const stillRegistered = handles.current.has(identity);
-      // Unmounting the last editor cannot end intent the actor still owns:
-      // while a draft is live the unit detaches instead of unregistering.
       const ref = actor.getSnapshot().context.units[identity];
       if (!stillRegistered && ref && ref.getSnapshot().context.draft !== undefined) {
         detached.current.set(identity, handle);
@@ -483,7 +411,6 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     localBeforeSaveRef.current = beforeSave;
     setLocalDirty(current => current === nextDirty ? current : nextDirty);
     return () => {
-      // A superseded entry's cleanup must not erase a newer registration.
       if (localEntryRef.current !== entry) return;
       localEntryRef.current = undefined;
       localSaveRef.current = undefined;
@@ -494,15 +421,11 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   }, []);
   const [footerLeading, setFooterLeading] = useState<ReactNode>();
 
-  /** Rebase every still-pending reset intent on the reviewed revision and
-   * run the page save again — only failed items, never replayed commits. */
   const retryModuleReset = useCallback(() => {
     setModuleResetError(undefined);
     savePage();
   }, [savePage]);
 
-  /** Abandon the pending reset: release its intent and CAS pins, then tell
-   * the staging control the gesture ended so it shows the customized view. */
   const abandonModuleReset = useCallback(() => {
     for (const mutation of [...(moduleResetRef.current ?? []), ...resetFailuresRef.current]) {
       actor.send({ type: 'UNIT.DISCARD', identity: JSON.stringify(mutation) });
@@ -545,12 +468,6 @@ export function PageTransactionFooter({ leading, status, cancelAlwaysEnabled = f
     onCancel={page.cancelPage} onSave={page.savePage} />;
 }
 
-/** Structural equality of two authored values.
- *
- * The bridge needs to know whether the value the transaction actor currently
- * owns is still the one this form last reflected into it. Native configuration
- * documents are plain JSON values, so a structural comparison answers exactly
- * that, without depending on key order or object identity. */
 function sameValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
@@ -729,43 +646,20 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   const shadowed = ownership === 'identity' ? shadowedDefinition(source, scope, unitMutation) : undefined;
   const identity = draftKey ?? JSON.stringify(unitMutation);
   const selector = revisionSelector(unitMutation);
-  // The unit's live transaction, owned by the Settings authority actor.
-  // `undefined` is exactly "this browser authored nothing for the unit and
-  // fences on native authority".
   const snapshot = useUnitTransaction(actor, identity);
   const transaction = snapshot?.context;
-  // A live transaction answers for its own commit. Once a settled commit's
-  // transaction has retired, the target's mutation outcome still names it.
   const lastCommit = useSelector(actor, target => committedUnit(target));
   const committed = snapshot ? unitCommitted(snapshot) : lastCommit === identity;
-  // This unit's own mutation is in flight: its transaction owns the intent
-  // until the outcome, so its controls are closed.
   const busy = !!snapshot?.matches({ mutation: 'submitting' });
-  // This unit's own commit is definitive but not yet observed. The transaction
-  // refuses every edit until it is; the controls say so rather than offering
-  // the pre-commit projection as an editing base.
   const awaitingObservation = !!snapshot && awaitingCommitObservation(snapshot);
-  // Whether the target admits any new source mutation now. It is one
-  // target-wide fact owned by the Settings authority actor: while another
-  // unit's mutation is submitting, or a settled mutation still awaits its
-  // authoritative observation, this unit stays editable but cannot submit.
   const admitted = useSelector(actor, target => admitsSourceMutation(target.context));
-  // The target reports one outcome at a time; this reads only the one that is
-  // about this unit, so two independent sections never borrow each other's.
-  // Once a later unit's submission replaces it, this unit's own unconfirmed
-  // transaction still carries how native refused it.
   const targetOutcome = useSelector(actor, target => unitOutcome(target, identity), (left, right) => left.kind === right.kind && JSON.stringify(left) === JSON.stringify(right));
   const outcome: MutationOutcome = targetOutcome.kind === 'none' && transaction?.refusal ? transaction.refusal : targetOutcome;
-  // A settled transaction may already have retired. An unresolved commit
-  // cannot retire, so only the absence of a live transaction allows the
-  // target's observed outcome to stand for completed settlement.
   const settled = snapshot ? snapshot.matches({ mutation: 'settled' }) : outcome.kind === 'saved' && outcome.observed;
   const retiredCompletion = useSelector(actor, target => target.context.completions[identity]);
   const completion = snapshot ? editingCompletion(snapshot) : retiredCompletion;
   const [pending, setPending] = useState<{ actor: typeof actor; receipt: { identity: string; token: number } }>();
   const submission = pending?.actor === actor && pending.receipt.identity === identity ? pending.receipt : undefined;
-  // A different identity/authority is a different editing flow. Returning to a
-  // previously visited identity must not revive its abandoned waiting relation.
   useEffect(() => { setPending(undefined); }, [actor, identity]);
   useEffect(() => {
     if (submission && completion === submission.token) {
@@ -778,24 +672,12 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
   const unparsed = authoredPresent && authored === undefined;
   const base = transaction?.base ?? revision;
   const observed = transaction?.observed ?? revision;
-  // The native effective value, adapted to this control's authored shape. It is
-  // displayed, never copied into authoring state. A redacted unit has no value
-  // to adapt, so nothing can be copied out of it by construction.
   const inheritedValue = inheritance && facts.effective.state === 'available' ? inherited(facts.effective.value) : undefined;
   const definition: DefinitionAuthoring | undefined = ownership !== 'identity' ? undefined
     : authoredPresent ? 'authored'
       : !shadowed ? 'new'
         : draft ? 'overriding' : 'inherited';
-  // The seed an explicit override begins from. It is displayed while the
-  // inherited definition is inspected and is never authoring state until the
-  // override transition copies it into a draft.
   const overrideSeed = (shadowed?.seed ?? blank) as T;
-  // An unparsed definition of this scope is `authored`: it is displayed from
-  // the neutral seed, never from the definition it shadows, and replacing it is
-  // an ordinary edit fenced on its own revision.
-  // A staged removal previews the post-removal effective value — the
-  // inherited one, or the neutral seed — and sends nothing until the page
-  // saves. Editing again silently unstages it.
   const page = useContext(PageTransactionContext);
   const cleanValue: T = redacted ? blank
     : authored !== undefined ? authored
@@ -809,8 +691,6 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
     const previous = actor.getSnapshot().context.submission;
     actor.send({ type: 'UNIT.SUBMIT', identity, selector, revision, mutation: mutation(value) });
     const accepted = actor.getSnapshot().context.submission;
-    // send() processes admission synchronously; only a newly accepted native
-    // submission can arm completion. Refused gestures create no waiting flow.
     setPending(accepted && accepted !== previous && accepted.identity === identity
       ? { actor, receipt: { identity, token: accepted.token } } : undefined);
   };
@@ -826,9 +706,6 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
       const value = update(cleanValue);
       if (sameValue(value, cleanValue)) { setPending(undefined); actor.send({ type: 'UNIT.DISCARD', identity }); }
       else if (!sameValue(value, displayed)) {
-        // A mutation in flight owns the intent generation until its outcome;
-        // superseding it is new intent. Only an already materialized draft is
-        // repaired in place, so a refused generation is never re-authorized.
         if (busy) begin(value);
         else actor.send({ type: 'UNIT.RESTORE', identity, selector, revision, value });
       }
@@ -841,28 +718,16 @@ export function useUnitEditing<T>({ authored, authoredPresent = authored !== und
     override: definition === 'inherited' && !followingGlobal ? () => { if (!awaitingObservation) begin(overrideSeed); } : undefined,
     submit: (remove = false) => {
       if (!remove && !draft) return;
-      // Only the mutation itself carries the authored payload; the transaction
-      // is handed the token and the non-sensitive selector that settle it.
       submit(remove ? null : draft!.value);
     },
     discard: () => { setPending(undefined); actor.send({ type: 'UNIT.DISCARD', identity }); },
     review: () => actor.send({ type: 'UNIT.REVIEW', identity }),
-    // Whether the current source diverges from the CAS base is the
-    // transaction's own fact: it alone knows whether a post-commit observation
-    // has completed.
     reviewNeeded: !!snapshot && requiresReview(snapshot),
-    // Discard abandons browser authoring intent only. A definitive commit, and
-    // the observation and review it still owes, are never offered as a draft.
     intent: !!snapshot && discardable(snapshot),
   };
-  // Register with the enclosing page transaction, which batches this unit's
-  // draft and staged removal into the page-level Save. The handle carries the
-  // latest snapshot of this result so the page never submits a stale one.
   const unit = result;
   const handle = useRef<PageUnitHandle>({ current: unit });
   handle.current.current = unit;
-  // `page` is rebuilt every provider render, so the effects key on its stable
-  // callbacks: anything broader would unregister/re-register on every render.
   const register = page?.register;
   const reportDraft = page?.reportDraft;
   const unsaved = !!snapshot && unsavedIntent(snapshot);
@@ -901,24 +766,13 @@ export function UnitShell<T>({ title, unit, redacted = false, removable, removal
    * focus settles on the card itself, which stays mounted and enabled through
    * the whole write. */
   const card = useRef<HTMLFormElement>(null);
-  // A Workspace removal restores what it shadows: a semantic unit always has an
-  // inherited value, and a resource definition has one exactly when a User
-  // definition of the same identity exists. Removing a Workspace definition
-  // that shadows nothing is a real deletion and is named as one.
   const restoresInherited = workspace && (unit.definition === undefined || unit.shadowed !== undefined);
   const owner = workspace ? tx('settings:extension-detail.workspace') : tx('settings:extension-detail.user');
   const removal = removable && unit.authoredPresent && (restoresInherited
-          // A Workspace removal is inheritance, not destruction: it removes the
-          // unit this Workspace authors, through exact CAS, and the native
-          // inherited value becomes effective again. The effective resource
-          // survives, so this is never presented as deleting it.
           ? <span data-removal="override-removal"><ConfirmAction tone="restore" label={tx('settings:bridge.use-global-default-value', { p0: title })} triggerText={tx('settings:models.restore')} disabled={!unit.admitted}
             title={tx('settings:bridge.use-the-global-default-for-value', { p0: title })} confirm={tx('settings:bridge.use-global-default-value', { p0: title })}
             description={tx('settings:forms.restore-help')}
             settle={card} onConfirm={() => unit.submit(true)} /></span>
-          // A config unit on a settings page has no authored-removal
-          // affordance — there is no "reset to default"; the field simply
-          // edits the authored value. Resource identities keep their delete.
           : unit.configUnit && !presentation ? null
           : <span data-removal="authored-removal"><ConfirmAction tone="destructive" label={tx('settings:bridge.remove-value', { p0: title })} triggerText={tx('settings:copy.delete')} disabled={!unit.admitted}
             title={tx('settings:bridge.remove-value-from-value-configuration', { p0: title, p1: owner })} confirm={tx('settings:bridge.remove-value', { p0: title })}
@@ -927,8 +781,6 @@ export function UnitShell<T>({ title, unit, redacted = false, removable, removal
   return <UnitReset.Provider value={unit.resets}><form ref={card} tabIndex={-1} aria-label={title} className={presentation === 'dialog' ? settingsContentCss.unitDialog : presentation === 'resource' ? settingsContentCss.unitResource : settingsContentCss.unit} data-definition={unit.definition} data-draft={unit.draft || undefined}
     data-authored={unit.facts.authored.state} data-effective={unit.facts.effective.state}
     data-authored-value={unit.definition === 'authored' ? unit.unparsed ? 'unparsed' : 'parsed' : undefined}
-    // Only a dialog keeps its own submit affordance; on a page the footer
-    // is the single commit and Enter inside a field must not bypass staging.
     onSubmit={event => { event.preventDefault(); if (presentation === 'dialog') { if (onSubmit) onSubmit(); else unit.submit(); } }}>
     <fieldset className={presentation === 'dialog' ? 'border-0 m-0 p-0 min-w-0 flex-1 min-h-0 flex flex-col' : 'border-0 m-0 p-0 min-w-0 flex flex-col gap-3'} disabled={unit.busy || unavailable}><legend className={legendHidden || presentation === 'dialog' ? settingsContentCss.visuallyHidden : 'text-[13px] font-medium text-foreground mb-1'}>{title}</legend>
       <div className={presentation === 'dialog' ? settingsContentCss.unitBody : undefined}>
@@ -1039,11 +891,7 @@ export function TypedUnitForm<T>({ title, children, removable = true, removalNot
   presentation?: 'resource' | 'dialog'; legendHidden?: boolean; onCancel?: () => void;
 }) {
   const unit = useUnitEditing({ ...options, onSaved });
-  // The value this form last pushed into the transaction actor. Comparing the
-  // actor's current value against it — rather than against the form's own
-  // state — is what tells an external change apart from this form's own edit.
   const reflected = useRef<T>(unit.displayed);
-  // The latest unit facts, for the change listener the form instance holds.
   const current = useRef(unit);
   current.current = unit;
   const form = useForm({
@@ -1056,10 +904,6 @@ export function TypedUnitForm<T>({ title, children, removable = true, removalNot
     listeners: {
       onChange: ({ formApi }) => {
         const { writable, displayed, edit } = current.current;
-        // An inspected inherited definition, or a unit whose commit awaits its
-        // observation, is not writable: the transaction owner refuses the
-        // edit, so the field returns to the owner's value at once rather than
-        // holding a local value no draft backs.
         if (!writable) { formApi.reset(displayed); return; }
         const values = formApi.state.values as T;
         reflected.current = values;
@@ -1069,9 +913,6 @@ export function TypedUnitForm<T>({ title, children, removable = true, removalNot
   }) as TypedUnitForm<T>;
   useEffect(() => {
     if (sameValue(reflected.current, unit.displayed)) return;
-    // The actor's value moved for a reason that is not this form's editing:
-    // a discarded draft, a reviewed revision, or a confirmed commit dropping
-    // the authored draft. The actor is the owner, so the form follows it.
     reflected.current = unit.displayed;
     form.reset(unit.displayed);
   }, [form, unit.displayed]);

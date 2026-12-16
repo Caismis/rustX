@@ -76,7 +76,6 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     if (!request) return;
     focusRequest.current = undefined;
     if (request.onRemoval && request.origin?.isConnected) return;
-    // A later deliberate focus choice takes precedence over an async close/open.
     if (document.activeElement !== request.origin && document.activeElement !== document.body) return;
     const panes = [...root.current?.querySelectorAll<HTMLElement>('[data-dockkit-pane], [data-dockkit-float]') ?? []]
       .filter(pane => !pane.closest('[hidden], [aria-hidden="true"], [inert]') && pane.checkVisibility());
@@ -90,7 +89,6 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
   useEffect(() => { for (const [id, view] of views) if (!state.tabs[id]) { view.preview?.dispose(); views.delete(id); } }, [state.tabs, views]);
   const reviews = useRef(new Map<string,ChangesReviewRequest>());
   useEffect(() => {
-    // Duplicate and floating tabs share one request until its last tab closes.
     const contentIds = new Set(Object.values(state.tabs).map(tab => tab.contentId));
     for (const id of reviews.current.keys()) if (!contentIds.has(id)) reviews.current.delete(id);
   }, [state.tabs]);
@@ -162,7 +160,6 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
         view.mode = viewers.includes('code') ? 'code' : viewers.includes('text') ? 'text' : viewers[0];
         view.document = { ...view.document, textLoadedLines: undefined };
         view.line = line; view.focusRevision = (view.focusRevision ?? 0) + 1;
-        // Remount just this view so a repeated line reference is a fresh navigation.
         setFileFocus(n => n + 1);
       }
       return true;
@@ -233,8 +230,6 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
       else if (!visible && !dock.getSnapshot().state.floats.length) closePanel();
     }catch(cause){if(!lifetime.current?.signal.aborted)setError(String(cause));}
   };
-  // Guide and file-browser pages are unique per pane; returning a floated page
-  // focuses the existing page there, as Harness does for page kinds.
   const arrive = (id: TabId, paneId: PaneId, move: () => void) => {
     const current=dock.getSnapshot().state, tab=current.tabs[id], origin=document.activeElement, retainFocus=root.current?.contains(origin);
     const existing=['start','files'].includes(tab.kind) ? getPane(current,paneId).tabs.find(other=>other!==id && current.tabs[other].kind===tab.kind) : undefined;
@@ -264,7 +259,6 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
         if (primary && !e.shiftKey) {
           if (!e.altKey && e.code==='Backslash' && pane.host==='dock') { e.preventDefault(); if(!e.repeat)splitPane(paneId); return; }
           if (e.altKey && e.code==='Enter' && pane.host==='dock') { e.preventDefault(); if(!e.repeat)toggleFullscreen(); return; }
-          // Web keeps the browser's close-tab shortcut; page close adds Alt.
           if (e.altKey && e.code==='KeyW' && pane.activeTabId) { e.preventDefault(); if(!e.repeat){if(canCloseTab(dock.getSnapshot().state,pane.activeTabId))void close(pane.activeTabId);else closePanel();} return; }
         }
       }
@@ -276,11 +270,8 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
   });
   const isMac=/Mac/.test(navigator.platform);
   const title=(tab:TabRecord)=>tab.kind==='btw'?tx('agent:btw.title'):tab.kind==='changes'||tab.kind==='subagent'||tab.kind==='schedule'?tab.title:tab.kind==='file'?tab.title.split('/').at(-1):tab.kind==='terminal'?terminals.find(t=>t.id===tab.contentId)?.shell.split('/').at(-1) ?? tab.title:tx(tab.kind==='start'?'artifacts:workbench.start':'artifacts:workbench.file-tab');
-  // Only this scope's mounted geometry may occupy spare file-body slots.
   const residency = useRef<{ owner: typeof retained; ids: TabId[] }>({ owner: retained, ids: [] });
   if (residency.current.owner !== retained) residency.current = { owner: retained, ids: [] };
-  // Selected bodies retain their browsing contexts through collapse and Home.
-  // Actual visibility separately parks geometry without retiring its cached scene.
   const selectedFiles = Object.values(state.tabs).filter(tab => {
     const pane = findTabPane(state, tab.id);
     if (tab.kind !== 'file' || pane.activeTabId !== tab.id) return false;
@@ -363,7 +354,6 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
 }
 function ShortcutKeys({ keys }: { keys: string[] }) { return <span className={workbenchCss.shortcut}>{keys.map(key => <kbd key={key}>{key}</kbd>)}</span>; }
 
-/** The lone docked guide stays available even while independent panels float. */
 function soleDockedTab(state: LayoutState, id: TabId): boolean {
   const pane=findTabPane(state,id);
   return pane.host==='dock' && pane.tabs.length===1 && dockPaneIds(state).length===1;

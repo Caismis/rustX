@@ -48,9 +48,7 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   const state = useSelector(library, snapshot => snapshot);
   const { scope, observation } = state.context;
   const listing = observation?.listing;
-  // While a read replaces the shown listing, nothing new starts from it.
   const settled = state.matches('ready');
-  // Every time Level 1 is shown it lists the selected scope afresh.
   useEffect(() => library.send({ type: 'ACTIVATE' }), [library]);
   const catalog = useSyncExternalStore(authority.subscribe, authority.getCatalog);
   useEffect(() => { if (!catalog) void authority.observe().catch(() => {}); }, [catalog, authority]);
@@ -67,7 +65,7 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   };
   const [query, setQuery] = useState('');
   const [view, setView] = useState(readView);
-  const chooseView = (next: CatalogView) => { setView(next); try { localStorage.setItem(VIEW, next); } catch { /* view preference only */ } };
+  const chooseView = (next: CatalogView) => { setView(next); try { localStorage.setItem(VIEW, next); } catch {  } };
   const workspace = scope.kind === 'workspace' ? workspaces.find(row => row.id === scope.workspaceId) : undefined;
   const scopeLabel = scope.kind === 'user' ? tx('workflows:scope.global-files') : workspace?.displayName ?? '';
   const showingWorkspace = tab === 'workspace';
@@ -197,12 +195,8 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
 }) {
   const tx = useTranslation();
   const name = file.display?.title ?? file.id ?? file.file_name, off = failing(file);
-  // The library machine binds a confirmation or an opened editor to the
-  // accepted observation it starts from; the UI only names the file.
   const open = () => library.send({ type: 'OPEN', file: file.file_name });
   const confirm = (kind: 'edit' | 'copy' | 'delete') => library.send({ type: 'CONFIRM', kind, file: file.file_name });
-  // As a Dify draft, an unfinished workflow is still edited and copied;
-  // only a file that cannot be read is not.
   const actions = [
     { id: 'edit', label: tx('workflows:library.edit'), icon: <IconEditOutline16 />, disabled: !settled || !file.id || !file.revision || unreadable(file) },
     { id: 'copy', label: tx('workflows:library.copy'), icon: <IconCopyOutline16 />, disabled: !settled || !file.id || !file.revision || unreadable(file) },
@@ -248,10 +242,7 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
   </li>;
 });
 
-/** A file the editor cannot open: unparseable, or not a Workflow at all.
- * A parsed file the check rejects is an unfinished workflow instead. */
 const unreadable = (file: WorkflowFileSummary) => !!file.diagnostic && file.nodes == null;
-/** A file the check rejects, unreadable or unfinished: never enabled. */
 const failing = (file: WorkflowFileSummary) => !!file.diagnostic && !presentationWarning(file.diagnostic);
 
 function FileFacts({ file }: { file: WorkflowFileSummary }) {
@@ -272,7 +263,6 @@ function FileFacts({ file }: { file: WorkflowFileSummary }) {
   </p>;
 }
 
-/** A searchable chooser over the Product Host's registered Workspaces. */
 function WorkspaceChooser({ workspaces, selected, onSelect }: { workspaces: readonly { id: string; displayName: string; displayPath: string }[]; selected?: string; onSelect: (id: string) => void }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);

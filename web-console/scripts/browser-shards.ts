@@ -98,8 +98,6 @@ export function verify(inventory: Inventory, runs: ShardRun[], total: number): C
   }
   if (inventory.selection === 'fast') {
     if (!inventory.tests.some(test => test.smoke)) errors.push('FAST selects no smoke test');
-    // A changed spec exists on the tested head (a removed one is never
-    // listed, and its removal needs FULL), so it must have been discovered.
     for (const spec of inventory.specs) {
       if (!inventory.discoveredFiles.includes(spec)) errors.push(`changed spec ${spec} was not discovered on ${inventory.commit}`);
       else if (!inventory.tests.some(test => test.file === spec)) errors.push(`changed spec ${spec} is not selected by FAST`);
@@ -187,7 +185,6 @@ export function assign(tests: { file: string }[], weights: Record<string, number
  * durable Attempts per test), so that time counts toward its own file.
  */
 export function weightsOf(reports: Pick<JSONReport, 'suites'>[]): Record<string, number> {
-  // Each file's mean over the reports that ran it: one per complete run.
   const totals = new Map<string, { seconds: number; reports: number }>();
   for (const report of reports) {
     const runs = cases(report).flatMap(({ file, test }) => test.results.map(result => ({ file, start: Date.parse(result.startTime), duration: result.duration })))
@@ -216,9 +213,6 @@ export function select(discovered: Case[], selection: Selection, screenshotSpecs
 export function inventoryOf(identity: RunIdentity, discovered: Case[], selection: Selection, screenshotSpecs: string[], weights: Record<string, number>): Inventory {
   const selected = select(discovered, selection, screenshotSpecs);
   const tests = selected.map(({ id, title, file, tags }) => ({ id, title, file, ...(tags.includes(SMOKE) ? { smoke: true } : {}), ...(tags.includes(PRESENTATION) ? { presentation: true } : {}) }));
-  // Files go to shards by weight, scaled to the share of their tests that is
-  // selected. A wholly selected file is one --test-list line; a partly
-  // selected one (FAST's smoke tests) lists each selected test.
   const count = (list: { file: string }[], file: string) => list.filter(test => test.file === file).length;
   const scaled = Object.fromEntries(Object.entries(weights).map(([file, seconds]) => [file, seconds * count(tests, file) / Math.max(1, count(discovered, file))]));
   const shards = assign(tests, scaled, selection.shards.length).map(files => files.flatMap(file =>
@@ -254,7 +248,6 @@ export function playwrightList(): JSONReport {
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   if (command === 'inventory' && rest.length === 2) {
-    // The inventory and each shard's --test-list for the plan's selection.
     const [manifest, directory] = [resolve(rest[0]), resolve(rest[1])];
     const selection = JSON.parse(process.env.BROWSER_SELECTION ?? '{"selection":"full","shards":[1,2,3],"specs":[],"presentation":false}') as Selection;
     const discovered = cases(playwrightList());

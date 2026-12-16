@@ -15,14 +15,10 @@ import type { Edit } from '../panels/shared';
 import { ReferencePicker } from './ReferencePicker';
 import { editorCss } from '../editorCss';
 
-/** What a variable token needs to pick from its message's native scope. */
 const TokenScope = createContext<{ address: FieldAddress; edit: Edit; placeholder: string } | undefined>(undefined);
 
 type SerializedVariable = Spread<{ path: string[] }, SerializedLexicalNode>;
 
-/** As Dify's variable block: an inline token for one explicit reference. A
- * token inserted by `/`, `{` or the {x} button has no path yet and opens its
- * picker at once; closing that picker without a choice removes it. */
 class VariableNode extends DecoratorNode<JSX.Element> {
   __path: string[];
   static getType() { return 'workflow-variable'; }
@@ -46,8 +42,6 @@ function VariableToken({ nodeKey, path }: { nodeKey: NodeKey; path: string[] }) 
   return <ReferencePicker address={scope.address} path={path} edit={scope.edit} token initiallyOpen={!path.length} onChoose={choose} onClose={closed} placeholder={scope.placeholder} />;
 }
 
-/** Parts, in order: fixed text as string literals, variables as references.
- * A token still being picked has no path and is not part of the message. */
 function $parts(): Value[] {
   const parts: Value[] = [];
   let text = '';
@@ -90,8 +84,6 @@ function Sync({ parts, onChange }: { parts: readonly Value[]; onChange: (parts: 
   const [editor] = useLexicalComposerContext(), insert = useInsertVariable();
   const shown = useRef(JSON.stringify(parts)), latest = useRef(onChange);
   latest.current = onChange;
-  // Undo, redo and other edits replace the editor's content; its own edits
-  // already match the document and are left alone.
   useEffect(() => {
     const next = JSON.stringify(parts);
     if (next === shown.current) return;

@@ -33,8 +33,6 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
   const mountedRef = useRef(false);
   const attach = (element: HTMLElement | null) => { mountedRef.current = element !== null; };
 
-  // A changing cut keeps the selected native Call, including one beyond the
-  // first page. Its old location is a selector, never a current metadata body.
   const needsLookup = Boolean(!inCollection && selectedId && selection?.owner === owner);
   const located = useReadSnapshot<{ identity: string; call?: TraceInspectionCompactionCall; error?: string; errorKind?: TraceReadErrorKind }>((signal, publish) => {
     if (!needsLookup || !selectedId || !selection) return;

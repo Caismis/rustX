@@ -37,7 +37,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
       expect(middle).toBeLessThan(Math.max(top, solid));
       expect(sample(36)).toBe(solid);
     } else {
-      // Both light surfaces are white.
       expect(middle).toBe(255);
     }
   }

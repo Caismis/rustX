@@ -14,13 +14,13 @@ export class WorkspaceSelectionPreference {
       if (value && typeof value === 'object' && !Array.isArray(value)) for (const [endpoint, id] of Object.entries(value)) {
         if (URL.canParse(endpoint) && typeof id === 'string' && id) this.values[endpointIdentity(endpoint)] = id;
       }
-    } catch { /* Browser storage may be disabled. */ }
+    } catch {  }
   }
   read(endpoint: string | undefined) { return endpoint && URL.canParse(endpoint) ? this.values[endpointIdentity(endpoint)] : undefined; }
   select(endpoint: string, id: string) {
     if (!URL.canParse(endpoint) || !id) return;
     this.values[endpointIdentity(endpoint)] = id;
-    try { this.storage?.setItem(KEY, JSON.stringify(this.values)); } catch { /* Keep the current browser selection usable. */ }
+    try { this.storage?.setItem(KEY, JSON.stringify(this.values)); } catch {  }
     return { client: this.client, sequence: ++this.sequence };
   }
   current(intent: { client: string; sequence: number }) { return intent.client === this.client && intent.sequence === this.sequence; }

@@ -158,6 +158,12 @@ describe('useEffect ratchet', () => {
     expect(sites.every(s => s.owner === 'Demo')).toBe(true);
   });
 
+  it('ignores narration but preserves whitespace inside effect literals', () => {
+    const hash = (body: string) => findEffectSitesInSource('Widget.tsx', `useEffect(() => { ${body} }, []);`)[0]!.hash;
+    expect(hash("/* rationale */ log('a b');")).toBe(hash("log('a b');"));
+    expect(hash("log('a  b');")).not.toBe(hash("log('a b');"));
+  });
+
   it('rejects delete-one-add-one replacement in the same file even when total count is unchanged', () => {
     const oldSource = `import { useEffect } from 'react';\nexport function Widget() { useEffect(() => { console.log('old'); }, []); }`;
     const newSource = `import { useEffect } from 'react';\nexport function Widget() { useEffect(() => { console.log('new'); }, []); }`;

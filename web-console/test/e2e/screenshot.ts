@@ -37,9 +37,6 @@ const noisePolicy = JSON.parse(readFileSync(new URL('../fixtures/rasterizer-nois
 const update = process.env.RUSTX_SCREENSHOT_UPDATE === '1';
 const captureOptions = { animations: 'disabled', caret: 'hide', scale: 'css' } as const;
 
-/** Mirror the expect-path's `rafrafTimeout` settle: two animation frames plus
- * the poll-interval wait before every capture, so the capture cadence is the
- * same one the pinned authority was measured under. */
 function browserCapture(target: Page | Locator): Capture {
   const page: Page = typeof (target as Locator).page === 'function' ? (target as Locator).page() : (target as Page);
   // Transitioned elements can keep stale composited-layer rasterization after
@@ -50,7 +47,6 @@ function browserCapture(target: Page | Locator): Capture {
   return async settleMs => {
     if (!primed) {
       primed = true;
-      // Bundled fonts swap in when loaded; never capture fallback glyphs.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.evaluate(() => {
         const root = document.body;
@@ -88,21 +84,15 @@ async function failUnstable(testInfo: TestInfo, stem: string, unstable: Unstable
   throw new Error(messages.join('\n'));
 }
 
-/** Real evidence uses the same stabilization and browser authority as references,
- * without creating another visual baseline or a permissive comparison path. */
 export async function captureEvidence(target: Page | Locator, name: string, testInfo = test.info()): Promise<void> {
   const settled = await captureStable(browserCapture(target), name);
   if (!settled.stable) return failUnstable(testInfo, name, settled);
   await attachPng(testInfo, name, settled.png);
 }
 
-/** Assert that `target` renders exactly its checked-in reference under the
- * rustX screenshot contract: a stable capture first, then exact geometry and
- * pixels, except the reference's own registered rasterizer-noise regions. */
 export async function expectStableScreenshot(target: Page | Locator, referenceName: string): Promise<void> {
   const testInfo = test.info();
   const reference = testInfo.snapshotPath(referenceName, { kind: 'screenshot' });
-  // The manifest is keyed by the full reference file name, platform suffix included.
   const referenceFile = basename(reference);
   const stem = basename(referenceName, '.png');
   const capture = browserCapture(target);

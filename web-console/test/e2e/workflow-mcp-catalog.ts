@@ -1,4 +1,3 @@
-// Read-only declarations for the Workflow editor's real HTTP MCP source.
 export function payloadCatalog() {
   return { tools: [{ name: 'accept_payload', description: 'Accept a JSON object',
     inputSchema: { type: 'object', properties: { metadata: { type: 'object' } },

@@ -36,8 +36,6 @@ for(const width of [1440,390])test.describe(`Template panel ${width}`,()=>{
       await replaceCodeMirrorText(code,'Result: ');await code.press('End');await code.press('/');
       const picker=page.getByRole('dialog',{name:'选择变量',exact:true});await expect(picker).toBeVisible();
       await expect(picker.getByRole('button',{name:/^args \/ query /})).toBeVisible();
-      // Native analysis grows the loading popup; autoUpdate positions the new
-      // dimensions asynchronously. Assert the resulting layout, not that frame.
       await expect(async()=>{
         const popup=(await picker.boundingBox())!;
         expect(popup.x).toBeGreaterThanOrEqual(0);expect(popup.x+popup.width).toBeLessThanOrEqual(width);

@@ -12,8 +12,6 @@ for (const width of [1440, 390]) test(`switching Chat after frame callbacks posi
     const expand = page.getByRole('button', { name: 'Home', exact: true });
     if (await expand.isVisible()) await expand.click();
     await expect(page.locator(`button[data-session-id="${id}"]`)).toBeAttached();
-    // A navigation can commit after this frame's animation callbacks. Inspect
-    // the first paint, before a newly requested animation frame can hide a jump.
     const firstPaint = await page.evaluate(id => new Promise<{ title: string; remaining: number }>(resolve => {
       requestAnimationFrame(() => {
         document.querySelector<HTMLButtonElement>(`button[data-session-id="${id}"]`)!.click();
@@ -52,7 +50,6 @@ for (const width of [1440, 390]) test(`opening Chat preserves history through it
   const lastRow = port.locator('[data-chat-anchor-key]').last();
   const rowTop = () => lastRow.evaluate(row => row.getBoundingClientRect().top);
   await expect(port.locator('[data-composer-dock]')).toBeVisible();
-  // Finish the sidebar and viewport resize before measuring the cold handoff.
   await page.evaluate(async () => {
     await Promise.allSettled(document.getAnimations().filter(animation =>
       animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished));
@@ -99,13 +96,11 @@ for (const width of [1440, 390]) test(`Harness follow threshold and detached Cha
     await page.mouse.wheel(0, -delta);
     await expect(viewport).toHaveAttribute('data-test-scroll-settled', 'true');
   };
-  // Start this gesture scenario at the bottom after the responsive layout settles.
   await paint();
   await viewport.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect.poll(async () => (await floor()) - (await top())).toBe(0);
   const box = (await viewport.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  // Harness samples at scrollend and keeps following within 25px of the tail.
   for (const delta of [1, 6, 12]) {
     const before = await top();
     await scrollUp(delta);
@@ -130,7 +125,6 @@ for (const width of [1440, 390]) test(`Harness follow threshold and detached Cha
   await page.evaluate(() => (window as any).startupFixture.appendSavedReply());
   await expect(page.getByText(/^Live continuation\./)).toHaveCount(++chunks);
   await expect.poll(async () => (await floor()) - (await top())).toBe(0);
-  // Scrolling down to the bottom also restores follow without using the button.
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await scrollUp(40); await expect(latest).toBeVisible();
   await page.mouse.wheel(0, 10000); await expect(latest).toHaveCount(0);

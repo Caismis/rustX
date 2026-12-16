@@ -117,7 +117,6 @@ export function AppFrame({ primary, home = true, initialSidebarPreference, onSid
     else if (wasFloating.current && home) primaryRef.current?.querySelector<HTMLElement>('[data-destination="home"]')?.focus();
     wasFloating.current = floatingSidebar;
   }, [floatingSidebar, narrow, home, onSidebarDismiss]);
-  // Page switches and successful publication close only the overlay geometry.
   useLayoutEffect(() => { if (!home || sidebarPublication?.sidebar) setNarrowExpanded(false); }, [home, sidebarPublication]);
   const dismissSidebar = () => setNarrowExpanded(false);
   const userDismissSidebar = () => { onSidebarDismiss?.(); dismissSidebar(); };

@@ -26,7 +26,6 @@ for (const width of [1440,390]) test.describe(`classifier panel ${width}`,()=>{
       await expect(page).toHaveTitle(/rustX$/);
       const card=page.locator(`.react-flow__node[data-id='${viewId([],'node','classify')}']`);
       await card.focus();await card.press('Enter');
-      // The same source and layout, with product-owned Chinese wording.
       await page.getByRole('button',{name:'Settings',exact:true}).click();
       await choose(page.getByRole('region',{name:'Settings',exact:true}),'Language','中文');
       await page.getByRole('button',{name:'工作流',exact:true}).click();
@@ -76,7 +75,6 @@ for (const width of [1440,390]) test.describe(`classifier panel ${width}`,()=>{
       await page.getByRole('button',{name:'撤销',exact:true}).click();
       await expect(panel.locator('[data-classifier-class]').first()).toHaveAttribute('data-classifier-class','class_1');
       await page.getByRole('button',{name:'重做',exact:true}).click();
-      // Pointer sorting uses the same stable class IDs on mouse and real touch input.
       const handle=panel.getByRole('button',{name:'移动CLASS 1',exact:true});
       const from=(await handle.boundingBox())!,to=(await second.boundingBox())!;
       if(width===390){
@@ -106,8 +104,6 @@ for (const width of [1440,390]) test.describe(`classifier panel ${width}`,()=>{
       await panel.getByText('class_name',{exact:true}).scrollIntoViewIfNeeded();
       for(const name of ['class_name','class_label','usage'])await expect(panel.getByText(name,{exact:true})).toBeVisible();
       const save=page.getByRole('button',{name:'保存文件',exact:true});await save.click();await expect(save).toBeDisabled();
-      // A pointer resting under the anchored announcement pauses its lifetime
-      // timer: park it so the notice expires on schedule.
       await page.mouse.move(0,0);
       const saved=parse(readFileSync(file,'utf8')),classifier=saved.block.nodes.classify;
       expect(classifier.input).toEqual({type:'reference',path:['args','priority']});

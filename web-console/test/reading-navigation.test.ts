@@ -26,7 +26,7 @@ async function ready(){
 async function serve(count=1){server.reply(await server.waitFor('session/transcript',count));}
 async function finishWindow(work: Promise<void>) {
  server.held.delete('session/transcript');
- for (const row of reads()) { try { server.reply(row.request); } catch { /* A retired request cannot publish. */ } }
+ for (const row of reads()) { try { server.reply(row.request); } catch {  } }
  await work; server.held.add('session/transcript');
 }
 
@@ -312,7 +312,7 @@ it.each(['success','failure'] as const)('canceled pending navigation preserves a
  const refresh=server.client.refreshTurns('A'),held=await server.waitFor('session/turns',2);
  const navigation=server.client.navigateTurn('A',300);
  expect(server.client.getSnapshot().views.A.turnOutline?.paging).toEqual(original.paging);
- server.client.invalidateReading('A'); // The production viewport retirement boundary.
+ server.client.invalidateReading('A');
  const page={...outline,cut:{...cut,journal:'7000'}};
  if(outcome==='success')server.socket.success(held,{type:'conversation_turns',page});
  else server.socket.deliver({jsonrpc:'2.0',id:held.id,error:{code:-32000,message:'authoritative refresh failure'}});
@@ -395,7 +395,6 @@ for (const outcome of ['complete', 'leave', 'navigate', 'error', 'growth'] as co
  if(outcome==='navigate') {
   const latest=turn(128);
   const navigation=server.client.navigateTurn('A',{turn:latest,cut:before.turnOutline!.page!.cut});
-  // Navigation supersedes the preview even though it needs no outline RPC.
   await serve(); expect(await navigation).toEqual(latest);
  }
  if(outcome==='growth') { total=129; await server.client.refreshTurns('A'); }
@@ -471,19 +470,13 @@ it('an older page resolving late retains live rows admitted while it was in flig
  server.held.add('session/transcript');
  const work=server.client.loadEarlier('A');
  const held=await server.waitFor('session/transcript',1);
- // Two live heads land while the page read is in flight: the first slides the
- // bounded head past every held row (a disjoint forward merge), the second
- // advances it again. m12 is now held only in the client cache.
  await server.update('A',{...snapshot(),transcript:{entries:Array.from({length:8},(_,i)=>entry(12+i)),next_cursor:'12'}});
  await server.update('A',{...snapshot(),transcript:{entries:Array.from({length:8},(_,i)=>entry(13+i)),next_cursor:'13'}});
  expect(cursors()).toEqual([3,4,5,6,7,8,9,10,12,13,14,15,16,17,18,19,20]);
  server.socket.success(held,{type:'transcript_window',window:{cut:{...cut,transcript:'10'},page:{entries:[entry(1),entry(2)],next_cursor:null}}});
  await work;
- // The committed page accepts into the cache live at commit time: m12 stays
- // loaded exactly once, and its unfetched gap stays reachable.
  expect(cursors()).toEqual([1,2,3,4,5,6,7,8,9,10,12,13,14,15,16,17,18,19,20]);
  expect(server.client.getSnapshot().views.A.history?.page.next_cursor).toBe('12');
- // Walk the remaining gap to the bottom: refetched held rows dedupe.
  server.held.delete('session/transcript');
  await server.client.loadEarlier('A');
  expect(cursors()).toEqual(Array.from({length:20},(_,i)=>i+1));
@@ -497,8 +490,6 @@ it('a held read cannot clear a gap the live head opened while it was in flight',
  server.held.add('session/transcript');
  const work=server.client.loadEarlier('A');
  const held=await server.waitFor('session/transcript',1);
- // The head slides while the read is in flight, opening a gap (11) and moving
- // the continuation from 3 to 12. The stale fetched page must not erase it.
  await server.update('A',{...snapshot(),transcript:{entries:Array.from({length:8},(_,i)=>entry(12+i)),next_cursor:'12'}});
  server.socket.success(held,{type:'transcript_window',window:{cut:{...cut,transcript:'10'},page:{entries:[entry(1),entry(2)],next_cursor:null}}});
  await work;
@@ -518,11 +509,8 @@ it('a retained cache still fills the slide gap when hydration is re-judged',asyn
  await server.attached('A');olderHistory(server);
  await server.client.loadInitialHistory('A');
  expect(cursors()).toEqual(Array.from({length:72},(_,i)=>56+i));
- // A disjoint forward slide keeps the held rows and opens the gap 128..159.
  await server.update('A',{...snapshot(),transcript:{entries:Array.from({length:8},(_,i)=>entry(160+i)),next_cursor:'160'}});
  expect(server.client.getSnapshot().views.A.history?.page.next_cursor).toBe('56');
- // Meeting the message/turn bound is not enough: coverage re-judgement owes
- // reads for the unfetched interval between the held rows and the new head.
  const before=reads().length;
  await server.client.loadInitialHistory('A');
  expect(reads().length).toBeGreaterThan(before);
@@ -549,11 +537,8 @@ it('a slide during an in-flight hydration read is owed a re-judgement at settle'
  server.held.add('session/transcript');
  const work=server.client.loadInitialHistory('A');
  await server.waitFor('session/transcript',1);
- // The head slides while the refill is in flight; the generation change
- // re-judges hydration but the in-flight read defers it.
  await server.update('A',{...snapshot(),transcript:{entries:Array.from({length:8},(_,i)=>entry(160+i)),next_cursor:'160'}});
  const rejudged=server.client.loadInitialHistory('A');
- // Serve the in-flight walk and the pages its settle re-judgement owes.
  for(let n=1;n<=4;n++)server.reply(await server.waitFor('session/transcript',n));
  await work;await rejudged;
  expect(cursors()).toEqual(Array.from({length:144},(_,i)=>24+i));

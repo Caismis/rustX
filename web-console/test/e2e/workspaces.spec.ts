@@ -14,7 +14,6 @@ test('two isolated Product Hosts/processes, cold Sessions and responsive Workspa
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   try {
-    // Unselected malformed resources warn without preventing unrelated composition.
     writeFileSync(join(a.workspaceA, 'rustx.toml'), '[agent]\ndescription = "Workspace guidance"\n');
     for (const kind of ['agents', 'skills', 'workflows', 'tools']) {
       mkdirSync(join(a.workspaceA, '.agents', kind), { recursive: true });
@@ -48,8 +47,6 @@ test('two isolated Product Hosts/processes, cold Sessions and responsive Workspa
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     await expect(page.getByText(/Untrusted project source/)).toHaveCount(0);
     expect(await read()).toEqual(original);
-    // A Host attachment slot is reserved before runtime loading. Wait for the
-    // exact Session runtime pin, not draft editability or that admission slot.
     await expect.poll(async () => (await remoteA.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.sessions.find(session => session.session_id === id)?.external_attachments).toBe(1);
     const resident = (await remoteA.client.call('server/diagnostics', {}, 'diagnostics')).snapshot;
     expect(resident.loaded).toBe(1);
@@ -111,9 +108,6 @@ test('two isolated Product Hosts/processes, cold Sessions and responsive Workspa
     expect(readFileSync(join(a.workspaceA, 'rustx.toml'), 'utf8')).toContain('Workspace guidance');
     expect(errors).toEqual([]);
   } finally {
-    // Resident views may still issue Product Host reads. Retire the browser
-    // owner before stopping its routed HTTP authority, so teardown cannot
-    // race an otherwise valid final observation.
     await page.close();
     await remoteA.shutdown(); await remoteB.shutdown(); await a.stop(false); await b.stop(false);
   }

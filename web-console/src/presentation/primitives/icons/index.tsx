@@ -1,10 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-/**
- * ic_ds_* icon set for the dsh web UI. All glyphs ride currentColor (filled
- * or stroked) and take {size, className}. Batch A mirrors the deepsuite icon
- * library (same figma source); batch B glyphs are harness-only figma
- * extracts; the product glyphs at the end are hand-authored.
- */
 import type { IconProps } from './props.ts'
 
 export type { IconProps } from './props.ts'

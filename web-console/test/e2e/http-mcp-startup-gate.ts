@@ -6,7 +6,6 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
 
-/** The MCP business schema is flat, with optional approval metadata at its root. */
 export const startupToolSchema = {
   type: 'object',
   properties: {
@@ -27,7 +26,6 @@ interface Session {
   complete: () => void;
 }
 
-/** A local interface the Workspace MCP dial policy permits. */
 function fixtureAddress(): string {
   for (const addresses of Object.values(networkInterfaces())) {
     for (const candidate of addresses ?? []) {
@@ -72,8 +70,6 @@ export async function startHttpMcpPeer(
     const session = typeof id === 'string' ? sessions.get(id) : undefined;
     if (request.method === 'DELETE') {
       if (!session || session.deleted) { response.writeHead(404).end(); return; }
-      // The cancelled tools/list and DELETE can travel on different sockets.
-      // Only acknowledge the fixture's complete cut after observing both.
       session.deleted = true;
       observed('X');
       response.writeHead(204).end();
@@ -204,7 +200,6 @@ export async function startHttpMcpPeer(
   };
 }
 
-/** A Workspace-authored HTTP source with a gate on catalog discovery. */
 export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal, toolName = 'startup_echo') {
   const peer = await startHttpMcpPeer(signal, undefined, toolName);
   try {

@@ -1,5 +1,3 @@
-/** A logical tab owns content and the physical read barrier; mounted bodies own
- * only renderer resources. Abort retires publication, never an operation slot. */
 import { WorkspaceHostError, fileSourceFailure } from '../../shared/workspaces/host';
 import type { GeometrySource, GeometrySourceConsumer } from '../../shared/geometry-source';
 import type { PreviewObservation } from '../../shared/file-observation.ts';
@@ -83,8 +81,6 @@ export class PreviewContentOwner {
     this.visible = false; this.epoch++; this.pending = undefined; this.resume = undefined; this.controller?.abort();
     if (!this.observation) this.retireObservation();
     this.publish({ loading: false });
-    // Mounted parked bodies keep their renderer. Actual unmount retains only
-    // the validated raw copy that fits the existing inactive content cache.
     if (this.geometryConsumed || this.state.mode === 'geometry' && !(this.saved ?? this.state).data) this.evict();
     if (!this.reader.immutable && !this.reader.observe && this.state.mode !== 'geometry') this.evict();
   }
@@ -100,8 +96,6 @@ export class PreviewContentOwner {
     await consumer.start({ bytes, version });
     for (let offset = 0; offset < bytes; offset += FILE_PREVIEW_LIMITS.pageBytes) {
       check();
-      // Read the cache through the owner for every page. The source object and
-      // suspended replay never retain a complete raw buffer after eviction.
       const page = this.state.data!.slice(offset, Math.min(bytes, offset + FILE_PREVIEW_LIMITS.pageBytes));
       await consumer.chunk(page, offset);
     }
@@ -112,9 +106,6 @@ export class PreviewContentOwner {
     if (!this.visible || !this.reader.current() || this.closed) return;
     if (this.state.mode !== mode) {
       this.wantedLines = mode === 'pages' && Number.isSafeInteger(wantedLines) ? Math.max(0, wantedLines) : 0;
-      // A fresh geometry read authorizes each physical range itself. Establish
-      // its watch after the complete copy instead of delaying the first coarse
-      // picture on observation-channel/native-registration handshakes.
       this.reset(mode, mode !== 'geometry' && !this.observation && !!this.reader.observe); return;
     }
     if (mode === 'pages' && Number.isSafeInteger(wantedLines) && wantedLines > 0) this.wantedLines = wantedLines;
@@ -148,8 +139,6 @@ export class PreviewContentOwner {
     if (this.activeIntent?.kind === 'read' && this.state.text !== undefined) this.resume ??= this.activeIntent;
     this.epoch++; this.controller?.abort();
     if (!this.visible) {
-      // Version hints do not revoke a completed geometry copy. Reactivation
-      // probes authority; terminal observation loss still evicts the copy.
       if (this.state.mode !== 'geometry' || !(this.saved ?? this.state).data && !(this.saved ?? this.state).source) this.evict();
       return;
     }
@@ -264,9 +253,6 @@ export class PreviewContentOwner {
             if (this.reader.observe && !this.observation) { this.saved ??= this.state; this.pending = { kind: 'validate' }; }
           } catch (error) {
             rejectComplete(error);
-            // Decoder retirement may stop the read. Its exact cancellation
-            // reason is already owned by the viewer, while a physical failure
-            // reported during that cancellation still belongs to this owner.
             if (consumerSignal?.aborted && error === consumerSignal.reason) {
               if (this.current(epoch)) this.publish({ loading: false });
               return;
@@ -294,8 +280,6 @@ export class PreviewContentOwner {
           }
           const prior = this.state.page;
           const loadedLines = page.offset + page.lines - 1;
-          // Coalesce short reads only within one window. Check before joining so
-          // even the temporary strings are bounded by two page payloads.
           const window = prior && page.offset === this.state.loadedLines + 1
             && prior.lines + page.lines <= FILE_PREVIEW_LIMITS.pageLines
             && prior.text.length + 1 + page.text.length <= FILE_PREVIEW_LIMITS.pageBytes
@@ -308,7 +292,6 @@ export class PreviewContentOwner {
       } catch (error) {
         if (this.current(epoch)) {
           if (intent.kind === 'read' && error instanceof WorkspaceHostError && error.kind === 'source_changed') { this.refresh(); return; }
-          // Metadata failure means retained bytes are no longer authorized.
           if (intent.kind === 'validate' || ['authorization_revoked', 'source_missing', 'source_unavailable', 'source_changed', 'obsolete'].includes(fileSourceFailure(error) ?? '')) {
             this.saved = undefined; this.resume = undefined; this.wantedLines = 0; this.state = { revision: this.state.revision + 1, mode, loading: false, loadedLines: 0 };
           }

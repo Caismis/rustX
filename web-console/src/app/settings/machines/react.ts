@@ -27,8 +27,6 @@ export function useSettingsActor(): SettingsTargetActor {
  * convergence ever depends on this component rendering. */
 export function useSettingsTarget(client: AppServerClient, target: SettingsTarget, host: ProductHostWorkspaces | undefined, enabled = true, presentationKey?: string) {
   const transport = useClientSelector(client, transportSelection, sameValue);
-  // The Product Host object identity is a presentation detail that may change
-  // on any render; the port and its actor are bound to the authority instead.
   const hostRef = useRef(host);
   hostRef.current = host;
   const targetRef = useRef(target);
@@ -57,8 +55,6 @@ export function useSessionConfiguration(client: AppServerClient, sessionId: stri
   const lifetime = `${transport.endpoint ?? ''}|${transport.authorityRevision ?? 0}|${sessionId}`;
   const [binding, setBinding] = useState<{ lifetime: string; actor: SessionConfigurationActor }>();
   useEffect(() => {
-    // Acquiring a Session actor can start its read region. Do this at commit,
-    // never while React is rendering another subscribed presentation.
     const system = configurationSystem(client);
     const actor = system.sessionConfiguration(sessionId);
     system.retainSession(actor);

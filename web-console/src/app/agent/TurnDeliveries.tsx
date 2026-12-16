@@ -14,7 +14,6 @@ export function TurnDeliveries({ batches, conversationId }: { batches: readonly 
   catch (error) { return <p role="alert">{String(error).slice(0, 512)}</p>; }
   return <NativeTurnDeliveries batches={batches} conversationId={conversationId}/>;
 }
-// Loaded pages may grow beyond the wire's eight-item head, within the selected Turn.
 type LoadedBatch = { position: string; messageIdentity?: string | null } & ({ deliveries: NonNullable<DeliveryBatch['deliveries']>; head?: never }
   | { head: Omit<RuntimeClientDeliveryHead, 'items'> & { items: RuntimeClientDeliveryHead['items'][number][] }; deliveries?: never });
 function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly DeliveryBatch[]; conversationId: string }) {
@@ -24,8 +23,6 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
   const generation = useRef(0), active = !!source?.owned();
   const [state, setState] = useState<{ identity: string; batches: LoadedBatch[]; cut?: CheckpointReadCut; pending?: boolean; error?: string }>();
   useEffect(() => {
-    // A hidden parent keeps its loaded prefix, but its in-flight reads retire
-    // permanently. Returning may start a new read without reviving the old one.
     setState(previous => previous?.identity === identity && previous.pending ? { ...previous, pending: false } : previous);
     return () => { generation.current++; };
   }, [identity, source?.client, active]);

@@ -57,10 +57,6 @@ export function DialogSurface({ open, onClose, title, role = 'dialog', overlayCl
     if (typeof contentRef === 'function') contentRef(node);
     else if (contentRef) contentRef.current = node;
   }, [contentRef]);
-  // Many owners close by unmounting the surface rather than by holding an
-  // open=false transition. Base UI cannot run finalFocus for an unmounted
-  // root, so the surface performs that same explicit restoration itself when
-  // focus is disappearing with its popup.
   useEffect(() => () => {
     const target = restoreFocusRef.current?.();
     const active = document.activeElement;
@@ -73,18 +69,11 @@ export function DialogSurface({ open, onClose, title, role = 'dialog', overlayCl
     const target = finalFocus();
     if (target !== false && target?.isConnected && !target.matches(':disabled, [aria-disabled="true"]')) {
       const ownerDocument = target.ownerDocument;
-      // Inert removal and the close lifecycle settle over the frames after
-      // this callback: a single deferred attempt races them under load, so
-      // restoration retries across the settling window. Focus that already
-      // moved to another control is newer user intent and still wins every
-      // attempt.
       let attempts = 0;
       const tryRestore = () => {
         attempts += 1;
         if (ownerDocument.activeElement === target) return;
         const active = ownerDocument.activeElement;
-        // The close lifecycle owns focus only while it is still disappearing
-        // with this popup (or has nowhere else to be).
         const closeOwned = active === ownerDocument.body || active === ownerDocument.documentElement || active === target
           || popupRef.current?.contains(active) === true;
         if (!closeOwned || !target.isConnected || target.matches(':disabled, [aria-disabled="true"]')) return;

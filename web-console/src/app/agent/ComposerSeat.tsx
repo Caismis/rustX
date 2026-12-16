@@ -9,8 +9,6 @@ export function ComposerSeat({ children }: { children: ReactNode }) {
     if (!body) return;
     const measure = () => {
       const height = element.getBoundingClientRect().height;
-      // Resident hidden conversations retain their drafts and scroll memory;
-      // only the visible seat may position floating conversation controls.
       if (height > 0) body.style.setProperty('--dsh-composer-height', `${height}px`);
     };
     measure();

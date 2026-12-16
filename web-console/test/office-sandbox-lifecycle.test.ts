@@ -25,8 +25,6 @@ it('retires descendants on launcher exit before inherited pipes close, and await
   const settled = vi.fn();
   const completion = sandbox.closed.then(() => settled('success'), (error: Error) => settled(error.message));
   try {
-    // A descendant can retain stdout after the systemd-run client is killed.
-    // Cleanup must start from exit, without waiting for that pipe's close.
     child.emit('exit', null, 'SIGKILL');
     expect(owner.kill).toHaveBeenCalledTimes(1);
     expect(settled).not.toHaveBeenCalled();

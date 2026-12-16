@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Stable tab siblings in one horizontal Grid, including viewport-positioned floats. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MutableRefObject, ReactNode } from 'react'
 import clsx from 'clsx'
@@ -35,7 +34,6 @@ interface TabHostProps extends LayoutProps {
   readonly focusRequest: MutableRefObject<{ readonly tabId: TabId; readonly origin: Element | null } | undefined>
 }
 
-/** A tab's ancestors stay identical across selection, pane moves and floating. */
 function TabHost({ state, callbacks, intents, tab, pane, column, floats, focusRequest, keepMounted,
   active = true }: TabHostProps): ReactNode {
   const floating = pane.host === 'float'
@@ -47,7 +45,6 @@ function TabHost({ state, callbacks, intents, tab, pane, column, floats, focusRe
   const host = useRef<HTMLElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
-    // Both refs target unconditional descendants attached before these effects.
     const section = host.current as HTMLElement
     section.inert = !visible
     const focused = document.activeElement
@@ -55,14 +52,12 @@ function TabHost({ state, callbacks, intents, tab, pane, column, floats, focusRe
     const request = focusRequest.current
     if (!visible || request?.tabId !== tab.id) return
     focusRequest.current = undefined
-    // Preserve deliberate focus taken by another control or the newly shown body.
     if (focused !== null && focused !== document.body && focused !== document.documentElement && focused !== request.origin) return
     const strip = section.querySelector('[data-dockkit-strip]')
     const chip = [...strip?.querySelectorAll<HTMLElement>('[data-dockkit-tab]') ?? []]
       .find(element => element.dataset.dockkitTab === tab.id)
     chip?.focus({ preventScroll: true })
   }, [visible, tab.id, focusRequest])
-  // Electron emits a non-bubbling focus event on the webview element.
   useEffect(() => {
     const element = body.current as HTMLDivElement
     const focus = (): void => {
@@ -122,7 +117,6 @@ export function TabLayout(props: LayoutProps): ReactNode {
   const tabCallbacks: PaneCallbacks = {
     ...callbacks,
     onFocusTab: (tabId) => {
-      // Only changing the selected body replaces its strip; pane-only focus does not.
       focusRequest.current = findTabPane(state, tabId).activeTabId === tabId
         ? undefined : { tabId, origin: document.activeElement }
       callbacks.onFocusTab(tabId)

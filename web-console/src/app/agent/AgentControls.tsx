@@ -68,23 +68,16 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
    const at = epoch.current; guard.current = true; setBusy(true); setBlocked(true);
    void read(at).catch(cause => { if (current(at)) setError(actionError(cause)); }).finally(() => { if (current(at)) { guard.current = false; setBusy(false); } });
  };
- // Revisions invalidate selection authority, not the last confirmed display.
- // Only a replacement attachment clears the visible catalog; blocked keeps
- // retained rows inert until the exact new revision has been read.
  useEffect(() => { setCatalog(undefined); setCatalogPage(undefined); setOriginalModel(undefined); }, [scope]);
  useEffect(() => {
    ++epoch.current; setBlocked(true); setBusy(false); setError(''); setSelectionError(''); guard.current = false;
    if(!draft&&view?.observationState!=='checkpointLoading'&&view?.observationState!=='subscribePending')load(true);
    return () => { ++epoch.current; };
- // Attachment IDs and revisions are local to a native Session. Switching to
- // another Session must reread even when those local counters are identical.
  }, [scope, view?.snapshot?.resources?.revision, view?.snapshot?.model_status?.binding_revision]);
  useEffect(()=>{if(!draft&&view?.observationState==='following'&&blocked)load();},[view?.observationState]);
  const mutate = async (operation: () => Promise<unknown>, requested: SessionModelConfig) => {
    if (pending || guard.current || blocked || busy || !attached || selection.current?.scope === scope) return false;
    const owner = { scope }; selection.current = owner;
-   // A native binding update invalidates catalog reads, not this acknowledged
-   // gesture. Its original editor still decides whether its revision is consumed.
    const owns = () => {
      const live = client.getSnapshot(), owned = live.views[view!.id];
      return mounted.current && currentScope.current === scope && selection.current === owner && live.generation === generation
@@ -110,8 +103,6 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
  const confirmedModel = hasOriginalModel ? originalModel.value : !modelStatus?.body_deferred ? view?.snapshot?.model : undefined;
  const lastModel = useRef<{scope:object;value:NonNullable<typeof confirmedModel>} | undefined>(undefined);
  if (confirmedModel) lastModel.current = { scope, value: confirmedModel };
- // A deferred body is unread, not a return to Workspace defaults. Retain the
- // confirmed label through that read; selection still requires its exact revision.
  const model = confirmedModel ?? (modelStatus?.body_deferred && lastModel.current?.scope === scope ? lastModel.current.value : undefined);
  const configured = (queued?.phase !== 'failed' ? queued?.config : undefined) ?? (model?.configured ?? (!modelStatus?.body_deferred && view?.settings ? view.settings.model ?? (coldSource?.session_models?.kind === 'available' ? coldSource.session_models.default_model : undefined) : undefined));
  const source = draft?.source ?? coldSource;
@@ -140,23 +131,14 @@ export function AgentControls({ client, view, draft, coldSource, blocked: pendin
    }};
  });
  const draftError = draft?.source?.session_models?.kind === 'unavailable' ? draft.source.session_models.diagnostic : undefined;
- // Reading choices locks selection through loading, not the menu trigger.
  const disabled = pending || !attached && !connecting || !!queued && queued.phase !== 'failed' && !connecting;
- // Configured intent (native, queued or draft) decides selections; the native
- // effective Profile is displayed only, and only for the configured Model.
  const selected = draft ? draft.intent : configured;
  const currentModel = selected?.model;
  const currentProfile = selected?.profile ?? undefined;
- // An unavailable selection has no effective Profile for new work.
  const effectiveProfile = !draft && attached && !queued && model?.unavailable == null && model?.effective?.model === currentModel ? model?.effective?.profile ?? undefined : undefined;
  const choose = async (intent: ModelSelectionIntent) => {
    if (!catalogAdmits(choices, intent.model, intentProfile(intent))) return false;
-   // A partial primary gesture must carry the independently configured Summary
-   // and overrides. Deferred native configuration is not an empty configuration.
    if (!draft && attached && modelStatus?.body_deferred && !hasOriginalModel) return false;
-   // A Draft compares local intent. Existing Sessions, including a queued
-   // choice during attachment, let native authority decide whether equal
-   // values persist inherited intent or are already an explicit, durable NoOp.
    if (draft && !selectionChanges(selected?.model, selected?.profile ?? undefined, intent)) return true;
    const selection = nextModelSelection(selected, intent);
    if (draft) { draft.choose(selection); return true; }

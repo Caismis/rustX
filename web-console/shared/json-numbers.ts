@@ -20,9 +20,6 @@ export function readJson(text: string): JsonReading {
   return exact ? { ok: true, value } : { ok: false, reason: 'number' };
 }
 
-// Evidence belongs to the decoded object, not its rounded numeric value. The
-// WeakMap follows only the lifetime of the native response and does not alter
-// its wire shape. A missing source-token API fails closed for numeric inputs.
 const unrepresentable = new WeakMap<object, Set<string>>();
 export function parseTransportJson(text: string): unknown {
   return JSON.parse(text, function (this: object, key: string, value: unknown, context?: { source?: string }) {

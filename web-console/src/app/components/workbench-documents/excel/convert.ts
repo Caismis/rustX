@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Format-specific parsing into one read-only FortuneSheet representation. */
 import type { ExcelFormat } from './format.ts'
 import { ExcelPreviewError } from './error.ts'
 import type { ExcelLimits, ExcelPreview } from './model.ts'

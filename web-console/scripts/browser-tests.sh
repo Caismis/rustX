@@ -9,13 +9,8 @@ if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
   exit 1
 fi
 if [[ -n ${RUSTX_BROWSER_PREPARED:-} ]]; then
-  # A CI shard runs against inputs built once by the preparation job. They
-  # must match this checkout and runner exactly; a mismatch fails here and is
-  # never repaired by rebuilding (scripts/browser-artifact.ts).
   node scripts/browser-artifact.ts check
 else
-  # Build binaries and fixture together so Cargo unifies their dependency features
-  # once. The Artifact writer is fixture-only, with no product write API.
   cargo build --manifest-path ../Cargo.toml --workspace --bins --example document_artifact_fixture --locked
 fi
 engine=${CONTAINER_ENGINE:-docker}
@@ -44,7 +39,6 @@ trap 'exit 143' TERM
     exec node /opt/rustx-node_modules/@playwright/test/cli.js run-server --host 127.0.0.1 --port 0
   ' >/dev/null
 
-# Wait only for server readiness, never retry a test or a screenshot comparison.
 for attempt in {1..100}; do
   endpoint=$("$engine" logs "$container" 2>&1 | sed -n 's/^Listening on //p')
   if [[ -n $endpoint ]]; then

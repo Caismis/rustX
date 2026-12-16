@@ -13,7 +13,6 @@ type Request = { locator: CanonicalContentLocator; offset: number; total?: strin
 const requestKey = (request: Request) => JSON.stringify([canonicalLocatorKey(request.locator), request.offset, request.total]);
 const object = (value: unknown): Record<string, unknown> => value != null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-/** A frozen window and the live tail keep independent native read owners. */
 function messageHistoryCut(source: Source, locator: CanonicalContentLocator) {
   if ('historyCut' in source) return source.historyCut;
   if (!source.historyFrozen) return;

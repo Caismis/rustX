@@ -1,4 +1,3 @@
-/** Raw browser relay from the WebUI origin to the native App Server endpoint. */
 import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { connect } from 'node:net';

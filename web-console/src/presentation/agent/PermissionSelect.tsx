@@ -8,7 +8,6 @@ import { DialogSurface } from '../primitives/DialogSurface';
 import { IconChevronDownOutline14, IconWarningOutline16, SHIELD_OUTLINE_PATH, SHIELD_OUTLINE_STROKE } from '../primitives/icons';
 import { modalCss } from '../primitives/modalCss';
 import { Checkbox } from '@/components/ui/checkbox';
-/** Closed native-expressible vocabulary supplied by the Workspace adapter. */
 type ApprovalMode = 'plan' | 'automatic' | 'full_access';
 export function PermissionSelect({ value, disabled, choose }: { value?: ApprovalMode; disabled: boolean; choose: (value: ApprovalMode) => void }) {
   const tx = useTranslation();

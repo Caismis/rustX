@@ -117,7 +117,7 @@ it('unknown transmitted Node acquisition cannot bypass existing native residency
   expect(s.claims()).toHaveLength(1);
   await s.client.release('A'); await s.client.release('A');
   expect(s.client.getSnapshot().views.A.attachment).toBe('detached');
-  expect(s.client.getSnapshot().uncertain).toHaveLength(1); // Historical uncertainty is not current claim ownership.
+  expect(s.client.getSnapshot().uncertain).toHaveLength(1);
   expect(s.claims()).toHaveLength(0);
   expect(requests(s).filter(row => row.method === 'session/detach')).toHaveLength(1);
 });
@@ -137,7 +137,6 @@ it('a mismatched native Conversation cannot gain observation authority or retarg
   s.socket.deliver(response); await rejected;
   expect(s.claims()).toHaveLength(1); expect(s.client.getSnapshot().views.A.attachmentObservation).toBeUndefined();
   await s.client.release('A'); expect(s.claims()).toHaveLength(1); expect(requests(s)).toHaveLength(2);
-  // A contradictory receipt cannot prove another target's cleanup identity.
   await s.client.disconnect();expect(s.claims()).toHaveLength(0);
 });
 
@@ -262,7 +261,7 @@ it.each(['capacity', 'validation'] as const)('a revoked unsent control cannot cr
   const before = s.requests.filter(row => row.request.method === 'server/info').length;
   const reused = Array.from({ length: 6 }, () => s.client.request({ method: 'server/info', params: {} }, 'server_info'));
   const sentReads = s.requests.filter(row => row.request.method === 'server/info').slice(before);
-  expect(sentReads).toHaveLength(6); // No leaked or double-held reservation.
+  expect(sentReads).toHaveLength(6);
   sentReads.forEach(row => s.reply(row.request)); await Promise.all(reused);
 });
 
@@ -330,7 +329,6 @@ it('Release retires a switch blocked by RPC capacity before any native transitio
   const switchWork = s.client.switchNode('A', 'right'), refused = expect(switchWork).rejects.toThrow('before dispatch');
   const release = s.client.release('A');
   await expect(s.client.attach('A', 'left')).rejects.toThrow('current Node switch');
-  // The reserved control lane accepts Release despite saturated ordinary reads.
   expect(s.claims()).toEqual([]);
   s.requests.filter(row => row.request.method === 'session/summary').forEach(row => s.reply(row.request));
   await Promise.all([refused, release, ...reads]);
@@ -361,7 +359,7 @@ it('disconnect between switch ACK decoding and lifecycle continuation cannot reo
   s.reply(request); s.socket.close(); await retired;
   await s.connect();
   expect(requests(s).map(row => row.method)).toEqual(['thread/resume', 'session/switchNode']);
-  expect(s.client.getSnapshot().uncertain).toHaveLength(0); // ACK was actually decoded.
+  expect(s.client.getSnapshot().uncertain).toHaveLength(0);
   expect(s.client.getSnapshot().views.A.attachmentIntent).toBe('released');
   await s.client.attach('A'); expect(s.client.target('A').conversation_id).toBe('conversation-right');
   expect(s.claims()).toHaveLength(1);
@@ -377,15 +375,11 @@ async function deletionPreview(s: Server) {
 }
 async function expectSwitchExcludesDeletion(s: Server, revision: string) {
   const before = s.client.getSnapshot(), count = s.requests.length;
-  // A definitive fixture rejection makes the old implementation fail an
-  // assertion, rather than hang waiting for an unimplemented deletion reply.
   s.handlers.set('session/delete', () => ({ type: 'deletion', result: { status: 'stale', session_id: 'A' } }));
   const outcome = s.client.deleteSession('A', revision).then(() => 'admitted', error => String(error));
   const immediatelyAfter = s.client.getSnapshot();
   expect(await outcome).toContain('Node switch');
   expect(immediatelyAfter).toBe(before);
-  // A proven-unsent Switch may settle during the awaited refusal. Deletion
-  // itself changed nothing synchronously and dispatched no request.
   const after = s.client.getSnapshot().views.A, previous = before.views.A;
   expect({ node: after.nodeId, target: after.target, attachment: after.attachment, deleting: after.deleting }).toEqual({ node: previous.nodeId, target: previous.target, attachment: previous.attachment, deleting: previous.deleting });
   expect(s.requests).toHaveLength(count);
@@ -399,7 +393,6 @@ it.each(['ack', 'release', 'closed', 'decoded'] as const)('unsettled switch excl
   const release = phase === 'release' ? s.client.release('A') : undefined;
   if (phase === 'closed') s.socket.deliver({ jsonrpc: '2.0', method: 'session/closed', params: { target: s.client.getSnapshot().views.A.target! } });
   if (phase === 'decoded') {
-    // No await: the ACK is decoded but the lifecycle continuation has not run.
     s.socket.deliver(response);
     s.handlers.set('session/delete', () => ({ type: 'deletion', result: { status: 'stale', session_id: 'A' } }));
     const before = s.client.getSnapshot();

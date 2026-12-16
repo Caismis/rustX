@@ -1,4 +1,3 @@
-/** One Seatbelt-owned kit converter; reused by every document in its Host slot. */
 import { createReadStream } from 'node:fs';
 import { stat, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';

@@ -1,8 +1,6 @@
 import bounds from './fixtures/workflow-run-bounds.json';
 import type { WorkflowFileDocument, WorkflowRunId, WorkflowTraceNode } from '../../protocol/app-server/v96';
 
-/** Shared with the native compiler's inspection_bounds_fixture_is_admissible test.
- * JSON is decoded at this boundary; both documents must pass native admission. */
 export function runBoundsDocument(kind: 'maximum' | 'long_history'): WorkflowFileDocument {
   return structuredClone(bounds[kind]) as WorkflowFileDocument;
 }

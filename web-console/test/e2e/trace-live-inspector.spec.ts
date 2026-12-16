@@ -127,13 +127,11 @@ for (const width of [1440, 390]) test(`historical Trace keeps appending while it
   }
   await expect.poll(() => page.evaluate(() => window.traceFollowingFixture.gaps())).toBe(1);
   await page.screenshot({ path: `/tmp/rustx-trace-history-${width}.png` });
-  // The tail was updated while offscreen, and becomes visible by scrolling alone.
   await port.evaluate(element => { element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event('scroll')); });
   await expect(port.getByText('Live event 44', { exact: true })).toBeVisible();
   await page.evaluate(() => window.traceFollowingFixture.append('Following resumes at the bottom'));
   await expect(port.getByText('Following resumes at the bottom', { exact: true })).toBeVisible();
   await expect.poll(() => port.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(2);
-  // Load the middle boundary through the real control, including virtualization.
   while (await page.evaluate(() => window.traceFollowingFixture.gaps())) {
     await port.evaluate(element => { element.scrollTop = 32 * 30; element.dispatchEvent(new Event('scroll')); });
     const more = port.getByRole('button', { name: 'Load earlier history', exact: true });

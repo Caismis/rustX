@@ -50,9 +50,6 @@ export function useCompactionHistory(client: AppServerClient, sessionId: string 
   const displayed = facts.current ? page?.records ?? resident?.records.map(item => item.head) ?? [] : [];
   const records = new Map(displayed.map(head => [head.activation_id, head]));
   if (facts.current && !facts.head) records.clear();
-  // A page record carries the summary recomputed from the compaction record;
-  // the live snapshot head carries only the short display preview. The record
-  // wins whenever both are present.
   if (facts.current && facts.head && !records.has(facts.head.activation_id)) records.set(facts.head.activation_id, facts.head);
   const markers = facts.current ? [...records.values()].map(head => ({ head,
     command: facts.receipt?.checkpoint_id === head.checkpoint_id || !!resident?.records.find(item => item.head.activation_id === head.activation_id && item.command) }))

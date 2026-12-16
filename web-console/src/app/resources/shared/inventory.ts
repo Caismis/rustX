@@ -54,16 +54,12 @@ export interface ExtensionEntry {
 /** A native preparation or admission status, never a presentation state. */
 export type Preparation = SourceInspection['status'] | WorkflowInspection['status'];
 
-/** The native observation for this identity, or `undefined` when native
- * published none. Absence stays absence: it is never read as `unprepared`,
- * `disabled` or any other status native did not say. */
 function preparationOf(resources: CapabilityInspection, family: ResourceFamily, name: string): Preparation | undefined {
   if (family === 'mcp' || family === 'managed_python') return resources.sources[toolSourceId(family, name)]?.status;
   if (family === 'workflow') return resources.workflows[name]?.status;
   return undefined;
 }
 
-/** The diagnostics native attributed to exactly this resource identity. */
 function diagnosticsOf(resources: CapabilityInspection, family: ResourceFamily, name: string): readonly string[] {
   return resources.resource_diagnostics
     .filter(item => item.subject.kind === 'resource' && item.subject.family === family && item.subject.name === name)
@@ -108,11 +104,6 @@ export function extensionEntries(source: SourceSettings | undefined, scope: Sour
       capability,
     };
   });
-  // A definition this scope authors in its own resource document is a native
-  // fact of that document, and it must stay reachable even before the resource
-  // inspection reports it — otherwise saving a new MCP server or named Agent
-  // would make it vanish from the surface that just created it. The inventory
-  // stays authoritative for every identity it does name.
   const named = new Set(inventoried.map(entry => entry.name));
   const authored = authoredDefinitions(source, scope, family).filter(entry => !named.has(entry.name));
   return [...inventoried, ...authored.map(entry => ({
@@ -125,10 +116,6 @@ export function extensionEntries(source: SourceSettings | undefined, scope: Sour
   }))];
 }
 
-/** The identities this exact scope authors in the family's own resource
- * document, for the two families this protocol can author at all. Native
- * validity is a verdict of the resource inspection, so it is reported here
- * only when the document itself failed to parse. */
 function authoredDefinitions(source: SourceSettings | undefined, scope: SourceScope, family: ResourceFamily):
 readonly { name: string; path: string; valid?: boolean; diagnostic?: string }[] {
   if (!source) return [];

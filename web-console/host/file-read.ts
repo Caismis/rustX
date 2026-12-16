@@ -1,5 +1,4 @@
 import { sameSessionFile } from '../shared/session-file-identity.ts';
-/** Node-only native seam. Never imported by browser code or its protocol log. */
 import type { DeliveryBytes, DeliveryRead } from '../shared/workspaces/host.ts';
 import type { AttachmentTarget, RpcError } from '../../protocol/app-server/v96.ts';
 import { WorkspaceHostError } from '../shared/workspaces/host.ts';
@@ -56,7 +55,6 @@ export function readNativeSource(endpoint: string, credential: string, target: A
   const url = new URL(endpoint);
   if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('Invalid Product Host native endpoint');
   url.pathname = '/product-host/file-read';
-  // Secret is handshake-only, never reflected in the selected subprotocol.
   const socket = new WebSocket(url, ['rustx.product-host.file-read.v5', `rustx-product-host.${credential}`]);
   socket.binaryType = 'arraybuffer';
   return new Promise((resolve, reject) => {
@@ -76,8 +74,6 @@ export function readNativeSource(endpoint: string, credential: string, target: A
       close();
       if (error) reject(error); else resolve(bytes!);
     };
-    // Once dispatch is possible, cancellation retires publication immediately,
-    // but the read slot remains owned until native retirement is acknowledged.
     const abort = () => {
       requestedError = new Error('Product Host file authority revoked');
       if (dispatched) close(); else finish(requestedError);
@@ -176,13 +172,11 @@ export async function openNativeDeliveryPreview(endpoint: string, credential: st
       if (response.error) {
         if (response.result !== undefined || typeof response.error.code !== 'number' || typeof response.error.message !== 'string') return invalid();
         terminal = new NativeFileReadError(response.error);
-        // A valid terminal failure acknowledges its exact physical request even
-        // if later socket retirement is lost. Other in-flight ids still wait.
         if (response.id === 0 && !identity) { openedWitness = true; failedOpen(terminal); }
         else if (response.id === 0 && validationDispatched) { validationWitness = true; failedRetirement(terminal); }
         else if (response.id !== 0) {
           const request = pending.get(response.id); if (!request) return invalid();
-          validationDispatched = false; // A failed page terminates the operation before its final probe.
+          validationDispatched = false;
           pending.delete(response.id); request.reject(terminal);
         }
         socket.close(1000); return;
@@ -202,7 +196,7 @@ export async function openNativeDeliveryPreview(endpoint: string, credential: st
       metadata = { id: response.id, value };
     } catch { invalid(); }
   });
-  socket.addEventListener('error', () => { /* The close event supplies settlement evidence. */ });
+  socket.addEventListener('error', () => {  });
   socket.addEventListener('close', event => {
     ended = true; signal.removeEventListener('abort', abort);
     const physical = !openedWitness && dispatched || pending.size > 0 || validationDispatched && !validationWitness;

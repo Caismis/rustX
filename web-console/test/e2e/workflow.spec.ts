@@ -9,9 +9,6 @@ import { wireProbe } from './wire-probe';
 import { METHOD_POLICY, type MethodName } from '../../../protocol/app-server/method-policy';
 
 test('native Workflow Agent child composes with Chat, Trace, reload and resource inventory', async ({ page }) => {
-  // The 16 MiB authored workflow must finish native attachment inside the
-  // session-open path; slower workers can sit on that hand-off for ~60s on top
-  // of the gated child turns, so this spec needs a wider budget than 120s.
   test.setTimeout(180_000);
   const fixture = await startDogfood('web_workflow_observation'); let passed = false;
   const wire = await wireProbe(page);
@@ -27,8 +24,6 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   const connect = async () => {
     await connectRemote(page, fixture.endpoint, fixture.token);
     await expect(page.getByLabel('Access token')).toBeHidden();
-    // Transport initialization precedes restoration of the selected Session.
-    // Large authored inputs must finish native attachment before replay checks.
     if (session) await wire.attachedTarget(session);
   };
   try {
@@ -39,13 +34,8 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await page.getByLabel('Message', { exact: true }).fill('workflow conformance request');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await fixture.gate('workflow-child-admitted');
-    // Workflow-owned one-shot children open from their own node, with read-only
-    // Chat and Trace rather than continuable Agent controls.
     const child = page.locator('[data-workflow-activation-id]');
     const run = page.locator('[data-workflow-run-id]');
-    // Chat restores request notices independently of the Workflow header.
-    // Chat hides the initial system prompt (Harness hidden rows), so no late
-    // row insertion can move the node under the pointer.
     const openChild = async () => {
       await run.getByRole('button', { name: 'View review', exact: true }).click();
     };
@@ -71,7 +61,6 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     const canvas = page.getByRole('dialog');
     const graphReview = canvas.getByRole('group', { name: /^Agent node review(?:,|$)/ });
     await graphReview.click();
-    // Opening and selecting headers reads no original I/O bodies.
     expect(wire.requests.slice(requestStart).filter(request => request.method === 'session/traceValueRead' || request.method === 'conversation/checkpointValueRead')).toHaveLength(0);
     await canvas.getByRole('tab', { name: 'Input', exact: true }).click();
     await expect(canvas.getByRole('tabpanel')).toContainText('workflow conformance request');

@@ -70,7 +70,6 @@ for (const language of ['en', 'zh']) test(`create ACK renders Conversation befor
   await expect(page.locator('textarea')).toHaveValue('');
   expect((await methods(page)).filter(m => m === 'inbound/queue')).toHaveLength(1);
   expect((await methods(page)).filter(m => m === 'session/setModel')).toHaveLength(0);
-  // The independent catalog owner can now observe native facts.
   await page.evaluate(() => (window as any).startupFixture.resumeCatalog());
   await expect(page.locator('button[data-session-id=created]')).toBeVisible();
   expect(errors).toEqual([]);
@@ -134,7 +133,6 @@ for (const intent of ['explicit', 'preference', 'omitted'] as const) test(`creat
   await begin(page, 'en', false, intent === 'omitted' ? undefined : intent);
   const create = await page.evaluate(() => (window as any).startupFixture.requests().find((r: any) => r.method === 'thread/start'));
   expect(create.params.settings.model).toEqual(intent === 'omitted' ? undefined : { model: 'fixture/second' });
-  // A display-only default changed after draft render and request dispatch.
   if (intent === 'omitted') await page.evaluate(() => (window as any).startupFixture.defaultModel('fixture/second'));
   await release(page, 'thread/start'); await expect.poll(() => methods(page)).toContain('thread/resume'); await release(page, 'thread/resume');
   await expect.poll(() => methods(page)).toContain('inbound/queue');

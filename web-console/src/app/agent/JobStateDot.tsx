@@ -2,7 +2,6 @@
 import { StateDot, type StateDotState } from '../../presentation/primitives/StateDot';
 import { backgroundJobsCss } from './backgroundJobsCss';
 
-/** Keep every visible task loader in phase, as the Harness job list does. */
 function syncSpinner(element: SVGSVGElement | null): void {
   if (!element) return;
   const pin = () => { for (const animation of element.getAnimations?.({ subtree: true }) ?? []) animation.startTime = 0; };

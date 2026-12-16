@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-chat TurnNavigator: a fixed-pitch virtual
-// rail of every known turn with hover/focus previews. rustX supplies the
-// native Attempt outline; an unloaded mark pages its native outline page in
-// before navigating.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { ObservedTurn, ObservedTurnPage, ObservedTurnIdentity } from '../../../../protocol/app-server/v96';
 import type { AppServerClient } from '../../client/app-server';
@@ -12,7 +8,6 @@ import { useTranslation } from '../../locale/react';
 import { currentTurnLocation, turnRail, turnRailRange, TURN_SPACING_PX, RAIL_INSET_PX, type TurnRailItem } from './turn-rail-items';
 import { TURN_PAGE_SIZE, type TurnSelection } from '../../client/transcript';
 
-/** Fade band the mask reserves at a scrollable end. */
 const FADE_PX = 24;
 
 function preferredScrollBehavior(): 'auto' | 'smooth' {
@@ -102,9 +97,7 @@ export function TurnNavigation({ page, currentId, location, loading = false, pen
  return () => { clearTimeout(timer); ++previewOwner.current; };
  }, [readPreview, previewKey, attached, pending, page?.cut.mutation_revision, previewCurrent]);
  const isActive = (item: TurnRailItem) => !!item.id && (active !== undefined ? active === `turn:${item.id}` : !!currentId && turnKey(currentId) === item.id);
- // The owning viewport starts its gesture immediately, before outline I/O.
  const navigate = (item: TurnRailItem) => { ++previewOwner.current; onNavigate(item.turn ? {turn:item.turn,cut:page?.cut} : item.ordinal); };
- // No rail and nothing to recover: no slot layer over the reading surface.
  if (items.count < 2 && !feedbackError) return null;
  return <div className="absolute inset-x-0 top-0 bottom-[var(--dsh-composer-height,0px)] z-[7] px-[calc(var(--dsh-composer-side-clearance)+16px)] [container-type:inline-size] pointer-events-none" data-turn-navigator>
  <TurnRail navigationLabel={tx('agent:reading.turn-navigation')} loading={loading} items={items} activeId={active !== undefined ? active?.slice(5) : currentId && turnKey(currentId)} isActive={isActive}

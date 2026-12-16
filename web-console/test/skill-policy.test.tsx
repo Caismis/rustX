@@ -94,9 +94,6 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
     }
     await waitFor(() => expect(save().disabled).toBe(false));
     fireEvent.click(save());
-    // The refresh this waits on is the catalog refetch the write acknowledges
-    // through a React effect chain; a loaded CI runner can spend more than the
-    // default second on that round trip without any product stall.
     await waitFor(() => {
       expect(heldLists).toBeGreaterThan(0);
       expect(description().matches(':disabled')).toBe(false);
@@ -127,7 +124,6 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
     }
     expect(save().disabled).toBe(true);
   },
-  // This case chains three held catalogs behind the 10s poll above.
   20_000,
 );
 const policy = () => screen.getByRole('combobox', { name: /Skill access$/ });

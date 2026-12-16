@@ -77,7 +77,6 @@ interface CopySnapshot {
   menuOpen: boolean
 }
 
-/** Notify only the old and new row actions; JSON values do not subscribe to hover state. */
 function createCopyStore() {
   let current: CopySnapshot | undefined
   const listeners = new Map<string, Set<() => void>>()
@@ -378,8 +377,6 @@ function JsonString({
   useLayoutEffect(() => {
     if (!expanded) return
     const raw = rawRef.current as HTMLPreElement
-    // Keep raw text within the window and clipping ancestors outside the tree.
-    // Capture scrolling because an ancestor can move the string without resizing it.
     const clips: HTMLElement[] = []
     const tree = raw.closest<HTMLElement>(`.${jsonTreeCss.root}`) as HTMLElement
     for (let parent = tree.parentElement; parent !== null; parent = parent.parentElement) {

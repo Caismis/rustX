@@ -10,7 +10,6 @@ import { spawnOwned } from '../../../dev/src/process.ts';
 import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../../shared/browser-session';
 import { selectCossOption } from './coss-select';
 
-/** Normal local composition: no dogfood helper, provider process, or Host proxy. */
 test('development launcher serves the Web carrier and registers its initial Client Workspace', { tag: '@smoke' }, async ({ page }) => {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-dev-browser-'));
   const root = fileURLToPath(new URL('../../../', import.meta.url));

@@ -190,7 +190,6 @@ it('moves settled tasks out of activity, folds their output, and clears only end
   fireEvent.click(screen.getByRole('button', { name: 'Clear finished jobs' }));
   expect(screen.queryByRole('list')).toBeNull();
   ui.unmount();
-  // A fresh observation reconstructs the native history with the same grouping.
   render(<BackgroundJobsSection jobs={jobs.map(ended)}/>);
   expect(screen.getByRole('button', { name: 'Finished 3' }).getAttribute('aria-expanded')).toBe('true');
 });

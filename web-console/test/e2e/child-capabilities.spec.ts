@@ -34,7 +34,6 @@ test('native child live cuts, independent title, active and file-only resume upl
     const activation = await child.getAttribute('data-activation-id');
     await expect(child.getByText('Live child first chunk.', { exact: true })).toBeVisible();
     expect(wire.requests.some(request => request.method === 'agent/observe')).toBe(true);
-    // Leave a live read, reopen from an authoritative cut, then advance one delta.
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await expect.poll(() => wire.requests.filter(request => request.method === 'agent/observeCancel').length).toBeGreaterThan(0);
     await open();
@@ -50,8 +49,6 @@ test('native child live cuts, independent title, active and file-only resume upl
     await fixture.release(`child-second-${childGate}`);
     await expect(child).toHaveAttribute('data-agent-state', 'inactive');
     await expect(child.getByText('Canonical child final report.', { exact: true })).toBeVisible();
-    // The retained checkpoint can place the committed streaming message before
-    // the loaded tail. Read its older page through the same control as a user.
     const retained = () => wire.responses.find(row => row.method === 'agent/observe'
       && row.result?.observation?.type === 'checkpoint' && row.result.observation.source === 'durable_only'
       && row.result.observation.agent_id === id)?.result.observation;
@@ -66,7 +63,6 @@ test('native child live cuts, independent title, active and file-only resume upl
     }
     await expect(committed).toHaveCount(1, { timeout: 20_000 });
     const card = child.locator('[data-delivery-card]').filter({ has: page.locator('[data-presented-name]', { hasText: 'child-report.md' }) }).first();
-    // Preview and Download must both resolve the bytes sealed by the child's Present call.
     const report = join(fixture.workspaceA, 'child-report.md');
     const original = readFileSync(report);
     writeFileSync(report, '# Later workspace edit\n');
@@ -109,7 +105,6 @@ test('native child live cuts, independent title, active and file-only resume upl
     await expect(tool.locator('img')).toBeVisible();
     await expect.poll(() => tool.locator('img').evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0)).toBe(true);
     expect(wire.requests.some(request => request.method === 'agent/artifactRead' && request.params.agent_id === id)).toBe(true);
-    // The native locator, not the currently loaded Trace page, owns Inspect.
     await tool.getByRole('button', { name: 'Inspect', exact: true }).click();
     await expect(child).toHaveAttribute('data-view', 'trajectory');
     await expect.poll(() => wire.responses.filter(row => row.method === 'agent/traceLocateTool').length).toBe(1);
@@ -121,12 +116,10 @@ test('native child live cuts, independent title, active and file-only resume upl
     await expect(child.getByRole('complementary', { name: 'Event details' })).toBeVisible();
     await page.screenshot({ path: '/tmp/rustx-native-tool-inspect-child.png' });
     await page.getByRole('tab', { name: 'Chat', exact: true }).click();
-    // An empty text field with an attachment resumes the same native Agent.
     await child.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'resume.txt', mimeType: 'text/plain', buffer: Buffer.from('Resume child attachment') });
     await child.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(child.getByText('File-only child continuation completed.', { exact: true })).toBeVisible();
     await expect(child).toHaveAttribute('data-agent-id', id!); await expect(child).toHaveAttribute('data-agent-state', 'inactive');
-    // The child rail spans its original and resumed native Attempts.
     const rail = page.getByRole('navigation', { name: 'Turn navigation', exact: true });
     await expect(rail).toBeVisible();
     const firstTurn = rail.getByRole('button', { name: 'Jump to turn 1', exact: true });
@@ -149,9 +142,6 @@ test('native child live cuts, independent title, active and file-only resume upl
       &&JSON.stringify(note.params.target)===JSON.stringify(parentTarget)).flatMap(note=>transitionFacts(note.params.event));
     const parentAttempt=rootFacts().find(fact=>fact.type==='attempt_started');
     if(!parentAttempt||parentAttempt.type!=='attempt_started')throw new Error('Original Parent Attempt was not observed.');
-    // Returning from the child installs a new checkpoint and registration.
-    // Fold its exact contiguous stream: completed membership may arrive as a
-    // typed patch rather than a full read_domains_updated transcript.
     await expect.poll(()=>{
       return wire.projection(parentTarget)?.transcript.entries?.some(entry=>{
         const process=entry.turn_process;
@@ -178,8 +168,6 @@ test('native child live cuts, independent title, active and file-only resume upl
     await expect(page.getByRole('button', { name: 'Return to latest', exact: true })).toHaveCount(0);
     expect(errors).toEqual([]); passed = true;
   } catch (error) { await page.screenshot({ path: '/tmp/rustx-native-child-failure.png' }).catch(() => {}); console.error(await page.locator('body').innerText().catch(() => 'Page closed')); console.error(fixture.diagnostics());
-    // Live-cut settlement evidence: whether the first response committed, and
-    // what every observe checkpoint/event actually carried. Read-only dump.
     const summarizeEntry = (entry: any) => ({ cursor: entry.cursor, pending: entry.response_pending,
       type: entry.item?.type, id: entry.item?.message?.id, role: entry.item?.message?.role,
       text: entry.item?.message?.content?.map?.((block: any) => block.text ?? block.type)?.join('|')?.slice(0, 80) });

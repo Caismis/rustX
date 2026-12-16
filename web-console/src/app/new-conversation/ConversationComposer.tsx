@@ -37,8 +37,6 @@ export function ConversationComposer({ visible = true, client, host, authority, 
   const [intent, setIntent] = useState<SessionModelConfig>();
   const catalog = useSyncExternalStore(authority.subscribeCatalog, authority.getCatalog);
   const [error, setError] = useNotice(), [menu, setMenu] = useState(false);
-  // Transport transitions never remount this draft: each submission binds the
-  // authority current at its own gesture, and a committed Session survives.
   const transport = useClientSelector(client, transportSelection, sameValue);
   const preference = useModelPreference(transport.endpoint ?? '');
   const submissions = firstSubmissions(client);
@@ -51,9 +49,6 @@ export function ConversationComposer({ visible = true, client, host, authority, 
   }, [binding, initialWorkspace]);
   const live = transport.connection === 'connected' && current();
   const connecting = live && activeView?.attachment === 'attaching' && activeView.attachmentIntent === 'wanted' && !activeView.deleting;
-  // The Workspace catalog belongs to the Product Host authority of this
-  // endpoint, never to an App Server connection generation: a transport flap
-  // re-lists nothing. `current` only fences committing an answer.
   const catalogFailed = useEffectEvent((e: unknown) => { if (current()) setError(String(e)); });
   useEffect(() => {
     let alive = true;
@@ -68,8 +63,6 @@ export function ConversationComposer({ visible = true, client, host, authority, 
   const conversationIdentity = activeView && conversationId ? { session_id: activeView.id, conversation_id: conversationId } : undefined;
   const receiptAuthority = JSON.stringify([transport.generation, activeView?.target]);
   const intake = useAttachmentIntake(client.attachmentIntakes, JSON.stringify([client.getSnapshot().endpoint, client.getSnapshot().authorityId, binding]), receiptAuthority, receiptAuthority, intakeCommitted);
-  // The route owns a draft; acquiring its first native attachment must not
-  // retire selected files. Native target changes still fence upload operations.
   const hasDraftFiles = useSyncExternalStore(intake.subscribe, intake.snapshot).some(file => file.status === 'draft');
   const composer = (block: () => Message | undefined, requestedModel?: SessionModelConfig, permission?: React.ReactNode, model?: React.ReactNode, modelPicker?: ModelPickerState, submitPending = false) => <AgentComposer submitPending={submitPending} draftOwner={editor} draftIdentity={binding} conversationIdentity={conversationIdentity} receiptAuthority={receiptAuthority} modelPicker={modelPicker} onRetainedRemove={flow && (flow.phase === 'paused' || ['failed', 'uncertain'].includes(flow.phase) && flow.failedPhase === 'uploading') ? id => submissions.removeUpload(flow, id) : undefined} onRetainedRecover={flow && ['failed', 'uncertain'].includes(flow.phase) ? retry => { void submissions.recoverUpload(flow, firstSubmitPort(client, host, current, preparePublication), retry); } : undefined} uploadPolicy={client.getSnapshot().capabilities?.upload_policy} intakeOwner={intake} firstSubmission={flow} consumed={active ? consumed : undefined} commandAvailable={active ? id => id === 'model' && connecting || !active.disabled : id => id === 'model'} onCommand={() => {}} submitDisabled={!!block()} active={false}
     permission={permission} model={model} onCancel={() => {}} onUpload={async () => { throw new Error(tx('common:copy.no-session-exists-before-submit')); }} onSend={async () => false}

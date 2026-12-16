@@ -243,10 +243,6 @@ export function JsonObjectEditor({ label, value, change, optional = true, hint }
   const [error, setError] = useNotice();
   const transient = useSettingsFeedback();
   const reflected = useRef(value);
-  // Unparsed text is editor-local and never a draft, so the transaction owner
-  // cannot reset it through the value alone: a discard or reviewed revision
-  // may present the very value this editor already reflects. The owner's
-  // reset generation resynchronizes it; any other render keeps the text.
   const resets = useContext(UnitReset);
   const seen = useRef(resets);
   useLayoutEffect(() => {

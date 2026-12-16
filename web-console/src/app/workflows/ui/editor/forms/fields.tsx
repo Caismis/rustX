@@ -81,10 +81,6 @@ export function jsonCommand(address: FieldAddress): FieldCommand {
   };
 }
 
-/** A JSON value edited as text at `address`. Its unapplied text belongs to
- * the editor (see `useFieldDraft`); blur, Ctrl/Cmd+Enter, Save or Check
- * request its application, which the editor accepts only when it parses
- * within the browser number contract. */
 /** `line` edits a scalar (a number) on one line. */
 export function JsonField({ label, hint, value, rows = 6, line, address }: { label: string; hint?: ReactNode; value: unknown; rows?: number; line?: boolean; address: FieldAddress }) {
   const describe = useFieldError();
@@ -108,10 +104,10 @@ export function DraftTextField({ label, value, address, multiline, compact, bare
   const describe = useFieldError();
   const command = jsonCommand(address);
   const field = useFieldDraft({ address, canonical: JSON.stringify(value), command: compact
-    ? (document, text) => { try { if (typeof JSON.parse(text) === 'string' && !JSON.parse(text).trim()) return fieldText(document, address) === undefined ? { status: 'unchanged' } : { status: 'applied', document: setField(document, address, undefined) }; } catch { /* The JSON command reports it. */ } return command(document, text); }
+    ? (document, text) => { try { if (typeof JSON.parse(text) === 'string' && !JSON.parse(text).trim()) return fieldText(document, address) === undefined ? { status: 'unchanged' } : { status: 'applied', document: setField(document, address, undefined) }; } catch {  } return command(document, text); }
     : command });
   let text = field.text;
-  try { const parsed: unknown = JSON.parse(field.text); if (typeof parsed === 'string') text = parsed; } catch { /* Kept detached text remains inspectable. */ }
+  try { const parsed: unknown = JSON.parse(field.text); if (typeof parsed === 'string') text = parsed; } catch {  }
   const control = (id?: string, describedBy?: string) => multiline
     ? <Textarea id={id} data-workflow-field={encodeField(address)} aria-label={compact ? label : undefined} aria-describedby={describedBy} unstyled className={bare ? editorCss.bareTextarea : clsx(editorCss.input, editorCss.textarea)} rows={bare ? 1 : undefined} placeholder={placeholder} value={text} aria-invalid={!!field.error || undefined} onChange={event => field.change(JSON.stringify(event.target.value))} onBlur={field.apply} />
     : <TextInput unstyled id={id} data-workflow-field={encodeField(address)} aria-label={compact ? label : undefined} aria-describedby={describedBy} className={compact ? editorCss.titleInput : editorCss.input} placeholder={placeholder} value={text} aria-invalid={!!field.error || undefined} onChange={event => field.change(JSON.stringify(event.target.value))} onBlur={field.apply} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.currentTarget.blur(); field.apply(); } }} />;

@@ -65,7 +65,6 @@ function step(at: unknown, component: FieldStep): unknown {
   return at !== null && typeof at === 'object' && !Array.isArray(at) && Object.hasOwn(at, name) ? (at as Record<string, unknown>)[name] : MISSING;
 }
 
-/** The node or block an address is rooted in, or `MISSING`. */
 function root(document: WorkflowDocument, address: FieldAddress): unknown {
   if (address.domain?.kind === 'workflow') return document;
   const block = blockAt(document, address.block);
@@ -79,8 +78,6 @@ function root(document: WorkflowDocument, address: FieldAddress): unknown {
   return nodeAt(block, address.node) ?? MISSING;
 }
 
-/** The array lengths along an address, so an item that moved into an index
- * is never taken for the item that held it; `undefined` when missing. */
 function shape(document: WorkflowDocument, address: FieldAddress): number[] | undefined {
   let at = root(document, address);
   const lengths: number[] = [];
@@ -184,7 +181,6 @@ export function renameAddress(address: FieldAddress, renamed: FieldAddress, to: 
     if (owner.node !== renamed.node) return address;
     return { ...address, block: [...renamed.block, { ...owner, node: to }, ...address.block.slice(depth + 1)] };
   }
-  // Schema-property drafts follow their contract's explicit key rename.
   const property = renamed.path.at(-1);
   if ((renamed.path.at(-2) === 'properties' || renamed.path.at(-2) === 'variables') && typeof property === 'object'
     && address.block.length === depth && address.node === renamed.node

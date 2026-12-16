@@ -80,7 +80,6 @@ export interface DockSurfaceProps {
   readonly onRoom?: (fits: ReadonlyMap<PaneId, HalvesFit>) => void
 }
 
-/** A divider drag: the split it moves and the fractions it started from. */
 interface DividerDrag {
   readonly splitId: SplitId
   /** The boundary being moved: between child `index` and `index + 1`. */
@@ -93,7 +92,6 @@ interface DividerDrag {
   readonly sizes: readonly number[]
 }
 
-/** What the gesture is currently showing, before anything settles. */
 interface Preview {
   readonly draggingTabId: TabId | undefined
   readonly dropTarget: DropTarget | undefined
@@ -102,17 +100,10 @@ interface Preview {
 
 const NO_PREVIEW: Preview = { draggingTabId: undefined, dropTarget: undefined, sizes: undefined }
 
-/** Nothing measured yet: every pane fits until a reading says otherwise. */
 const NO_FITS: ReadonlyMap<PaneId, HalvesFit> = new Map()
 
-/** The default policy for the omitted callbacks: every pane offers the add control, every tab its close. */
 const ALWAYS = (): boolean => true
 
-/**
- * Resolve where a pointer sits inside the docked surface. An edge zone is only
- * offered where the split it would make is allowed: within the pane budget and
- * with room for two halves; otherwise the release is not a move at all.
- */
 function hitTest(
   root: HTMLElement,
   x: number,
@@ -144,17 +135,14 @@ function hitTest(
   return undefined
 }
 
-/** Fractions a divider drag has reached, clamped to the pane minimum. */
 function draggedSizes(drag: DividerDrag, x: number, y: number, minimum: number): readonly number[] {
   const moved = (drag.axis === 'row' ? x : y) - drag.origin
   const delta = drag.extent > 0 ? moved / drag.extent : 0
   return clampSizes(dividerSizes(drag.sizes, drag.index, delta), minimum)
 }
 
-/** Fractions closer than this are the same split: renormalizing recorded sizes moves them by no more. */
 const SIZE_TOLERANCE = 1e-9
 
-/** Whether two fraction lists describe the same split. */
 function sameSizes(a: readonly number[], b: readonly number[]): boolean {
   return a.length === b.length && a.every((size, index) => {
     const other = b[index]
@@ -162,7 +150,6 @@ function sameSizes(a: readonly number[], b: readonly number[]): boolean {
   })
 }
 
-/** The split tree and the gestures over it. */
 function Surface({
   state, canSplit, canAddTab, canCloseTab, intents, labels, renderTab, renderTabTitle, renderTabMenuItems, chrome, onRoom,
   draw,
@@ -174,7 +161,6 @@ function Surface({
   const [fits, setFits] = useState(NO_FITS)
   const begin = useGesture(() => { setPreview(NO_PREVIEW) })
 
-  /** Run `use` on the surface element, which every commit and every press inside it has mounted. */
   const withSurface = useCallback((use: (root: HTMLElement) => void): void => {
     const root = surface.current
     /* v8 ignore next -- ref-null guard: the surface div renders unconditionally. */
@@ -182,10 +168,6 @@ function Surface({
     use(root)
   }, [])
 
-  // The room rule reads pixels, which the layout state does not carry: measure
-  // after every commit (a split, a divider drag, a closed tab all move panes)
-  // and whenever the surface itself is resized (the embedder's column dragged
-  // wider or narrower). A reading that changed nothing renders nothing.
   const remeasure = useCallback((): void => {
     withSurface((root) => {
       const next = measurePaneFits(root, hideSplitWhenBlocked)
@@ -202,7 +184,6 @@ function Surface({
     return () => { observer.disconnect() }
   }, [remeasure])
 
-  /** Why a pane cannot split right now: the budget first, then its own width. */
   const splitBlock = (paneId: PaneId): SplitBlock | undefined => {
     if (!canSplit) return 'budget'
     return fitOf(fits, paneId).row ? undefined : 'width'
@@ -214,9 +195,6 @@ function Surface({
     onSplitPane: intents.splitPane.bind(intents),
     onAddTab: intents.addTab.bind(intents),
     onCloseTab: intents.closeTab.bind(intents),
-    // A press is not yet a drag: the chip lifts, and the drop preview follows,
-    // once the pointer has travelled the threshold. A release before that is a
-    // click and reports nothing here.
     onTabPressed: (tabId, event) => {
       withSurface((root) => {
         const startX = event.clientX
@@ -262,9 +240,6 @@ function Surface({
         extent: split.axis === 'row' ? box.width : box.height,
         sizes: split.sizes,
       }
-      // A release that left the fractions where they were — a click on the
-      // divider, a drag returned to its start, or one pushed further into the
-      // clamp — is not a resize and reports nothing.
       begin(event.currentTarget, event.pointerId, {
         move: (moved) => {
           setPreview({ ...NO_PREVIEW, sizes: { splitId, sizes: draggedSizes(drag, moved.clientX, moved.clientY, minPaneFraction) } })

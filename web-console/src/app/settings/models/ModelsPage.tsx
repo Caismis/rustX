@@ -67,7 +67,6 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   }), shallowEqual);
   const providers = catalogEntries<ProviderView>(source, scope, 'providers');
   const catalog = catalogEntries<Model>(source, scope, 'models');
-  // Keep models editable while their provider is missing or its source is invalid.
   const unconfigured = new Set(draftedProviders);
   for (const entry of catalog) {
     const model = entry.authored ?? entry.effective;
@@ -80,8 +79,6 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   ];
   const requested = focus?.kind === 'provider' ? focus.id : focus?.kind === 'model' ? focus.provider : undefined;
   const missing = !!requested && !navigationProviders.some(entry => entry.id === requested);
-  // The detail view exists only for a focused provider; the list never picks
-  // one for the user.
   const selected = missing ? undefined : requested;
   useLayoutEffect(() => {
     const previous = previousProvider.current;
@@ -91,9 +88,6 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
       onFocus(undefined);
       landing.current?.focus();
     } else if (previous !== selected && selected) {
-      // Opening a detail swaps the list out, dropping the clicked card's
-      // focus to <body>. Move it into the detail — unless the page itself
-      // is hidden (an authority replacement may keep it mounted inert).
       const el = landing.current;
       if (el && !el.closest('[hidden]')) el.focus();
     }
@@ -114,10 +108,6 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
     return !!model && !!provider && !model.hidden && !provider.hidden;
   });
   const application = observedResult(unitApplication(source.application, 'provider'));
-  // Every detail boundary (provider back, model open, model close) resolves
-  // unsaved intent through the guard: a draft kept alive behind an unmounted
-  // editor belongs to its own editing task, and Save on the next detail must
-  // never sweep it silently.
   const guard = useNavigationGuard();
   const saving = usePageTransaction()?.saving ?? false;
   const focusWithGuard = (next?: PageFocus['models']) => guard.guard(() => onFocus(next));
@@ -194,8 +184,6 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   </SettingsPageShell>;
 }
 
-/** One provider row of the list: icon, truncated name, protocol and model count,
- * the instant show/hide Switch a level-1 list keeps, and a compact chevron link. */
 function ProviderCard({ entry, revision, scope, modelCount, onOpen }: {
   entry: CatalogEntry<ProviderView>; revision: string; scope: SourceScope; modelCount: number; onOpen: () => void;
 }) {
@@ -302,7 +290,6 @@ function ModelDialog({ source, scope, revision, id, provider, suggestDeepSeek, o
     const model = entry.authored ?? entry.effective;
     return entry.id === `${owner}/${wireId}` || model?.provider === owner && model.id === wireId;
   });
-  // Model metadata from the matching DeepSeek template in ZCode's catalog.
   const suggestions = creating && suggestDeepSeek ? ['deepseek-flash', 'deepseek-v4-pro'].filter(id => !duplicate(provider ?? '', id)) : [];
   return <DialogSurface open title={title} onClose={close} overlayClassName={modelsCss.overlay} className={`${settingsContentCss.settings} ${modelsCss.modelDialog}`} contentRef={dialog}
     initialFocus={() => {
@@ -339,8 +326,6 @@ function DefaultModelSelection({ value, change, models, profiles }: ModelSelecti
   const tx = useTranslation();
   const choices = new Set(models);
   const model = value.model && choices.has(value.model) ? value.model : null;
-  // A new primary selection uses its own preset's parameters and output
-  // budget. The auxiliary models are configured independently in the source.
   const { profile, request_params: _params, max_output_tokens: _limit, ...selection } = value;
   return <>
     <div className={modelsCss.defaultChoices}>
@@ -421,9 +406,6 @@ type RequestFields = Pick<ModelLayer, 'profile' | 'max_output_tokens' | 'request
 const REQUEST_FIELD_LABELS = {
   default: { profile: 'settings:models-page.profile', limit: 'settings:models-page.output-limit', params: 'settings:models-page.request-parameter-overrides' },
 } as const satisfies Record<string, Record<string, TranslationKey>>;
-/** A selection's Profile, output budget and explicit overrides. An omitted
- * Profile selects the Model's own default; an override may not repeat a key
- * the selected Profile declares, which native reports. */
 function ModelRequestFields<T extends RequestFields>({ value, change, profiles, variant = 'default', showProfile = true }: { value: T; change: (next: T) => void; profiles: readonly string[]; variant?: keyof typeof REQUEST_FIELD_LABELS; showProfile?: boolean }) {
   const tx = useTranslation();
   const labels = REQUEST_FIELD_LABELS[variant];
@@ -442,8 +424,6 @@ export function ModelProfileChoice({ label, profile, profiles, onChange }: {
   const tx = useTranslation();
   const choices = new Set(profiles);
   if (profile) choices.add(profile);
-  // Empty id is not a valid Explicit Profile; the blank option clears back to
-  // the model default through the empty-string sentinel handled by callers.
   return choices.size > 0 ? <Choice label={label} value={profile ?? ''}
     options={[['', tx('settings:copy.model-default-profile')], ...[...choices].map(id => [id, id] as const)]}
     onChange={onChange}/> : null;

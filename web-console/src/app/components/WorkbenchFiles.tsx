@@ -41,8 +41,6 @@ const IGNORED_SEARCH_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', '
 const MAX_SEARCH_MATCHES = 200;
 const MAX_SEARCH_PAGES = 250;
 
-/** Search owns independent cursors. Keep only the current page on each ancestor,
- * so searching never consumes a tree continuation or fills the tree cache. */
 async function* searchFiles(call: WorkbenchCall, query: string, signal: AbortSignal): AsyncGenerator<string[], string[]> {
   type Level = { path: string; page?: WorkbenchResult; index: number };
   const stack: Level[] = [{ path: '', index: 0 }];

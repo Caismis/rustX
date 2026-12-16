@@ -315,7 +315,6 @@ export class RunPresentationCache {
     const key = this.cacheKey(header);
     const hit = this.entries.get(key);
     if (hit) {
-      // Refresh insertion order for bounded LRU eviction.
       this.entries.delete(key);
       this.entries.set(key, hit);
       return { document: hit, layoutComputed: false };

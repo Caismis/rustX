@@ -51,7 +51,6 @@ const SHIKI_PRE_PROPS = {
  tabIndex: 0,
 } as const
 
-/** Completed-line group size; React reconciles groups while the DOM remains line-for-line identical. */
 const STREAMING_LINE_GROUP_SIZE = 32
 
 function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
@@ -70,13 +69,7 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
  const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
  const rootRef = useRef<HTMLDivElement>(null)
  const highlighting = useViewportHighlighting(rootRef, lang)
- // Re-render when a lazy grammar finishes loading, so a fence that showed plain
- // text while its language's grammar imported picks up highlighting. The
- // snapshot value is opaque; only its change across renders drives the memo.
  const loaded = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount, grammarLoadCount)
- // Streaming state lives in refs mutated inside the memo (the MarkdownText
- // streaming-cache pattern): the session's caches carry across chunks only
- // because the owner keys this instance stably while the fence grows.
  const sessionRef = useRef<StreamingHighlightSession | null>(null)
  const lineCacheRef = useRef<{
  code: string
@@ -89,8 +82,6 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
  body: ReactNode
  } | null>(null)
  const streamedBody = useMemo(() => {
- // Settlement is a boundary, not another cache mode. Never retain a
- // streaming tree based on whether a lazy grammar happened to load in time.
  if (streaming !== true || !highlighting) {
  sessionRef.current = null
  lineCacheRef.current = null

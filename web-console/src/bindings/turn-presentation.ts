@@ -23,8 +23,6 @@ export function turnPresentation(entries: readonly RuntimeClientTranscriptEntry[
     const text = closing?.item.type === 'message' && closing.item.message.role === 'assistant' ? closing.item.message.content.flatMap(block => block.type === 'text' || block.type === 'refusal' ? [block.text] : []).join('') : '';
     nodes.push({ kind: 'tail', key, response, text });
   }
-  // Native cursors seat non-successful controls even when the anchor member is
-  // outside this page. Membership is never inferred from neighboring entries.
   const controls = new Map<string, TurnProcessView>();
   for (const entry of entries) {
     const process = entry.turn_process ?? (entry.item.type === 'attempt_terminal' ? entry.item.turn : undefined);

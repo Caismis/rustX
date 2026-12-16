@@ -2,7 +2,6 @@ import type { McpWrite } from '../../../../../protocol/app-server/v96';
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const PERMISSION_VALUES = new Set(['default', 'allow', 'ask', 'deny']);
 
-/** Complete three-mode permission object: all modes required, native enum only. */
 function parseResourcePermissions(value: unknown, label: string): void {
   if (!record(value)) throw new Error(`${label} must be an object`);
   for (const mode of ['plan', 'automatic', 'full_access'] as const) {
@@ -30,15 +29,12 @@ export function parseMcpJson(text: string): Record<string, McpWrite> {
     for (const key of ['env', 'headers']) if (definition[key] != null && (!record(definition[key]) || Object.keys(definition[key]).length)) throw new Error('Literal credentials are not supported; use environment references');
     const keys = ['type','url','command','args','cwd','env','headers','sensitive_env','sensitive_headers','permissions','tools'];
     for (const key of Object.keys(definition)) if (!keys.includes(key)) throw new Error('Unsupported field');
-    // Omitted or null permissions inherit native defaults; an authored object
-    // must supply the complete three-mode ResourcePermissionSet, including default.
     if (definition.permissions != null) parseResourcePermissions(definition.permissions, 'permissions');
     if (definition.tools != null) {
       if (!record(definition.tools)) throw new Error('tools must be an object');
       for (const tool of Object.values(definition.tools)) {
         if (!record(tool)) throw new Error('each tool must be an object');
         for (const key of Object.keys(tool)) if (key !== 'permissions') throw new Error('Unsupported field');
-        // Exact-tool permissions are optional/nullable; `{}` and `{permissions:null}` are legal.
         if (tool.permissions != null) parseResourcePermissions(tool.permissions, 'tool permissions');
       }
     }

@@ -4,8 +4,6 @@ import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { choose, connectRemote, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, savePage } from './shell-actions';
 
-// Model/provider creation and shared API format have their own real-native
-// coverage in model-authoring.spec.ts. This flow covers the other settings.
 test('Workspace settings save permissions and features, and keep configuration repair actionable without diagnostics dumps', async ({ page }) => {
   const fixture = await startDogfood();
   const errors: string[] = [];
@@ -91,8 +89,6 @@ test('Workspace settings save permissions and features, and keep configuration r
     await settings.screenshot({ path: test.info().outputPath('settings-repair-needed.png') });
     writeFileSync(file, authored);
     await settings.getByRole('button', { name: 'Rescan configuration files', exact: true }).click();
-    // The rescan's reread must land before customizing: its adoption re-derives
-    // the follow-global state and would drop a customization staged mid-flight.
     await expect(settings.locator('[data-lifecycle="ready"]')).toBeVisible();
     await enableWorkspaceCustomization(page);
     const timeout = settings.getByRole('form', { name: 'Model timeout', exact: true });

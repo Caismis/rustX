@@ -1,6 +1,4 @@
 // @vitest-environment node
-/** Product Host policy/lifetime tests. Native credential enforcement is covered
- * by the real Rust socket regression and browser acceptance, not this carrier. */
 import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';

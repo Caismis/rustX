@@ -49,9 +49,6 @@ export function TaskManagerPage({ client, sessionId, openSession }: { client: Ap
   const creation = taskCreation(client);
   const [creating, setCreating] = useState(false);
   const newTask = () => setCreating(true);
-  // Focus restoration is the drawer's contract: finalFocus on the popup below
-  // targets the row that opened it for every close path (close button, Escape,
-  // backdrop, swipe), not only the synchronous click path.
   const closeDetail = () => setSelected(undefined);
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);

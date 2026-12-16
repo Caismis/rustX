@@ -66,7 +66,6 @@ const hasBody = (entry: RuntimeClientTranscriptEntry) => entry.item.type === 'co
   ? hasConfigurationChangeRow(entry.item.change)
   : entry.item.type !== 'message' || entry.item.message.role !== 'tool' && !isContextInjection(entry.item.message);
 const noopReveal = () => {};
-/** The turn's own header is the visible disclosure when its content folds. */
 function turnProcessControl(owner: string | undefined, element: HTMLElement): HTMLElement | null {
   if (owner === undefined) return null;
   return [...element.ownerDocument.querySelectorAll<HTMLElement>('[data-turn-process]')]
@@ -91,7 +90,6 @@ export interface RequestFeedback {
 }
 
 type FlowRow = ReactElement<{ hidden?: boolean; 'data-chat-trailing-process'?: boolean; 'data-chat-after-process'?: boolean }>;
-/** A retained hidden seat must not interrupt the next visible header boundary. */
 function withProcessSpacing(rows: (FlowRow | null)[]) {
   let afterProcess = false;
   return rows.map(row => {
@@ -168,8 +166,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   if (headOwners.current.scope !== toolScope || headOwners.current.client !== presentationClient.current || headOwners.current.presentation !== presentation?.owner)
     headOwners.current = { scope: toolScope, client: presentationClient.current, presentation: presentation?.owner, values: new Map(), display: new Map() };
   const canonical = conversation(snapshot);
-  // Pending input belongs to the mailbox until the runtime adopts it.
-  // A retained history page and the live mailbox can come from different cuts.
   const mailbox = snapshot.inbound?.pending ?? [];
   const waitingIds = new Set(mailbox.map(row => row.message.id));
   const transcript = transcriptPresentation(history, snapshot.transcript);
@@ -189,12 +185,9 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     return (cursor == null ? undefined : recovery.drafts.get(cursor)?.provenance) ?? (id ? provenanceById.get(id) : undefined);
   };
   const visibleDescriptor = (descriptor: RuntimeClientMessageDescriptor) => descriptorProvenance(descriptor) !== 'superseded';
-  // Canonical block counts also discover new live messages alongside a frozen window.
   const allDescriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, [], false).filter(visibleDescriptor);
   const visibleMessage = (message: MessageBlock) => !waitingIds.has(message.id) && provenanceById.get(message.id) !== 'superseded';
   const original = transcript.filter(entry => entry.item.type !== 'message' || visibleMessage(entry.item.message));
-  // A bounded native header may publish only its descriptor. Keep the already
-  // observed display member; this never inserts a canonical body or T row.
   const retainedDescriptors = history?.window ? [] : allDescriptors.filter(descriptor => descriptor.role === 'assistant' && descriptor.identity
     && headOwners.current.display.get(descriptor.identity)?.head.owner && descriptor.identity !== canonical.streaming?.message_id
     && !canonical.messages.some(message => message.id === descriptor.identity)
@@ -216,8 +209,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   });
   const descriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, loaded, !!history?.window).filter(descriptor => visibleDescriptor(descriptor) && !isContextInjection(descriptor) && !(descriptor.identity && waitingIds.has(descriptor.identity)));
   const entries = approvalProcessEntries(loaded, descriptors, snapshot.conversation_id);
-  // Harness Chat hides system-prompt and ordinary Context rows; committed
-  // Tool changes arrive as their own transcript facts, never from requests.
   const retryMessageIds = new Set([
     ...loaded.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []),
     ...descriptors.flatMap(descriptor => descriptorId(descriptor) ?? []),
@@ -260,8 +251,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       for (const item of batch.head?.items ?? []) recordMention(key, item.file?.path);
     }
   }
-  // The map is rebuilt only when the mentioned paths change, so streaming
-  // deltas do not re-parse every settled Markdown body through new context.
   const mentionKey = JSON.stringify([...turnMentionMap].filter(([, paths]) => paths.size > 0)
     .map(([key, paths]) => [key, [...paths].sort()]));
   const turnMentions = useMemo(() => {
@@ -335,9 +324,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const latestResponse = responses.reduce<typeof responses[number] | undefined>((latest, row) => !latest || BigInt(row.cursor) > BigInt(latest.cursor) ? row : latest, undefined)?.response;
   const latestUser = entries.filter(entry => entry.item.type === 'message' && isUser(entry.item.message)).at(-1);
   const durableIds = new Set(entries.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []));
-  // Placement is a property of the authoritative status window and the runtime
-  // facts each composition carries, never of what this page happens to hold: an
-  // anchor outside the loaded transcript simply draws nothing until it is paged in.
   const placement = agentStatusPlacement(snapshot.statuses);
   const process = turnProcesses(entries, placement, snapshot.conversation_id, descriptors);
   const interactionSubjects = new Map(entries.flatMap(({ item }) => item.type === 'interaction_requested' ? [[JSON.stringify([item.attempt_id, item.interaction_id]), item.subject] as const] : []));
@@ -353,8 +339,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   };
   const runs = workflows?.runs.filter(run => run.id.conversation_id === snapshot.conversation_id) ?? [];
   const workflowPanels = (selected: typeof runs) => selected.map(run => <WorkflowRunPanel key={workflowKey(run.id)} run={run} pending={snapshot.pending_interactions}/>);
-  // A tool-started run belongs to its invocation, including while only the
-  // live head or a bounded descriptor of that message is available.
   const invocationPanels = (owner: StepMessageHead['owner'] | null, tools: readonly ForegroundToolExecution[] = [], blocks: readonly (AssistantContentBlock | InFlightBlock)[] = []) =>
     workflowPanels(runs.filter(run => owner?.conversation_id === run.id.conversation_id && run.id.origin.type === 'tool'
       && owner.attempt_id === run.id.origin.attempt_id && run.tool_call_id != null
@@ -386,8 +370,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       || descriptorOrder.has(candidate.message.id) && descriptorOrder.get(candidate.message.id)! > position);
     heads.splice(before < 0 ? heads.length : before, 0, head);
   }
-  // A deferred transcript member is a real position in the same sequence as
-  // inline entries. The first member after a compaction owns the boundary.
   const compactionBoundaries = new Set(compactions.flatMap(({ head }) => {
     const positions = [...transcriptPositions, ...heads.flatMap(item => item.cursor == null ? [] : [item.cursor])]
       .filter(cursor => BigInt(cursor) > BigInt(head.transcript_anchor))
@@ -464,8 +446,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         ? <Message message={member.entry.item.message} include={member.blocks} tools={toolsOf(member.entry)}/> : audit(member.entry)}</div>)}
     </StepGroup></div>;
   });
-  // A canonical correction of a message without a published process keeps
-  // the same seats, block keys and disclosure state as its streaming form.
   const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, actions }: { streaming?: boolean; actions?: ReactNode; } = {}) => {
     const segments: {process:boolean; indices:number[]}[]=[];
     blocks.forEach((block,index)=>{
@@ -529,7 +509,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const startedAt = runningAttempt && (latestTurn?.attempt_id != null && latestTurn.attempt_id === runningAttempt.attempt_id ? latestTurn.started_at
     : entries.find(entry => entry.turn_process?.conversation_id === snapshot.conversation_id && attemptOwnerKey(entry.turn_process)===attemptOwnerKey({conversation_id:snapshot.conversation_id,...runningAttempt}))?.turn_process?.started_at);
   const startTime = startedAt ? Date.parse(startedAt) : undefined;
-  // Inline and deferred members share one disclosure in displayed transcript order.
   const renderedHeaders = new Set<string>();
   const firstHeader = (key: string) => {
     if (renderedHeaders.has(key)) return false;
@@ -589,14 +568,11 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   const inputs: InputNode[] = [];
   if (!history?.window) {
     for (const submission of accepted) {
-      // Queue and steer echoes are not provider receipt. Only an idle opening
-      // prompt is echoed, and only until its adopted transcript row arrives.
       if (submission.placement === 'transcript' && !waitingIds.has(submission.messageId) && !durableIds.has(submission.messageId)
         && !messages.some(message => message.id === submission.messageId)
         && !(submission.sendingInputId && pendingInputs.has(submission.sendingInputId))) inputs.push({ kind: 'accepted', submission });
     }
   }
-  // An idle opening echo precedes the running status until its adopted row arrives.
   if (inputs.length) {
     const at = nodes.findIndex(node => node.kind === 'streaming'
       || node.kind === 'head' && activeOwner && node.head.owner && attemptOwnerKey(node.head.owner) === attemptOwnerKey(activeOwner)

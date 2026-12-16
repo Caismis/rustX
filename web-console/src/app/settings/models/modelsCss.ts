@@ -47,8 +47,6 @@ export const modelsCss = {
   reasoningOrder: 'mt-3 min-w-0 flex flex-col gap-2',
   reasoningHeading: 'flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium text-foreground',
   reasoningList: 'pl-5 my-1 flex flex-col gap-1.5 list-decimal',
-  // The <li> keeps list-item display so the decimal ::marker renders; the
-  // row layout lives on the inner wrapper (reasoningItemRow).
   reasoningItem: 'py-0.5',
   reasoningItemRow: 'flex items-center gap-1.5',
   reasoningItemName: 'flex-1 min-w-0 wrap-anywhere text-[13px] text-foreground',

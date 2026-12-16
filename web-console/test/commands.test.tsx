@@ -235,7 +235,6 @@ describe('successful command draft consumption', () => {
       fireEvent.click(screen.getByRole('button', { name }));
     }
     await act(async () => server.reply(request));
-    // Regenerate leaves for the new branch, where this response no longer exists.
     await waitFor(() => expect((screen.queryByRole('button', { name }) as HTMLButtonElement | null)?.disabled ?? false).toBe(false));
     expect(methods().filter(item => item === method)).toHaveLength(1);
   });
@@ -552,11 +551,11 @@ describe('typed native operations and continuation fencing', () => {
     await expect(scope.openNode('other-node', 'other-conversation')).rejects.toThrow('accepted inbound');
     expect(methods()).not.toContain('session/branch'); expect(methods()).not.toContain('session/switchNode');
     expect(available(commands.find(command => command.id === 'compact')!, false, false, executionIdle(view()))).toBe(true);
-    await act(async () => { server.client.compact('A'); await server.waitFor('context/compact', 1); }); // native maintenance permits pending inbound
+    await act(async () => { server.client.compact('A'); await server.waitFor('context/compact', 1); });
     expect(methods().filter(method => method === 'context/compact')).toHaveLength(1);
     await act(() => server.update('A', { ...history, inbound: { pending: [pending] } }));
-    expect(view().submissions ?? []).toEqual([]); // exact MessageId reconciliation, not browser removal
-    expect(executionIdle(view())).toBe(false); // authority now owns the blocking fact
+    expect(view().submissions ?? []).toEqual([]);
+    expect(executionIdle(view())).toBe(false);
     await act(() => server.update('A', { ...history, messages: [{ role: 'user', ...pending.message }], inbound: {} }));
     expect(executionIdle(view())).toBe(true);
     expectTailSwitching(false);
@@ -584,7 +583,7 @@ describe('typed native operations and continuation fencing', () => {
   });
   it('Retry keeps the source selected when the upload page lacks a receipt', async () => {
     const { scope, fixture, selection } = await subject();
-    fixture.content.shift(); // Only the original upload remains in this message.
+    fixture.content.shift();
     server.handlers.set('session/editorRead', request => {
       if (request.method !== 'session/editorRead') throw new Error('wrong method');
       return { type: 'editor_page', page: { locator: request.params.locator, block_index: 0, next_block: null, chunk: null, upload: null } };
@@ -728,16 +727,12 @@ describe('typed native operations and continuation fencing', () => {
       expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
       expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
       expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
-      // The initial cold read and its attachment's supplementary read occupy
-      // both metadata slots. Retry must finish before either is answered.
       expect(methods().filter(method => method === 'session/settings')).toHaveLength(2);
       server.reply(coldSettings);
       const newer = await server.waitFor('session/settings', 3);
       server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/new-claim' }));
       server.reply(newer);
       await waitFor(() => expect(server.client.getSnapshot().views.A.settings?.cwd).toBe('/workspace/new-claim'));
-      // A supplementary read belongs to its original claim. Receiving it only
-      // after Retry must not overwrite metadata from the new attachment.
       server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/old-claim' }));
       await act(async () => server.reply(oldSettings));
       expect(server.client.getSnapshot().views.A.settings?.cwd).toBe('/workspace/new-claim');
@@ -926,7 +921,6 @@ it.each(['before dispatch', 'after dispatch', 'after commit'] as const)('explici
   expect(view).toMatchObject({ attachment: 'detached', nodeId: 'other-node', nodeConversationId: 'other-conversation' });
   expect(view.target).toBeUndefined(); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before); expect(methods()).not.toContain('inbound/queue');
-  // Explicit recovery uses the truthful selected Node; it does not replay Switch.
   server.held.delete('session/switchNode'); await server.client.attach('A');
   expect(server.client.target('A').conversation_id).toBe('other-conversation'); expect(methods().filter(method => method === 'session/switchNode')).toHaveLength(1);
 });

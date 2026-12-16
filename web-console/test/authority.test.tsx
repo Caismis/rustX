@@ -194,7 +194,6 @@ it('Session diagnostic capacity refuses before closing the current Remote socket
   expect(owner.getSnapshot().mode).toBe('remote'); expect(client.getSnapshot()).toBe(before);
   expect(close).not.toHaveBeenCalled(); expect(a.sockets).toHaveLength(0);
   await client.listSessions();
-  // A new explicit inspection clears one diagnostic without adding another.
   client.setSessionAdmission(async () => false);
   await client.attach('diagnostic-0');
   await owner.select('local');

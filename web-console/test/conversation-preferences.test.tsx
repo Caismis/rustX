@@ -29,7 +29,6 @@ it('General edits conversation preferences, bounds the font stepper and persists
   await chooseOption('Work details', 'Fully expanded');
   expect(screen.queryByRole('combobox', {name:/Replies After Collapse/})).toBeNull();
   fireEvent.click(screen.getByRole('switch', {name:'Show coding view'}));
-  // General preferences apply the moment each control is used; no save exists.
   expect(new ConversationPreferenceStore().getSnapshot()).toEqual({
     fontSize:15,
     transcriptMode:'verbose',
@@ -48,7 +47,6 @@ const entries: RuntimeClientTranscriptEntry[] = [
 ];
 it('verbose reveals completed work, foldedReplies controls intermediate replies, collapseTiming defers latest turn, and compact hides reasoning previews', () => {
   render(<AgentTranscript snapshot={{...snapshot(),transcript:{entries}}}/>);
-  // DSH default foldedReplies='all': step process folds while intermediate replies remain visible.
   expect(screen.getByText('An intermediate reply').closest('[hidden]')).toBeNull();
   expect(screen.getByRole('button',{name:'Analysis completed', hidden: true}).closest('[hidden]')).not.toBeNull();
   act(()=>conversationPreferences().update({foldedReplies:'final'}));
@@ -88,8 +86,6 @@ it('streaming replies stay visible while compact mode groups adjacent reasoning 
     {type:'text' as const,block_index:1,text:'Visible live reply'},
   ]}}};
   const ui = render(<AgentTranscript snapshot={live}/>);
-  // Harness waits for a completed first line before showing a running preview.
-  // An unfinished line has neither a preview nor an eagerly rendered body.
   expect(screen.queryByText('Live reasoning')).toBeNull();
   const continued = {...live, attempt:{...live.attempt, in_flight:{...live.attempt.in_flight, blocks:[
     {...live.attempt.in_flight.blocks[0],text:'Live reasoning\nContinuing the analysis'},

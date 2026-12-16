@@ -72,8 +72,10 @@ function enclosingOwnerName(node: ts.Node): string {
   return '<module>';
 }
 
+const printer = ts.createPrinter({ removeComments: true });
+
 function siteHash(sf: ts.SourceFile, node: ts.CallExpression): string {
-  const normalized = node.getText(sf).replace(/\s+/g, ' ').trim();
+  const normalized = printer.printNode(ts.EmitHint.Expression, node, sf);
   return createHash('sha256').update(normalized).digest('hex').slice(0, 12);
 }
 

@@ -33,9 +33,6 @@ function predicate(input: Predicate, rewrite: PathRewrite): Predicate {
   }
 }
 
-/** Entry expressions read the enclosing block; round expressions read the
- * body. A separate body declaration binds references of that name locally.
- * An Assigner's written variable is a path too. */
 function node(input: NodeDefinition, rewrite: PathRewrite): NodeDefinition {
   switch (input.type) {
     case 'start': case 'loop_end': return input;
@@ -51,8 +48,6 @@ function node(input: NodeDefinition, rewrite: PathRewrite): NodeDefinition {
     case 'review': return { ...input, content: input.content.map(part => value(part, rewrite)) };
     case 'loop':
     case 'iteration': {
-      // Entry fields read the enclosing scope. Body declarations bind only
-      // body reads and the container's round-completion expressions.
       const round: PathRewrite = path => path.length > 0 && Object.hasOwn(input.body.nodes, path[0]) ? undefined : rewrite(path);
       const body = rewriteBlockReferences(input.body, round);
       return input.type === 'loop'

@@ -41,7 +41,6 @@ it('scope menu preserves the resource category, and leaving a definition draft t
   fireEvent.click(screen.getByRole('tab',{name:'Global'}));
   await screen.findByRole('listitem',{name:'search'});
   await openResourceRow('search');
-  // The discarded draft is gone: the authored command is what was always there.
   expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('search-server');
   expect(writes(s)).toHaveLength(0);
 });

@@ -64,7 +64,6 @@ function unique(values: unknown[], identity: (value: unknown) => unknown): void 
 function path(value: unknown): void { const steps = array(value); if (steps.length > 8) fail(); for (const step of steps) { const part = keys(step, ['node']); text(part.node); if (validLocalKey(part.node)) fail(); } }
 function address(value: unknown): void { const at = keys(value, ['block', 'node']); path(at.block); text(at.node); if (validLocalKey(at.node)) fail(); }
 function unsigned(value: unknown): void { if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 4294967295) fail(); }
-/** A Model or Agent output: text, or one declared object schema. */
 function output(value: unknown): void {
   const record = object(value);
   if (record.type === 'text') keys(record, ['type']); else if (record.type === 'json_schema') { keys(record, ['type', 'schema']); object(record.schema); } else fail();
@@ -274,16 +273,12 @@ export interface PastedFragment { document: WorkflowDocument; nodes: string[]; n
 export function pasteFragment(document: WorkflowDocument, source: string, path: BlockPath, fragment: Fragment): PastedFragment {
   if (Object.values(fragment.nodes).some(node => node.type === 'start')) throw new CommandRejected('invalid_fragment');
   const destination = blockAt(document, path); if (!destination) throw new CommandRejected('missing_node');
-  // A selection owns private Block presentation, never the source Block's
-  // entry or contract order. Do not let forged fragments adopt the destination.
   for (const at of [...fragment.editor.orders?.flatMap(order => 'block' in order.target ? [order.target.block] : []) ?? []]) {
     if (!within(at, fragment.block) || at.length <= fragment.block.length) fail();
   }
   const ids = Object.keys(fragment.nodes).sort();
   const block: Block = { input: {}, nodes: fragment.nodes, edges: fragment.edges };
   if ((source !== fragment.source || !sameBlockPath(path, fragment.block)) && blockReferences(block).length) throw new CommandRejected('cross_scope');
-  // Include ancestors, destination descendants and the copied subtree in
-  // allocation, even when the fragment arrived from another document.
   const names = new Map<string, string>();
   let reserved = document;
   const copiedIds = new Set<string>();
@@ -306,8 +301,6 @@ export function pasteFragment(document: WorkflowDocument, source: string, path: 
     names.set(id, name);
     reserved = updateBlock(reserved, path, current => ({ ...current, nodes: { ...current.nodes, [name]: fragment.nodes[id] } }));
   }
-  // A copied descendant must not shadow any variable around its new body.
-  // Check the complete subtree before accepting the paste transaction.
   const produces = (node: NodeDefinition) => ['agent', 'model', 'tool', 'code', 'read_content', 'template', 'list', 'classifier', 'aggregate', 'loop', 'iteration', 'review'].includes(node.type);
   const outer = new Set(['args', ...[...names].filter(([id]) => produces(fragment.nodes[id])).map(([, name]) => name)]);
   for (let depth = 0; depth <= path.length; depth++)
@@ -348,8 +341,6 @@ export function pasteFragment(document: WorkflowDocument, source: string, path: 
     maximumStep = Math.min(maximumStep, Math.floor((MAX_COORDINATE - Math.max(point.x, point.y)) / 32));
     for (const other of occupied) {
       const candidate = Math.round((other.x - point.x) / 32);
-      // Match the actual placement addition: subtraction/modulo loses exact
-      // multiples at ordinary fractional drag/zoom coordinates.
       if (candidate > 0 && point.x + candidate * 32 === other.x && point.y + candidate * 32 === other.y) forbidden.add(candidate);
     }
   }

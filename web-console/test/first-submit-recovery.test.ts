@@ -43,7 +43,6 @@ it.each([false, true])('notifies attachment exactly once after subscription hand
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(recover ? 2 : 1);
   const settings = await server.waitFor('session/settings', 1);
   server.reply(settings);
-  // Later supplemental reads cannot announce this attachment a second time.
   await Promise.resolve();
   expect(ready).toHaveBeenCalledOnce();
 });

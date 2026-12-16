@@ -78,9 +78,6 @@ export function ReadBlock({
  // Whole-window highlighting preserves multiline grammar context; copy uses
  // the same text without gutter or banner chrome.
  const raw = useMemo(() => lines.map(line => line.text).join('\n'), [lines])
- // Re-render when a lazy grammar finishes loading, so a read card that showed
- // plain text while its language's grammar imported picks up highlighting. The
- // snapshot value is opaque; only its change across renders drives the memo.
  const loaded = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount, grammarLoadCount)
  const highlighted = useMemo(
  () => highlighting ? highlightLines(raw, lang) : undefined,
@@ -104,8 +101,6 @@ export function ReadBlock({
  const capped = hidden > 0 && !expanded
  const headLines = Math.ceil(maxLines / 2)
  const tailLines = maxLines - headLines
- // A read is a window when its returned lines are fewer than the file's total;
- // the note states that so a reader is not misled that the file ends here.
  const windowed = totalLines !== undefined && lines.length < totalLines
 
  const rows = (slice: readonly (readonly [ReadBlockLine, readonly HighlightSpan[] | undefined])[]) =>

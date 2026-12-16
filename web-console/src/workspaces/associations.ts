@@ -238,7 +238,6 @@ export class WorkspaceAssociations {
     this.publish();
     void (async () => {
       const results: SessionLocation[] = [];
-      // A selected off-page Session is a separate batch, never a 33rd Host input.
       for (let start = 0; start < rows.length; start += 32) {
         const batch = rows.slice(start, start + 32);
         const locations = await this.authority.classify(batch.map(row => row.cwd), endpoint, authority, controller.signal);
@@ -251,11 +250,9 @@ export class WorkspaceAssociations {
         results.push(...locations);
       }
       if (!current()) return;
-      // Correlation is through this immutable captured vector, never the live page.
       const next = new Map(this.entries);
       rows.forEach((row, index) => {
         const result = results[index], old = next.get(row.id);
-        // Eviction or a newer observation cannot be undone by a captured row.
         if (old?.cwd !== row.cwd || old.revision === revision) return;
         next.set(row.id, { cwd: row.cwd, updatedAt: old.updatedAt, revision,
           confirmed: result.authorized ? { workspaceId: result.workspaceId } : result.reason === 'unavailable' ? old?.confirmed : undefined,
@@ -285,10 +282,6 @@ export class WorkspaceAssociations {
         ? { clientCatalogWorkspaceId: entry.clientCatalogWorkspaceId } : {}),
       status: !this.connected ? 'disconnected' : this.catalogStatus === 'unavailable' ? 'unavailable'
         : this.catalogStatus !== 'ready' && entry.confirmed ? 'refreshing' : entry.status });
-    // Historical entries retain evidence but cannot report current read demand.
-    // Connection/catalog observation outranks demand. Within demand, unavailable
-    // outranks unsatisfied work, then pending, refreshing, and settled (including
-    // a definitive denial). Revision, not promise count, detects queued work.
     let status = !this.connected ? 'disconnected' as const : this.catalogStatus;
     if (status === 'ready') {
       const statuses = this.demand.map(row => {

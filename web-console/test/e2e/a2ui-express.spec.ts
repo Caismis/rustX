@@ -41,7 +41,6 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       const reveal = chat.locator('[data-a2ui-generation="reveal"]');
       if (reducedMotion === 'no-preference') {
         await expect(reveal).toBeVisible();
-        // Capture the real layout drawing before its synchronized scan begins.
         await reveal.evaluate(node => {
           for (const animation of node.getAnimations({ subtree: true })) {
             animation.pause();
@@ -399,7 +398,6 @@ test('keeps Playground chart data, prose and supported siblings inline', async (
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      // Resizing can restore the scroll anchor before the sticky composer settles.
       await expect.poll(() => marker.evaluate(async node => {
         const scroll = node.closest<HTMLElement>('[data-conversation-scroll]')!;
         const composer = scroll.querySelector('[data-composer-card]')!;
@@ -485,7 +483,6 @@ test('disables Playground actions when the transcript cannot send events', async
     await expect(response.getByText('Catalog preview ends here.', { exact: true })).toHaveCount(1);
     await expect(response.locator('[data-a2ui-catalog="playground"]')).toHaveCount(16, { timeout: 25000 });
 
-    // The modal excludes the transcript from the accessibility tree while it is open.
     const card = page.locator('[data-assistant-message]');
     const rsvp = card.locator('[data-a2-type="EventCard"] button');
     const create = card.locator('[data-a2-type="EmptyState"] button');
@@ -497,7 +494,6 @@ test('disables Playground actions when the transcript cannot send events', async
     await email.fill('reader@example.test');
     await expect(email).toHaveValue('reader@example.test');
 
-    // A session command disables the live transcript, so no event sender remains.
     await composer.fill('/tools');
     await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option').first()).toBeVisible();
     await composer.press('Enter');
@@ -505,9 +501,7 @@ test('disables Playground actions when the transcript cannot send events', async
     await expect(dialog).toBeVisible();
     await expect(rsvp).toBeDisabled();
     await expect(create).toBeDisabled();
-    // A submit button sends its form's event, so it waits with it.
     await expect(subscribe).toBeDisabled();
-    // Local form state is not an event: the field stays enabled and keeps its value.
     await expect(email).toBeEnabled();
     await expect(email).toHaveValue('reader@example.test');
 

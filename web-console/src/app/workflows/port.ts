@@ -42,7 +42,6 @@ export function targetKey(target: WorkflowTarget): string {
 
 /** A typed authoring failure. Each kind is a distinct product fact. */
 export type WorkflowFailure =
-  /** Native compared the expected revision and found another. */
   | { kind: 'conflict'; expected: string; actual: string }
   /** The native parser or compiler rejected the candidate; nothing changed. */
   | { kind: 'invalid'; diagnostic: WorkflowDiagnostic }
@@ -138,8 +137,6 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
 }): WorkflowScopePort {
   const { scope: catalog, toolCatalog: toolPage } = bindToolCatalog({ client, host, hostAuthority,
     workspaceId: scope.kind === 'workspace' ? scope.workspaceId : undefined, expectedDirectory: expectedWorkspaceDirectory, executionSession });
-  // The native authority is the `initialize` identity already observed;
-  // it is never filled in later from another connection.
   const { endpoint = '', authorityRevision, authorityId: native } = client.getSnapshot();
   const authority = JSON.stringify([authorityRevision, native, scope.kind === 'workspace' && hostAuthority?.scope.authorityId]);
   const current = () => client.getSnapshot().authorityRevision === authorityRevision && client.getSnapshot().endpoint === endpoint;
@@ -147,14 +144,11 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     if (!current()) throw new WorkflowOperationError({ kind: 'unavailable', message: 'server_replaced' });
     try { return await operation(); } catch (cause) { throw new WorkflowOperationError(classifyFailure(cause, write)); }
   };
-  /** A read or check: its result is refused once its server is replaced. */
   const read = async <T>(operation: () => Promise<T>): Promise<T> => {
     const result = await attempt(false, operation);
     if (!current()) throw replaced(false);
     return result;
   };
-  /** A write: its acknowledgement stands; only the reread depends on the
-   * server still being the one that acknowledged it. */
   const write = async (operation: () => Promise<WorkflowCommit>): Promise<WorkflowCommit> => {
     const commit = await attempt(true, operation);
     return current() || commit.reread.status === 'failed' ? commit : { ...commit, reread: { status: 'failed', error: 'server_replaced' } };
@@ -173,8 +167,6 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
       if (result.kind !== operation.kind) throw new Error('Unexpected Product Host result');
       return result as Extract<WorkflowHostResult, { kind: K }>;
     };
-    // Admit before the HTTP body is encoded. Multiple ports for the same
-    // browser connection share this queue; a source listing keeps its own lane.
     return withWorkflowOperation(client, dispatch, owns);
   };
   const toolCatalog: ToolCatalogPage = (...query) => read(() => toolPage(...query));
@@ -231,7 +223,6 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     write: (id, expected_revision, edit) => write(async () => {
       const commit = (authored: import('../../../../protocol/app-server/v96').WorkflowEdit) => client.request({ method: 'configuration/sourceWrite', params: { target, expected_revision, mutation: { kind: 'workflow', id, edit: authored } } }, 'sources_written');
       const acknowledgement = edit.operation === 'replace' ? await withWorkflowDocument(client, request, target, edit.document, reference => commit({ operation: 'replace', document: reference })) : await commit(edit);
-      // The commit is a fact from here on; its reread may fail independently.
       let reread: WorkflowCommit['reread'];
       try { reread = { status: 'observed', source: await readWorkflowSource(client, request, target, id) }; }
       catch (error) { reread = { status: 'failed', error: error instanceof Error ? error.message : String(error) }; }

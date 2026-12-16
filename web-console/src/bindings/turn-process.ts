@@ -83,8 +83,6 @@ export function turnProcesses(entries: readonly RuntimeClientTranscriptEntry[], 
     const group = groups.get(key) ?? { tools: process.tool_call_count, messages: process.message_count, owner: process };
     groups.set(key, group);
   }
-  // A completed turn can have only descriptor-backed work and a final reply.
-  // Its first displayed member still owns a functioning process disclosure.
   for (const descriptor of descriptors) {
     const owner = descriptor.turn_process;
     if (owner?.outcome !== 'completed' || !descriptor.tool_calls.length || descriptor.completed_response || isFinalTurnDescriptor(descriptor)) continue;
@@ -92,10 +90,6 @@ export function turnProcesses(entries: readonly RuntimeClientTranscriptEntry[], 
     if (!groups.has(key)) groups.set(key, { tools: owner.tool_call_count, messages: owner.message_count, owner });
     attempts.set(key, key);
   }
-  // Native membership and Status anchors do not move. Only the disclosure
-  // seat follows presentation order (entry body, then its anchored statuses).
-  // Index completed owners even when their only member is final text: an exact
-  // owned Status can be the entire foldable presentation of that process.
   for (const entry of entries) {
     const key = membership.get(entry.cursor);
     if (key && groups.get(key)!.owner.outcome === 'completed') {

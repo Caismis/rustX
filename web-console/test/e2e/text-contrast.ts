@@ -1,6 +1,5 @@
 import type { Locator } from '@playwright/test';
 
-/** Let the browser convert CSS colors to sRGB and composite translucent backgrounds. */
 export function textContrast(elements: Locator) {
   return elements.evaluateAll(nodes => {
     const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;

@@ -13,8 +13,6 @@ import { cfg3Application, cfg3Source, cfg3SourceApplication } from './cfg3-data'
 const tools: SourceMutation = { kind: 'config', mutation: { unit: 'native_tools', authored: {} } };
 const user: Origin = { kind: 'user', document: '/bound/rustx.toml', base: '/bound' };
 const workspace: Origin = { kind: 'workspace', document: '/workspace/rustx.toml', base: '/workspace' };
-/** A source whose resolution succeeded, so authored and effective facts can be
- * varied independently. */
 function resolvedSource(resolved: RuntimeLayer = {}, provenance: Record<string, Origin> = {}): SourceSettings {
   const source = cfg3Source();
   source.resolved = resolved as never;
@@ -31,7 +29,6 @@ it('S1-03 absent, false, empty list, empty object and explicit values are distin
     expect(facts.authored.state).toBe('present');
     expect(facts.authored.value).toEqual(authored);
   }
-  // An authored document that simply omits the unit is absent, never materialized.
   const omitted = cfg3Source();
   omitted.workspace!.authored = { agent: { tools: {} } };
   expect(unitFacts(omitted, 'workspace', tools).authored.state).toBe('absent');
@@ -58,28 +55,21 @@ it('S1-03 invalid and unavailable authored state is neither absent nor empty', (
   expect(facts.authored).toEqual({ state: 'invalid', diagnostic: 'invalid rustx.toml' });
   expect(facts.authored.value).toBeUndefined();
   expect(unitFacts(undefined, 'workspace', tools).authored.state).toBe('unavailable');
-  // A User target carries no Workspace view at all.
   const userOnly = cfg3Source();
   userOnly.workspace = null;
   expect(unitFacts(userOnly, 'workspace', tools).authored.state).toBe('unavailable');
 });
 
-// Blocking finding 4 — authored presence and effective resolution are two
-// independent dimensions. Each case fixes one and varies the other.
 it('S1-13 Case A a valid Workspace source that authors nothing still reports an unavailable effective value when resolution failed', () => {
   const source = cfg3Source();
-  // Native drops `resolved` when a participating document does not parse, and
-  // reports why. The Workspace view itself stays valid and editable.
   source.resolved = null;
   source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
   source.user = { path: '/bound/rustx.toml', revision: 'user-1', authored: null, diagnostic: 'invalid rustx.toml; source was not loaded' };
   const facts = unitFacts(source, 'workspace', tools);
   expect(facts.authored.state).toBe('absent');
   expect(facts.effective).toEqual({ state: 'invalid', diagnostic: 'Source cannot be resolved; repair the diagnosed authored document.' });
-  // "No Workspace override" must never be reported as an unset effective value.
   expect(facts.effective.value).toBeUndefined();
   expect(effectiveStateLabel(translator('en'), facts.effective)).toBe('Native effective value unavailable — resolution failed');
-  // The malformed lower source does not make the valid Workspace unit invalid.
   expect(unitFacts(source, 'user', tools).authored.state).toBe('invalid');
 });
 
@@ -101,8 +91,6 @@ it('S1-13 Case C valid inherited configuration reports an absent override with a
   expect(facts.authored.state).toBe('absent');
   expect(facts.effective).toEqual({ state: 'available', value: { read: 'direct' } });
   expect(facts.origin).toEqual({ state: 'known', origin: user });
-  // Resolution succeeded but no source authors the unit: that is `unset`, a
-  // distinct fact from a failed resolution and from an empty authored value.
   const unset = resolvedSource({}, { 'agent.tools': { kind: 'builtin' } });
   expect(unitFacts(unset, 'workspace', tools).effective).toEqual({ state: 'unset' });
   expect(unitFacts(unset, 'workspace', tools).origin).toEqual({ state: 'known', origin: { kind: 'builtin' } });
@@ -116,8 +104,6 @@ it('S1-13 an unavailable source is not an unset effective value', () => {
   expect(unitFacts(undefined, 'workspace', tools).effective).toEqual({ state: 'unavailable' });
 });
 
-// Blocking finding 3 — every identity-bearing unit resolves through its exact
-// native provenance key, exactly as `RuntimeLayer::overlay`/`named` record it.
 const identities: readonly { unit: string; mutation: SourceMutation; path: string; sibling: string }[] = [
   { unit: 'provider', mutation: { kind: 'config', mutation: { unit: 'provider', id: 'a', authored: null } }, path: 'providers.a', sibling: 'providers.some-long-workspace-provider' },
   { unit: 'model', mutation: { kind: 'config', mutation: { unit: 'model', id: 'a', authored: null } }, path: 'models.a', sibling: 'models.some-long-workspace-model' },
@@ -127,14 +113,10 @@ const identities: readonly { unit: string; mutation: SourceMutation; path: strin
 ];
 it.each(identities)('S1-14 $unit resolves its own exact provenance key, unaffected by a sibling identity', ({ mutation, path, sibling }) => {
   expect(unitProvenancePath(mutation)).toBe(path);
-  // Sibling first, then the queried identity: insertion order is irrelevant.
   expect(unitProvenance(resolvedSource({}, { [sibling]: workspace, [path]: user }), mutation)).toEqual({ state: 'known', origin: user });
-  // The queried identity first: the longer sibling never wins.
   expect(unitProvenance(resolvedSource({}, { [path]: user, [sibling]: workspace }), mutation)).toEqual({ state: 'known', origin: user });
-  // The sibling resolves to its own origin under the same provenance map.
   expect(unitProvenance(resolvedSource({}, { [path]: user, [sibling]: workspace }),
     { ...mutation, ...(mutation.kind === 'mcp' ? { id: sibling.slice(sibling.lastIndexOf('.') + 1) } : {}) } as SourceMutation)).toBeTruthy();
-  // Unrelated identities never answer for a unit the map does not record.
   expect(unitProvenance(resolvedSource({}, { [sibling]: workspace }), mutation).state).not.toBe('known');
 });
 
@@ -154,8 +136,6 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
     [{ kind: 'config', mutation: { unit: 'model_timeout', authored: null } }, 'model_timeout_policy'],
     [{ kind: 'config', mutation: { unit: 'tool_deadline', authored: null } }, 'tool_deadline_policy'],
     [{ kind: 'config', mutation: { unit: 'capacity', authored: null } }, 'subagents'],
-    // Native composition assigns the User process policy directly and records
-    // no origin for it; a named Agent resource is a separate document.
     [{ kind: 'config', mutation: { unit: 'app_server', authored: null } }, undefined],
     [{ kind: 'agent', name: 'reviewer', authored: null }, undefined],
     [{ kind: 'repair_config', document: '' }, undefined],
@@ -166,8 +146,6 @@ it('S1-14 whole-unit semantic units use their exact whole-unit native paths', ()
 });
 
 it('S1-14 a member omitted from a replaced object belongs to that winning object, never a shadowed lower field', () => {
-  // `replace_origin` drops a replaced path's descendants, so native records the
-  // container; `record_default_origins` then resolves members from it.
   const timeout: SourceMutation = { kind: 'config', mutation: { unit: 'model_timeout', authored: null } };
   expect(unitProvenance(resolvedSource({}, { model_timeout_policy: workspace, 'model_timeout_policy.stream_idle_timeout_seconds': workspace }), timeout)).toEqual({ state: 'known', origin: workspace });
   const capacity: SourceMutation = { kind: 'config', mutation: { unit: 'capacity', authored: null } };
@@ -191,10 +169,8 @@ it('S1-01/S1-02 entry ownership is named by the exact target, never by a selecto
   expect(authoredUnit({ agent: { tools: { native: { read: 'direct', find: 'direct' } } } }, { kind: 'config', mutation: { unit: 'native_tools', authored: null } })).toEqual({ read: 'direct', find: 'direct' });
 });
 
-// Blocking finding 2 — an application scope key is not a source owner.
 it('S1-15 owner navigation reads the native source owners, never the application scope key', () => {
   const session = cfg3Application();
-  // A real Session application is keyed by the Session identity.
   expect(session.scope).toBe('ses_00000000-0000-7000-8000-000000000001');
   expect(session.scope.startsWith('source:')).toBe(false);
   expect(applicationOwners(session)).toEqual([{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/A' }]);
@@ -235,22 +211,17 @@ it('S1-14 a revision selector names the settling native document without any aut
   const mcp: SourceMutation = { kind: 'mcp', id: 'search', authored: { definition: { type: 'stdio', command: 'search', env: { TOKEN: 'SECRET_SENTINEL' } } } };
   const agent: SourceMutation = { kind: 'agent', name: 'reviewer', authored: { instructions: 'Inspect' } };
   const repair: SourceMutation = { kind: 'repair_config', document: '[agent]\n' };
-  // Only the document and the unit's address are retained.
   expect(revisionSelector(literal)).toEqual({ kind: 'config', unit: 'provider', entry: 'secret' });
   expect(revisionSelector(repair)).toEqual({ kind: 'config' });
   expect(revisionSelector(mcp)).toEqual({ kind: 'mcp', entry: 'search' });
   expect(revisionSelector(agent)).toEqual({ kind: 'agent', name: 'reviewer' });
   for (const mutation of [literal, mcp, agent]) expect(JSON.stringify(revisionSelector(mutation))).not.toContain('SECRET_SENTINEL');
-  // Each selector resolves the exact revision of its own native document, in
-  // this projection's own scope.
   const source = cfg3Source();
   source.target = { kind: 'workspace', directory: '/workspace/A' };
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-7', authored: {} } }];
   expect(selectedRevision(source, revisionSelector(literal))).toBe('workspace-1');
   expect(selectedRevision(source, revisionSelector(mcp))).toBe('mcp-2');
   expect(selectedRevision(source, revisionSelector(agent))).toBe('agent-7');
-  // An identity this scope does not author yet settles on the native absent
-  // revision, never on another scope's document.
   expect(selectedRevision(source, { kind: 'agent', name: 'absent' })).toBe(source.absent_resource_revision);
   source.target = { kind: 'user' };
   expect(selectedRevision(source, revisionSelector(literal))).toBe('user-1');
@@ -264,18 +235,12 @@ it('S1-15 a catalog enumerates native effective identities with this scope\'s au
   source.workspace!.authored = { providers: { local: { protocol: 'openai_responses', base_url: 'https://workspace.invalid', credential: { type: 'environment', variable: 'W' } } } };
   const entries = catalogEntries(source, 'workspace', 'providers');
   expect(entries.map(entry => entry.id)).toEqual(['transport', 'local']);
-  // The inherited identity is present with the native effective value and the
-  // native origin, while this scope authors nothing for it.
   expect(entries[0].authored).toBeUndefined();
   expect(entries[0].effective).toEqual({ protocol: 'openai_responses', base_url: 'https://user.invalid', credential: { type: 'literal' } });
   expect(provenanceLabel(translator('en'), entries[0].origin)).toBe('Inherited from User');
   expect(entries[1].authored).toBeTruthy();
   expect(provenanceLabel(translator('en'), entries[1].origin)).toBe('Workspace override');
-  // User authoring inherits from nothing: a Workspace-owned identity is never
-  // offered there as something User may override.
   expect(catalogEntries(source, 'user', 'providers').map(entry => entry.id)).toEqual(['transport']);
-  // An unresolvable lower document removes the effective fact without making
-  // this scope's authored identities unreachable.
   source.resolved = null;
   const unresolved = catalogEntries(source, 'workspace', 'providers');
   expect(unresolved.map(entry => entry.id)).toEqual(['local']);
@@ -292,28 +257,19 @@ it('S1-15 inherited whole-file resources come from the native inventory and only
   ], resource_diagnostics: [], agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [] } as never;
   expect(inheritedResources(source, 'workspace', 'mcp', []).map(entry => entry.name)).toEqual(['search']);
   expect(inheritedResources(source, 'workspace', 'agent', []).map(entry => entry.name)).toEqual(['reviewer']);
-  // An identity this scope already authors is not also presented as inherited.
   expect(inheritedResources(source, 'workspace', 'mcp', ['search'])).toEqual([]);
-  // A Workspace definition shadows the User one, so User authoring never
-  // inherits from a Workspace.
   expect(inheritedResources(source, 'user', 'mcp', [])).toEqual([]);
   expect(inheritedResources(source, 'user', 'agent', [])).toEqual([]);
-  // Without a native inventory nothing is invented.
   source.prospective_resources = null;
   expect(inheritedResources(source, 'workspace', 'mcp', [])).toEqual([]);
 });
 
 it('S1-15 a Workspace reaches native effective identities of a named container, User reaches only its own', () => {
-  // The same rule the catalogs use governs every named semantic-unit container:
-  // source-tool selections, MCP invocation policies and environment variables.
   expect(reachableIdentities('workspace', { local: 'all' }, { local: 'all', inherited: [] })).toEqual(['local', 'inherited']);
   expect(reachableIdentities('user', { local: 'all' }, { local: 'all', inherited: [] })).toEqual(['local']);
-  // An authored identity native resolution did not produce stays reachable.
   expect(reachableIdentities('workspace', { unresolved: {} }, null)).toEqual(['unresolved']);
   expect(reachableIdentities('workspace', null, null)).toEqual([]);
 });
-
-// ── Identity discovery survives effective-resolution failure ────────────────
 
 const workspaceModel: Model = { provider: 'transport', id: 'wire-w', context_window: '128000', max_output_tokens: 8192, capabilities: { input_modalities: ['text'], output_modalities: ['text'], json_schema_output: false } };
 const userModel: Model = { ...workspaceModel, id: 'wire-u' };
@@ -326,11 +282,9 @@ it('ID-01 a Workspace keeps its own authored identities when a malformed User do
   source.resolved = null;
   source.prospective_diagnostic = 'Source cannot be resolved; repair the diagnosed authored document.';
   expect(catalogIdentities(source, 'workspace', 'models')).toEqual(['workspace-model']);
-  // The catalog is the same rule, and fabricates no effective value.
   expect(catalogEntries(source, 'workspace', 'models')).toEqual([
     { id: 'workspace-model', authored: workspaceModel, effective: undefined, origin: { state: 'unavailable' } },
   ]);
-  // The malformed User document invents nothing, in either scope.
   expect(catalogIdentities(source, 'user', 'models')).toEqual([]);
   expect(catalogIdentities(source, 'workspace', 'providers')).toEqual([]);
 });
@@ -342,12 +296,9 @@ it('ID-02 a resolved Workspace reaches inherited effective identities, and User 
   source.resolved = { models: { 'user-model': userModel, 'workspace-model': workspaceModel } } as never;
   expect(catalogIdentities(source, 'workspace', 'models')).toEqual(['user-model', 'workspace-model']);
   expect(catalogIdentities(source, 'user', 'models')).toEqual(['user-model']);
-  // User never reaches a Workspace-owned identity through the effective layer.
   source.user.authored = {};
   expect(catalogIdentities(source, 'user', 'models')).toEqual([]);
 });
-
-// ── One native document admits structured mutation only when it parses ─────
 
 it('DA-01 a malformed rustx.toml admits only repair, fenced on its exact revision, and says nothing about other documents', () => {
   const source = cfg3Source();

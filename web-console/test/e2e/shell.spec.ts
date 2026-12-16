@@ -3,9 +3,6 @@ import { test, expect, type Page } from '@playwright/test';
 import { expectStableScreenshot } from './screenshot';
 import { openWorkspaceSettings } from './shell-actions';
 
-// Classification and Workspace configuration settle independently of the
-// conversation. References own the authorized Plan state, with no model
-// configured by this fixture, rather than an incidental loading paint.
 async function expectReadyShellControls(page: Page) {
   const permission = page.getByRole('button', { name: 'Workspace permissions', exact: true });
   await expect(permission).toHaveText('Plan');
@@ -56,7 +53,6 @@ async function openClassifiedShell(page: Page, initial?: 'other-uncertain') {
   await expect(tree).toContainText('Workspace not yet classified');
   await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Workspace permissions', exact: true })).toHaveCount(0);
-  // Two frame boundaries present the asserted cold shell before the reply.
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await page.evaluate(() => window.sessionFixture.releaseAssociations());
   await expect(tree).not.toContainText('Workspace not yet classified');
@@ -219,16 +215,11 @@ test('Harness shell reference states and presentation-only navigation', async ({
   await page.getByLabel('Search Session metadata').fill('Session');
   await expectStableScreenshot(page, 'workspace-session-browser.png');
   await page.getByRole('button', { name: 'Clear search' }).click();
-  // The initial Settings target is General, which holds Appearance.
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  // A pointer resting on the just-clicked rail button opens its tooltip once
-  // the hover delay elapses, which is load-dependent: park it before capture.
   await page.mouse.move(0, 0);
   await expectStableScreenshot(page, 'settings-shell-light.png');
   await page.getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
   await expectStableScreenshot(page, 'settings-shell-dark.png');
-  // Appearance is a webui-local preference: it applies the moment it is
-  // picked, so navigation needs no save.
   await page.getByRole('button', { name: 'Home' }).click();
   await page.mouse.move(0, 0);
   await expectStableScreenshot(page, 'desktop-expanded-dark.png');
@@ -255,11 +246,8 @@ test('Session product states stay concise without developer diagnostics', async 
     await page.goto(`${fixtureOrigin}/test/fixtures/shell.html`);
     await expect(page.getByLabel('Session status')).toHaveCount(0);
     await expect(page.getByRole('status').filter({ hasText: 'Deep diving' }).first()).toBeVisible();
-    // Establish configuration before modes that deliberately disconnect the
-    // Session; those captures must retain an observed label, not a loading one.
     await expectReadyShellControls(page);
     await page.evaluate(mode => window.sessionFixture.state(mode), mode);
-    // Stopping reports a pending request without claiming settlement.
     const expected = { idle: undefined, queued: undefined, stopping: 'Stopping…', reconnect: undefined, uncertain: 'Needs verification' }[mode];
     if (expected) await expect(page.getByLabel('Session status')).toContainText(expected);
     else await expect(page.getByLabel('Session status')).toHaveCount(0);
@@ -277,12 +265,6 @@ test('Session product states stay concise without developer diagnostics', async 
   expect(errors).toEqual([]);
 });
 
-/** A Session row's actions menu held the keyboard when the row was scrolled
- * out of the Session list. The menu closes because its anchor is no longer a
- * visible interaction anchor, and the keyboard goes to the owner the Workspace
- * browser names — the Session tree, which stays rendered and visible around
- * the row — without scrolling the list back to the hidden row, and never to
- * the page body, the hidden row or its trigger, or a removed menu row. */
 test('a Session row scrolled out from under its open actions menu leaves the keyboard on the Session tree', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -297,15 +279,12 @@ test('a Session row scrolled out from under its open actions menu leaves the key
     await tree.getByRole('button', { name: `Show ${remaining} more sessions`, exact: true }).click();
   }
   await expect(tree.locator('button[data-session-id="S24"]')).toBeAttached();
-  // A known starting point: the list at its top, with room to scroll.
   expect(await tree.evaluate(el => { el.scrollTop = 0; return el.scrollTop; })).toBe(0);
   expect(await tree.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
   const id = (await tree.locator('button[data-session-id]').first().getAttribute('data-session-id'))!;
   const title = tree.locator(`button[data-session-id="${id}"]`);
   const actions = tree.locator(`button[data-session-actions="${id}"]`);
   const menu = page.getByRole('menu');
-  /** The list's scroll, whether the row lies wholly above the list's clipping
-   * region, where the keyboard is, and how many menu rows remain. */
   const observe = () => tree.evaluate((el, id) => {
     const row = el.querySelector(`button[data-session-id="${id}"]`)!.closest('[role="treeitem"]')!;
     const trigger = el.querySelector(`button[data-session-actions="${id}"]`)!;
@@ -319,8 +298,6 @@ test('a Session row scrolled out from under its open actions menu leaves the key
     };
   }, id);
 
-  // From the keyboard: the row's title, Tab to its actions, Enter opens the
-  // menu, ArrowDown moves the keyboard into it.
   await title.focus(); await page.keyboard.press('Tab');
   await expect(actions).toBeFocused();
   await page.keyboard.press('Enter');
@@ -330,21 +307,15 @@ test('a Session row scrolled out from under its open actions menu leaves the key
   await expect(menu.getByRole('menuitem').first()).toBeFocused();
   expect(await observe()).toMatchObject({ scrollTop: 0, clipped: false, keyboard: 'menuitem' });
 
-  // The Session list scrolls the row wholly out of its clipping region.
   const scrolledTo = await tree.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; });
   expect(scrolledTo).toBeGreaterThan(200);
   await expect(menu).toHaveCount(0);
-  // The owner's open state settled closed with it.
   await expect(actions).toHaveAttribute('aria-expanded', 'false');
-  // The scroll stands, nothing scrolled back to the row, no menu row remains,
-  // and the keyboard is on the Session tree: rendered, visible and enabled.
   expect(await observe()).toEqual({ scrollTop: scrolledTo, pageScroll: 0, clipped: true, keyboard: 'tree', menuitems: 0 });
   await expect(tree).toBeFocused();
   await expect(tree).toBeInViewport();
   await expect(tree).toBeEnabled();
 
-  // The Workspace browser stays keyboard-operable from there: Tab enters the
-  // tree at its first row, the Workspace header, and Enter collapses it.
   await page.keyboard.press('Tab');
   const workspace = tree.locator('[role="treeitem"][aria-expanded]').first();
   await expect(workspace).toBeFocused();
@@ -489,7 +460,6 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.evaluate(() => window.sessionFixture.settleAttach(true, 'C'));
   await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'inbound/queue').length)).toBe(1);
   await page.evaluate(() => window.sessionFixture.settleInput());
-  // Successful native acceptance does not replace the browser publication owner.
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
   await expect(editor).toBeEditable();
   await editor.fill('C remains usable after its first acceptance');
@@ -534,7 +504,6 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
   });
   await page.locator('button[data-session-id="C"]').click();
   await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'thread/resume' && request.params.threadId === 'conversation-C').length)).toBe(1);
-  // Cold selection publishes only C's local editor, before its Attach ACK.
   await expect(page.getByLabel('Session title')).toHaveText('Session C');
   await expect(route).toHaveAttribute('data-shell-route', 'session-draft');
   await expect(editor).toHaveValue('');
@@ -556,8 +525,6 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
     await editor.fill(pendingText);
   }
   if (withdrawn) {
-    // A new drawer opening has its own viewport interest. The old selection's
-    // late ACK may promote C, but cannot close this newly opened drawer.
     await page.getByRole('button', { name: 'Home', exact: true }).click();
     await expect(frame).toHaveAttribute('data-sidebar-overlay', 'true');
   }
@@ -567,8 +534,6 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
     await expect.poll(() => page.evaluate(() => window.sessionFixture.navigationFacts().views.C.attachment)).toBe('error');
     await expect(page.getByRole('alert').filter({ hasText: 'Navigation fixture rejected' })).toBeVisible();
   } else if (outcome === 'replacement') {
-    // Transport replacement leaves a dispatched lost acknowledgement uncertain;
-    // it must not replay the attach to manufacture fresh presentation authority.
     const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
     expect(after.views.C.authoritative).toBe(false);
     expect(after.views.C.target).toBeUndefined();
@@ -578,8 +543,6 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
     await expect.poll(() => page.evaluate(() => window.sessionFixture.navigationFacts().views.C.authoritative)).toBe(true);
     expect((await page.evaluate(() => window.sessionFixture.navigationFacts())).claims.some(target => target.session_id === 'C')).toBe(true);
   }
-  // Drawer dismissal does not withdraw the selected C target. Only its old
-  // viewport-close interest is retired; native readiness still promotes C.
   const destination = outcome === 'newer' ? 'B' : 'C';
   await expect(page.getByLabel('Session title')).toHaveText(`Session ${destination}`);
   await expect(route).toHaveAttribute('data-shell-route', outcome === 'failed' || outcome === 'replacement' ? 'session-draft' : 'session');
@@ -637,8 +600,6 @@ async function openFixtureSettings(page: Page, workspace: boolean) {
   else await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = page.getByRole('region', { name: 'Settings', exact: true });
   await expect(settings).toBeVisible();
-  // User Settings opens on General — a webui-only page with no scope segment;
-  // workspace Settings has no General page and lands on Models.
   await expect(workspace
     ? settings.getByRole('button', { name: 'rustX', exact: true })
     : settings.getByRole('heading', { name: 'General', exact: true })).toBeVisible();
@@ -671,7 +632,6 @@ for (const scenario of ['global', 'workspace', 'global-refusal', 'workspace-refu
   const frame = page.locator('[data-harness-frame]');
   await expect(frame).not.toHaveAttribute('data-sidebar-overlay');
   await page.evaluate(success => window.sessionFixture.settleAttach(success), !refused);
-  // Wait for the lifecycle-owned Open to settle, not merely its attachment ACK.
   await page.evaluate(() => window.sessionFixture.waitForNavigation());
   const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
   // Settings retires disposable navigation interest while native settlement
@@ -689,8 +649,6 @@ for (const scenario of ['global', 'workspace', 'global-refusal', 'workspace-refu
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', competing ? 'session' : 'session-draft');
   await page.getByRole('button', { name: 'Home', exact: true }).click();
   await expect(settings).toBeHidden();
-  // Returning Home validates its retained destination; it neither restores A
-  // nor grants a late C acknowledgement ownership of a newer B route.
   await expect(page.getByLabel('Session title')).toHaveText(`Session ${competing ? 'B' : 'C'}`);
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', refused ? 'session-draft' : 'session');
   await expect(frame).not.toHaveAttribute('data-sidebar-overlay');
@@ -754,7 +712,6 @@ async function proveCommittedControls(page: Page) {
   await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'turn/interrupt').length)).toBe(1);
   const cancellation = (await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'turn/interrupt');
   expect(cancellation[0].params).toEqual({ target, turnId: 'attempt-A' });
-  // Both new uploads and reconciliation use ConversationSeat's committed fence.
   await page.evaluate(() => window.sessionFixture.uncertainUpload());
   await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'owned.txt', mimeType: 'text/plain', buffer: Buffer.from('committed A') });
   const reconcile = page.getByRole('button', { name: /^Check status for / });

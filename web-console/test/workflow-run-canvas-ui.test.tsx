@@ -263,26 +263,21 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await waitFor(() => expect(organizeFn).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByTestId('rf__wrapper')).toBeTruthy());
 
-    // Arbitrary executable Start (`workflow_start`) received its completed run badge rather than being dropped.
     const startId = viewId([], 'start');
     const startCard = document.body.querySelector(`[data-id="${CSS.escape(startId)}"] [data-run-node-status="completed"]`);
     expect(startCard).toBeTruthy();
 
-    // Exact clicked visit (iteration 2 waiting) is selected, not hidden by earlier completed visit 1.
     const visitButtons = document.body.querySelectorAll('[data-run-visit-key]');
     expect(visitButtons).toHaveLength(2);
     const visit2Key = visitIdentityKey(visit2.instance);
     expect(document.body.querySelector(`[data-run-visit-key="${CSS.escape(visit2Key)}"]`)?.getAttribute('aria-selected')).toBe('true');
 
-    // Breadcrumb shows Root and containing Loop block.
     const breadcrumbBar = screen.getByRole('navigation', { name: 'Block path' });
     expect(breadcrumbBar.textContent).toContain('Root');
     expect(breadcrumbBar.textContent).toContain('outer');
 
-    // No eager value reads occurred while rendering overview.
     expect(valueSpy).not.toHaveBeenCalled();
 
-    // Switching to Output tab triggers a single lazy read for visit 2's output only.
     const outputTab = screen.getByRole('tab', { name: 'Output' });
     outputTab.focus();
     fireEvent.click(outputTab);
@@ -290,7 +285,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(valueSpy.mock.calls[0]?.[1].domain).toBe('out-wn-2');
     await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('lazy-value'));
 
-    // Live status update finishes iteration 2: organizeFn must NOT re-run and focus must remain on Output tab.
     const updatedRun: WorkflowRunView = {
       ...initialRun,
       state: { type: 'settled', outcome: 'completed' },
@@ -311,7 +305,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(organizeFn).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(outputTab);
 
-    // Disconnecting/removing the authoritative liveRun never leaves Running/Waiting stuck; drops to non-live state.
     ui.rerender(
       <WorkflowRunCanvas
         target={target}
@@ -359,11 +352,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
     );
 
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('snapshot is unavailable'));
-    // Authorized visit inspector and child conversation button remain functional even without snapshot graph.
     fireEvent.click(screen.getByRole('button', { name: 'Open subagent conversation' }));
     expect(openWorkflowSpy).toHaveBeenCalledTimes(1);
 
-    // Corrupt snapshot refuses graph rendering.
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -379,7 +370,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('integrity verification'));
     expect(document.body.querySelector('[data-testid="rf__wrapper"]')).toBeNull();
 
-    // Expired cut error classification renders safe expired status notice.
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -394,7 +384,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     );
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('expired'));
 
-    // Access denied classification.
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -455,7 +444,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     }));
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
 
-    // Switch target to run B before run A's header arrives.
     act(() => latestOpen({
       runId: runB,
       workflowId: 'flow_b',
@@ -465,7 +453,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     }));
     await waitFor(() => expect(screen.getByText('Workflow run · flow_b')).toBeTruthy());
 
-    // Resolve stale run A header late: run B stays mounted cleanly.
     await act(async () => {
       resolveRunAHeader({
         run_id: runA,
@@ -481,7 +468,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(screen.queryByText('Workflow run · flow_a')).toBeNull();
     expect(screen.getByText('Workflow run · flow_b')).toBeTruthy();
 
-    // Switching conversation synchronously unmounts the dialog (zero stale frames) AND rejects the retained conv-1 callback!
     host.rerender(
       <ConversationRunCanvasHost sessionId="sess-1" conversationId="conv-2" ownerCurrent>
         <TriggerHarness />
@@ -500,7 +486,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(rejectedSpy).not.toHaveBeenCalled();
 
-    // Ownership revocation (`ownerCurrent={false}`) synchronously blocks new opens as well.
     let revokedOpen!: (target: WorkflowRunCanvasTarget) => void;
     host.rerender(
       <ConversationRunCanvasHost sessionId="sess-1" conversationId="conv-2" ownerCurrent={false}>
@@ -584,7 +569,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       />,
     );
 
-    // Graph renders immediately and pageSpy ran boundedly; selected visit #44 (beyond page 1 if total > 64) is preserved!
     await waitFor(() => expect(screen.getByTestId('rf__wrapper')).toBeTruthy());
     const visit44Key = visitIdentityKey(allNodes[44]!.instance);
     await waitFor(() => expect(document.querySelector(`[data-run-visit-key="${CSS.escape(visit44Key)}"]`)?.getAttribute('aria-selected')).toBe('true'));
@@ -627,7 +611,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       visit: inst.visit,
     });
 
-    // Trajectory double-click uses exact `definition.workflow_id` (not serialized `native_id`) and preserves `selectedTraceNode`.
     openSpy.mockClear();
     const cut: CheckpointReadCut = { conversation_id: 'conv-chat', revision: 'c1', through: '10', domain_revisions: {}, collection_cuts: {} };
     const traceRoot: TraceRecord = {
@@ -982,7 +965,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       content: vi.fn(),
     };
 
-    // Case A: History sourceMode with unsettled trace state (no live owner) must show Incomplete!
     const histView = render(
       <WorkflowRunCanvas
         target={{
@@ -1004,8 +986,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(document.querySelectorAll('[data-run-node-status="running"]')).toHaveLength(0);
     histView.unmount();
 
-    // Case B: Unexpanded Trajectory root (no target.runId) resolves runId & matches liveRuns,
-    // opens durable child via scope.openWorkflow, and receives cut2 output arrival without reload.
     const liveRunWithChild: WorkflowRunView = {
       id: run,
       workflow_id: 'nested_flow',
@@ -1067,11 +1047,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const flowBefore = document.querySelector('.react-flow');
     expect(screen.getAllByText(/Waiting for agent/).length).toBeGreaterThan(0);
 
-    // Clicking Open subagent conversation invokes durable child ref via scope.openWorkflow without name guessing.
     fireEvent.click(openChildBtn);
     expect(openWorkflowSpy).toHaveBeenCalledWith('agent-99', 'sub-99', 'worker');
 
-    // Re-render with advancing trace cut2 (selected output arrives) + settled live owner:
     const settledRun: WorkflowRunView = {
       ...liveRunWithChild,
       state: { type: 'settled', outcome: 'completed' },
@@ -1105,7 +1083,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(document.querySelector('.react-flow')).toBe(flowBefore);
     ui.unmount();
 
-    // Case C: Missing trace context (hasTraceNode=false & traceStatus='unavailable') renders no-trace-field instead of "not recorded".
     render(
       <WorkflowRunCanvas
         target={{
@@ -1196,8 +1173,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
         chunk: { offset: 0, data: b64, next_offset: null },
       }));
 
-      // Render host where hydrated liveRuns still holds stale prior cut (Running),
-      // while liveRunsCurrentCut=false and current inlineRuns already settled!
       const ui = render(
         <ConversationRunCanvasHost
           client={server.client}
@@ -1227,7 +1202,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const bigDoc = runBoundsDocument('maximum');
     expect(boundedDocument(bigDoc)).toBe(bigDoc);
 
-    // 2. Render live authoring <WorkflowEditor> with unsaved invalid draft, undo & redo stacks, active UI node selection, and notice
     const writes: unknown[] = [];
     const authorSrc: WorkflowSource = { ...statusSource(), id: 'author_flow', revision: 'sha256:base', relative_path: '.agents/workflows/author_flow.yaml' };
     const authorPort: WorkflowScopePort = {
@@ -1272,7 +1246,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(authorNode.classList.contains('selected')).toBe(true);
     expect(Object.values(ctxBefore.drafts)[0]).toMatchObject({ text: '"unclosed', conflict: 'changed' });
 
-    // 3. Open mounted 256-node depth-8 WorkflowRunCanvas alongside <WorkflowEditor>, stream live update, close
     const run = baseRunId('51', 'conv-scale');
     const bigTransport = makeTransport(bigDoc, run, { hasSourcePresentation: false, workflowId: 'w256' });
     const cut = cutFor('conv-scale');
@@ -1338,8 +1311,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     );
 
     await screen.findByRole('dialog');
-    // Observe the actual layout completion rather than racing Testing Library's
-    // one-second DOM wait against a loaded full-suite worker.
     await act(async () => { await layoutReady; });
     expect(screen.getByRole('dialog').querySelectorAll('.react-flow__node')).toHaveLength(256);
     expect(organizeSpy).toHaveBeenCalledTimes(1);
@@ -1377,7 +1348,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close run graph' }));
     canvasUi.unmount();
 
-    // Assert authoring editor state is 100% untouched
     const ctxAfter = editor.getSnapshot().context;
     expect(writes).toHaveLength(0);
     expect(ctxAfter.document).toEqual(ctxBefore.document);
@@ -1679,10 +1649,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     );
 
     await waitFor(() => expect(reader1.page).toHaveBeenCalledTimes(2));
-    // Old cut1 had target.selectedTraceNode (output: null); zero eager value reads on Overview.
     expect(valueCalls).toHaveLength(0);
 
-    // Advance to cut2 (new initial 2 pages omit iter 69); cut1's target.selectedTraceNode must NOT be reused!
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -1709,12 +1677,10 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await act(async () => {
       resolveCut2Lookup(iter69Cut2);
     });
-    // Switch to Output tab: reads lazy output of exact visit 69 at cut2!
     fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
     await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('out-69-cut2'));
     expect(valueCalls).toEqual(['out-69-cut2:2']);
 
-    // Now test held error fence + activation fence: advance to cut3 (act-2) while a slow failure rejects later.
     let rejectSlowCut2Error!: (err: Error) => void;
     const errorReader: TraceFieldReader = {
       ...reader2,
@@ -1743,7 +1709,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       />,
     );
     await waitFor(() => expect(rejectSlowCut2Error).toBeTypeOf('function'));
-    // Switch activation to cut3 before cut2b's lookup rejects:
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -1860,7 +1825,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('start_only_flow');
     ui.unmount();
 
-    // Foreign conversation in detail must be rejected cleanly without falling back.
     const foreignReader: TraceFieldReader = {
       ...reader,
       page: vi.fn(async (reqCut, domain) => ({
@@ -2058,13 +2022,11 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const flowBefore = dialog.querySelector('.react-flow');
     expect(flowBefore).toBeTruthy();
 
-    // Explicitly choose visit 2 (overriding opener visit 1).
     const visit2Button = dialog.querySelector<HTMLButtonElement>(`[data-run-visit-key="${CSS.escape(visit2Key)}"]`)!;
     expect(visit2Button).toBeTruthy();
     fireEvent.click(visit2Button);
     expect(visit2Button.getAttribute('aria-selected')).toBe('true');
 
-    // Page to 128, 192, and 256 visits (> 200 per-node retention cap).
     const loadMoreBtn = screen.getByRole('button', { name: 'Load more trace visits' });
     loadMoreBtn.focus();
     fireEvent.click(loadMoreBtn);
@@ -2078,7 +2040,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load more trace visits' }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('256 of 300'));
 
-    // Per-node list is bounded <= 200, visit 2 remains retained and selected, opener visit 1 is not forced over visit 2.
     const retainedButtons = dialog.querySelectorAll('[data-run-visit-key]');
     expect(retainedButtons.length).toBe(200);
     const retainedVisit2 = dialog.querySelector<HTMLElement>(`[data-run-visit-key="${CSS.escape(visit2Key)}"]`);
@@ -2086,12 +2047,10 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(retainedVisit2?.getAttribute('aria-selected')).toBe('true');
     expect(dialog.querySelector(`[data-run-visit-key="${CSS.escape(visit1Key)}"]`)).toBeNull();
 
-    // No camera / layout / focus steal.
     expect(dialog.querySelector('.react-flow')).toBe(flowBefore);
     expect(organizeSpy).toHaveBeenCalledTimes(0);
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Load more trace visits' }));
 
-    // Details / I/O identity remains visit 2.
     expect(valueSpy).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
     await waitFor(() => expect(valueSpy).toHaveBeenCalledTimes(1));
@@ -2175,7 +2134,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('64 of 128'));
     expect(pageOffsets).toEqual([0, 32]);
 
-    // Trigger batch 2: offset 64 succeeds, offset 96 fails -> surfaces trace error alert and leaves committed offset at 64.
     fireEvent.click(screen.getByRole('button', { name: 'Load more trace visits' }));
     await waitFor(() => expect(pageOffsets).toEqual([0, 32, 64, 96]));
     const batchAlert = await screen.findByRole('alert');
@@ -2183,7 +2141,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load more trace visits' }).hasAttribute('disabled')).toBe(false));
     expect(screen.getByRole('status').textContent).toContain('64 of 128');
 
-    // Recover network and retry: starts cleanly at 64, 96, clears alert, and commits all 128 visits with no false duplicate error.
     failAt96 = false;
     fireEvent.click(screen.getByRole('button', { name: 'Load more trace visits' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Load more trace visits' })).toBeNull());
@@ -2309,16 +2266,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
         </ConversationRunCanvasHost>,
       );
 
-      // Expand workflow row so Trajectory starts loading nodes (held at offset 0).
       fireEvent.click(ui.container.querySelector('[data-trace-id="trace:406"] button[aria-expanded]')!);
       await waitFor(() => expect(heldReads.length).toBeGreaterThanOrEqual(1));
 
-      // Open root run canvas BEFORE the Trajectory read completes.
       fireEvent.click(screen.getByRole('button', { name: 'View run graph' }));
       const dialog = await screen.findByRole('dialog');
       await waitFor(() => expect(dialog.querySelectorAll('.react-flow__node').length).toBeGreaterThan(0));
 
-      // Release held reads and confirm canvas recovers visits and paging (not stuck at empty []).
       holdInitialReads = false;
       await act(async () => {
         for (const release of heldReads.splice(0)) release();
@@ -2329,7 +2283,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       fireEvent.click(dialog.querySelector(`.react-flow__node[data-id="${CSS.escape(workerViewId)}"]`)!);
       await waitFor(() => expect(dialog.querySelectorAll('[data-run-visit-key]')).toHaveLength(64));
 
-      // Remaining page (64..69) is also recoverable via Load more.
       const loadMore = within(dialog).getByRole('button', { name: 'Load more trace visits' });
       fireEvent.click(loadMore);
       await waitFor(() => expect(dialog.querySelectorAll('[data-run-visit-key]')).toHaveLength(70));
@@ -2411,8 +2364,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       }),
     };
 
-    // Part A: Cold root with snapshot success + initial trace rejection shows root-visible error + Retry,
-    // and Retry reruns ONLY trace (no snapshot reload, no relayout, no eager value reads).
     const ui = render(
       <WorkflowRunCanvas
         target={{
@@ -2451,7 +2402,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(dialog.querySelector('.react-flow')).toBe(flowBefore);
     expect(valueSpy).not.toHaveBeenCalled();
 
-    // Part B: Refresh failure on cut2 preserves last committed coherent cut1/reader1/nodes1 and total 70.
     const failingCut2Reader: TraceFieldReader = {
       value: vi.fn(async () => { throw new Error('must not mix cut2 reader with cut1 nodes'); }),
       content: vi.fn(),
@@ -2478,17 +2428,14 @@ describe('WorkflowRunCanvas UI and integration', () => {
 
     const refreshAlert = await screen.findByRole('alert');
     expect(refreshAlert.textContent).toContain('cut 2 refresh failed');
-    // Committed partial coverage from cut1 (64 of 70) is preserved without synthesizing total '0'.
     expect(screen.getByRole('status').textContent).toContain('64 of 70');
 
-    // Selecting a node and opening Output uses coherent cut1 + reader1 (never mixes cut2).
     const workerViewId = viewId([{ node: 'outer' }], 'node', 'worker');
     fireEvent.click(dialog.querySelector(`.react-flow__node[data-id="${CSS.escape(workerViewId)}"]`)!);
     fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
     await waitFor(() => expect(valueSpy).toHaveBeenCalledTimes(1));
     expect(valueSpy.mock.calls[0]?.[0]).toEqual(cut1);
 
-    // Part C: Held old cut/activation rejection AND held old cut success remain fenced when cut3 supersedes held cut2.
     fireEvent.click(screen.getByRole('tab', { name: 'Summary' }));
     const heldResponses: Array<{ reject: (err: Error) => void; resolve: (page: CheckpointPage) => void }> = [];
     const heldCut2Reader: TraceFieldReader = {
@@ -2553,7 +2500,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     );
     await waitFor(() => expect(heldResponses).toHaveLength(1));
 
-    // Queue a second superseded cut whose held request resolves AFTER cut3 succeeds.
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -2574,7 +2520,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     );
     await waitFor(() => expect(heldResponses).toHaveLength(2));
 
-    // Supersede both with cut3 (act-2) before either cut2b or cut2c settles.
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -2596,7 +2541,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('64 of 72'));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 
-    // Late rejection from cut2b and late success from cut2c must both be ignored, preserving cut3 state.
     await act(async () => {
       heldResponses[0]!.reject(new Error('stale cut2b failure'));
       heldResponses[1]!.resolve({
@@ -2763,7 +2707,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
           })),
         };
         if (reqCut.revision === '2' && offset === 0 && !refreshHeld) {
-          // First cut2 offset=0 read comes from Trajectory useWorkflowNodes refresh; hold it so old cut1 rows stay visible.
           refreshHeld = true;
           return new Promise(resolve => {
             releaseCut2Refresh = () => resolve(page);
@@ -2802,11 +2745,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
         </ConversationRunCanvasHost>,
       );
 
-      // Expand workflow row and wait for all 70 cut1 node rows to populate.
       fireEvent.click(ui.container.querySelector('[data-trace-id="trace:408"] button[aria-expanded]')!);
       await waitFor(() => expect(ui.container.querySelector('[data-workflow-node="wn-ref-68"] button')).toBeTruthy());
 
-      // Advance readCut to cut2 and hold Trajectory useWorkflowNodes refresh while old cut1 rows stay rendered.
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -2820,19 +2761,15 @@ describe('WorkflowRunCanvas UI and integration', () => {
       );
       await waitFor(() => expect(releaseCut2Refresh).toBeTypeOf('function'));
 
-      // Open graph directly from late old node row #69 while useWorkflowNodes refresh is still held.
       const lateRowButton = ui.container.querySelector<HTMLElement>('[data-workflow-node="wn-ref-68"] button')!;
       fireEvent.click(lateRowButton);
 
       const dialog = await screen.findByRole('dialog');
-      // Canvas loads only bounded initial cut2 batch (0, 32) and performs exact workflowNode lookup for visit 69 at cut2.
       await waitFor(() => expect(exactLookupCalls).toHaveLength(1));
       expect(cut2PageOffsets).toEqual([0, 32]);
       const lateVisitKey = visitIdentityKey(cut2Nodes[targetIdx]!.instance);
       expect(exactLookupCalls[0]).toEqual({ cut: cut2, visitKey: lateVisitKey });
 
-      // Old cut1 unsettled/omitted header was not retagged at cut2; selected visit stays #69 with completed cut2 header.
-      // The lookup spy fires before its async header is committed to React.
       await waitFor(() => {
         const selectedOption = dialog.querySelector(`[data-run-visit-key="${CSS.escape(lateVisitKey)}"]`);
         expect(selectedOption?.getAttribute('aria-selected')).toBe('true');
@@ -2840,7 +2777,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       });
       expect(valueSpy).not.toHaveBeenCalled();
 
-      // Opening Output reads cut2 + new reference lazily and renders cut2 value (never cut1 output_omitted).
       fireEvent.click(within(dialog).getByRole('tab', { name: 'Output' }));
       await waitFor(() => expect(valueSpy).toHaveBeenCalledTimes(1));
       expect(valueSpy.mock.calls[0]?.[0]).toEqual(cut2);
@@ -2920,7 +2856,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
 
     fireEvent.click(retryTraceBtn);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry trace' })).toBeNull());
-    // While retrying (loading state after Retry trace unmounts), focus must remain inside the modal, not body.
     expect(document.activeElement).not.toBe(document.body);
     expect(dialog.contains(document.activeElement)).toBe(true);
 
@@ -3109,7 +3044,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('out-review-68/rev1'));
       expect(valueCalls).toEqual(['out-review-68:1']);
 
-      // Advance to cut2 (initial 64 loaded, missing iter 68) while exact workflowNode(cut2, visit69) is HELD.
       ui.rerender(
         <SubagentContext.Provider value={subScope}>
           <WorkflowRunCanvas
@@ -3137,7 +3071,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       await waitFor(() => expect(releaseCut2Lookup).toBeTypeOf('function'));
       expect(exactLookupCalls).toContainEqual({ rev: '2', visitKey: visitIdentityKey(visit69Cut1.instance) });
 
-      // Sibling body out-review-63 MUST NOT be requested, and NO sibling visit option may be marked selected.
       expect(valueCalls).toEqual(['out-review-68:1']);
       expect(screen.getByRole('tabpanel').textContent).not.toContain('out-review-63');
       const selectedOptionsDuringPending = screen
@@ -3147,20 +3080,17 @@ describe('WorkflowRunCanvas UI and integration', () => {
       expect(screen.getByRole('tab', { name: 'Output' }).getAttribute('aria-selected')).toBe('true');
       expect(screen.queryByRole('button', { name: 'Open subagent conversation' })).toBeNull();
 
-      // Release exact lookup for visit 69 at cut2 -> ONLY out-review-68:2 read & displayed.
       await act(async () => { releaseCut2Lookup(visit69Cut2); });
       await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('out-review-68/rev2'));
       expect(valueCalls).toEqual(['out-review-68:1', 'out-review-68:2']);
       const visit69Option = document.querySelector(`[data-run-visit-key="${CSS.escape(visitIdentityKey(visit69Cut1.instance))}"]`);
       expect(visit69Option?.getAttribute('aria-selected')).toBe('true');
 
-      // Summary shows exact visit 69 childRef (never sibling 64).
       fireEvent.click(screen.getByRole('tab', { name: 'Summary' }));
       const openChildBtn = await screen.findByRole('button', { name: 'Open subagent conversation' });
       fireEvent.click(openChildBtn);
       expect(openWorkflowSpy).toHaveBeenLastCalledWith('child-agent-68', 'child-act-68', 'worker');
 
-      // Exact lookup ERROR at cut3 while Output tab is open -> no sibling fallback, no sibling childRef, alert visible.
       fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
       await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('out-review-68/rev2'));
       const callsBeforeCut3 = valueCalls.length;
@@ -3195,7 +3125,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Summary' }));
       expect(screen.queryByRole('button', { name: 'Open subagent conversation' })).toBeNull();
 
-      // Exact lookup NULL at cut4 while Output tab is open -> no sibling fallback, unavailable shown, no sibling childRef.
       fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
       const callsBeforeCut4 = valueCalls.length;
       ui.rerender(
@@ -3362,16 +3291,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
       return el!;
     });
 
-    // Click THE SAME qualified canvas node while initial batch is STILL HELD (no overlay visits yet!).
     await waitFor(() => expect(releaseFirstPage).toBeTypeOf('function'));
     fireEvent.click(workerCanvasNode);
 
-    // Release initial 64 pages; exact lookup MUST STILL target iter69 (not cleared to default sibling).
     await act(async () => { releaseFirstPage(); });
     await waitFor(() => expect(releaseExact69).toBeTypeOf('function'));
     expect(exactLookups).toEqual([visitIdentityKey(iter69.instance)]);
 
-    // Click THE SAME qualified canvas node again while iter69 is still missing from overlay -> MUST remain pinned to iter69!
     fireEvent.click(workerCanvasNode);
     await act(async () => { releaseExact69(iter69); });
 
@@ -3379,7 +3305,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('out-worker-68'));
     expect(valueCalls).toEqual(['out-worker-68']);
 
-    // Explicitly switch to Visit #1 (iteration 1 -> iter 1 in initial prefix), then click same worker node -> stays Visit #1 (never reverts to target.selectedVisit iter69!).
     const iter1Key = visitIdentityKey(prefix64[1]!.instance);
     const iter1Option = document.querySelector(`[data-run-visit-key="${CSS.escape(iter1Key)}"]`) as HTMLElement;
     expect(iter1Option).not.toBeNull();
@@ -3389,7 +3314,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
     await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('out-worker-1'));
 
-    // Clicking a DIFFERENT qualified canvas node (childStep) switches away to childStep's default visit cleanly.
     const childStepCanvasNode = document.querySelector(`.react-flow__node[data-id="${childStepId}"]`)!;
     fireEvent.click(childStepCanvasNode);
     fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
@@ -3561,7 +3485,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Output' }));
       await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('Output not recorded'));
 
-      // Advance frontier to cut11 -> reject locate -> coherent cut10 MUST remain visible AND error + Retry trace MUST appear!
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -3587,7 +3510,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       expect(screen.getByRole('tab', { name: 'Output' }).getAttribute('aria-selected')).toBe('true');
       expect(screen.getByRole('tabpanel').textContent).toContain('Output not recorded');
 
-      // Click Retry without advancing frontier -> locate succeeds cut11 -> error clears & cut11 Output loads cleanly.
       retryBtn.focus();
       fireEvent.click(retryBtn);
       const req3 = await server.waitFor('session/traceLocateWorkflow', ++locateCalls);
@@ -3604,7 +3526,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       expect(server.requests.filter(r => r.request.method === 'conversation/workflowRunSnapshotHeader')).toHaveLength(1);
       expect(server.requests.filter(r => r.request.method === 'conversation/workflowRunSnapshotChunk')).toHaveLength(1);
 
-      // Part 2: Trajectory complete preloaded trace opener (targetHasCompleteTrace = true) + frontier refresh failure & Retry.
       fireEvent.click(screen.getByRole('button', { name: 'Close run graph' }));
       let openComplete!: (target: WorkflowRunCanvasTarget) => void;
       function Bridge({ onReady }: { onReady: (fn: (target: WorkflowRunCanvasTarget) => void) => void }) {
@@ -3647,7 +3568,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
       await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
       const completeCallsBefore = locateCalls;
 
-      // Advance frontier to cut11 -> targetHasCompleteTrace=true still surfaces locate failure + Retry trace!
       ui.rerender(
         <ConversationRunCanvasHost
           client={server.client}
@@ -3734,7 +3654,6 @@ describe('WorkflowRunCanvas UI and integration', () => {
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Old cut10 batch failed'));
 
-    // Later Host frontier refresh to cut11 fails -> alert MUST surface Host error & clicking Retry MUST invoke onRetryHost!
     ui.rerender(
       <WorkflowRunCanvas
         target={{

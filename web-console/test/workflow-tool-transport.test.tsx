@@ -83,7 +83,6 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing Host address');
-    // Load the real Product Host under Node and give only the editor a DOM.
     const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
       JSDOM: new (html: string, options: { url: string }) => { window: Window & typeof globalThis };
     };

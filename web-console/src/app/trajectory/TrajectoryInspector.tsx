@@ -23,15 +23,6 @@ import { traceStateLabel } from '../../bindings/status-labels';
 import { ToolDetails } from '../../presentation/agent/ToolDetails';
 import { recordedToolDetails } from '../../bindings/recorded-tool-details';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/TrajectoryTable.tsx inspector; see PROVENANCE.md. */
-/**
- * The record inspector, ported from the Harness details panel.
- *
- * Tabs vary by record kind exactly as in Harness: a Summary of facts and
- * previews, then the full Preview/Raw, Payload/Result/Schema or
- * Options/Usage/Timing views. Values come from the native Trace record and
- * its fetched detail; where a fact is not recorded the panel says so with
- * Harness's own wording rather than inventing it.
- */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
 import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v96';
@@ -104,7 +95,6 @@ function StatusValue({ state, nativeState }: { state: RecordState; nativeState?:
   </dd>;
 }
 
-/** Whether a click lands on an active text selection and should keep it. */
 function clickSelectsText(target: Node): boolean {
   const selection = window.getSelection();
   return selection !== null && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(target);
@@ -178,7 +168,6 @@ function parseJsonContainer(value: string): object | undefined {
   }
 }
 
-/** A Harness overview section: a titled preview that opens its full tab. */
 function OverviewSection({ label, onOpen, actions, children }: { label: string; onOpen: () => void; actions?: ReactNode; children: ReactNode }) {
   const preview = useRef<HTMLDivElement>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -216,10 +205,8 @@ function NavLink({ label, onClick }: { label: string; onClick: () => void }) {
   </button>;
 }
 
-/** Disjoint token buckets, as Harness reports a request. */
 interface Usage { totalInput?: bigint; input?: bigint; cacheRead?: bigint; cacheWrite?: bigint; output?: bigint; reasoning?: bigint }
 
-/** Native input tokens include the cached share; Harness shows both and the rest. */
 function usageOf(record: TraceRecord | undefined): Usage | undefined {
   const usage = record?.request?.usage;
   if (!usage) return undefined;
@@ -263,7 +250,6 @@ function TokenRows({ usage }: { usage: Usage | undefined }) {
   </>;
 }
 
-/** Harness's assistant timing panel, from the request's native generation evidence. */
 function RequestTiming({ request, firstOutput }: { request: TraceRecord; firstOutput?: TraceLiveInspection['first_output_ms'] }) {
   const tx = useTranslation();
   const generation = request.request?.generation;
@@ -292,7 +278,6 @@ function RecordTiming({ record, preview = false }: { record: TraceRecord; previe
   </dl>;
 }
 
-/** The text a message's blocks contribute to Markdown, in native order. */
 function blockText(blocks: readonly TraceContentBlock[], type: 'text' | 'reasoning'): string {
   return blocks.flatMap(block => block.type === type || (type === 'text' && block.type === 'refusal') ? [block.text.text] : []).filter(Boolean).join('\n\n');
 }
@@ -366,7 +351,6 @@ function SourceBlocks({ blocks, onOpenCall }: { blocks: readonly TraceContentBlo
   </div>;
 }
 
-/** Harness Markdown record content: thinking quote, output, calls and attachments. */
 function MessageContent({ blocks, fallback, artifacts, rendered, preview = false, thinkingExpanded, onThinkingExpanded, onOpenCall }: {
   blocks: readonly TraceContentBlock[] | undefined;
   fallback: string | undefined;
@@ -399,7 +383,6 @@ function MessageContent({ blocks, fallback, artifacts, rendered, preview = false
   </div>;
 }
 
-/** A Tool result's blocks, as Harness shows its output blocks. */
 function ToolResult({ record, detail, preview = false }: { record: TraceRecord; detail: Pick<ToolContent, 'result' | 'arguments'> | TraceDetail['tool']; preview?: boolean }) {
   const tx = useTranslation();
   const result = detail?.result;
@@ -423,8 +406,6 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
     {launch.output && <pre className={trajectoryCss.resultBlockText}>{launch.output}</pre>}
     <Attachments artifacts={artifacts} preview={preview}/>
   </div>;
-  // The overview shares Chat's recorded details. Result keeps the original
-  // content blocks in its existing JSON/text view, without a second disclosure.
   if (preview && !error) {
     const content = result.blocks.flatMap((block): NonNullable<Parameters<typeof recordedToolDetails>[1]> =>
       block.type === 'json' && !block.value.truncated ? [{ type: 'json', value: block.value.value }]
@@ -487,7 +468,6 @@ function CopyAction({ text, label }: { text: string; label: string }) {
   </button>;
 }
 
-/** Harness program input: native program source with wrap, raw-JSON and copy actions. */
 function ProgramInput({ source, language, args, onOpen }: { source: string; language: string | undefined; args: TraceJson | null | undefined; onOpen?: () => void }) {
   const tx = useTranslation();
   const contents = useId();
@@ -535,7 +515,6 @@ function PromptDiffSection({ title, before, after }: { title: string; before: st
   </section>;
 }
 
-/** Each changed dimension needs complete frozen values from the native predecessor. */
 function SystemPromptDiff({ detail, promptChanged, toolsChanged, tools, previousTools }: {
   detail: Pick<NonNullable<TraceDetail['request']>, 'predecessor' | 'previous_system_prompt' | 'effective_system_prompt'>;
   promptChanged: boolean; toolsChanged: boolean; tools?: TraceToolDefinition[]; previousTools?: TraceToolDefinition[];
@@ -578,7 +557,6 @@ function ToolCatalog({ tools }: { tools: readonly TraceToolDefinition[] }) {
   </div>;
 }
 
-/** The native producer of a User or Context message, in Harness's source wording. */
 function sourceLabel(tx: Translate, source: unknown): string {
   if (typeof source === 'string') return source === 'human' ? tx('trajectory:source.user') : `${source[0]?.toUpperCase() ?? ''}${source.slice(1)}`;
   if (source && typeof source === 'object' && 'type' in source) {
@@ -652,7 +630,6 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
   const record = item.record;
-  // The selected durable content head never replaces the outer live lifecycle.
   const sourceRecord=inspection?.record??record;
   const hasInputReader = facet === 'request-input' && inputCut != null && inputReader != null;
   const retryDetail = useCallback(() => { (onRetryDetail ?? onLoadDetail)(record.id); }, [onRetryDetail, onLoadDetail, record.id]);
@@ -677,7 +654,6 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const previousDomain=previousSequence?`trace.records.${previousSequence}.detail.request.effective_system_prompt`:undefined;
   const native = useTraceContent(detailPage, detailReader, inspection, item, active, previousDomain, contentCache, conversationId, activationId);
   const resolved = native?.content;
-  // Grouped inputs use their own canonical positions inside the inspector.
   const adoptedVersions = messageHistory && item.type === 'RecordRow' && record.kind === 'user'
     && !traceUserVersion(record, messageHistory.versions)
     ? (resolved?.messages ?? messagesHead?.items ?? []).flatMap(message => {
@@ -689,7 +665,6 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
       return [<li key={key}><span className={trajectoryCss.contentText} title={label}>{label}</span><MessageVersionPager compact family={family}
         disabled={messageHistory.disabled} onSwitch={messageHistory.switchVersion}/></li>];
     }) : [];
-  // An Assistant record's own request is the one that accepted its message.
   const ownRequest = record.kind === 'assistant' ? records.find(candidate => partial
     ? candidate.request?.request_id === partial.request_id
     : traceRequestAccepts(candidate, record)) : undefined;
@@ -707,7 +682,6 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const messages = item.type === 'ContextRow'
     ? item.context_message_id!=null ? detail?.request?.messages.filter(message => message.message_id === item.context_message_id) : undefined
     : record.kind === 'compaction' ? undefined : detail?.messages;
-  // A detail with no canonical message leaves the record's own preview as the content.
   const partialBlocks = partial?.blocks?.map((block): TraceContentBlock => block.type === 'tool_call'
     ? { type: block.type, call_id: block.call_id ?? String(block.block_index), tool_id: block.tool_id ?? '', name: block.name,
       arguments: { value: parseJsonContainer(block.arguments) ?? block.arguments, truncated: false } }

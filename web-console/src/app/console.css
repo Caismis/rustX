@@ -1,5 +1,3 @@
-/* Leaving Home collapses its columns. Animating that grid moves the
-   destination page's tabs under a click aimed at them. Snap the tracks. */
 [data-harness-frame][data-primary-page="page"] { transition: none; }
 @layer base {
   body {
@@ -20,8 +18,6 @@
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .status { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-bottom: 8px; }
 .status small { margin-left: auto; }
-/* Harness scrollBody geometry on the actual chat scroll owner. Reserve the
-   themed bar so arriving content does not shift the conversation sideways. */
 .conversation-scroll { flex: 1; min-height: 150px; overflow: auto; padding-bottom: 18px; margin-right: 2px; scrollbar-gutter: stable; }
 .conversation-scroll::-webkit-scrollbar-track { margin: 2px; }
 .empty { padding: 60px 30px; text-align: center; color: var(--muted-foreground); }
@@ -53,8 +49,6 @@
   }
 }
 .chat-return-latest:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-/* Like Harness, the session scroll body includes the sticky composer. The
-   embedded transcript is content, not a second scrolling viewport. */
 .chat-reading-surface { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 [data-conversation-scroll] { overflow-anchor: none; }
 [data-conversation-scroll] .chat-reading-surface { position: static; flex: 1 0 auto; min-height: auto; }
@@ -63,11 +57,9 @@
    resident parent-session surface. Only scrollports with a composer need
    its clearance; Agent transcripts keep their own bottom alignment. */
 [data-conversation-scroll]:has([data-composer-seat]) ~ .chat-return-latest { bottom: calc(var(--dsh-composer-height, 0px) + 16px); }
-/* Issue #464: one brief, nonblocking configuration repair notification. */
 .repair-notice { position: fixed; z-index: 900; top: 40px; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(520px, calc(100vw - 40px)); pointer-events: none; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: var(--radius-md); font-size: 12px; color: var(--primary-foreground); background: var(--foreground); box-shadow: var(--shadow-md); overflow-wrap: anywhere; }
 .repair-notice > span { flex: 1; }
 .repair-notice.error { border: 1px solid var(--destructive); }
 .repair-notice button { color: inherit; pointer-events: auto; }
-/* Retained primary pages preserve local editors without owning native work. */
 .primary-page { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .primary-page[hidden] { display: none; }

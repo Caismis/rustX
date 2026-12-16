@@ -21,7 +21,6 @@ it('follows native naming and committed conversation focus without exposing prev
   expect(document.title).toBe('Generated A — rustX');
   await act(async () => { await server.client.renameSession('A', 'Manual A'); });
   expect(document.title).toBe('Manual A — rustX');
-  // Background catalog updates never retitle the foreground conversation.
   server.summaries.set('B', { name: 'Background B' });
   await refreshTitles();
   expect(document.title).toBe('Manual A — rustX');

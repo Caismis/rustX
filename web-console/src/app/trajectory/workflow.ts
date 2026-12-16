@@ -19,7 +19,6 @@ export function workflowCalls(records: readonly TraceRecord[]): Map<string, Trac
       && root.originating_tool_call_id === call.tool?.call_id && sameTraceStep(root.location, call.location));
     if (matches.length === 1) result.set(call.id, matches[0]!);
   }
-  // Scheduled executions have no outer Tool and keep their own real entry.
   for (const root of records) if (root.kind === 'workflow' && root.originating_tool_call_id == null && workflowCollection(root)) result.set(root.id, root);
   return result;
 }

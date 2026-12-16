@@ -32,7 +32,7 @@ export class ConversationPreferenceStore {
   private value = defaults;
   private listeners = new Set<() => void>();
   constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = browserStorage()) {
-    try { this.update(JSON.parse(storage?.getItem(CONVERSATION_PREFERENCE_KEY) ?? '{}'), false); } catch { /* Use defaults for unavailable or invalid storage. */ }
+    try { this.update(JSON.parse(storage?.getItem(CONVERSATION_PREFERENCE_KEY) ?? '{}'), false); } catch {  }
   }
   getSnapshot = () => this.value;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -52,7 +52,7 @@ export class ConversationPreferenceStore {
       && next.performanceUsage === this.value.performanceUsage
       && next.codingView === this.value.codingView) return;
     this.value = next;
-    if (persist) try { this.storage?.setItem(CONVERSATION_PREFERENCE_KEY, JSON.stringify(next)); } catch { /* Preferences still apply for this page. */ }
+    if (persist) try { this.storage?.setItem(CONVERSATION_PREFERENCE_KEY, JSON.stringify(next)); } catch {  }
     this.listeners.forEach(listener => listener());
   }
 }

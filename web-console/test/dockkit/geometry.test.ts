@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Drag geometry: point tests, dock-zone resolution against a real rectangle,
- * tab-strip insertion slots, the drag threshold, and divider arithmetic.
- */
 import { describe, expect, it } from 'vitest'
 import {
   containsPoint, dividerSizes, DRAG_THRESHOLD, floatRectAt, insertionIndex, movedRect,
@@ -108,7 +104,6 @@ describe('floating rectangles', () => {
 })
 
 describe('halvesFit — the room rule', () => {
-  /** A pane whose strip shows `fixed` px of controls and one chip box of 60px; the fill takes the rest. */
   const measure = (width: number, height: number, fixed: number): PaneMeasure => {
     const strip = { x: 1, y: 1, width: width - 2, height: 36 }
     return { pane: { x: 0, y: 0, width, height }, strip, chipsWidth: 60, fillWidth: Math.max(0, strip.width - 60 - fixed) }
@@ -119,20 +114,15 @@ describe('halvesFit — the room rule', () => {
   })
 
   it('needs each half to hold the strip\'s fixed controls plus one minimum chip', () => {
-    // 520px: halves of 258px inside the borders, against 104 + 100.
     expect(halvesFit(measure(520, 600, 104)).row).toBe(true)
-    // 208px: halves of 102px, short of 204.
     expect(halvesFit(measure(208, 600, 104)).row).toBe(false)
-    // The boundary is inclusive: 2 * (204 + 2 borders) = 412; the divider takes no room.
     expect(halvesFit(measure(412, 600, 104)).row).toBe(true)
     expect(halvesFit(measure(411, 600, 104)).row).toBe(false)
-    // A strip with fewer controls needs less: 2 * (144 + 2) = 292.
     expect(halvesFit(measure(291, 600, 44)).row).toBe(false)
     expect(halvesFit(measure(292, 600, 44)).row).toBe(true)
   })
 
   it('needs each half to hold the strip plus a minimum body for a column split', () => {
-    // Halves of h / 2 - 2 against 36 + 48 = 84.
     expect(halvesFit(measure(420, 172, 104)).column).toBe(true)
     expect(halvesFit(measure(420, 171, 104)).column).toBe(false)
   })

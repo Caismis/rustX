@@ -1,11 +1,6 @@
 import { ToolInspectionButton } from './ToolCard';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-deliverables PresentRow: the call row whose
-// collapsed summary is the delivery status plus the declared paths, and whose
-// expansion is the recorded result text. Harness's preparing/started split,
-// Cordis tool-view props are excluded; native Trace navigation owns Inspect; the rustX
-// adapter (bindings/present.ts) supplies the native lifecycle phase.
 import { useState } from 'react';
 import { DisclosureRow } from '../primitives/DisclosureRow';
 import { IconDeliverDocOutline14 } from '../primitives/icons';

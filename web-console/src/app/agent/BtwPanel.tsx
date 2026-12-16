@@ -25,8 +25,6 @@ export function BtwPanel({ client, sessionId, visible, close }: { client: AppSer
   const draft = useSyncExternalStore(client.auxiliary.subscribe, () => client.auxiliary.draft(sessionId));
   const available = useSyncExternalStore(client.subscribe, () => client.hasAuxiliaryAuthority(sessionId));
   useEffect(() => { if (visible && available) return client.auxiliary.observe(sessionId); }, [client, sessionId, visible, available]);
-  // The dock removes its ancestor's inert state in a layout effect. Focus only
-  // after that visibility handoff has committed, including a collapsed reopen.
   useEffect(() => { if (visible) (root.current?.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)') ?? root.current)?.focus({ preventScroll: true }); }, [visible, sessionId]);
   const active = question && !question.settled;
   const page = question?.page ?? 0;

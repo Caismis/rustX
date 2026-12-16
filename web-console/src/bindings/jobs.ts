@@ -18,7 +18,6 @@ export interface BackgroundLaunch {
   truncated: boolean;
 }
 
-/** Job tool snapshots and the live registry have distinct native status vocabularies. */
 function snapshotState(status: unknown) {
   if (status === 'completed') return 'succeeded';
   if (status === 'stopping') return 'cancelling';

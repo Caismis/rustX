@@ -26,7 +26,6 @@ it('T14 shared selected owner identity is closed, stable under property reorderi
 it('T14 different members and pagination share their genuine deferred native owner without using member cursors',()=>{
   const owner=process(source),first=row('1',owner),later=row('2',owner),other=row('3',process({type:'inherited',kind:'response',ordinal:0,domain:'transcript.responses.0.identity',encoded_bytes:9000}));
   const original=JSON.stringify([first,later,other]),small=turnProcesses([later]),large=turnProcesses([first,later,other]);
-  // Incomplete processes are not folded, but retain exact membership ownership.
   const controls=turnPresentation([first,later,other]).filter(node=>node.kind==='process');
   expect(controls).toHaveLength(2);
   expect(controls.map(node=>node.kind==='process'?node.key:undefined)).toEqual([attemptOwnerKey(owner),attemptOwnerKey(other.turn_process!)]);

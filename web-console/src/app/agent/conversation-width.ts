@@ -10,7 +10,7 @@ export function readWidthPreference(): number | undefined {
   } catch { return; }
 }
 export function saveWidthPreference(value: number) {
-  try { globalThis.localStorage?.setItem(WIDTH_PREFERENCE_KEY, String(value)); } catch { /* Presentation remains usable with an in-memory preference. */ }
+  try { globalThis.localStorage?.setItem(WIDTH_PREFERENCE_KEY, String(value)); } catch {  }
 }
 export function displayedWidth(column: number, preference?: number) {
   const maximum = Math.max(0, column - (column >= WIDTH_MIN + WIDTH_EDGE ? WIDTH_EDGE : 48));

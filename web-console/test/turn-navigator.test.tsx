@@ -11,7 +11,6 @@ afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals();
 const turnsRequests = () => server.requests.filter(row => row.request.method === 'session/turns');
 const native = (n: number, prompt = `Prompt ${n}`): ObservedTurn => ({ id: { conversation_id: 'conversation-A', attempt_id: `native-${n}` }, ordinal: n, cursor: String(n), prompt, response: `Response ${n}` });
 const scroller = (ui: ReturnType<typeof render>) => ui.getByRole('navigation', { name: 'Turn navigation' }).firstElementChild as HTMLElement;
-/** Scroll the rail itself, as a reader's wheel does; the virtual range follows. */
 async function scrollRail(ui: ReturnType<typeof render>, top: number) {
   const element = scroller(ui);
   await act(async () => { element.scrollTop = top; element.dispatchEvent(new Event('scroll')); });
@@ -28,7 +27,6 @@ function navigationIntent() {
 }
 
 async function thousandTurns(total = 1000) {
-  // 600px shows about 60 marks: the loaded final page and the unloaded turns above it.
   installTurnNavigatorObserver(600);
   server = new Server(); await server.attached('A');
   server.handlers.set('session/turns', request => {
@@ -49,7 +47,6 @@ it('every native turn has a fixed-pitch mark; only the visible range mounts and 
   expect(within(nav).getAllByRole('button').length).toBeLessThan(70);
   expect(ui.getByRole('button', { name: 'Jump to turn 1000' }).getAttribute('aria-current')).toBe('true');
   expect(ui.queryByRole('button', { name: /turn 1$/ })).toBeNull();
-  // Turns outside the one native page are known by ordinal only and load first.
   expect(ui.getByRole('button', { name: 'Load and jump to turn 960' })).toBeTruthy();
   expect(turnsRequests()).toHaveLength(1);
 });
@@ -67,7 +64,7 @@ it('hover loads inherited previews without navigating, then clicks the destinati
   expect(navigate).not.toHaveBeenCalled();
   expect(turnsRequests()).toHaveLength(2);
   fireEvent.click(ui.getByRole('button', { name: 'Load and jump to turn 960' }));
-  expect(navigate).toHaveBeenCalledExactlyOnceWith(960); // Preview identity never replaces the committed outline.
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(960);
 });
 
 it('previews show the native prompt and final response, fall back to the turn number, and focus never navigates alone', async () => {
@@ -192,11 +189,9 @@ it('a loaded rail mark outside the transcript window reads its native window whi
  await act(async()=>{server.socket.success(request,{type:'transcript_window',window: { cut, target:old.id, target_cursor:'1', page:{entries:[{...row('1'),turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...old.id,control_cursor:'1',message_count:1,tool_call_count:0,outcome:'completed'}}]}}});expect(await work).toEqual(old);});
  expect(mark.hasAttribute('aria-busy')).toBe(false);
  expect(server.client.getSnapshot().views.A.history?.page.entries?.map(row=>row.cursor)).toEqual(['1']);
- // The historical window and current tail have separate read authority.
  await act(async()=>{server.durableUpdate('A',{...s,transcript:{entries:[row('600'),row('601'),row('602')]}});});
  expect(server.client.getSnapshot().views.A.history?.page.entries?.map(row=>row.cursor)).toEqual(['1']);
  expect(server.client.getSnapshot().views.A.snapshot?.transcript.entries?.map(row=>row.cursor)).toEqual(['600','601','602']);
- // Active reading belongs to ChatViewport, separately tested in scroll.test.tsx.
  ui!.rerender(<TurnNavigator client={server.client} sessionId="A" active={'turn:["conversation-A","old"]'} onNavigate={()=>{}}/>);
  expect(mark.getAttribute('aria-current')).toBe('true');
  expect(turnsRequests()).toHaveLength(1);
@@ -216,7 +211,6 @@ for(const initial of [64,128])it(`latest outline follows ${initial} → ${initia
 
 it('an explicit historical page survives live growth; an unloaded newest mark restores native latest intent',async()=>{
  const fixture=await pagingRail(128);
- // Following the latest output places the newest marks; the reader scrolls up.
  expect(fixture.ui.queryByRole('button',{name:'Load and jump to turn 1'})).toBeNull();
  await scrollRail(fixture.ui,0);
  await act(async()=>{fireEvent.click(fixture.ui.getByRole('button',{name:'Load and jump to turn 1'}));});

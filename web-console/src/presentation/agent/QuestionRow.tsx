@@ -1,10 +1,6 @@
 import { ToolInspectionButton } from './ToolCard';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-tool AskQuestionRow, QuestionToolRow and
-// AskQuestionCard: one row whose summary is the interaction verdict and whose
-// expansion is the read-only question/answer record. Panel actions are supplied
-// by the native conversation composition; Trace navigation owns the Inspect pill.
 import { useState, type ReactNode } from 'react';
 import { DisclosureRow } from '../primitives/DisclosureRow';
 import { IconQuestionOutline14 } from '../primitives/icons';
@@ -29,7 +25,6 @@ export function QuestionRow({ row, inspect, title, kind = 'ask_user_question', r
     : row.verdict === 'answered' ? row.total === undefined ? tx('tools:ask.answered-without-total', { answered: row.answered }) : tx('tools:ask.answered', { answered: row.answered, total: row.total })
     : tx(`tools:ask.${row.verdict}`);
   const expandable = row.verdict !== 'waiting' && row.questions.length > 0;
-  // Dismissal is the user's own choice; an interrupt keeps the shared stopped semantics.
   const state = row.verdict === 'waiting' ? 'running' : row.verdict === 'interrupted' || row.verdict === 'timed-out' ? 'stopped' : 'ok';
   return <div className="rounded-sm" data-tool-call-id={row.id} data-tool-name={kind}>
     <div className={toolCss.root} data-state={state} data-tool={kind}>

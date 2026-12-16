@@ -29,7 +29,6 @@ function WorkspaceSessionRows({ sessions, selected, running: runningStore, rende
   const baseline = sessions.reduce((count, node, index) => node.id === selected || node.running || running.includes(node.id) ? Math.max(count, index + 1) : count, SESSION_BATCH_SIZE);
   const [limit, setLimit] = useState(baseline);
   const visible = Math.max(baseline, limit);
-  // Keep automatically revealed rows in place until the user folds the list.
   if (visible > limit) setLimit(visible);
   const remaining = Math.max(0, sessions.length - visible);
   const expanded = remaining === 0;
@@ -68,10 +67,6 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
   }, [draftGroup, draft?.binding]);
   const draftRow = draft && <DraftConversationRow focus={draft.focus}/>;
   const searchInput = useRef<HTMLInputElement>(null);
-  // The Session tree is where keyboard navigation continues when a row's
-  // actions menu loses its anchor: the row scrolled out of the tree, which
-  // stays rendered and visible around it. Programmatically focusable, never a
-  // Tab stop of its own; Tab from it enters its rows.
   const tree = useRef<HTMLDivElement>(null);
   const row = (node: SessionNode) => renderSession(node, node => <SessionNodeItem key={node.id} node={node} currentId={selected} now={Date.now()} onOpen={open} onRename={rename} onFork={fork} onDelete={remove} onPin={pin} onCopyId={copyId} menuFocusOwner={tree} t={tx} />);
   return <section className={workspaceBrowserCss.root} aria-label={tx('workspace:workspace-browser.workspaces-and-sessions')}>

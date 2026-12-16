@@ -223,8 +223,6 @@ function Messages({ first, total, source, request, onForceRetry }: { first: Inpu
   const rows = (items: InputItem[]) => items.map(item => <section key={item.ordinal} data-input-ordinal={item.ordinal} data-input-role={'message' in item ? item.message.role : undefined} className="py-1">
     <InputRow item={item} source={source} request={request} onForceRetry={onForceRetry} />
   </section>);
-  // The first page may end inside the retained prefix. Jump directly to the
-  // new input and leave the remaining historical pages behind the disclosure.
   const range = (start: number, end: number) => {
     const next = Math.max(start, first.length);
     return <>{rows(first.slice(start, end))}

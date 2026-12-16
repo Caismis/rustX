@@ -71,7 +71,6 @@ for (const bounded of [false, true]) it.each(approvalTools)('approval renders th
     : { ...original, body: { ...original.body, kind } };
   current.snapshots.get('A')!.pending_interactions = [header];
   const bytes = new TextEncoder().encode(JSON.stringify(interactionBody({ ...original, body: { ...original.body, kind } })));
-  // Split within a multibyte target character to exercise the deferred decoder.
   const split = bytes.findIndex(byte => byte > 127) + 1;
   current.handlers.set('conversation/checkpointValueRead', request => {
     if (request.method !== 'conversation/checkpointValueRead') throw new Error('Expected arguments read.');
@@ -251,8 +250,6 @@ it.each(['page','value'] as const)('a replaced pending owner resets loading whil
     await act(async()=>current.reply(page));
     retired=await current.waitFor('conversation/checkpointValueRead',1);
   }
-  // This is a genuine successful old-source response, computed before the new
-  // native owner and held only at its carrier delivery boundary.
   const late=current.commit(retired);
   await publish(true);
   await current.waitFor('conversation/checkpointPage',2);

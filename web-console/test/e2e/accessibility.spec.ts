@@ -11,7 +11,6 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  // Traverse real Tab order. A finite traversal detects focus traps.
   const tabTo = async (target: Locator) => {
     for (let i = 0; i < 180; i++) {
       if (await target.evaluate(el => el === document.activeElement)) return;
@@ -20,11 +19,6 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     throw new Error('Keyboard could not reach the requested control');
   };
   const pageTab = (name: string) => page.getByRole('tablist', { name: 'Settings pages' }).getByRole('tab', { name, exact: true });
-  /** Select a Settings page from the keyboard alone, through whichever page
-   * selector the panel shows: the rail is one roving tab stop moved by
-   * ArrowUp/ArrowDown; the narrow section menu opens with Enter on its first
-   * row, walks with ArrowDown and settles with Enter, handing focus back to
-   * its trigger. */
   const keyboardPage = async (name: string) => {
     const menu = settingsSectionMenu(page);
     if (await menu.isVisible()) {
@@ -47,8 +41,6 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
   try {
     await routeWorkspaceHost(page, fixture); await page.goto('/'); await expect(page).toHaveTitle(/rustX/);
     await tabTo(page.getByRole('button', { name: 'Settings', exact: true })); await page.keyboard.press('Enter');
-    // Global Settings opens at General. At 390 the panel is narrow and the
-    // section menu replaces the rail; every other width shows the rail.
     await expect(settingsSectionMenu(page)).toBeVisible({ visible: width === 390 });
     await expect(pageTab('General')).toBeVisible({ visible: width !== 390 });
     expect(await selectedSettingsPage(page)).toBe('General');
@@ -108,28 +100,22 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     await expect(page.getByRole('region', { name: 'Trajectory', exact: true })).toBeVisible();
     await tabTo(page.getByRole('button', { name: 'Settings', exact: true })); await page.keyboard.press('Enter');
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
-    // Primary navigation restores the previously selected internal section.
     expect(await selectedSettingsPage(page)).toBe('Advanced');
     await keyboardPage('Models'); await expandModelAuthoring(page);
-    // A resource list is one grid: the row opens its detail with Enter.
     await tabTo(settings.getByRole('button', { name: 'fixture →', exact: true })); await page.keyboard.press('Enter');
     const endpoint = settings.getByLabel('Base URL', { exact: true });
     await tabTo(endpoint); await expect(endpoint).toBeFocused();
     await page.keyboard.press('End'); await page.keyboard.type('/draft-only');
     const actions = settings.getByRole('button', { name: 'Provider actions', exact: true });
     await tabTo(actions);
-    // The endpoint edit stays a staged draft; the footer commits it, so the
-    // menu trigger stays usable while the page is dirty.
     await expect(actions).toHaveAttribute('aria-disabled', 'false');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('menuitem', { name: 'Choose provider icon', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(actions).toBeFocused();
     await expect(endpoint).toHaveValue(/\/draft-only$/);
-    // The dedicated MCP page and create flow are keyboard reachable.
     await tabTo(page.getByRole('navigation',{name:'Primary navigation'}).getByRole('button',{name:'MCP servers',exact:true}));
     await page.keyboard.press('Enter');
-    // The staged provider draft asks before leaving; abandon it here.
     const leave = page.getByRole('button', { name: 'Discard and leave', exact: true });
     if (await leave.isVisible()) await leave.click();
     const mcp=page.getByRole('region',{name:'MCP servers',exact:true});

@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Floating controls shared by every zoomable document renderer. */
 import { forwardRef, useEffect, useImperativeHandle, useState, type ReactNode } from 'react'
 import { Button, IconChevronDownOutlineRegular, IconPlusOutlineRegular, Menu, Tooltip,
   type MenuEntry } from '../primitives'
@@ -46,7 +45,6 @@ export const ZoomControls = forwardRef<ZoomControlsHandle, {
   const panelBase = 'absolute z-[2] start-1/2 bottom-[14px] flex items-center gap-[2px] box-border px-[6px] py-[4px] border-0 rounded-lg text-foreground bg-popover shadow-[var(--shadow-md)] text-[12px] leading-[18px] [will-change:opacity,translate,scale] motion-reduce:[transition-duration:0.01ms]'
   const panelHidden = 'opacity-0 pointer-events-none translate-x-[-50%] translate-y-[16px] scale-[0.98] transition-[opacity,translate,scale] duration-[160ms] ease-in'
   const panelShown = 'opacity-100 pointer-events-auto translate-x-[-50%] translate-y-0 scale-100 transition-[opacity,translate,scale] duration-[180ms] ease-out'
-  // Touch devices cannot hover the toolbar into view: it is always visible.
   const panelCoarse = '[@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:translate-y-0 [@media(hover:none)]:scale-100 [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:translate-y-0 [@media(pointer:coarse)]:scale-100'
   return <div className={`${panelBase} ${visible ? panelShown : panelHidden} ${panelCoarse}`} role="toolbar" aria-label={labels.controls}
     data-document-zoom-controls data-document-zoom-visible={visible || undefined}

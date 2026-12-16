@@ -15,7 +15,6 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 390])
   await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
   await attach(page, width);
   const trigger = page.getByRole('button', { name: 'Subagents', exact: true });
-  // Hover previews do not steal focus; clicking pins the menu until dismissed.
   await trigger.hover();
   await expect(page.getByRole('tree', { name: 'Subagents', exact: true })).toBeVisible();
   await expect(page.getByRole('treeitem', { name: /Verify findings/ })).toContainText('12K tok');

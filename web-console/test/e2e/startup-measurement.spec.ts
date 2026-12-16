@@ -5,10 +5,6 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, chooseWorkspace } from './shell-actions';
 
-// Identical production build + isolated native/provider fixture before and after.
-// Fixture naming completes before the creation acknowledgement is released;
-// T2–T3 therefore includes that explicit fixture boundary.
-// All times below come from one browser performance clock. No cross-process subtraction.
 for (let sample = 1; sample <= 3; sample++) test(`startup phase measurement ${sample}`, async ({ page }) => {
   const fixture = await startDogfood('web_composer_context');
   const wire = await wireProbe(page);
@@ -65,9 +61,6 @@ for (let sample = 1; sample <= 3; sample++) test(`startup phase measurement ${sa
     try { await native.renameSession(wire.responses.find(row => row.method === 'thread/start')!.result.session.id, 'New session'); }
     finally { await native.shutdown(); }
     wire.releaseHeld();
-    // Plan recorded belongs to the second request, after three real Todo calls.
-    // Synchronize with the producer; the measurement asserts ordering, not a
-    // five-second deadline for that entire native execution pipeline.
     await fixture.control('observations/await?kind=response_completed&count=2&timeoutMs=30000');
     await expect(page.getByText('Plan recorded.', { exact: true })).toBeVisible();
     const result = await page.evaluate(() => (window as any).__startup);

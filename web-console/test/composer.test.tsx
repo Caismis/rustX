@@ -28,7 +28,6 @@ it.each(['button', 'Enter', 'Control', 'Meta'])('resolves %s through the same me
   const p = props(); const ui = render(<AgentComposer uploadPolicy={uploadCapabilities.upload_policy} {...p} active />);
   const input = screen.getByLabelText('Message');
   expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
-  // Enter over the Stop seat never cancels work.
   fireEvent.keyDown(input, { key: 'Enter' }); expect(p.onCancel).not.toHaveBeenCalled();
   fireEvent.change(input, { target: { value: 'Keep the native contract' } });
   expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
@@ -86,7 +85,6 @@ it('an uploaded attachment cannot be discarded by command selection', async () =
   expect(p.onCommand).not.toHaveBeenCalled(); expect(p.onSend).not.toHaveBeenCalled();
 });
 
-// General Settings owns the persistent preference; the composer subscribes.
 const preferSteer = () => {
   expect(screen.queryByRole('button', { name: /Enter while running/ })).toBeNull();
   act(() => composerPreferences().setBusyEnter('steer'));
@@ -173,7 +171,6 @@ it('advertises and executes empty-draft Ctrl/Cmd+Enter steer-all only when eligi
   const input = screen.getByLabelText('Message');
   expect(input.getAttribute('placeholder')).toBe('Cmd/Ctrl+Enter steers all queued messages');
 
-  // Repeat Enter is ignored; Ctrl/Cmd+Enter steers all queued messages instead of sending.
   fireEvent.keyDown(input, { key: 'Enter', metaKey: true, repeat: true });
   expect(onSteerQueue).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
@@ -181,13 +178,11 @@ it('advertises and executes empty-draft Ctrl/Cmd+Enter steer-all only when eligi
   expect(onSteerQueue).toHaveBeenCalledTimes(2);
   expect(p.onSend).not.toHaveBeenCalled();
 
-  // Plain Enter never steers the queue, even under Steer busyEnterBehavior.
   ui.rerender(<AgentComposer {...p} active hasQueuedMessages busyEnterBehavior="steer" onSteerQueue={onSteerQueue}/>);
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(onSteerQueue).toHaveBeenCalledTimes(2);
   expect(p.onSend).not.toHaveBeenCalled();
 
-  // An open command menu withholds both the contextual hint and the gesture.
   fireEvent.click(screen.getByRole('button', { name: 'Add' }));
   expect(input.getAttribute('placeholder')).toBe('Give this Session a task…');
   fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
@@ -195,7 +190,6 @@ it('advertises and executes empty-draft Ctrl/Cmd+Enter steer-all only when eligi
   fireEvent.keyDown(input, { key: 'Escape' });
   expect(input.getAttribute('placeholder')).toBe('Cmd/Ctrl+Enter steers all queued messages');
 
-  // Explicit placeholder overrides the hint; idle/no-queue/disabled/submitDisabled withhold both.
   ui.rerender(<AgentComposer {...p} active hasQueuedMessages onSteerQueue={onSteerQueue} placeholder="Custom hint"/>);
   expect(input.getAttribute('placeholder')).toBe('Custom hint');
 

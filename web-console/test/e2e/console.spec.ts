@@ -78,17 +78,13 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     await expect(settings.getByRole('button', { name: /Adopt/ })).toHaveCount(0);
     await openSettingsPage(page, 'Models');
-    // Restoring inheritance is controlled by the workspace Follow global switch,
-    // which commits the restore itself.
     await followGlobal.click();
-    // Restoring inheritance clears workspace overrides, which confirms first.
     await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
     await expect(followGlobal).toBeChecked();
     await returnHome(page); await page.getByRole('tab', { name: 'Chat', exact: true }).click();
 
     await openSession(idB); await send('Use B while A runs');
     await expect(page.getByText('B stayed responsive.', { exact: true })).toBeVisible();
-    // The actual TUI client joins the same native Session while the browser stays writable.
     remote = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     const terminalB = await remote.attach(idB);
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
@@ -115,23 +111,17 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await closeView(idA);
     await expect(page.locator(`button[data-session-id="${idA}"]`)).toBeVisible();
     await expect(page.locator(`button[data-session-id="${idA}"]`)).toHaveAttribute('title', '');
-    // All clients have detached before the provider finishes A.
     await fixture.release('finish-a');
     await fixture.control('observations/await?kind=response_completed&count=2&timeoutMs=30000');
     await openSession(idB);
     expect((await wire.attachedTarget(idB)).session_id).toBe(idB);
     await openSession(idA);
     await expect(page.getByText('A is running. A finished.', { exact: true })).toBeVisible();
-    // Cached transcript text can paint before the native attachment completes.
     await expect.poll(() => selectedTarget(page, wire)).toMatchObject({
       session_id: idA, runtime_incarnation: incarnationA,
     });
-    // Alternate more than the native 32-attachment capacity on one connection.
-    // Every close is acknowledged as detached, and every reopen keeps residency.
     for (let i = 0; i < 34; i++) {
       const id = i % 2 === 0 ? idA : idB;
-      // Reload restores the selected Session. Open each target explicitly
-      // before testing detach, including an inactive catalog-only Session.
       await openSession(id);
       const beforeClose = await wire.attachedTarget(id);
       await closeView(id);
@@ -152,8 +142,6 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(page.getByRole('button', { name: 'Allow once' })).toBeEnabled();
     expect((await selectedCheckpoint(page, wire)).snapshot.pending_interactions![0].interaction).toEqual(pendingApproval);
     await page.getByRole('button', { name: 'Allow once' }).click();
-    // Observe the real provider continuation before asserting its presentation.
-    // Native Tool completion and provider response completion are separate boundaries.
     await fixture.control('observations/await?kind=response_completed&count=4&timeoutMs=30000');
     await expect(page.getByText('Approval completed.', { exact: true })).toBeVisible();
     await send('Questionnaire please'); await openQuestionnaire(page);
@@ -163,8 +151,6 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await connectionAction(page, 'Disconnect');
     await expect(page.locator('button[data-phase=disconnected]')).toBeVisible();
     remote = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
-    // Observe connection cleanup at the native owner before publishing an
-    // interaction with no UI attached. This observer never attaches a Session.
     await expect.poll(async () => (await remote!.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.external_attachments).toBe(0);
     await fixture.release('publish-question');
     await fixture.control('observations/await?kind=response_completed&count=7&timeoutMs=30000');
@@ -186,8 +172,6 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     await returnHome(page);
     await expect.poll(async () => (await selectedCheckpoint(page, wire)).snapshot.model?.configured.model).toBe('fixture/console-model');
-    // The fixed 32-row native tail excludes A's earliest response after the
-    // intervening interaction audits. Load its advancing historical page.
     if (await page.getByText('A is running. A finished.', { exact: true }).count() === 0)
       await page.getByRole('button', { name: 'Load earlier', exact: true }).click();
     await expect(page.getByText('A is running. A finished.', { exact: true })).toBeVisible();

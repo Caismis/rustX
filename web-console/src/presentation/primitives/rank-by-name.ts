@@ -1,14 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Shared ranking for `/` menu candidates: the query must be a
- * case-insensitive ordered subsequence of the candidate name or, when the
- * candidate carries one, of its display label (a localized title). Prefix
- * hits rank first, then the strongest alignment score over either key, then
- * the source order of the input. Decision record:
- * .agents/notes/archived/feature/2026-08-04-web-slash-command-fuzzy-discovery.md
- */
 
-/** One match with its stable source position. */
 interface Ranked<T> {
   readonly item: T
   readonly index: number
@@ -16,16 +7,10 @@ interface Ranked<T> {
   readonly score: number
 }
 
-/** Extra weight for name starts and separator boundaries. */
 function boundaryBonus(name: string, index: number): number {
   return index === 0 || name.charAt(index - 1) === '-' || name.charAt(index - 1) === '_' ? 8 : 0
 }
 
-/**
- * Score the strongest ordered-subsequence alignment in O(name × query).
- * Boundary and adjacent matches earn weight; skipped and leading characters
- * cost weight. Undefined when the query is not a subsequence of the name.
- */
 function alignmentScore(name: string, query: string): number | undefined {
   if (query.length > name.length) return undefined
   const noMatch = Number.NEGATIVE_INFINITY
@@ -35,8 +20,6 @@ function alignmentScore(name: string, query: string): number | undefined {
   }
   for (let queryIndex = 1; queryIndex < query.length; queryIndex++) {
     const current = Array<number>(name.length).fill(noMatch)
-    // Sweep the previous row once: `left` is its score one character back
-    // (the adjacent continuation), `leftLeft` two back (the earliest gapped one).
     let left = noMatch
     let leftLeft = noMatch
     let bestGapped = noMatch

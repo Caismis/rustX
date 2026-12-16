@@ -230,8 +230,6 @@ export class SessionUploads {
         this.pending.delete(this.pendingKey(id, operationId));
         throw new UploadFailure('failed', error);
       }
-      // A server refusal published no new preparation, but the exact operation
-      // may already exist. Read its authority before permitting a fresh Retry.
       if (error instanceof RpcFailure && !isOutcomeUncertain(error) && current()) return read();
       throw new UploadFailure('uncertain', error);
     }
@@ -239,7 +237,6 @@ export class SessionUploads {
       if (!current()) throw new Error('Upload authority changed');
       await this.port.carrier(transfer, files, policy, this.port.state().dialOrigin);
     } catch {
-      // No retransmission: the authoritative read below repairs carrier loss.
     }
     if (!current()) throw new UploadFailure('uncertain', 'Upload authority changed');
     return read();

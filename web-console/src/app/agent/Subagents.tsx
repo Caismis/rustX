@@ -54,8 +54,6 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
   const currentOwner = useRef(owner); currentOwner.current = owner;
   if(headerReads.current.owner !== owner) { headerReads.current.owner=owner; headerReads.current.seen.clear(); }
   const [selection, setSelection] = useState<{ owner: string; id?: string; opened: RuntimeClientAgent[]; leases?:Map<string,object>; oneShot?: Set<string>; full?: boolean }>();
-  // Visible sidebar inspections demand meters without opening or selecting a
-  // main-chat view. Their leases expire on hide, unmount, or scope replacement.
   const [observations, setObservations] = useState<{ owner: string; leases: Map<object, RuntimeClientAgent> }>();
   const observeWorkflow = useCallback((agent: RuntimeClientAgent) => {
     if (currentOwner.current !== owner || !scope.current()) return;
@@ -99,8 +97,6 @@ export function SubagentScope({ client, sessionId, children, openAside, onMode }
     onMode?.('chat');
   };
   const close = (id: string) => setSelection(previous => previous?.owner === owner ? { owner, oneShot: new Set([...previous.oneShot ?? []].filter(key => key !== id)), id: previous.id === id ? undefined : previous.id, opened: previous.opened.filter(value => value.agent_id !== id), leases:new Map([...previous.leases??[]].filter(([key])=>key!==id)) } : previous);
-  // Retained off-head views refresh their own finite native header. One actual
-  // read stays charged across source/view replacement; no per-revision queue.
   useEffect(() => {
     const reads=headerReads.current, residentIds=new Set(residents.map(value=>value.agent_id));
     for(const id of reads.seen.keys()) if(!residentIds.has(id)) reads.seen.delete(id);

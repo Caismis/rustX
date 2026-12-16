@@ -52,8 +52,6 @@ export async function forkLatestSession(client: AppServerClient, sessionId: stri
   const cut = result.window.cut;
   while (current() && admitted.current()) {
     if (result.conversation_id !== session.active_conversation_id || result.window.cut.conversation_id !== cut.conversation_id) throw new Error('Fork history belongs to a different Conversation.');
-    // Large bodies can be deferred while their native completion stays in the
-    // descriptor. Compare ledger cursors across both representations.
     const completions = [
       ...(result.window.page.entries ?? []).map(entry => ({ cursor: entry.cursor, response: entry.completed_response })),
       ...(result.window.page.deferred_entries ?? []).map(entry => ({ cursor: entry.offset, response: messageDescriptor(entry.value)?.completed_response })),

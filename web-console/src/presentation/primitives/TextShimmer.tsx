@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-/** Text activity animation shared by a row and its nested text fragments. */
 import { createContext, memo, useContext, type ReactNode } from 'react'
 import clsx from 'clsx'
 

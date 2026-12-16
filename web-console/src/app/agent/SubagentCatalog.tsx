@@ -108,7 +108,6 @@ export function SubagentMenu({ catalog, agents, workflowChildren = [], limited, 
   </div></Popover>;
 }
 
-/** Inspection resolves one exact native child only when selected. */
 function WorkflowChildRow({ child, selected, close }: { child: WorkflowChild; selected: boolean; close: () => void }) {
   const scope = useSubagents()!, tx = useTranslation();
   const [pending, setPending] = useState(false), [error, setError] = useState(false);

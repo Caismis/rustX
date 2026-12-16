@@ -89,7 +89,6 @@ it('resync keeps observation proof while controls wait for Snapshot and subscrip
   const subscription = await s.waitFor('session/subscribe', 1);
   expect(subscription.params).toEqual({ target, after_cursor: '20' });
   expect(view(s).cursor).toBe('20'); expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
-  // Contiguous replacement registration replay may precede its subscribe ACK.
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target, cursor: '21', event: { type: 'message_committed', attempt_id: 'attempt', transcript_cursor: '21', message: { id: 'current', role: 'user', source: 'human', content: [] } } } });
   expect(view(s).cursor).toBe('20');expect(view(s).snapshot?.messages).toEqual([]);
   const ready = published(s, () => view(s).attachment === 'attached'); s.reply(subscription); await ready;
@@ -132,7 +131,6 @@ it('old Snapshot completion cannot remove a fresh Attachment refresh worker', as
   const fresh = s.client.refresh('A'), second = await s.waitFor('session/checkpoint', 3);
   s.socket.success(first, {type:'checkpoint', checkpoint:checkpoint({ ...snapshot(), messages: [{ id: 'old', role: 'assistant', content: [] }] },'90')}); await old;
   expect(view(s).snapshot?.messages).toEqual([]); expect(view(s).cursor).toBe('0');
-  // Coalesced new demand must join the fresh worker, then discharge one later read.
   const joined = s.client.refresh('A'); expect(joined).toBe(fresh);
   s.socket.success(second, {type:'checkpoint', checkpoint:checkpoint(snapshot(),'2')});
   const third = await s.waitFor('session/checkpoint', 4); s.socket.success(third, {type:'checkpoint', checkpoint:checkpoint({ ...snapshot(), messages: [{ id: 'new', role: 'assistant', content: [] }] },'3')});
@@ -157,7 +155,6 @@ it('RPC capacity cannot dispatch a Snapshot after its observation proof is revok
   const refresh = s.client.refresh('A'); const refused = refresh.catch(error => error);
   expect(count(s, 'session/checkpoint')).toBe(0);
   s.held.add('session/detach'); const release = s.client.release('A'); void release.catch(() => {});
-  // Free the real dispatch lane; the queued Snapshot must fail its captured proof.
   reads.forEach(({ request }) => s.reply(request)); await Promise.all(blockers);
   const detach = await s.waitFor('session/detach', 1);
   expect(String(await refused)).toContain('No operation was sent'); expect(count(s, 'session/checkpoint')).toBe(0);

@@ -75,8 +75,6 @@ for (const locale of ['en', 'zh'] as const) for (const dark of [false, true]) te
   const card = page.locator('[data-changed-files]');
   const row = card.locator('ul button').first();
   const preview = page.locator('[data-changes-hover-preview]');
-  // The visible card edge is the coss popup wrapper; the inner content is
-  // inset by the popup border, as card design intends.
   const edge = page.locator('[data-hover-card="preview"]');
   const path = preview.locator('[data-changes-preview-path]');
   const diff = preview.locator('[data-review-view="unified"]');
@@ -95,8 +93,6 @@ for (const locale of ['en', 'zh'] as const) for (const dark of [false, true]) te
     const anchor = (await row.boundingBox())!;
     const bounds = (await edge.boundingBox())!;
     const cardBounds = (await card.boundingBox())!;
-    // Overlay positioning rounds to device pixels: the inset may land exactly
-    // half a pixel off when the card itself sits on a fractional boundary.
     expect(bounds.x - cardBounds.x).toBeGreaterThanOrEqual(23.5);
     expect(bounds.x - cardBounds.x).toBeLessThanOrEqual(24.5);
     expect(bounds.width).toBeCloseTo(cardBounds.width - 48, 0);
@@ -113,7 +109,6 @@ for (const locale of ['en', 'zh'] as const) for (const dark of [false, true]) te
       return [element.scrollLeft, element.scrollTop];
     })).toEqual([80, 90]);
     await diff.evaluate(element => { element.scrollTo(0, 0); });
-    // Real selection remains available inside the pointer-interactive preview.
     const code = diff.locator('[data-diff-line="add"]').first().locator(':scope > span').nth(3);
     await code.dblclick({position: {x: 20, y: 10}});
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBeTruthy();

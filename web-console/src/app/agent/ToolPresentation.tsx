@@ -36,7 +36,6 @@ export function ToolPresentation({ tool, inspect, disclosure, onExpand, placehol
       return <QuestionRow inspect={inspect} row={question} panelAction={panelAction} disclosure={disclosure}/>;
     }
   }
-  // Lifecycle only. The committed Tool message owns download and preview links.
   if (tool.tool_id === 'tool-present') return <PresentRow inspect={inspect} row={presentRow(tool)}/>;
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
   const view = toolCard(tool);

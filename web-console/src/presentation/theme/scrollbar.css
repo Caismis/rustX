@@ -29,16 +29,6 @@ body {
    and selects the pseudo-element path — the correct side for the pre-16.4
    Safari that is the realistic case. */
 @supports not selector(::-webkit-scrollbar) {
-  /* Declared on every element rather than inherited from `body`. Inheriting
-     would pass down the COLOUR already substituted at `body`, so a descendant
-     rebinding --dsh-scrollbar-thumb could not change it; re-declaring makes
-     each element substitute the variable as it sees it, which is what gives
-     an elevated surface a working rebind. `scrollbar-width` is not an
-     inherited property at all, so it needs the per-element declaration
-     regardless.
-
-     No hover counterpart exists on this path: `scrollbar-color` states one
-     thumb colour and the engine derives its own hover treatment. */
   body,
   body * {
     scrollbar-width: thin;
@@ -46,17 +36,11 @@ body {
   }
 }
 
-/* Not gated in turn: an engine that does not implement these pseudo-elements
-   drops the rules as unknown selectors, so the gate would only restate what
-   selector matching already does. Not inherited either, hence the unscoped
-   selectors. */
 ::-webkit-scrollbar {
   width: var(--dsh-scrollbar-width);
   height: var(--dsh-scrollbar-width);
 }
 
-/* Track stays transparent so the thumb reads against whatever surface scrolls
-   under it; only the thumb carries a token colour. */
 ::-webkit-scrollbar-track {
   margin-block: var(--dsh-scrollbar-track-margin);
   background: transparent;
@@ -73,8 +57,6 @@ body {
   background-color: var(--dsh-scrollbar-thumb-hover);
 }
 
-/* Both scrollbars meeting in a corner: no separate token, so the corner
-   matches the transparent track rather than the UA's opaque default. */
 ::-webkit-scrollbar-corner {
   background: transparent;
 }

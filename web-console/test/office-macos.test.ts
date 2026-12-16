@@ -43,7 +43,6 @@ process.stdout.write(JSON.stringify({denied,network,secret:process.env.RUSTX_OFF
       const outcome=work.then(()=>({error:new Error('Unexpected success')}),error=>({error}));
       await Promise.race([admitted, outcome.then(({error})=>{throw error})]);
       controller.abort();
-      // close cannot fire while either process retains the inherited stdout pipe.
       expect((await outcome).error.message).toBe('obsolete');
     } finally { watcher.close();controller.abort();await rm(root,{recursive:true,force:true}); }
   });
@@ -64,7 +63,6 @@ process.stdout.write(JSON.stringify({denied,network,secret:process.env.RUSTX_OFF
     try {
       const document=await task.promise;
       const content=await(await document.getPage(1)).getTextContent();
-      // Text items already contain source whitespace; font-run boundaries are not spaces.
       const text=content.items.map(item=>'str' in item?item.str:'').join('');
       expect(text).toContain(extension==='docx'?'rustX 中文文档预览':'rustX presentation preview');
     } finally { await task.destroy(); }

@@ -65,7 +65,6 @@ describe('edit user message and send', () => {
     const work = scope.transition('retry', selection, EDITED_TEXT);
     await server.waitFor('session/branch', 1);
     await act(async () => server.reply(server.requests.find(r => r.request.method === 'session/branch')!.request));
-    // Let the transition continue: switchNode + attach + editorRead + inbound/queue.
     await waitFor(() => expect(methods()).toContain('inbound/queue'));
     await act(async () => { await Promise.resolve(); });
     const result = await work;
@@ -74,14 +73,12 @@ describe('edit user message and send', () => {
     const view = server.client.getSnapshot().views['A'];
     expect(view?.target?.conversation_id).toBe('conversation-branch-A');
     expect(sameTargetCheck(view?.target, result!.replay!.target)).toBe(true);
-    // Native adoption: the accepted message lands in the branch conversation.
     const adopted = server.nodeSnapshots.get('branch-A')!;
     const editedUser = { ...userMessage(EDITED_TEXT), id: 'accepted-user' };
     adopted.messages = [editedUser];
     adopted.transcript.entries = [{ cursor: '1', item: { type: 'message', message: editedUser } }];
     server.nodeSnapshots.set('branch-A', adopted);
     const retry = { view: view!, replay: result!.replay };
-    // responseRetryReady must see the exact accepted id on the exact target.
     const liveView = { ...view!, snapshot: adopted };
     expect(responseRetryReady(retry, liveView)).toBe(true);
   });

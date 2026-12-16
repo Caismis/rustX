@@ -8,7 +8,6 @@ import type { CardTool } from './tools';
 import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v96';
 import type { PresentRowView } from '../presentation/agent/PresentRow';
 
-/** Raw arguments can be partial while a call streams; then they show verbatim. */
 function declaredPaths(raw: string): string {
   const args = parseModelToolCall(raw)?.arguments;
   if (typeof args !== 'object' || args === null || !('files' in args) || !Array.isArray(args.files)) return raw;
@@ -85,8 +84,6 @@ export function latestTurnDeliveries(batches: readonly { messageIdentity?: strin
   for (const batch of batches) {
     const deliveries = batch.head ? batch.head.items.flatMap(item => {
       if (!item.file) return [];
-      // Keep one native occurrence across bounded descriptor and transcript hydration.
-      // Metadata reads continue using the original ledger locator and domain.
       const locator: CanonicalContentLocator = batch.messageIdentity == null ? item.locator : { type: 'by_message_id', message_id: batch.messageIdentity };
       return [{ key: `${canonicalLocatorKey(locator)}:${item.index}`, locator, index: item.index, file: item.file }];
     }) : batch.deliveries ?? [];

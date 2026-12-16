@@ -141,8 +141,6 @@ try {
         const request={source:'download',kind:'download',offset:0,submitted:downloadSubmitted,admitted:0,ended:0,bytes:0};requests.push(request);
         work.push(demand.run(new AbortController().signal,async()=>{request.admitted=performance.now()-origin;active++;maximum=Math.max(maximum,active);try{request.bytes=(await(await checkedFetch(`/__stream/download?size=${size}`)).arrayBuffer()).byteLength;downloadEnded=performance.now()-origin;return {source:'download',ended:downloadEnded,vertices:0,normals:0,triangles:0,names:[] as string[],bounds:{min:[0,0,0] as [number,number,number],max:[0,0,0] as [number,number,number]},pendingPreview:false};}finally{active--;request.ended=performance.now()-origin;}}));}
       const results=await Promise.all(work),elapsed=performance.now()-origin;
-      // Independent sampled authored-attribute verification runs after the timing
-      // interval. Full triangle and normal counts above also bind EOF admission.
       const decodedDigests: Record<string,string>={};
       for(const {source,geometry:output} of verification){
         const positions=output.getAttribute('position'),normals=output.getAttribute('normal'),count=(output.index?.count??positions.count)/3,sampled=new Float32Array(64*18);

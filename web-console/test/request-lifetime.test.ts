@@ -111,7 +111,7 @@ it('real attachment response loss remains one uncertain mutation after an unboun
   const request = await s.waitFor('thread/resume', 1);
   await vi.advanceTimersByTimeAsync(120_000);
   expect(s.client.getSnapshot().connection).toBe('connected');
-  s.commit(request); // Native claim committed; acknowledgement is deliberately lost.
+  s.commit(request);
   s.socket.close(); await rejected;
   expect(s.client.getSnapshot().uncertain).toEqual([expect.objectContaining({ method: 'thread/resume', sessionId: 'A' })]);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
@@ -122,7 +122,7 @@ it.each([...methods, 'turn/interrupt', 'context/compact'] as const)('%s owns its
   const s = await connected(); s.held.add(method); vi.useFakeTimers();
   const settled = vi.fn(); const response = result(method);
   const work = s.client.request(operation(s, method), response.type).then(settled);
-  void work.catch(() => {}); // Baseline failure remains asserted without an unhandled rejection.
+  void work.catch(() => {});
   const request = await s.waitFor(method, 1);
   await vi.advanceTimersByTimeAsync(method==='agent/sendMessage'?1_000:120_000);
   expect(settled).not.toHaveBeenCalled(); expect(s.client.getSnapshot().connection).toBe('connected');
@@ -194,8 +194,6 @@ it.each(['conversation/changes', 'conversation/changeDiff'] as const)('%s shares
   await expect(s.client.request(operation(s, 'turn/interrupt'), 'cancellation_accepted')).resolves.toEqual(result('turn/interrupt'));
   expect(s.requests.filter(row => row.request.method === 'session/projections')).toHaveLength(0);
 
-  // Each completed ordinary read releases exactly one slot. Neither metadata
-  // nor controls release these slots, and no historical attempt is coalesced.
   const historical = s.requests.filter(row => row.request.method === method);
   s.reply(historical[0].request);
   const projectionRead = await s.waitFor('session/projections', 1);

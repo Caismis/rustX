@@ -14,8 +14,6 @@ import type { WorkflowScopePort } from '../src/app/workflows/port';
 import WorkflowEditor from '../src/app/workflows/ui/editor/WorkflowEditor';
 import { collidingFields } from './workflow-colliding-document';
 
-/** The real editor, its inspector forms, its Ctrl/Cmd+S handler and its
- * machine, over a port whose writes the test captures. */
 const writes: { expected: string; edit: WorkflowEdit }[] = [];
 function portFor(source: WorkflowSource): WorkflowScopePort {
   return {
@@ -42,23 +40,19 @@ async function open(source: WorkflowSource) {
   render(<WorkflowEditor surface={surface} editor={editor} scopeLabel="Global" />);
   return editor;
 }
-/** Select a canvas node the way a keyboard user does: focus it, press Enter. */
 function select(label: string) {
   const node = document.querySelector<HTMLElement>(`.react-flow__node[aria-label="${label}"]`);
   if (!node) throw new Error(`no canvas node ${label}: ${[...document.querySelectorAll('.react-flow__node')].map(item => item.getAttribute('aria-label')).join(', ')}`);
   act(() => { node.focus(); });
   fireEvent.keyDown(node, { key: 'Enter' });
 }
-/** Delete a canvas node from the keyboard. */
 const remove = (label: string) => fireEvent.keyDown(document.querySelector<HTMLElement>(`.react-flow__node[aria-label="${label}"]`)!, { key: 'Delete' });
 const inspector = () => within(screen.getByRole('complementary', { name: 'Inspector' }));
 const literals = () => inspector().getAllByLabelText('Literal JSON') as HTMLTextAreaElement[];
-/** A Tool no catalog describes: its arguments are edited as a raw value. */
 const TOOL = { type: 'tool', selector: { origin: 'builtin', name: 'unlisted' }, result: { type: 'text' } } as const;
 const save = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 's', ctrlKey: true });
 const written = () => (writes[0].edit as { document: WorkflowFileDocument }).document;
 
-/** Exercise the document's rename boundary independently of the inspector UI. */
 function rename(editor: Awaited<ReturnType<typeof open>>, from: string, to: string) {
   const address = nodeField([], from, [], 'key'), field = encodeField(address);
   act(() => {
@@ -73,11 +67,9 @@ describe('field identity (F1)', () => {
     const editor = await open(collidingFields());
     select('Tool node done');
     const [direct, nested] = literals();
-    // Both fields show their own values.
     expect([direct.value, nested.value]).toEqual(['1', '2']);
     fireEvent.change(direct, { target: { value: '3' } });
     expect(literals().map(field => field.value)).toEqual(['3', '2']);
-    // Each field registered its own commit and holds its own text.
     expect(Object.values(editor.getSnapshot().context.drafts).map(draft => draft.text)).toEqual(['3']);
     act(() => { direct.focus(); });
     save();
@@ -119,7 +111,6 @@ describe('drafts across selection (F3)', () => {
     expect(retained.getAttribute('aria-invalid')).toBe('true');
     expect(inspector().getByText(/Not valid JSON/)).toBeTruthy();
     expect(isDirty(editor.getSnapshot().context)).toBe(true);
-    // Save refuses while the text is pending, and says where it is.
     select('Tool node revise');
     save();
     expect(writes).toHaveLength(0);
@@ -127,7 +118,6 @@ describe('drafts across selection (F3)', () => {
     expect(pending.textContent).toContain('ready · arguments.fields["status"].value');
     fireEvent.click(within(pending).getByRole('button', { name: 'Show' }));
     expect(literals()[0].value).toBe('"unfinished');
-    // Fixing it applies on Save.
     fireEvent.change(literals()[0], { target: { value: '"needs_revision"' } });
     save();
     expect(writes).toHaveLength(1);
@@ -153,7 +143,6 @@ describe('field application (F4)', () => {
 });
 
 const status = (node: string) => nodeField([], node, ['arguments', 'fields', { key: 'status' }, 'value']);
-/** Every retained draft as [text, owner, detached]. */
 const retained = (editor: Awaited<ReturnType<typeof open>>) => Object.entries(editor.getSnapshot().context.drafts)
   .map(([key, draft]) => [draft.text, describeField(draft.address), key !== encodeField(draft.address)] as const)
   .sort(([a], [b]) => a.localeCompare(b));
@@ -249,7 +238,6 @@ describe('array edits with retained drafts (repair C)', () => {
     select('Tool node done');
     type(item(1), '{"n":');
     fireEvent.click(inspector().getByRole('button', { name: 'Remove [0]' }));
-    // The surviving item is now [0], and its text went with it.
     expect(item(0).value).toBe('{"n":');
     expect(retained(editor)).toEqual([['{"n":', 'done · arguments.fields["items"].items[0].value', false]]);
     fireEvent.change(item(0), { target: { value: '{"n":4}' } });
@@ -273,8 +261,6 @@ describe('array edits with retained drafts (repair C)', () => {
   const redo = () => fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true, shiftKey: true });
   const itemGroup = (index: number) => within(inspector().getByRole('group', { name: `[${index}]` }));
   const pretty = (value: unknown) => JSON.stringify(value, null, 2);
-  /** Item 0 changed to {n:10} and applied, then its incomplete text left;
-   * Undo of the applied change marks that text `changed`. */
   const changedOnFirst = (survivorFirst: boolean) => {
     if (survivorFirst) type(item(1), '{"n":202');
     type(item(0), '{"n":10}');
@@ -290,16 +276,12 @@ describe('array edits with retained drafts (repair C)', () => {
     select('Tool node done');
     changedOnFirst(survivorFirst);
     fireEvent.click(inspector().getByRole('button', { name: 'Remove [0]' }));
-    // The survivor is [0] and shows its own text; the removed item's text
-    // is kept apart, still marked by its content conflict as detached.
     expect(item(0).value).toBe('{"n":202');
     expect(itemGroup(0).queryByRole('button', { name: 'Keep my text' })).toBeNull();
     expect(retained(editor)).toEqual([
       ['{"n":101', 'done · arguments.fields["items"].items[0].value', true],
       ['{"n":202', 'done · arguments.fields["items"].items[0].value', false],
     ]);
-    // Undo restores the removed item; its text stays detached, and the
-    // survivor's text follows the survivor back to [1].
     undo();
     expect(item(0).value).toBe(pretty({ n: 1 }));
     expect(item(1).value).toBe('{"n":202');
@@ -346,7 +328,6 @@ describe('array edits with retained drafts (repair C)', () => {
     undo();
     expect(itemGroup(0).getByRole('button', { name: 'Keep my text' })).toBeTruthy();
     undo();
-    // A is back at [0]; B and its text are at [1].
     expect(item(0).value).toBe(pretty({ n: 1 }));
     expect(item(1).value).toBe('{"n":203');
     expect(itemGroup(0).queryByRole('button', { name: 'Keep my text' })).toBeNull();
@@ -365,7 +346,6 @@ describe('array edits with retained drafts (repair C)', () => {
 });
 
 describe('recovering detached text (F4)', () => {
-  /** Incomplete JSON with inner whitespace and newlines, exactly as typed. */
   const kept = '"half typed\n  {  \n\tstill';
   const location = 'ready · arguments.fields["status"].value';
   const undo = () => fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
@@ -390,8 +370,6 @@ describe('recovering detached text (F4)', () => {
     type(literals()[0], kept);
     remove('Tool node ready');
     undo();
-    // The node is back; its field shows its value, not the kept text, and
-    // takes its own new draft.
     select('Tool node ready');
     expect(literals()[0].value).toBe('"ready"');
     type(literals()[0], '"live');
@@ -403,12 +381,10 @@ describe('recovering detached text (F4)', () => {
     await act(async () => { fireEvent.click(detachedEntry().getByRole('button', { name: 'Copy' })); });
     expect(clipboard).toEqual([kept]);
     expect(detachedEntry().getByRole('status').textContent).toMatch(/Copied/);
-    // A refused clipboard leaves the text shown for manual selection.
     refuse = true;
     await act(async () => { fireEvent.click(detachedEntry().getByRole('button', { name: 'Copy' })); });
     expect(detachedEntry().getByRole('status').textContent).toMatch(/Could not copy/);
     expect((screen.getByRole('textbox', { name: `Kept text of ${location}` }) as HTMLTextAreaElement).value).toBe(kept);
-    // Showing and copying changed nothing and sent nothing.
     expect(editor.getSnapshot().context.drafts).toBe(before);
     expect(writes).toHaveLength(0);
     expect(literals()[0].value).toBe('"live');

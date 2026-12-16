@@ -28,7 +28,6 @@ it.each(['initial','gesture','child'] as const)('%s history retains deferred pos
  else await server.client.loadEarlier('A');
  const history = () => mode === 'child' ? reader!.getSnapshot().history! : server!.client.getSnapshot().views.A.history!;
  expect(history().window).toBeUndefined(); expect(history().page.entries?.some(item => item.cursor === '69')).toBe(true); check(history().page,70); check(history().page,38);
- // Native page boundaries prove coverage even when entry positions are sparse.
  expect(pages).toBe(2);
  const next = { ...live, transcript: { entries: [row(90),row(91)], next_cursor: '90' } };
  if (reader) reader.observe(next); else await server.update('A', next);
@@ -44,7 +43,6 @@ it('multi-page aggregation keeps each descriptor, native binding and frontier, a
  cache = refreshTranscript(cache,{entries:[row(70),row(90)]});
  expect(cache.page.deferred_entries?.map(item=>item.offset)).toEqual(['38']);
  expect(cache.page.entries?.filter(item=>item.cursor==='70')).toEqual([row(70)]);
- // A later byte-bounded head may represent the same position with a descriptor.
  cache = refreshTranscript(cache,{...page(70),entries:[row(90)]});
  expect(cache.page.entries?.some(item=>item.cursor==='70')).toBe(false);check(cache.page,70);
 });

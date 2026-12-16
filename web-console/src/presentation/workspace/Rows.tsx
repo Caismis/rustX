@@ -1,13 +1,5 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-/**
- * Workspace browser tree row components (figma Cell set 14:3080): pure presentational —
- * all data and callbacks arrive via props. Hover swaps (folder->chevron,
- * time->ellipsis, action buttons) are CSS-only, and a session row's clipped
- * title is scrolled programmatically while the row is hovered. Row ... menus are
- * visual-only except workspace Rename/Delete and session Rename/Fork/Delete; the
- * session and workspace hover cards are suppressed while a menu is open.
- */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import clsx from 'clsx'
 import { HoverCard } from '../primitives/HoverCard';
@@ -21,19 +13,14 @@ import type { GroupNode, SearchResultNode, SessionNode } from './types';
 import type { Translate } from '../../locale/translation';
 import { rowsCss } from './rowsCss';
 
-/** The standard locale seat, prop-passed from the browser root. */
 type RowTranslate = Translate
 
-/** Row display title: blank rows show the localized New Session label. */
 function displayTitle(node: SessionNode): string {
   return node.title
 }
 
-/* Overflow this small hides no meaningful tail; scrolling for it reads as an
-   accidental jitter, so the title stays put. */
 const MIN_TITLE_REVEAL_PX = 8
 
-/* Marquee travel speed: slow enough to read the text as it passes. */
 const TITLE_MARQUEE_PX_PER_MS = 0.03
 
 /**
@@ -113,23 +100,16 @@ function useTitleMarquee(title: RefObject<HTMLSpanElement | null>): { enter: () 
   }), [title])
 }
 
-/** Dictionary-backed compact relative time, such as "now" or "5min". */
 function timeLabel(updatedAt: number, now: number, t: RowTranslate): string {
   const { unit, n } = relativeTime(updatedAt, now)
   return unit === 'now' ? t('workspace:time.now') : t(`workspace:time.${unit}`, { n })
 }
 
-/** Hover-card variant: distances wrap in the ago template; the now bucket stays bare (no "now ago"). */
 function hoverTimeLabel(updatedAt: number, now: number, t: RowTranslate): string {
   const { unit, n } = relativeTime(updatedAt, now)
   return unit === 'now' ? t('workspace:time.now') : t('workspace:time.ago', { t: t(`workspace:time.${unit}`, { n }) })
 }
 
-/**
- * Absolute creation time through the dictionary's date template (the message
- * clock pattern): `toLocaleString` would follow the browser language, not the
- * app locale, and produce mixed-language text after a switch.
- */
 function createdLabel(createdAt: number, t: RowTranslate): string {
   const d = new Date(createdAt)
   const pad2 = (v: number): string => String(v).padStart(2, '0')
@@ -137,7 +117,6 @@ function createdLabel(createdAt: number, t: RowTranslate): string {
   return t('workspace:hover.created', { time: `${date} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` })
 }
 
-/** Hover-card body: workspace title, display directory path, absolute creation time. */
 function WorkspaceHoverContent({ label, cwd, createdAt, t }: {
   label: string
   cwd: string | undefined
@@ -250,7 +229,6 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
       </span>
     </div>
   )
-  // The ungrouped bucket has no backing Workspace: no card to show.
   if (row.workspaceId === undefined) return ownRow
   return (
     <HoverCard
@@ -274,10 +252,6 @@ interface SessionStatus {
   label: string
 }
 
-/**
- * Session status presentation; pending interaction is primary and live activity
- * outranks completion reminders.
- */
 function sessionStatuses(
   node: Pick<SessionNode, 'pendingInteraction' | 'running' | 'runningSubagentCount' | 'forking' | 'runtimeStatus' | 'statusUnavailable'>,
   t: RowTranslate,
@@ -287,7 +261,6 @@ function sessionStatuses(
   return [];
 }
 
-/** Primary status dot plus every status's screen-reader label, shared by the search and session rows. */
 function SessionStatusDots({ statuses }: { statuses: readonly SessionStatus[] }) {
   return (
     <>
@@ -299,7 +272,6 @@ function SessionStatusDots({ statuses }: { statuses: readonly SessionStatus[] })
   )
 }
 
-/** Hover-card body: full title, relative time, and every relevant live status. */
 function SessionHoverContent({ node, now, t }: { node: SessionNode; now: number; t: RowTranslate }) {
   const statuses = sessionStatuses(node, t)
   return (
@@ -424,16 +396,13 @@ export function SessionNodeItem({
   const titleButton = useRef<HTMLButtonElement>(null)
   const pinLabel = t(node.pinned ? 'workspace:menu.unpinSession' : 'workspace:menu.pinSession');
   const pinIcon = node.pinned ? <IconPinFill16/> : <IconPinOutline16/>;
-  // The adapter opens native revision-checked deletion preview; never archive locally.
   const sessionMenuItems = [
     ...(onPin ? [{ id: 'pin', label: pinLabel, icon: pinIcon }] : []),
     { id: 'rename', label: t('workspace:rename'), icon: <IconEditOutline16 /> },
     { id: 'fork', label: t('workspace:menu.fork'), icon: <IconBranchOutline16 />, disabled: node.forking },
-    // 20-native glyph in the menu's 16px icon slot (Menu.module.css .itemIcon).
     { id: 'delete', label: t('workspace:menu.deleteSession'), icon: <IconTrashOutline16 />, danger: true },
     ...(onCopyId ? [{ id: 'copy-id', label: t('workspace:menu.sessionId'), icon: <IconCopyOutline16/> }] : []),
   ]
-  // Figma session cell: pad 8, status slot 16, then a 4px title gap.
   const ownRow = (
     <div
       className={clsx(

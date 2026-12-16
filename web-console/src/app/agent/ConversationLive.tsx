@@ -53,7 +53,6 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const scope = useSubagents();
   const tx=useTranslation(), viewport=useRef<ChatViewport>(null), [active,setActive]=useState<string | null>();
   const submission = useSyncExternalStore(firstSubmissions(client).subscribe, () => sessionId ? firstSubmissions(client).session(sessionId) : undefined);
-  // The header's projection; the transcript never labels waiting or stopping as work.
   const pause = useClientSelector(client, state => {
     if (!sessionId) return undefined;
     const product = deriveSessionProductState(tx, state, state.views[sessionId], sessionId);
@@ -79,8 +78,6 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     const retrying = !!retry && retry.view.id === sessionId && !responseRetryReady(retry, native);
     const view = retrying ? retry.view : native;
     if (!view) return undefined;
-    // A loading preview of the same Conversation cannot replace rows the
-    // reader already has. A genuinely different Conversation still changes scope.
     const cold = isDurableColdRead(view);
     const passiveHistory = cold && !!view.passiveHistory;
     const preview = cold && view.preview && (passiveHistory || !view.snapshot || view.preview.conversationId !== view.snapshot.conversation_id) ? view.preview : undefined;
@@ -96,16 +93,11 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   if (retainedReading.current && (retainedReading.current.client !== client || retainedReading.current.sessionId !== sessionId
     || retainedReading.current.endpoint !== readingOwner.endpoint || retainedReading.current.authority !== readingOwner.authority || retainedReading.current.authorityRevision !== readingOwner.authorityRevision || retainedReading.current.replay !== retry?.view
     || retainedReading.current.view.nodeId !== readingOwner.node || retainedReading.current.view.conversation_id !== readingOwner.conversation)) retainedReading.current = undefined;
-  // A retry may install another passive preview before its checkpoint. It must
-  // not replace the richer, already released frame of this same Conversation.
   const availableView = selectedView?.readingPreview && readingOwner.checkpointPending
     && (!retainedReading.current?.view.readingPreview || retainedReading.current.view.generation !== selectedView.generation)
     && retainedReading.current?.view.conversation_id === selectedView.conversation_id ? undefined : selectedView;
   if (availableView) retainedReading.current = { client, sessionId, endpoint: readingOwner.endpoint, authority: readingOwner.authority, authorityRevision: readingOwner.authorityRevision, replay: retry?.view, view: availableView };
   const retained = !availableView && readingOwner.checkpointPending ? retainedReading.current?.view : undefined;
-  // The wanted logical Conversation owns its presentation even if another
-  // transport loss interrupts checkpoint loading. No old target, read admission
-  // or control crosses either the offline or target-present loading interval.
   const view = availableView ?? (retained && { ...retained, target: undefined, observation: undefined, readable: false, disabled: true, safe: false, hasCheckpoint: false, configurationObservation: undefined });
   const readingPending = !!retained;
   const switchVersion = scope?.selected ? undefined : onSwitchMessageVersion;
@@ -127,9 +119,6 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   }, [client, sessionId, messageVersionFocus, messageControls, view?.target, view?.readable, view?.history]);
   const waiting = !!submission && (['attaching', 'uploading', 'admitting'].includes(submission.phase) || !!view?.submissions?.some(value => value.messageId === submission.acceptedMessageId));
   const readingScope = useMemo(() => ({ endpoint: readingOwner.endpoint, authority: readingOwner.authority, authorityRevision: readingOwner.authorityRevision, conversation: view?.conversation_id, replay: retry?.view }), [readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.conversation_id, retry?.view]);
-  // Detached-reading memory shares the logical reading identity: a remount
-  // caused by attachment churn inside the same Conversation restores, while a
-  // different Conversation, authority or Session never inherits the offset.
   const scrollMemoryKey = useMemo(() => JSON.stringify([view?.id, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.conversation_id]), [view?.id, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.conversation_id]);
   const presentationOwner = useMemo(() => Symbol('released conversation text'), [client, sessionId, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, view?.nodeId, view?.conversation_id, retry?.view]);
   const workflowView = useClientSelector(client, state => sessionId ? state.views[sessionId] : undefined, sameWorkflowView);
@@ -173,8 +162,6 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const checkpoints = useCompactionHistory(client, sessionId, keepCompactions && !readingPending, { owner: presentationOwner, keep: keepCompactions });
 
   const initialTrace = mode === 'trajectory' ? view?.trace : undefined;
-  // History generation changes on every disjoint head transition (replace or
-  // slide), so hydration re-checks coverage of the newest head each time.
   useEffect(() => {
     if (!view?.readable || view.retrying || view.readingPreview || scope?.selected) return;
     void (mode === 'chat' ? client.loadInitialHistory(view.id) : client.loadInitialTrace(view.id)).catch(() => {});
@@ -235,21 +222,15 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const liveBody = view?.readable && !view.retrying && !view.readingPreview
     && (mode === 'chat' || !!view.trace && prefixReady);
   const cachedDestination = sameReader && last.alternate?.conversation === destination ? last.alternate : undefined;
-  // A selected version has durable text even while its runtime is starting.
-  // Keep that exact frame through the gap between resume and checkpoint.
   const destinationPreview = mode === 'chat' && !!destination && !cachedDestination && view?.conversation_id === destination
     && view.readingPreview && !readingPending && !view.history?.error && readingEntries.some(entry => entry.item.type === 'message');
   if (destination && sameReader && sessionId && !client.getSnapshot().views[sessionId]?.error && !view?.trace?.error
     && !destinationPreview && (!liveBody || view.conversation_id !== destination)) {
-    // Keep the last committed version readable until its successor has rows.
-    // The inert subtree has no input or focus authority during the handoff.
     last.destination = destination;
     const frame = cachedDestination ?? last;
     return wrapCanvas(<div inert style={{ display: 'contents' }}>{frame.body}</div>);
   }
   const present = (body: ReactNode) => {
-    // Switching tabs mid-handoff may reveal the old version after its claim
-    // was released. Its rows can still bridge the rest of this transition.
     const provisional = !sameReader && view && destination && view.conversation_id !== destination;
     if (view && (liveBody || provisional || destinationPreview)) {
       const alternate = sameReader && last.conversation !== view.conversation_id
@@ -344,7 +325,6 @@ export function ConversationDocks({ client, sessionId, disabled }: { client: App
 export function ConversationTotals({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
   const facts = useClientSelector(client, state => {
     const view = state.views[sessionId];
-    // A detached or disconnected view's last reading is not current occupancy.
     const current = state.connection === 'connected' && view?.attachment === 'attached';
     const attaching = view?.attachment === 'attaching';
     const waitingForCheckpoint = current && !view.snapshot && (view.observationState === 'attached' || view.observationState === 'checkpointLoading');

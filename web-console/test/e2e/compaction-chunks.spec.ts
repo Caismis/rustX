@@ -5,7 +5,6 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession } from './shell-actions';
 
 test('one native multi-call compaction survives fallback, inspection, and reconnect', async ({ page }) => {
-  // Up to 46 real tool/provider turns prepare the history before the held Summary.
   test.setTimeout(480_000);
   const expect = playwrightExpect.configure({ timeout: 60_000 });
   const fixture = await startDogfood('chunked_compaction');
@@ -61,7 +60,6 @@ test('one native multi-call compaction survives fallback, inspection, and reconn
     const more = inspector.getByRole('button', { name: 'Load more Calls', exact: true });
     while (await select.locator('option').count() < summaries.length) {
       const before = await select.locator('option').count();
-      // A journal read-cut refresh deliberately resets the frozen Call page family, so retry the user click.
       await expect(async () => {
         await more.click({ timeout: 5_000 });
         await playwrightExpect.poll(() => select.locator('option').count(), { timeout: 5_000 }).toBeGreaterThan(before);

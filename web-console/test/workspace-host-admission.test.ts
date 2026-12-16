@@ -1,7 +1,6 @@
 import { threadFor } from '../../protocol/app-server/testing.ts';
 import { settingsReceipt } from './fixture';
 // @vitest-environment node
-/** Final operation admission against a real Product Host process (Node only). */
 import { afterEach, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +21,6 @@ function deferred<T>() {
 const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { force: true, recursive: true })); });
 
-/** Product Host backed by a fixture Server registry. Its Nth catalog read can be held. */
 function realHost(server: Server) {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-admission-')); directories.push(directory);
   const root = join(directory, 'A'); mkdirSync(root);
@@ -53,7 +51,6 @@ function realHost(server: Server) {
     replaceHost: () => { local = createLocal(); },
     removeWorkspace: async () => { const scope = await local.listWorkspaces(); await local.removeWorkspace(scope, scope.workspaces[0].id); },
     workspaceId: async () => (await local.listWorkspaces()).workspaces[0].id,
-    /** Hold catalog read number `at` (1-based) until released. */
     holdList: (at: number) => {
       const entered = deferred<void>(), released = deferred<void>();
       holds.set(at, { entered: () => entered.resolve(), released: released.promise });
@@ -62,14 +59,13 @@ function realHost(server: Server) {
 }
 type RealHost = ReturnType<typeof realHost>;
 
-/** Hold six real attachment lifetimes, after their native/Host admission. */
 async function holdSixAttachments(server: Server) {
   server.held.add('thread/resume');
   const openings: Promise<void>[] = [];
   for (const [index, id] of ['A', 'B', 'C', 'D', 'E', 'F'].entries()) {
     server.snapshots.set(id, snapshot(id));
     const opening = server.client.attach(id, `node-${id}`);
-    void opening.catch(() => {}); // Cleanup disconnect settles every still-owned actor.
+    void opening.catch(() => {});
     openings.push(opening);
     await server.waitFor('thread/resume', index + 1);
   }
@@ -100,14 +96,12 @@ it.each(['known', 'unknown'] as const)('bounded metadata admission for a %s node
     const intent = await server.waitFor('session/submissionIntent', 1);
     expect(intent.params).toEqual({ session_id: id, node_id: `node-${id}` });
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
-    expect(server.loaded.size).toBe(0); // No attachment response released to free a slot.
+    expect(server.loaded.size).toBe(0);
     expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount);
     expect(f.classifyLocations).not.toHaveBeenCalled();
     expect(requests.mock.calls.filter(([request]) => request.method === 'session/read')).toHaveLength(selection === 'known' ? 0 : 1);
     expect(server.requests.filter(row => row.request.method === 'session/read')).toHaveLength(held.reads + (selection === 'known' ? 0 : 1));
 
-    // A previously unseen Session can begin attachment after its intent has
-    // reached Native; its separate lifecycle position does not consume ordinary RPCs.
     if (selection === 'unknown') {
       const opening = server.client.attach(id, `node-${id}`);
       void opening.catch(() => {});

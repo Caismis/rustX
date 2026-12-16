@@ -109,7 +109,6 @@ describe('browser selections', () => {
   });
   it('FAST selects smoke tests, every test of a changed spec, and the presentation contracts only when Web presentation changed', () => {
     const fast = (presentation: boolean) => inventoryOf(identityOf, discovered, { selection: 'fast', shards: [1], specs: ['chat.spec.ts'], presentation }, ['shell.spec.ts'], {});
-    // Wholly selected files are one --test-list line each.
     expect(fast(false).shards).toEqual([['chat.spec.ts', 'smoke.spec.ts']]);
     expect(fast(false).tests.map(test => test.title)).toEqual(['smoke.spec.ts › boots', 'chat.spec.ts › sends', 'chat.spec.ts › settles']);
     expect(fast(false).tests.filter(test => test.smoke).map(test => test.title)).toEqual(['smoke.spec.ts › boots']);
@@ -127,9 +126,6 @@ describe('browser selections', () => {
 });
 
 describe('presentation contracts in the discovered suite', () => {
-  // The fixture matrices that replace native workflow combinations
-  // (tests/README.md, the replacement ledger) run in FAST for any Web
-  // presentation change, in every locale, theme and width.
   const discovered = cases(playwrightList());
   const identityOf = { commit: identity.commit, prepared: 'p' };
   const titles = (presentation: boolean) => inventoryOf(identityOf, discovered, { selection: 'fast', shards: presentation ? [1, 2] : [1], specs: [], presentation }, [], {}).tests.map(test => test.title);
@@ -158,7 +154,6 @@ describe('shard assignment', () => {
   it('weighs an unmeasured file by its test count at the measured mean, deterministically', () => {
     const input = tests({ 'measured.spec.ts': 2, 'new.spec.ts': 10, 'small.spec.ts': 1 });
     const shards = assign(input, { 'measured.spec.ts': 20, 'small.spec.ts': 10 }, 2);
-    // 30 s over 3 measured tests: the new file weighs 100 s and takes a shard alone.
     expect(shards).toEqual([['new.spec.ts'], ['measured.spec.ts', 'small.spec.ts']]);
     expect(assign([...input].reverse(), { 'measured.spec.ts': 20, 'small.spec.ts': 10 }, 2)).toEqual(shards);
   });
@@ -166,10 +161,8 @@ describe('shard assignment', () => {
     const result = (startTime: string, duration: number) => ({ workerIndex: 0, parallelIndex: 0, status: 'passed' as const, duration, error: undefined, errors: [], stdout: [], stderr: [], retry: 0, startTime, attachments: [], annotations: [] });
     const spec = (file: string, id: string, start: string, duration: number) => ({ id, title: 't', tags: [], ok: true, file, line: 1, column: 1, tests: [{ timeout: 1, annotations: [], expectedStatus: 'passed' as const, projectName: '', projectId: '', status: 'expected' as const, results: [result(start, duration)] }] });
     const suite = (file: string, specs: ReturnType<typeof spec>[]) => ({ title: file, file, line: 0, column: 0, specs });
-    // a: 1.5 s test, then 2.5 s until b starts; b: last test, its own 3 s.
     const report = { suites: [suite('b.spec.ts', [spec('b.spec.ts', '2', '2026-01-01T00:00:04.000Z', 3000)]), suite('a.spec.ts', [spec('a.spec.ts', '1', '2026-01-01T00:00:00.000Z', 1500)])] };
     expect(weightsOf([report])).toEqual({ 'a.spec.ts': 4, 'b.spec.ts': 3 });
-    // Two runs of the same file average; a file only one run measured keeps its value.
     const again = { suites: [suite('a.spec.ts', [spec('a.spec.ts', '1', '2026-01-02T00:00:00.000Z', 2000)])] };
     expect(weightsOf([report, again])).toEqual({ 'a.spec.ts': 3, 'b.spec.ts': 3 });
   });
@@ -179,7 +172,6 @@ describe('prepared browser inputs', () => {
   const directories: string[] = [];
   afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
   function directory() { const path = mkdtempSync(join(tmpdir(), 'rustx-prepared-')); directories.push(path); return path; }
-  /** A staged archive holding every executable and a one-file bundle. */
   function staged(): { stage: string; manifest: Manifest } {
     const stage = directory();
     const write = (file: string, content: string, executable = false) => {

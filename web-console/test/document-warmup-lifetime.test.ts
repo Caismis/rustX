@@ -68,8 +68,6 @@ it('cancelling a settled parser releases Host admission without retiring its sti
   await f.started; first.complete(); await first.settled;
   expect(first.worker.terminate).toHaveBeenCalledOnce();
   cancel.abort();
-  // Parser retirement is already proven; cancellation now has only promise
-  // continuations to settle. Drain those without an elapsed-time assertion.
   await nextTurn();
   expect(outcome).toBe('obsolete'); await work;
   expect(getEventListeners(combined.mock.results[0].value as AbortSignal, 'abort')).toHaveLength(0);

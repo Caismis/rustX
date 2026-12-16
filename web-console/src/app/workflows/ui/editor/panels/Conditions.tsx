@@ -213,9 +213,6 @@ function SimpleCondition({
             ? ['empty', 'not_empty']
             : stringOperators;
   const valueFree = operator === 'empty' || operator === 'not_empty';
-  // The compact text input only understands flat string parts; the other
-  // compact controls edit one scalar or reference. Keep the native editor
-  // for every predicate or value these controls cannot show without loss.
   const simpleRight =
     right.type === 'reference' ||
     (itemKind === 'string' &&

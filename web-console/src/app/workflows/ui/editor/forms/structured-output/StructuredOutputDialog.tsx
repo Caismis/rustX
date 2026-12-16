@@ -17,8 +17,6 @@ import { VisualEditor } from './VisualEditor';
 import { DraftOwner } from '../drafts';
 import { structuredOutputCss } from './structuredOutputCss';
 
-/** A dialog owns its working copy. Only Save sends one document edit; Escape,
- * Cancel and the close button discard everything in this editing session. */
 /** `root` names the edited object as downstream references reach it. */
 export function StructuredOutputDialog({ document: original, address, root, edit, onClose }: {
   document: WorkflowDocument; address: FieldAddress; root: string; edit: (apply: SchemaEdit) => void; onClose: () => void;

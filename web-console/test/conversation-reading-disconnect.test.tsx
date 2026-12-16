@@ -119,7 +119,6 @@ it.each([false, true])('hands history to the bounded live checkpoint without rem
   if (reconnected) await server.client.attach('A');
   const latest = { ...entries[19], item: { type: 'message' as const, message: { ...entries[19].item.message, content: [{ type: 'text' as const, text: 'Latest native message' }] } } };
   server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: checkpoint({ ...value, transcript: { entries: [...entries.slice(-8, -1), latest], next_cursor: '13' } }) }));
-  // A returning reader can have more rows than the new passive preview.
   if (reconnected) server.handlers.set('session/history', () => ({ type: 'session_history', conversation_id: value.conversation_id, window: readingWindow({ entries: entries.slice(-12), next_cursor: '9' }) }));
   for (const method of ['thread/resume', 'session/checkpoint', 'session/transcript'] as const) server.held.add(method);
   try {
@@ -221,8 +220,6 @@ it.each([{ following: false, replaceAuthority: false }, { following: true, repla
     const incarnation = server.client.target('A').runtime_incarnation;
     server.held.add('session/checkpoint');
     await act(async () => server.socket.close());
-    // A newly loaded native runtime cannot reuse the old incarnation's seed,
-    // while the durable logical Conversation remains exactly the same.
     server.loaded.delete('A');
     if (replaceAuthority) server.authorityId = 'replacement-server';
     await act(async () => server.connect());

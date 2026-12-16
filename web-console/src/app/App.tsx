@@ -91,8 +91,6 @@ import { readShellLayout, saveShellLayout } from './shell-preferences';
 const defaultWorkspaceHost = new HttpWorkspaceHost();
 type AppProps = { client: AppServerClient; workspaceHost?: ProductHostWorkspaces; connection?: ConnectionController };
 
-/** The primary rail under the unsaved-changes guard: switching module while
- * a settings or resource page holds staged edits asks first. */
 function GuardedRail({ items, settings, ...rest }: {
   label: string; activeId: string; items: readonly PrimaryNavigationItem[];
   settings: PrimaryNavigationItem; feedback?: React.ReactNode;
@@ -107,8 +105,6 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
   const admission = useMemo(() => new WorkspaceSessionAdmission(workspaceAuthority, client), [workspaceAuthority, client]);
   useEffect(() => client.setSessionAdmission(admission.admit), [client, admission]);
   const connection = useMemo(() => providedConnection ?? new ConnectionController(client), [providedConnection, client]);
-  // Repair acknowledgements of this browser, shared by the notice and by
-  // Settings, which completes a View details inspection.
   const repairAcknowledgements = useMemo(() => new RepairAcknowledgements(), []);
   const settings = useActorRef(settingsNavigationMachine, { input: {
     lookup: createOwnerLookup(workspaceHost, client),
@@ -117,10 +113,6 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
   const [preferences] = useState(readNavigationPreferences);
   const savedRoute = restoreRoute(preferences, client.getSnapshot());
   const [composerDraft] = useState(() => new ComposerDraft());
-  // Browser-lifetime Workflows surface: its open file target and unsaved
-  // edits survive leaving the route, and never follow conversation focus.
-  // Each port binds the App Server and Product Host authorities current when
-  // it is created; transactions keep their port, so they are never retargeted.
   const shellForCatalogs = useRef<ShellNavigationActor | undefined>(undefined);
   const workflows = useActorRef(workflowSurfaceMachine, { input: { ports: scope => {
     const shell = shellForCatalogs.current;
@@ -129,14 +121,12 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
     const executionSession = sessionId ? (snapshot.views[sessionId]?.summary ?? snapshot.sessions.find(session => session.id === sessionId)) : undefined;
     return createWorkflowPort({ client, host: () => workspaceHost, hostAuthority: workspaceAuthority.capture(), scope, executionSession });
   } } });
-  // Restore a draft's Workspace once the current Host catalog is available.
   const initialRoute = savedRoute?.kind === 'new-conversation' ? { kind: 'new-conversation' as const }
     : savedRoute?.kind === 'session' && !client.isAttachmentControlCurrent(savedRoute.sessionId, client.getSnapshot().views[savedRoute.sessionId]?.attachmentObservation) ? undefined : savedRoute;
   const navigation = useActorRef(shellNavigationMachine, { input: { client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: initialRoute } });
   shellForCatalogs.current = navigation;
   return <AppSurface composerDraft={composerDraft} client={client} workspaceHost={workspaceHost} workspaceAuthority={workspaceAuthority} connection={connection} navigation={navigation} repairAcknowledgements={repairAcknowledgements} workflows={workflows}/>;
 }
-/** The Session a gesture or startup open is acquiring. Recent-view release must not detach it. */
 function navigationSession(shell: ShellNavigationActor): string | undefined {
   const pending = shell.getSnapshot().context.pending?.destination;
   if (pending && 'sessionId' in pending) return pending.sessionId;
@@ -152,7 +142,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const fileAuthority = useSyncExternalStore(workspaceAuthority.subscribe, workspaceAuthority.getRevision);
   const associations = useMemo(() => new WorkspaceAssociations(client, workspaceAuthority), [client, workspaceAuthority]);
   useEffect(() => associations.start(), [associations]);
-  // Settings owns internal target/section/detail navigation; Shell owns visibility.
   const navigationActor = shell.getSnapshot().context.settings;
   const previewCache = useMemo(() => new PreviewContentCache(), [client, workspaceHost, workspaceAuthority]);
   const previewOwner = useMemo(() => new PreviewWorkspaceOwner(client, workspaceHost, workspaceAuthority, previewCache), [client, workspaceHost, workspaceAuthority, previewCache]);
@@ -181,7 +170,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const [preferences] = useState(readNavigationPreferences);
   const [workspaceSelection] = useState(() => {
     let storage: Storage | undefined;
-    try { storage = globalThis.localStorage; } catch { /* Browser storage may be disabled. */ }
+    try { storage = globalThis.localStorage; } catch {  }
     return new WorkspaceSelectionPreference(storage);
   });
   const endpoint = state.endpoint ?? '';
@@ -219,8 +208,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const openSettings = (target: SettingsTarget) => shell.send({ type: 'SETTINGS', destination: { type: 'OPEN', target } });
   const openConnectionSettings = () => shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.CONNECTION' } });
   const [consumed, setConsumed] = useState<{ id: string; sequence: number }>();
-  // Existing navigation hints may restore wanted views, never a released claim.
-  // Released views are not restored. Sidebar rows remain catalog-owned.
   const resumeViews = JSON.stringify(resumableViews(openViews, state));
   const [error, setError] = useToastNotice();
   const [deletingSession, setDeletingSession] = useState<string>();
@@ -228,15 +215,13 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const pinScope = JSON.stringify([state.endpoint, state.authorityId]);
   const pins = useMemo(() => {
     let storage: Storage | undefined;
-    try { storage = globalThis.localStorage; } catch { /* Browser storage is optional. */ }
+    try { storage = globalThis.localStorage; } catch {  }
     return new SessionPins(pinScope, storage);
   }, [pinScope]);
   const recent = useMemo(() => new RecentInactiveViews(
     () => recentViewSnapshot(client.getSnapshot(), new Set(pins.getSnapshot()), navigationSession(shell)),
     (id, claim) => client.releaseHeldView(id, claim),
   ), [client, pins, shell]);
-  // The client owns authority retirement. This render adjustment retires only
-  // browser presentation before any children can reinterpret an old Session ID.
   if (presentationAuthority !== state.authorityRevision) {
     setPresentationAuthority(state.authorityRevision);
     setOpenViews([]);
@@ -273,7 +258,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const connected = state.connection === 'connected';
   const attached = home && center.kind === 'session' && !view?.deleting && connected && view?.attachmentIntent === 'wanted' && view.attachment === 'attached';
   const commandOpen = !!command && command.route.kind === 'session' && command.route.sessionId === selected && commandCurrent();
-  /** The selected view when it can take a Session command right now. */
   const commandable = () => {
     if (!home || center.kind !== 'session') return;
     const currentState = client.getSnapshot();
@@ -300,8 +284,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     }
     shell.send({ type: 'COMMAND', request });
   };
-  // A completed response already names its exact boundary, so its Fork and
-  // Retry run on the click, as Harness forkAt does: no confirming chooser.
   const transitionResponse = (action: ResponseAction, response: CompletedResponseView) => {
     const view = commandable();
     if (view) shell.send({ type: 'OPEN', destination: { kind: 'transition', sessionId: view.id, action, response } });
@@ -320,7 +302,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     const generation = client.getSnapshot().generation; setError('');
     void action().catch(cause => { if (generation === client.getSnapshot().generation && current()) setError(actionError(cause)); });
   };
-  // Subscription cleanup is presentation-only. No component owns socket/runtime life.
   const [preferencesApplied, setPreferencesApplied] = useState(false);
   useEffect(() => {
     if (!endpoint || state.connection !== 'connected' || settingsOpen || preferencesApplied) return;
@@ -341,8 +322,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   }, [client, shell, endpoint, preferences, state.connection, settingsOpen, preferencesApplied]);
   const resumeRoute = JSON.stringify(saveRoute(routeState.context, JSON.parse(resumeViews)));
   useEffect(() => {
-    // Restore saved views before choosing a draft: selecting a Workspace owns
-    // real preparation, even while its loading UI stays silent.
     if (!endpoint || state.connection !== 'connected' || settingsOpen || !preferencesApplied) return;
     const context = shell.getSnapshot().context;
     if (context.control !== routeState.context.control || context.route.kind !== 'new-conversation' || context.route.workspaceId || context.pending) return;
@@ -353,14 +332,10 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   }, [associations, workspaceAssociations, workspaceSelection, client, shell, routeState.context.control, center, endpoint, state.connection, settingsOpen, preferences, preferencesApplied]);
   useEffect(() => {
     try {
-      // Initialization cannot overwrite the saved route before restoration has
-      // either published it or yielded to a newer explicit navigation intent.
-      // Read the actor now: an earlier effect may have started restoration
-      // after this render captured its placeholder route.
       const current = shell.getSnapshot().context;
       if (current !== routeState.context || current.pending?.destination.kind === 'restore-session') return;
       if (endpoint && preferencesApplied) localStorage.setItem(navigationPreferencesKey, json({ endpoint, openViews: JSON.parse(resumeViews), route: JSON.parse(resumeRoute) }));
-    } catch { /* Storage may be disabled in a trusted browser. */ }
+    } catch {  }
   }, [shell, routeState.context, endpoint, resumeViews, resumeRoute, preferencesApplied]);
   const focusSession = (id?: string) => {
     if (id) shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: id, sidebar: false } });
@@ -390,9 +365,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       || route.kind !== 'new-conversation' || route.workspaceId !== id) return;
     const intent = workspaceSelection.select(native.endpoint, id);
     if (intent) runGlobal(() => workspaceHost.selectWorkspace({ authorityId: catalog.authorityId, endpoint: catalog.endpoint }, id, intent), () => workspaceSelection.current(intent));
-    // Commit the unsent route at the gesture too, so an immediate refresh
-    // cannot restore an older Session before React's persistence effect runs.
-    try { localStorage.setItem(navigationPreferencesKey, json({ endpoint: native.endpoint, openViews: resumableViews(openViews, native), route: saveRoute(shell.getSnapshot().context, openViews) })); } catch { /* Storage disabled. */ }
+    try { localStorage.setItem(navigationPreferencesKey, json({ endpoint: native.endpoint, openViews: resumableViews(openViews, native), route: saveRoute(shell.getSnapshot().context, openViews) })); } catch {  }
   };
   const createInWorkspace = (id = workspace, remember = false) => {
     shell.send({ type: 'DRAFT', workspaceId: id });
@@ -401,13 +374,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   };
   const newConversationCurrent = useMemo(() => committedRouteCurrent(shell), [shell, routeState.context.control, state.generation, state.authorityRevision]);
   const startupCurrent = useMemo(() => routeState.context.draftSession ? draftSessionCurrent(shell, routeState.context.draftSession.intent) : newConversationCurrent, [shell, routeState.context.draftSession, newConversationCurrent]);
-  // Owner-specific Settings navigation from one native authored source owner.
-  // The owner arrives as a `SourceTarget` from `ConfigurationApplication.sources`;
-  // nothing here parses an application scope, a Session cwd or a display string.
-  // A Workspace owner opens only the exact Product-Host-registered Workspace
-  // whose canonical directory the native owner names; an unregistered or
-  // revoked one is reported explicitly and never rerouted to User authoring,
-  // and no Workspace, Session or runtime is allocated to resolve it.
   const openOwningSettings = (owner: SourceTarget) => {
     if (owner.kind === 'user') openSettings(userSettingsTarget);
     else shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.OWNER', directory: owner.directory } });

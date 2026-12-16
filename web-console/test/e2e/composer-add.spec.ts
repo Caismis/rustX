@@ -31,8 +31,6 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`gr
   await input.press('ArrowUp');
   await expect(page.locator('#command-tools')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#command-tools')).toBeInViewport();
-  // Constrain the available height enough that the last row actually needs
-  // scrolling; a one-pixel padding overflow at 480px does not require it.
   await expect.poll(() => menu.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
   const selected = (await page.locator('#command-tools').boundingBox())!, clipped = (await menu.boundingBox())!;
   expect(selected.y).toBeGreaterThanOrEqual(clipped.y);

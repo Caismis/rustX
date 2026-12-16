@@ -84,9 +84,6 @@ export function WorkspaceFollowGlobal({
     () => false,
   );
 
-  // A staged reset is page-level intent: it survives this row's unmount and
-  // remount (e.g. an Extensions filter switch) exactly like a detached draft,
-  // so a remount with one pending starts back on the pending-following view.
   const stagedReset = scope === 'workspace' && (page?.moduleReset?.length ?? 0) > 0;
   const [customized, setCustomized] = useState((hasOverrides || hasUnitDraft) && !stagedReset);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -101,27 +98,16 @@ export function WorkspaceFollowGlobal({
     if (hasUnitDraft) setCustomized(true);
   }, [actor, hasOverrides, hasUnitDraft]);
 
-  // On remount the pending reset's Cancel callback still points at the dead
-  // instance's setter — re-arm it with the staged mutations, not a fresh set.
   useEffect(() => {
     const pending = page?.moduleReset;
     if (pending?.length) setModuleReset?.(pending, () => setCustomized(true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A conflicting save leaves the workspace overrides in place: the switch
-  // falls back to the honest customized view, and the row surfaces the same
-  // adopt/retry recovery the page footer would show.
   const conflict = page?.conflict;
   useEffect(() => {
     if (conflict) setCustomized(true);
   }, [conflict]);
 
-  // A refused (rejected or unknown-outcome) reset is neither "still
-  // customized" nor "following": the overrides still exist natively while
-  // the removal intent stays staged. The failure belongs to this switch — it
-  // alone owns the visible diagnosis and the retry/abandon recovery, since
-  // the field editors it would inherit from are already hidden.
   const resetError = page?.moduleResetError;
 
   const groupRef = useRef<HTMLDivElement>(null);

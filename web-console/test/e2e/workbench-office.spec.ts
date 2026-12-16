@@ -4,8 +4,6 @@ import { PDF_LIMITS } from '../../src/client/pdf-limits';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 
 async function expectOfficeText(panel: Locator, text: string) {
-  // The Host streams conversion after headers. Start the text assertion
-  // when the converted document actually opens in the browser.
   await expect(panel.locator('[data-pdf-preview]')).toBeVisible({
     timeout: OFFICE_LIMITS.runtimeSeconds * 1000 + PDF_LIMITS.loadWatchdogMs,
   });

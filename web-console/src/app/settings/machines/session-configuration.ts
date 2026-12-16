@@ -111,19 +111,12 @@ export const sessionConfigurationMachine = setup({
   guards: {
     readSuperseded: ({ context }) => context.readPublicationOrder !== context.publicationOrder,
     canRead: ({ context }) => context.connection === 'connected',
-    /** The connected span that owns the current observation ends: the
-     * connection generation is replaced, or the transport can no longer read. */
     spanEnds: ({ context, event }) => event.type === 'TRANSPORT'
       && (event.generation !== context.generation || (context.connection === 'connected' && event.connection !== 'connected')),
-    /** Inside one connected span, native delivered a distinct publication that
-     * is not older than the span's application. Equal versions still establish
-     * authority over a read started before that delivery. */
     publicationAdvances: ({ context, event }) => event.type === 'TRANSPORT'
       && event.generation === context.generation && context.connection === 'connected' && event.connection === 'connected'
       && !!event.publication && event.publication !== context.publication
       && (!context.application || !newer(context.application, event.publication)),
-    /** A delivery that changes nothing this actor observes is not a transition:
-     * client publications for unrelated state never touch this actor. */
     transportChanged: ({ context, event }) => event.type === 'TRANSPORT'
       && (event.connection !== context.connection || event.generation !== context.generation || event.publication !== context.publication),
   },
@@ -132,9 +125,6 @@ export const sessionConfigurationMachine = setup({
     applyTransport: assign(({ event }) => event.type !== 'TRANSPORT' ? {} : {
       connection: event.connection, generation: event.generation, publication: event.publication,
     }),
-    /** The connected span ended, and with it the application-version domain,
-     * its observation and its read failure. What it observed stays available
-     * only as stale presentation data. */
     retireObservation: assign({
       staleApplication: ({ context }) => context.application ?? context.staleApplication,
       application: () => undefined,
@@ -148,7 +138,6 @@ export const sessionConfigurationMachine = setup({
     foldRead: assign({
       application: ({ context, event }) => {
         const next = (event as unknown as { output: ConfigurationApplication | null }).output ?? undefined;
-        // Only a strictly newer observation of this span outranks a read.
         if (context.application && next && newer(context.application, next)) return context.application;
         return next;
       },
@@ -156,8 +145,6 @@ export const sessionConfigurationMachine = setup({
       staleApplication: () => undefined,
       readError: () => '',
     }),
-    /** Fold one native publication of the current span; the guard proved it
-     * not older than anything the span observed. */
     foldPublication: assign({
       publicationOrder: ({ context }) => context.publicationOrder + 1,
       application: ({ event }) => (event as Extract<SessionConfigurationEvent, { type: 'TRANSPORT' }>).publication,
@@ -176,15 +163,10 @@ export const sessionConfigurationMachine = setup({
   }),
   initial: 'observation',
   states: {
-    /** Does this browser currently know the native Session application? */
     observation: {
       initial: 'offline',
       on: {
         TRANSPORT: [
-          // Entering `offline` exits whatever the ended span had reached and
-          // stops its read, so a reply of the ended span has no completion
-          // path; `offline` then enters the next span at once if this very
-          // transport can already read.
           { guard: 'spanEnds', target: '.offline', actions: ['applyTransport', 'retireObservation'] },
           { guard: 'transportChanged', actions: 'applyTransport' },
         ],
@@ -196,7 +178,6 @@ export const sessionConfigurationMachine = setup({
         connected: {
           initial: 'loading',
           on: {
-            // A publication is folded where the actor stands.
             TRANSPORT: { guard: 'publicationAdvances', actions: ['applyTransport', 'foldPublication'] },
           },
           states: {
@@ -217,7 +198,6 @@ export const sessionConfigurationMachine = setup({
             },
             ready: {},
             failed: {
-              // A newer native publication answers the failed read.
               on: { TRANSPORT: { guard: 'publicationAdvances', target: 'ready', actions: ['applyTransport', 'foldPublication'] } },
             },
           },

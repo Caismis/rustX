@@ -1,18 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * The intent layer's stateful embedding: one controller per docking surface,
- * React-free, and itself the observable source the UI subscribes to
- * (`subscribe` + `getSnapshot`, whose reference only changes when the layout
- * does).
- *
- * Every method here is a planner call plus recording plus one notification. The
- * decisions live in `planner.ts` so an embedder holding its layout in an external
- * store shares them rather than reimplementing them; a planner that returns no
- * operations records nothing and notifies nobody.
- *
- * The controller holds no host concepts: what a seeded tab contains arrives as a
- * factory, and a tab's `kind` is an opaque string.
- */
 import type {
   DockMode, DockZone, FloatRect, LayoutOp, LayoutState, PaneId, SplitId, TabId,
 } from '../contract/types.ts'

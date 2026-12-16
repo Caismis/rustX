@@ -12,8 +12,6 @@ import { importCad, convertCadResult, CAD_TRIANGULATION } from '../src/app/compo
 import { modelScene, validateScene, disposeScene } from '../src/app/components/documents/geometry/scene-resources';
 import { viewersForPath, loadsBytes } from '../src/app/components/workbench-documents/definitions';
 
-// Fixture builder emits the current native typed contract, independently of
-// the adapter's validation and narrowing of those doubles.
 function nativeResult(value: any): any {
   for (const mesh of value.meshes ?? []) {
     for (const attribute of Object.values(mesh.attributes ?? {}) as any[]) attribute.array = Float64Array.from(attribute.array);

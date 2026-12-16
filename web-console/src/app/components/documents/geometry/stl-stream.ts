@@ -35,7 +35,6 @@ export class StlStreamDecoder {
   finish(): GeometryModel {
     check(this.offset === this.bytes);
     const model = this.binary ? this.binary.finish() : this.ascii?.finish(); check(model, 'empty');
-    // Producer and receiver both scan the complete model independently.
     validateModel(model); return model;
   }
 }

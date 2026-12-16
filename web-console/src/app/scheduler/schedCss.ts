@@ -1,4 +1,3 @@
-/* Tailwind utility strings replacing scheduler.module.css — shared across scheduler surfaces. */
 export const schedCss = {
   loading: 'text-muted-foreground text-xs m-0 py-2',
   inlineActions: 'flex gap-2 flex-wrap justify-end',

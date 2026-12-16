@@ -95,11 +95,9 @@ type PresentationEvent =
 /** One undoable complete-file edit. A node move also
  * changes the complete document. */
 export type HistoryEntry =
-  /** `array` is the array edit that led from `document` to the next state. */
   | { readonly kind: 'document'; readonly document: WorkflowDocument; readonly array?: ArrayEdit; readonly rename?: IdentityRename }
 ;
 
-/** How an uncertain save was settled by observation alone. */
 type Reconciliation = { kind: 'not_committed' | 'committed' | 'changed'; source: WorkflowSource };
 
 export interface EditorContext {
@@ -137,8 +135,6 @@ export interface EditorContext {
 }
 
 export type EditorEvent =
-  /** A semantic edit. `array` describes it when it removes or inserts one
-   * array item, so drafts of the other items keep their identity. */
   | { type: 'EDIT'; apply: (document: WorkflowDocument) => WorkflowDocument; coalesce?: string; array?: ArrayEdit }
   | { type: 'UNDO' } | { type: 'REDO' }
   /** A field's text changed. Text equal to the field's value is no draft. */
@@ -179,8 +175,6 @@ function committed(context: EditorContext, saving: NonNullable<EditorContext['sa
   const notice: EditorNotice | undefined = reread.status === 'failed' ? { kind: 'committed_unconfirmed' }
     : reread.source.revision !== revision ? { kind: 'changed_after_save', revision: reread.source.revision } : undefined;
   return {
-    // The commit's own revision is the next CAS base; the working document
-    // is never replaced by a reread, so later edits survive.
     base: { revision, source: confirmed && reread.status === 'observed' ? reread.source : { ...context.base!.source, revision, present: true }, document: saving.document },
     receipt: { revision, configurationRevision, generation: saving.generation, confirmed },
     saving: undefined, uncertain: undefined, notice,
@@ -191,22 +185,10 @@ function draftOf(context: Pick<EditorContext, 'drafts'>, field: string): FieldDr
   return Object.hasOwn(context.drafts, field) ? context.drafts[field] : undefined;
 }
 
-/** The record key of a draft whose field no longer exists. It is never
- * an address any field shows, so such text stays listed for the author but
- * is never taken over by a field created or renamed into that place later,
- * and never occupies the key a live draft moves to. */
 function detachedKey(draft: FieldDraft): string {
   return JSON.stringify(['detached', draft.version, encodeField(draft.address)]);
 }
 
-/** Drafts after the document changed from `before` to `after`. Every
- * attached draft, whatever its conflict, follows its own field: `moved`
- * drafts followed a rename and `array` is the array edit performed, so the
- * drafts it accounts for keep their identity. A draft whose field is gone
- * (or whose array item cannot be identified) keeps its text and is
- * detached; one whose field changed keeps its text and is marked, and that
- * mark stays until the author resolves it. Detached drafts stay as they
- * are, and no draft ever replaces another under one key. */
 function settleDrafts(drafts: EditorContext['drafts'], before: WorkflowDocument | undefined, after: WorkflowDocument, { moved, array }: { moved?: ReadonlySet<string>; array?: ArrayEdit } = {}): EditorContext['drafts'] {
   const next = new Map<string, FieldDraft>();
   const detach = (draft: FieldDraft) => { const missing = { ...draft, conflict: 'missing' as const }; next.set(detachedKey(missing), missing); };
@@ -217,15 +199,12 @@ function settleDrafts(drafts: EditorContext['drafts'], before: WorkflowDocument 
     if (!remapped) { detach(draft); continue; }
     const { address, covered } = remapped;
     const text = fieldText(after, address);
-    // A draft that followed a rename, or whose array edit is known, is
-    // identified already; any other array resize leaves identity unknown.
     const shifted = !!before && !covered && !moved?.has(field) && !sameField(before, after, draft.address);
     if (text === undefined || shifted) { detach(draft); continue; }
     const current = address === draft.address ? draft : { ...draft, address };
     attached.push([encodeField(address), draft.conflict || text !== draft.base ? { ...current, conflict: 'changed' } : current]);
   }
   for (const [key, draft] of attached) {
-    // Two drafts never share one field: neither is given the other's place.
     if (next.has(key) || attached.filter(([other]) => other === key).length > 1) detach(draft);
     else next.set(key, draft);
   }
@@ -251,8 +230,6 @@ function historyDrafts(drafts: EditorContext['drafts'], before: WorkflowDocument
     if (address === draft.address) entries.push([key, draft]);
     else { moved.add(encodeField(address)); entries.push([encodeField(address), { ...draft, address }]); }
   }
-  // History can restore an identity beside a newer draft. Preserve both texts
-  // as detached conflicts instead of allowing Object.fromEntries to overwrite.
   const remapped = Object.fromEntries(entries.map(([key, draft]) => {
     if (entries.filter(([other]) => other === key).length < 2) return [key, draft];
     const detached = { ...draft, conflict: 'missing' as const };
@@ -261,8 +238,6 @@ function historyDrafts(drafts: EditorContext['drafts'], before: WorkflowDocument
   return settleDrafts(remapped, before, after, { moved, array });
 }
 
-/** A semantic change of the working document: one undo step, or part of
- * the open session `coalesce`. */
 function changeDocument(context: EditorContext, next: WorkflowDocument, coalesce: string | undefined, { drafts = context.drafts, moved, array, rename }: { drafts?: EditorContext['drafts']; moved?: ReadonlySet<string>; array?: ArrayEdit; rename?: IdentityRename } = {}): Partial<EditorContext> {
   const coalesced = coalesce !== undefined && coalesce === context.coalesce && context.past.at(-1)?.kind === 'document' && !array && !rename;
   return {
@@ -273,9 +248,6 @@ function changeDocument(context: EditorContext, next: WorkflowDocument, coalesce
   };
 }
 
-/** Apply one draft version within one context update: the command runs
- * against the current document; only an accepted change clears exactly
- * that draft, and a rejection keeps its text with the error. */
 function applyDraft(context: EditorContext, event: Extract<EditorEvent, { type: 'APPLY_DRAFT' }>): Partial<EditorContext> {
   const draft = draftOf(context, event.field);
   if (!draft || draft.version !== event.version || !context.document) return {};
@@ -293,13 +265,11 @@ function applyDraft(context: EditorContext, event: Extract<EditorEvent, { type: 
   }
   if (outcome.status === 'rejected') return { drafts: { ...rest, [event.field]: { ...draft, error: outcome.error } }, applied: report(outcome) };
   if (outcome.status === 'unchanged') return { drafts: rest, applied: report(outcome) };
-  // Renamed identities take their owned schema and construction drafts along.
   let others: EditorContext['drafts'] = rest;
   const moved = new Set<string>();
   if (draft.address.role === 'key') {
     const to = draft.text.trim();
     const entries = Object.entries(rest).map(([key, other]): [string, FieldDraft] => {
-      // A detached draft keeps its own identity; it never follows a rename.
       if (other.conflict === 'missing') return [key, other];
       const address = renamedDraftAddress(context.document, other.address, draft.address, to);
       if (address === other.address) return [key, other];
@@ -307,8 +277,6 @@ function applyDraft(context: EditorContext, event: Extract<EditorEvent, { type: 
       return [encodeField(address), { ...other, address }];
     });
     others = Object.fromEntries(entries);
-    // Every retained draft keeps its own place: a rename that would put two
-    // under one field is refused, with nothing changed.
     if (Object.keys(others).length !== entries.length) {
       const error: FieldError = { kind: 'occupied' };
       return { drafts: { ...rest, [event.field]: { ...draft, error } }, applied: report({ status: 'rejected', error }) };
@@ -330,9 +298,6 @@ export const workflowEditorMachine = setup({
       ({ input }) => input.port.check(input.id, input.document)),
     save: fromPromise<WorkflowCommit, { port: WorkflowScopePort; id: string; revision: string; document: WorkflowDocument }>(
       ({ input }) => input.port.write(input.id, input.revision, { operation: 'replace', document: input.document })),
-    // Observation only: the uncertain write is never sent again. Native
-    // names the revision the attempted candidate commits as, so its own
-    // normalized commit is recognized by identity, not by shape.
     reconcile: fromPromise<Reconciliation, { port: WorkflowScopePort; id: string; base: string; document: WorkflowDocument }>(async ({ input }) => {
       const source = await input.port.read(input.id);
       if (source.revision === input.base) return { kind: 'not_committed', source };
@@ -371,7 +336,6 @@ export const workflowEditorMachine = setup({
       const entry = context.past.at(-1)!, past = context.past.slice(0, -1);
 
       const rename = entry.rename && { from: entry.rename.to, to: entry.rename.from };
-      // Undoing an array edit performs its inverse on the drafts as well.
       enqueue.assign({ document: entry.document, past, future: [{ kind: 'document' as const, document: context.document!, ...(entry.array ? { array: entry.array } : {}), ...(entry.rename ? { rename: entry.rename } : {}) }, ...context.future], generation: context.generation + 1, coalesce: undefined, rejection: undefined, block: existingPath(entry.document, rename ? renamedPath(context.block, rename) : context.block), drafts: historyDrafts(context.drafts, context.document, entry.document, rename, entry.array && invertArrayEdit(entry.array)) });
       if (rename) enqueue.emit({ type: 'view.rename', rename });
     }),
@@ -383,19 +347,16 @@ export const workflowEditorMachine = setup({
     }),
     navigate: assign(({ context, event }) => event.type === 'NAVIGATE' && context.document ? { block: existingPath(context.document, event.block), coalesce: undefined } : {}),
     boundary: assign({ coalesce: undefined }),
-    // The pending-field notice ends with the last pending field.
     settleNotice: assign(({ context }) => context.notice?.kind === 'pending_fields' && !Object.keys(context.drafts).length ? { notice: undefined } : {}),
     draft: assign(({ context, event }) => {
       if (event.type !== 'DRAFT' || !context.document) return {};
       const field = encodeField(event.address), existing = draftOf(context, field);
       const { [field]: _previous, ...rest } = context.drafts;
       if (!existing) {
-        // Text can only be typed into a field that exists now.
         const base = fieldText(context.document, event.address);
         if (base === undefined || event.text === base) return {};
         return { drafts: { ...rest, [field]: { address: event.address, text: event.text, version: context.draftVersion + 1, base } }, draftVersion: context.draftVersion + 1 };
       }
-      // Typing back to the starting value leaves nothing unapplied.
       if (!existing.conflict && event.text === existing.base) return { drafts: rest };
       return { drafts: { ...rest, [field]: { ...existing, text: event.text, version: context.draftVersion + 1, error: undefined } }, draftVersion: context.draftVersion + 1 };
     }),
@@ -404,7 +365,6 @@ export const workflowEditorMachine = setup({
       const draft = draftOf(context, event.field);
       if (draft?.conflict !== 'changed') return {};
       const base = fieldText(context.document, draft.address);
-      // The field has gone meanwhile: the text cannot be kept for it.
       if (base === undefined) {
         const { [event.field]: _gone, ...others } = context.drafts;
         const missing = { ...draft, conflict: 'missing' as const };
@@ -465,18 +425,10 @@ export const workflowEditorMachine = setup({
           },
         },
         checking: {
-          // A newer check supersedes the older one by stopping it, so the
-          // older result has no completion path at all.
-          // `checking` is the exact input of the current check. It stays set
-          // through the transition that consumes its result. A check follows
-          // the author's edits, so it neither ends an edit session nor
-          // dismisses a notice.
           entry: assign(({ context }) => ({ checking: { generation: context.generation, document: context.document! } })),
           invoke: {
             src: 'check',
             input: ({ context }) => ({ port: context.port, id: context.target.id, document: context.checking!.document }),
-            // The report names the generation it checked. A later edit never
-            // inherits it: presentation compares it with the current one.
             onDone: { target: 'idle', actions: assign(({ context, event }) => ({ check: { generation: context.checking!.generation, report: event.output } })) },
             onError: { target: 'idle', actions: assign(({ event }) => ({ notice: { kind: 'failure', operation: 'check', failure: failure(event, false) } as EditorNotice })) },
           },
@@ -501,8 +453,6 @@ export const workflowEditorMachine = setup({
           },
         },
         reconciling: {
-          // Reconciliation observes. It never resends the uncertain write,
-          // and the working document (any later generation) is untouched.
           invoke: {
             src: 'reconcile',
             input: ({ context }) => ({ port: context.port, id: context.target.id, base: context.base!.revision, document: context.uncertain!.document }),

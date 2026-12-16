@@ -105,10 +105,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await page.goto('/'); await connect();
     sessionId = await openEmptySession(page, fixture, 'Workspace A');
     await expect(page.getByLabel('Session location', { exact: true })).toHaveCount(0);
-    // Composed Todo with no current list stays a distinct native fact, and its
-    // ordinary visual result is the same as extension absence: no dock at all.
-    // Measured, not asserted from the DOM alone — the composer stack must reserve
-    // no Todo height, wrapper or separator while the current list is empty.
     await expect(todo).toHaveCount(0);
     await expect(page.getByText('No current tasks')).toHaveCount(0);
     await expect(page.locator('[data-todo-state]')).toHaveCount(0);
@@ -121,9 +117,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
       const last = element.lastElementChild!.getBoundingClientRect();
       return { lead: Math.round(first.y - stack.y), trail: Math.round(stack.y + stack.height - last.y - last.height) };
     });
-    // The stack contains only the Composer seat (an idle Context seat renders
-    // nothing), with its 6px
-    // leading rhythm; no empty Todo wrapper or trailing height remains.
     expect(await stackGeometry()).toEqual({ lead: 6, trail: 0 });
     await page.screenshot({ path: 'test-results/composer-no-todo-dock.png', fullPage: true });
 
@@ -131,13 +124,8 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(page.getByText('Plan recorded.', { exact: true })).toBeVisible();
     await expect(todo).toHaveAttribute('data-todo-state', 'current');
     await expect(todo.getByRole('button', { expanded: false })).toContainText(/1 in progress\s·\s1 pending/);
-    // Real composed Agent Status, placed only by the runtime-published anchors it
-    // carries: every composition renders exactly once, subordinate to its own
-    // anchor row, and never repeats under later messages.
     const notes = page.getByRole('note', { name: 'Agent Status', includeHidden: true });
     await expect(notes).not.toHaveCount(0);
-    // Status projection can arrive after Todo/final text. Its first annotation
-    // owns a disclosure beside its hidden body, not the adjacent message owner.
     const statusProcess = notes.first().locator('xpath=ancestor::*[./*[@data-turn-process]][1]').locator(':scope > [data-turn-process]');
     await expect(statusProcess).toHaveCount(1);
     if (await statusProcess.getAttribute('aria-expanded') === 'false') await statusProcess.click();
@@ -149,9 +137,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     expect(placed.every(([, anchor]) => anchor !== null)).toBe(true);
     await notes.first().getByRole('button').click();
     await page.screenshot({ path: 'test-results/agent-status-annotation.png', fullPage: true });
-    // The canonical Agent Status Context message never reappears as ordinary chat:
-    // its model-facing rendered prose is nowhere in the conversation column, and no
-    // "Current context" disclosure carries it.
     const conversation = page.getByLabel('Canonical conversation');
     await expect(conversation).not.toContainText('Timezone:');
     await expect(conversation).not.toContainText('<system-reminder>');
@@ -177,13 +162,8 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(goal).toContainText('1/1 rounds');
     const activity = page.locator('[data-goal-activity]').filter({ hasText: 'Goal started' });
     await expect(activity).toHaveCount(1);
-    // Goal state and transcript reads publish independently. Reveal the exact
-    // historical owner only after its activity has arrived.
     const process = activity.locator('xpath=ancestor::*[@data-turn-process-owner][1]').locator(':scope > [data-turn-process]');
     await expect(process).toHaveCount(1);
-    // That attempt has settled durably, but its process view publishes on its
-    // own read. Only a settled process is toggleable, and only then are its
-    // steps grouped (collapsed) as in Harness, so reveal both once it settles.
     await expect(process).toBeEnabled();
     if (await process.getAttribute('aria-expanded') === 'false') await process.click();
     const step = page.locator('[data-step-process]').filter({ has: activity }).last().locator(':scope > button');
@@ -200,8 +180,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await details.click();
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
     await message.fill('Queued during the Goal round'); await page.getByRole('button', { name: 'Queue', exact: true }).click();
-    // Acceptance and native publication arrive independently. Reveal a count
-    // disclosure when it appears, then wait for the exact authoritative row.
     const queueDisclosure = queue.getByRole('button', { expanded: false });
     await expect.poll(async () => {
       if (await queueDisclosure.isVisible()) await queueDisclosure.click();
@@ -213,8 +191,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     expect(await order()).toEqual(['To-dos', 'Goal', 'Queue', 'Composer']);
     await aligned([todo, goal, queue]);
 
-    // Native mutation while the provider gate prevents claim. Both controls
-    // must converge by authoritative reread; no extra provider step is allowed.
     await queue.getByRole('button', { name: 'Edit', exact: true }).click();
     await queue.getByRole('textbox', { name: 'Edit queued message' }).fill('Edited during the Goal round');
     await queue.getByRole('button', { name: 'Save', exact: true }).click();
@@ -223,10 +199,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     const beforeRemoval = wire.responses.length;
     await queue.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(queue).toHaveCount(0);
-    // A removal settles by an authoritative reread: after its acknowledgement
-    // the client rereads the checkpoint and subscribes again, and until then
-    // the composer offers only Stop in the primary button's place. Queue only
-    // once that reread follows the Session, so the gesture cannot land on Stop.
     await expect.poll(() => {
       const after = wire.responses.slice(beforeRemoval).map(row => row.method);
       const removed = after.indexOf('inbound/remove');
@@ -245,7 +217,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await queue.getByRole('textbox', { name: 'Edit queued message' }).fill('Draft that must not change admitted work');
     await fixture.release('goal-round');
     await expect(page.getByText('Queued input handled.', { exact: true })).toBeVisible();
-    // Native adoption displays the committed message while preserving the unsaved QueueDock draft until explicit discard.
     await expect(page.getByLabel('Canonical conversation').getByText('Draft that must not change admitted work', { exact: true })).toHaveCount(0);
     await expect(queue.getByRole('textbox', { name: 'Edit queued message' })).toHaveValue('Draft that must not change admitted work');
     await expect(queue.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
@@ -316,7 +287,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     expect(inbound).toBeTruthy();
     expect(beforeDisconnect).toEqual([...placed, [statusIdentity(resumed[0]!), 'message:' + inbound]]);
 
-    // Current domain state never becomes configuration or browser recovery input.
     const settings = readFileSync(fixture.settings, 'utf8');
     expect(settings).toContain('goal = "direct"');
     expect(settings).not.toMatch(/Verify the composer docks|Bind native Todo|Queued during/);
@@ -329,22 +299,16 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await expect(page.getByLabel('Access token')).toBeHidden();
     await expect(goal).toContainText('Paused Goal'); await expect(goal).toContainText('2/200 rounds');
     expect(await revision()).toBe(settled);
-    // The authoritative list survives reconnection; an unmounted disclosure
-    // is presentation-local and may return collapsed, just as after reload.
     const restoredTodo = todo.getByRole('button');
     await expect(restoredTodo).toContainText(/1 in progress\s·\s1 pending/);
     if (await restoredTodo.getAttribute('aria-expanded') === 'false') await restoredTodo.click();
     await expect(todo.locator('li')).toHaveCount(2);
 
-    // Rebuild the same loaded anchors and disclosure state on the new transport.
     await revealStatusPlacement();
     await expect.poll(placement).toEqual(beforeDisconnect);
     const beforeReload = await placement();
     await page.reload(); await connect();
-    // Reload rebuilds from a bounded authoritative checkpoint; disclosure state is presentation-local.
     await expect(todo.getByRole('button', { expanded: false })).toContainText(/1 in progress\s·\s1 pending/);
-    // Cold attach reconstructs exactly the placement under the same explicit
-    // transcript window and completed-Attempt disclosure conditions.
     await revealStatusPlacement();
     await expect(page.getByRole('note', { name: 'Agent Status', includeHidden: true })).toHaveCount(beforeReload.length);
     expect(await placement()).toEqual(beforeReload);
@@ -357,8 +321,6 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     await aligned([todo, goal]);
     await expect(goal.getByRole('button', { name: 'Resume goal' })).toBeVisible();
     await page.screenshot({ path: 'test-results/composer-mobile.png', fullPage: true });
-    // Historical typed contribution data comes from this actual request, not
-    // from the now-edited live Goal/Todo dock.
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
     const trajectory = page.getByRole('region', { name: 'Trajectory', exact: true });

@@ -337,15 +337,13 @@ it.each(['replacement', 'ABA', 'coalesced'] as const)('delayed %s retirement pre
     await host.workbench(scope,{target,request:{kind:'create',id,shell:'/bin/sh'}});
     unit.phase='input';stage=`${unit.generation}: shell input`;
 
-    // Exercise ownership retirement with a cooperative shell. TERM-resistant
-    // descendants are covered above; serial grace periods are not a race barrier.
     await host.workbench(scope,{target,request:{kind:'input',id,data:"trap 'exit 0' TERM; printf 'OWNER_%s_READY\\n' \"$$\"\r"}});
     let cursor=0,output='';unit.phase='ready marker';stage=`${unit.generation}: OWNER marker`;
     for(;;){const result=await host.workbench(scope,{target,request:{kind:'poll',id,cursor}});if(!('cursor' in result))throw Error('Missing poll');cursor=result.cursor!;output+=result.output;unit.cursor=cursor;unit.polls++;unit.output=output.slice(-1024);const match=/OWNER_(\d+)_READY/.exec(output);if(match){unit.pid=Number(match[1]);unit.phase='ready';return {target,id,pid:unit.pid,cursor};}if(result.exited)throw Error('Shell exited before its OWNER marker');}
   };
   try {
     const first=await start();
-    native={active_node:'node-B',ownershipGeneration:'2'}; // Hold A's publication at the observer boundary.
+    native={active_node:'node-B',ownershipGeneration:'2'};
     const middle=scenario==='coalesced'?await start():undefined;
     if(scenario!=='replacement')native={active_node:scenario==='ABA'?'node-A':'node-C',ownershipGeneration:'3'};
     const successor=await start();
@@ -362,8 +360,6 @@ it.each(['replacement', 'ABA', 'coalesced'] as const)('delayed %s retirement pre
     while(!output.includes('SUCCESSOR_FUNCTIONAL')){const result=await host.workbench(scope,{target:successor.target,request:{kind:'poll',id:successor.id,cursor}});if(!('cursor' in result)||result.exited)throw Error('Successor terminated');cursor=result.cursor!;output+=result.output;const unit=units.at(-1)!;unit.cursor=cursor;unit.polls++;unit.output=output.slice(-1024);}
     stage='stale terminal refusal';
     await expect(host.workbench(scope,{target:successor.target,request:{kind:'input',id:first.id,data:'stale\r'}})).rejects.toThrow('belong');
-    // Ownership assertions are complete. Exit the surviving shell explicitly
-    // instead of adding another TERM grace period to final Host cleanup.
     stage='successor cooperative exit';
     await host.workbench(scope,{target:successor.target,request:{kind:'input',id:successor.id,data:'exit\r'}});
     for(;;){const result=await host.workbench(scope,{target:successor.target,request:{kind:'poll',id:successor.id,cursor}});if(!('cursor' in result))throw Error('Missing terminal poll result');cursor=result.cursor!;if(result.exited)break;}
@@ -406,7 +402,6 @@ it('Desktop admission authorizes a location; delayed application pathname resolu
  const held=new Promise<void>(done=>{resolve=done;}),entered=new Promise<void>(done=>{reached=done;});
  const launch=vi.fn(async (spec:{args:string[]})=>{
    reached();await held;
-   // Model the external application resolving its argv only after admission.
    expect(readFileSync(spec.args.at(-1)!,'utf8')).toBe('later object');
    return {status:'spawned' as const};
  });

@@ -320,7 +320,6 @@ it('hiding a model dialog retains its form while its admitted exact-CAS write se
   const write = await server.waitFor('configuration/sourceWrite', 1);
   const home = document.querySelector<HTMLButtonElement>('[data-primary-navigation] button[aria-label="Home"]')!;
   await act(async () => fireEvent.click(home));
-  // An in-flight write is unsaved work: leaving takes the explicit discard.
   const guardModal = screen.getAllByRole('dialog').find(node => within(node).queryByRole('button', { name: 'Discard and leave' }));
   if (guardModal) await act(async () => fireEvent.click(within(guardModal).getByRole('button', { name: 'Discard and leave' })));
   await waitFor(() => expect(home.getAttribute('aria-current')).toBe('page'));

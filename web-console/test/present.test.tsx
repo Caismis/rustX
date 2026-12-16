@@ -68,7 +68,6 @@ it('committed cards: canonical order, four-card summary, separate Preview and Do
   const ui = render(<PreviewContext.Provider value={{ openPreview, download }}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',deliveries:presentedDeliveries({type:'by_message_id',message_id:'canonical-tool'}, 'tool-present', result({type:'success'},files))}]}/></PreviewContext.Provider>);
   const names = () => [...ui.container.querySelectorAll('[data-presented-name]')].map(node => node.textContent);
   expect(names()).toEqual(files.slice(0, 4).map(item => item.name));
-  // Harness strips a trailing parenthetical; the extension stands in for an absent description.
   expect(ui.container.querySelector('[data-presented-description]')!.textContent).toContain('Final report');
   expect(ui.container.querySelector('[data-presented-description]')!.textContent).not.toContain('(draft)');
   const toggle = ui.getByRole('button', { name: 'Show all 7 delivered files' });

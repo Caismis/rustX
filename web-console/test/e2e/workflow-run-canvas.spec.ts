@@ -61,7 +61,6 @@ for (const width of [1440, 390]) {
     await page.goto(`${origin}/test/fixtures/workflow-run-canvas.html`);
     await expect(page).toHaveTitle('Workflow run canvas fixture');
 
-    // Keyboard activation from WorkflowRunPanel opens the modal dialog cleanly and Escape restores focus with visible indicator.
     const inspectButton = page.getByRole('button', { name: 'Inspect worker on run graph' }).last();
     await inspectButton.focus();
     await expect(inspectButton).toBeFocused();
@@ -77,13 +76,11 @@ for (const width of [1440, 390]) {
       return !!el && (el.matches(':focus-visible') || getComputedStyle(el).outlineStyle !== 'none');
     })).toBe(true);
 
-    // Reopen via Enter for full run canvas interaction checks.
     await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('navigation', { name: 'Block path' })).toContainText('outer');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-    // Wait for ReactFlow canvas nodes and arbitrary executable Start node badge (`workflow_start`).
     await expect(dialog.getByTestId('rf__wrapper')).toBeVisible();
     expect(await page.evaluate(() => document.getElementById('root')?.inert)).toBe(true);
     const closeButton = dialog.getByRole('button', { name: 'Close run graph', exact: true });
@@ -103,10 +100,8 @@ for (const width of [1440, 390]) {
     const startBadge = dialog.locator('[data-run-node-status="completed"]').first();
     await expect(startBadge).toBeVisible();
 
-    // No eager value reads merely from opening and rendering the graph.
     expect(await page.evaluate(() => window.runCanvasFixture.valueReads())).toEqual([]);
 
-    // Output tab triggers lazy value read once for selected visit.
     const outputTab = dialog.getByRole('tab', { name: 'Output' });
     await outputTab.focus();
     await page.keyboard.press('Enter');
@@ -121,7 +116,6 @@ for (const width of [1440, 390]) {
     const transformBefore = await viewport.getAttribute('style');
     expect(transformBefore).toBeTruthy();
 
-    // Status update preserves viewport zoom/pan and keeps focus on Output tab!
     await outputTab.focus();
     await expect(outputTab).toBeFocused();
     await page.evaluate(() => window.runCanvasFixture.completeLiveRun());
@@ -129,11 +123,9 @@ for (const width of [1440, 390]) {
     await expect(outputTab).toBeFocused();
     expect(await viewport.getAttribute('style')).toBe(transformBefore);
 
-    // Live owner disconnect shows disconnected notice rather than leaving live-owner status positive.
     await page.evaluate(() => window.runCanvasFixture.disconnectLiveOwner());
     await expect(dialog.getByText('Live owner disconnected')).toBeVisible();
 
-    // Switch to ZH locale and Dark theme, verify translated UI + distinct dark panel background + no overflow.
     const surface = dialog.locator('section').first();
     const lightBg = await surface.evaluate(el => getComputedStyle(el).backgroundColor);
     await page.evaluate(() => {
@@ -145,7 +137,6 @@ for (const width of [1440, 390]) {
     expect(darkBg).not.toBe(lightBg);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-    // Escape closes the dialog in ZH/dark mode.
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     expect(errors).toEqual([]);
@@ -164,7 +155,6 @@ test('unavailable snapshot renders safe state while keeping authorized trace vis
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('status')).toContainText('unavailable');
 
-  // Visit selector and Output lazy read remain usable from authorized trace nodes.
   await dialog.getByRole('tab', { name: 'Output' }).click();
   await expect(dialog.getByRole('tabpanel')).toContainText('lazy-output-e2e');
   expect(errors).toEqual([]);
@@ -192,17 +182,14 @@ test('paging trace visits and live cut advancement keep viewport transform, lazy
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('.react-flow__node')).toHaveCount(6);
 
-  // Lazy value read count remains 0 until Output/Input tab is opened.
   expect(await page.evaluate(() => window.runCanvasFixture.valueReads().length)).toBe(0);
 
-  // Zoom in so viewport transform is non-default before paging & live advancement, then wait for its transition to settle.
   const viewport = dialog.locator('.react-flow__viewport');
   const beforeZoom = await viewport.evaluate(el => el.style.transform);
   await zoomInAndSettle(dialog);
   const transformBefore = await viewport.evaluate(el => el.style.transform);
   expect(transformBefore).not.toBe(beforeZoom);
 
-  // Paging trace visits expands count while keeping exact viewport transform and dialog focus.
   const loadMore = dialog.getByRole('button', { name: 'Load more trace visits' });
   await expect(loadMore).toBeVisible();
   await loadMore.focus();
@@ -211,14 +198,12 @@ test('paging trace visits and live cut advancement keep viewport transform, lazy
   expect(await viewport.evaluate(el => el.style.transform)).toBe(transformBefore);
   expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
 
-  // Live run settlement + cut advancement updates status in-place without resetting zoom/viewport or reading values eagerly.
   await page.evaluate(() => window.runCanvasFixture.completeLiveRun());
   await expect(dialog.locator('[data-run-node-status="running"]')).toHaveCount(0);
   await expect(loadMore).toBeVisible();
   expect(await viewport.evaluate(el => el.style.transform)).toBe(transformBefore);
   expect(await page.evaluate(() => window.runCanvasFixture.valueReads().length)).toBe(0);
 
-  // Opening Output triggers lazy checkpointValueRead cleanly.
   await dialog.getByRole('tab', { name: 'Output' }).click();
   await expect(dialog.getByRole('tabpanel')).toContainText('lazy-output-e2e');
   expect(await page.evaluate(() => window.runCanvasFixture.valueReads().length)).toBeGreaterThan(0);
@@ -272,7 +257,6 @@ for (const width of [1440, 390]) {
     await expect(dialog.locator('.react-flow__node')).toHaveCount(6);
     await expect(dialog.getByRole('region', { name: 'Workflow canvas', exact: true })).toHaveAttribute('aria-busy', 'false');
 
-    // Initial trace failure shows visible alert and Retry trace button without failing snapshot or eager I/O.
     const alert = dialog.getByRole('alert').filter({ hasText: 'Injected initial trace batch failure' });
     await expect(alert).toBeVisible();
     const retryButton = dialog.getByRole('button', { name: 'Retry trace', exact: true });
@@ -281,7 +265,6 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => window.runCanvasFixture.valueReads())).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-    // Capture the layout instance and non-default viewport after the zoom ends.
     const viewport = dialog.locator('.react-flow__viewport');
     const zoomLevel = dialog.getByRole('button', { name: 'Zoom', exact: true });
     await zoomInAndSettle(dialog);
@@ -292,7 +275,6 @@ for (const width of [1440, 390]) {
       (window as unknown as { __runCanvasFlowEl?: Element | null }).__runCanvasFlowEl = document.querySelector('[role="dialog"] .react-flow');
     });
 
-    // Focus Retry trace and activate via Enter; focus must stay inside modal (tab/dialog), never fall to BODY or #root.
     await retryButton.focus();
     await expect(retryButton).toBeFocused();
     await page.keyboard.press('Enter');
@@ -324,12 +306,10 @@ for (const width of [1440, 390]) {
       overflow: false,
     });
 
-    // Snapshot was not reloaded, pan/zoom transform stayed identical, and zero eager values were read.
     expect(await page.evaluate(() => window.runCanvasFixture.snapshotReads())).toEqual({ headers: 1, chunks: 1 });
     expect(await viewport.evaluate(el => el.style.transform)).toBe(transformBefore);
     expect(await page.evaluate(() => window.runCanvasFixture.valueReads())).toEqual([]);
 
-    // Opening Output after Retry recovery triggers a single lazy value read cleanly.
     await dialog.getByRole('tab', { name: 'Output' }).click();
     await expect(dialog.getByRole('tabpanel')).toContainText('lazy-output-e2e');
     expect(await page.evaluate(() => window.runCanvasFixture.valueReads())).toHaveLength(1);
@@ -360,7 +340,6 @@ for (const width of [1440, 390]) {
     await expect(dialog.locator('.react-flow__node')).toHaveCount(6);
     await expect(dialog.getByRole('region', { name: 'Workflow canvas', exact: true })).toHaveAttribute('aria-busy', 'false');
 
-    // Select the worker node, then open Output tab on coherent cut 1 before frontier advances.
     await dialog.locator('.react-flow__node', { hasText: 'worker' }).first().click();
     const outputTab = dialog.getByRole('tab', { name: 'Output' });
     await outputTab.click();
@@ -368,7 +347,6 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => window.runCanvasFixture.snapshotReads())).toEqual({ headers: 1, chunks: 1 });
     expect(await page.evaluate(() => window.runCanvasFixture.valueReads())).toHaveLength(1);
 
-    // Non-default zoom transform + wait for zoomIn transition completion (target scale(1.2)) + layout DOM identity capture.
     const viewport = dialog.locator('.react-flow__viewport');
     const zoomLevel = dialog.getByRole('button', { name: 'Zoom', exact: true });
     await dialog.getByRole('button', { name: 'Zoom in', exact: true }).click();
@@ -384,7 +362,6 @@ for (const width of [1440, 390]) {
       (window as unknown as { __runCanvasFlowEl?: Element | null }).__runCanvasFlowEl = document.querySelector('[role="dialog"] .react-flow');
     });
 
-    // Advance frontier -> cut 2 locate fails once -> coherent cut 1 Output & non-default zoom remain intact, alert & Retry appear!
     await page.evaluate(() => window.runCanvasFixture.completeLiveRun());
     const alert = dialog.getByRole('alert').filter({ hasText: 'Injected frontier refresh failure' });
     await expect(alert).toBeVisible();
@@ -396,7 +373,6 @@ for (const width of [1440, 390]) {
     expect(await page.evaluate(() => window.runCanvasFixture.valueReads())).toHaveLength(1);
     expect(await viewport.evaluate(el => el.style.transform)).toBe(transformBefore);
 
-    // Focus Retry trace and activate via Enter -> recovers cut 2 without further frontier advance, focus stays inside dialog, layout/transform unchanged.
     await retryButton.focus();
     await expect(retryButton).toBeFocused();
     await page.keyboard.press('Enter');

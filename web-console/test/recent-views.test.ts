@@ -31,7 +31,6 @@ function bench(ids: readonly string[], limit = RECENT_INACTIVE_VIEW_LIMIT) {
   }, limit);
   recent.setListener(ids => dropped.push(...ids));
   const hold = (id: string) => { held.set(id, { generation, target: target(id) }); };
-  /** Show each Session in turn. Pass `last` to leave that one selected; otherwise leave none. */
   const visit = (left: readonly string[], last?: string) => {
     for (const id of left) { hold(id); recent.show(id); }
     if (last !== undefined) recent.show(last);

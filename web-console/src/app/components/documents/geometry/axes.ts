@@ -27,7 +27,6 @@ export function createAxisNavigation(container: HTMLElement, labels: AxisLabels,
     const activate = () => {
       if (disposed) return;
       const view = control.next;
-      // Advance before navigation so two activations before the next frame flip.
       control.next = view === endpoint.positive ? endpoint.negative : endpoint.positive;
       name(control); navigate(view);
     };
@@ -60,8 +59,6 @@ export function createAxisNavigation(container: HTMLElement, labels: AxisLabels,
         return { control, pole, ux: pole ? 0 : point.x / magnitude, uy: pole ? 0 : -point.y / magnitude, length: magnitude * radius };
       }).sort((a, b) => a.length - b.length);
       const placed: { x: number; y: number }[] = [];
-      // At most three lengths per axis suffice to separate collinear projections.
-      // Only the length changes: each arrow retains its true screen direction.
       function place(index: number): boolean {
         if (index === projected.length) return true;
         const { pole, ux, uy, length } = projected[index];

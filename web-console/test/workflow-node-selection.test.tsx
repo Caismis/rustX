@@ -155,7 +155,6 @@ it.each([
     expect(fixture.pending).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Expand workflow nodes' }));
   } else if (!retry) {
-    // The failed expansion remains recoverable after closing its Inspector.
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading details' }));
   }
   await fixture.page(0);
@@ -175,7 +174,6 @@ it.each(['collapse', 'close'] as const)('respects an explicit %s while the selec
   fireEvent.click(screen.getByRole('button', { name: action === 'collapse' ? 'Collapse workflow nodes' : 'Close details' }));
   expect(screen.queryByRole('complementary', { name: 'Event details' })).toBeNull();
   if (action === 'collapse') {
-    // A page from the collapsed expansion cannot restore a latent selection.
     await fixture.page(0);
     expect(fixture.pending).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Expand workflow nodes' }));

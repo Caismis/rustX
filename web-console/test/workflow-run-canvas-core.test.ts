@@ -563,7 +563,6 @@ describe('Workflow run snapshot reader and fencing', () => {
         input_omitted: false,
         output_omitted: false,
       },
-      // Foreign-run instance targeting the same node must be filtered out completely.
       {
         id: 'foreign-0',
         instance: { block: { run: otherRun, definition: { workflow_id: 'f', blocks: ['outer', 'body'] }, invocations: [0, 1] }, node: 'loop_start', visit: 0 },
@@ -588,7 +587,6 @@ describe('Workflow run snapshot reader and fencing', () => {
     expect(summary.byViewId.get(loopStartId!)?.status).toBe('incomplete');
     expect(summary.byViewId.get(loopStartId!)?.visitCount).toBe(1);
 
-    // By default (without matching live owner instance), unsettled states downgrade cleanly to incomplete.
     const downgraded = aggregateRunOverlay({
       runId: run,
       traceNodes,
@@ -596,7 +594,6 @@ describe('Workflow run snapshot reader and fencing', () => {
     });
     expect(downgraded.byViewId.get(loopStartId!)?.status).toBe('incomplete');
 
-    // Matching live owner keeps active visit running; settled live run or omitted frozen visit downgrades/settles.
     const activeLiveRun: WorkflowRunView = {
       id: run,
       workflow_id: 'f',
@@ -650,7 +647,6 @@ describe('Workflow run snapshot reader and fencing', () => {
       run: { ...activeLiveRun, instances: [] },
     }).byViewId.get(loopStartId!)?.status).toBe('incomplete');
 
-    // Bounded history scale test: 500 worker visits remain strictly bounded at 200 per node while keeping selected visit 499.
     const manyVisits: WorkflowTraceNode[] = Array.from({ length: 500 }, (_, i) => ({
       id: `mv-${i}`,
       instance: { block: { run, definition: { workflow_id: 'f', blocks: ['outer', 'body'] }, invocations: [0, i + 1] }, node: 'worker', visit: 0 },
@@ -805,7 +801,6 @@ describe('Workflow run snapshot reader and fencing', () => {
       seenVisits: committedVisits,
     })).rejects.toThrow('transient page 96 failure');
 
-    // Caller's committed dedup sets must remain untouched (still 64 entries, not 96).
     expect(committedIds.size).toBe(64);
     expect(committedVisits.size).toBe(64);
 

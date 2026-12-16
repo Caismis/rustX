@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Finite HTML-declared classic scripts and stylesheets; no module, CSS dependency or runtime fetch traversal. */
 import type { HtmlAsset, HtmlBundle } from './bootstrap.ts'
 type DocumentFileBytes = { data: Uint8Array<ArrayBuffer> }
 import { decodeText } from '../bytes.ts'
@@ -16,7 +15,6 @@ const MAX_ASSET_BYTES = 4 * 1024 * 1024
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024
 const MAX_ASSETS = 64
 
-/** Whether this reference can be read relative to the original document, never the parent application URL. */
 function relative(reference: string): boolean {
   return reference.length > 0 && !/^(?:[a-z][a-z\d+.-]*:|[/\\#?])/iu.test(reference) && !reference.includes('\0')
 }
@@ -49,7 +47,6 @@ export async function packHtml(
     const type = element.getAttribute('type')?.trim().toLowerCase() ?? ''
     if (script && !['', 'text/javascript', 'application/javascript'].includes(type)) continue
     if (!script && !(element.getAttribute('rel') ?? '').toLowerCase().split(/\s+/u).includes('stylesheet')) continue
-    // The selector requires the corresponding URL attribute.
     const reference = element.getAttribute(script ? 'src' : 'href') as string
     const suffix = reference.search(/[?#]/u)
     const path = suffix === -1 ? reference : reference.slice(0, suffix)

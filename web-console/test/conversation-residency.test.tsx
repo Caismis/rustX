@@ -18,8 +18,6 @@ import { Server, snapshot, endpoint } from './fixture';
 import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v96';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 
-// These spies execute the actual functions, including their hooks. Calls count
-// render invocations, not merely DOM mutation or wrapper/parent renders.
 vi.mock('../src/app/agent/AgentComposer', async original => {
   const module = await original<typeof import('../src/app/agent/AgentComposer')>();
   return { ...module, AgentComposer: vi.fn(module.AgentComposer) };
@@ -58,8 +56,6 @@ it('streaming publications update the transcript but do not render AppFrame or c
   expect(vi.mocked(AgentComposer).mock.calls.length).toBe(composerCalls);
   expect(document.activeElement).toBe(message); expect([message.selectionStart, message.selectionEnd]).toEqual([4, 7]);
   expect(message.value).toBe('untouched draft'); expect(header?.textContent).not.toContain('/workspace');
-  // Explicit clock synchronization, not a sleep. Start a new exact native
-  // attempt so the timer is installed under the fake clock.
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-25T00:00:00Z'));
   await act(async () => emit({ type: 'attempt_started', attempt_id: 'clock-attempt' }));
   expect(vi.mocked(AgentComposer).mock.calls.length).toBeGreaterThan(composerCalls);
@@ -79,8 +75,6 @@ function host() {
   return { ...server.workspaceHost, configureWorkspace: async () => ({ kind: 'read' as const, projection: source }), resolveWorkspace: async () => ({ cwd: '/workspace/A' }), classifyLocations: async (paths: string[]) => paths.map(() => ({ authorized: true as const, workspaceId: 'workspace-a' })) };
 }
 function nativeModel() {
-  // Native composition always publishes its configured model, including when
-  // the catalog default was inherited instead of explicitly persisted.
   if(!server.snapshots.get('A')!.model) server.snapshots.set('A',{...server.snapshots.get('A')!,model:{configured:{model:'fixture/root'},effective:{model:'fixture/root'}} as NonNullable<RuntimeClientSnapshot['model']>});
   server.handlers.set('session/models', () => (domainReceipt('model_catalog.models',({ models: [model('fixture/root'), model('fixture/chosen')] }).models??[])));
   server.handlers.set('session/model', () => (domainReceipt('model',[server.snapshots.get('A')!.model!])));
@@ -271,7 +265,6 @@ it.each(['cancelled', 'failed', 'timed_out', 'limit_exceeded'] as const)('execut
   expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
   expect(calls()).toEqual(before);
-  // Reconstruction removes the live Attempt; history remains entirely projected.
   delete terminal.attempt;
   await act(async () => server.update('A', terminal));
   expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' })).toBeTruthy();
@@ -282,7 +275,6 @@ it.each(['cancelled', 'failed', 'timed_out', 'limit_exceeded'] as const)('execut
   expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   expect(calls()).toEqual(before);
   expect(input()).toBe(editor); expect(editor.value).toBe('');
-  // Fresh subscription after disconnect retains the same native terminal identity.
   const identity = screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' }).getAttribute('data-turn-process');
   await act(async () => { server.socket.close(); await server.connect(); });
   expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' }).getAttribute('data-turn-process')).toBe(identity);

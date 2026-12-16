@@ -72,7 +72,6 @@ it('invalid reference JSON cannot save an earlier valid draft or escape through 
  changeJson(refs, '{"TOKEN":"$TOKEN"}');
  changeJson(refs, '{"TOKEN":');
  expect((screen.getByRole('button',{name:'JSON'}) as HTMLButtonElement).disabled).toBe(true);
- // The page footer saves only a complete draft: invalid buffers are vetoed.
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
  expect(writes(s)).toHaveLength(0);
  changeJson(refs, '{}');
@@ -99,7 +98,6 @@ it('shows the complete form immediately and keeps fields entered before the name
  expect(save().disabled).toBe(true);
  fireEvent.change(screen.getByLabelText('Command'),{target:{value:'npx'}});
  expect(save().disabled).toBe(false);
- // An unnamed server vetoes the page save rather than disabling it.
  fireEvent.click(save());expect(writes(s)).toHaveLength(0);
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'first'}});
  await waitFor(()=>expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('npx'));
@@ -150,7 +148,6 @@ it('retained raw JSON cannot overwrite a newly observed MCP source revision', as
  const draft = '{"docs":{"command":"stale-draft"}}';
  changeJson(await screen.findByLabelText('Complete configuration'), draft);
  fireEvent.click(screen.getByRole('button', { name: 'MCP servers' }));
- // Leaving with an unsaved buffer asks first; discarding drops it.
  fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
  s.source.user_mcp.revision = 'external-mcp';
  s.source.user_mcp.authored!.docs.definition.command = 'external-command';
@@ -158,8 +155,6 @@ it('retained raw JSON cannot overwrite a newly observed MCP source revision', as
  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
  await screen.findByText('stdio · external-command');
  await openServer();
- // The discarded buffer does not survive: the reopened editor starts from
- // the observed definition, not the abandoned raw JSON.
  expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('external-command');
  expect(writes(s)).toHaveLength(1);
  fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
@@ -235,7 +230,6 @@ it('an unfinished form can visit JSON and return without being forced to complet
 });
 it('a duplicate name cannot overwrite a server and resolving it preserves the new draft',async()=>{
  const s=await open();
- // Create the existing definition through the same native transaction path.
  fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'existing'}});
  fireEvent.change(screen.getByLabelText('Command'),{target:{value:'original'}});
@@ -245,7 +239,6 @@ it('a duplicate name cannot overwrite a server and resolving it preserves the ne
  fireEvent.change(screen.getByLabelText('Command'),{target:{value:'new-command'}});
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'existing'}});
  expect(screen.getByRole('alert').textContent).toContain('already exists');
- // A duplicate identity vetoes the page save.
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
  await new Promise(done => setTimeout(done, 20));
  expect(writes(s)).toHaveLength(1);
@@ -284,7 +277,6 @@ it('MCP cards only list definitions belonging to their authored scope',async()=>
  expect(screen.queryByRole('listitem',{name:'exa'})).toBeNull();
  expect(screen.queryByText('Inherited from user')).toBeNull();
  expect(s.request.mock.calls.some(([op])=>String(op.method).startsWith('mcp/'))).toBe(false);
- // Switching scope reveals the same user definition without copying or editing it.
  s.source.target={kind:'user'};
  ui.rerender(<McpPage {...props} source={{...s.source}} scope="user"/>);
  expect(screen.getByRole('listitem',{name:'exa'})).toBeTruthy();

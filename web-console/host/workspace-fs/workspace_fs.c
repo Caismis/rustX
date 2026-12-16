@@ -43,7 +43,7 @@ static napi_value open_child(napi_env env, napi_callback_info info) {
  * cannot be transferred to another stream (including on macOS). */
 typedef struct {
   DIR *dir;
-  struct dirent *pending; /* valid until the next readdir on this stream */
+  struct dirent *pending;
 } directory_stream;
 
 static void finalize_directory(napi_env env, void *data, void *hint) {

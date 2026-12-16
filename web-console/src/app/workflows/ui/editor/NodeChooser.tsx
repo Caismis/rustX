@@ -18,12 +18,9 @@ export type NodeChoice = { kind: Exclude<NodeKind, 'tool'> } | { kind: 'tool'; t
 export type Choice = NodeChoice | { id: string };
 type Tab = 'nodes' | 'tools' | 'existing';
 interface Item { key: string; label: string; about: string; icon: ReactNode; tone: string; choice: Choice }
-/** One row of a tab: a heading, a source provider that folds its Tools, a
- * note, or a choice (`index` among the tab's choices). */
 type Row = { kind: 'heading'; key: string; label: string } | { kind: 'note'; key: string; label: string; retry?: () => void }
   | { kind: 'provider'; key: string; source: WorkflowToolSource; open: boolean; count: number; loading: boolean } | { kind: 'option'; index: number; item: Item; nested?: boolean };
 
-/** As Dify's block classifications: the default group has no heading. */
 const GROUPS: readonly { group?: 'logic' | 'transform'; kinds: readonly Exclude<NodeKind, 'tool'>[] }[] = [
   { kinds: ['agent', 'model', 'return'] },
   { group: 'logic', kinds: ['classifier', 'branch', 'iteration', 'loop', 'loop_end', 'review'] },
@@ -89,7 +86,6 @@ export function NodeChooser({ tools, omit = [], existing, onChoose, input, previ
         .filter(({ source, tools }) => tools.length || !search || matches(source.source_id));
       if (sources.length) rows.push({ kind: 'heading', key: 'sources', label: tx('workflows:palette.group-sources') });
       for (const { source, tools, loading } of sources) {
-        // As Dify: a search opens every provider with a matching Tool.
         const open = !!search || opened.has(source.source_id);
         rows.push({ kind: 'provider', key: source.source_id, source, open, count: source.tools.length, loading });
         if (open) for (const tool of tools) option(toolItem(tool, source), true);
@@ -101,8 +97,6 @@ export function NodeChooser({ tools, omit = [], existing, onChoose, input, previ
   const tabs: Tab[] = existing ? ['nodes', 'tools', 'existing'] : ['nodes', 'tools'];
   const choose = (value: Tab) => { setTab(value); setActive(0); setShown(undefined); if (value === 'tools' && catalog.status === 'idle') catalog.load(); field.current?.focus(); };
   const toggle = (source: string) => setOpened(current => { const next = new Set(current); if (!next.delete(source)) next.add(source); return next; });
-  /** Show the card beside a row, as Dify's preview follows the hovered row.
-   * The list is not positioned, so a row's offset is already the chooser's. */
   const show = (index: number) => {
     const row = list.current?.querySelector<HTMLElement>(`[data-choice-index="${index}"]`), box = list.current;
     setActive(index);

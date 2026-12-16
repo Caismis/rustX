@@ -9,9 +9,6 @@ import type {
 
 /** Optional only in the replaceable local view before a native status read. */
 export type SessionSummary = Omit<NativeSessionSummary, 'thread_id'> & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
-/** The published read model of one App Server connection and the operation
- * contracts its consumers hold. The client is their only writer; everything
- * here is a replaceable cache or bounded local evidence, never native authority. */
 
 /** Exact attachment for a current-Attempt command; attemptId is presentation only. */
 export interface CancellationTarget {

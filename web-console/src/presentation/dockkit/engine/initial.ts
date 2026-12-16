@@ -1,12 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Initial state and the identity mint every operation draws its new ids from.
- * Ids are minted outside `applyOp` so a recorded sequence replays to the exact
- * same tree.
- *
- * What the first tab *is* belongs to the embedder: pass a factory and this
- * module only decides where it sits.
- */
 import type { DockMode, LayoutState, PaneId, TabId, TabRecord } from '../contract/types.ts'
 import type { Mint } from './planner.ts'
 
@@ -23,8 +15,6 @@ export interface IdMinter {
  */
 export function createIdMinter(seed = 0): IdMinter {
   let counter = seed
-  // The one place a string becomes an id: the prefix names the kind, the counter
-  // keeps every id this minter hands out unique.
   const next = ((prefix: string): string => {
     counter += 1
     return `${prefix}${counter}`

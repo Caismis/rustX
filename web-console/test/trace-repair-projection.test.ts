@@ -15,7 +15,6 @@ it('unchanged repairs retain projection inputs while advancing cuts and preservi
  const incoming=structuredClone(record),next=refreshTrace(before,{read_cut:cut('2'),records:[incoming],next_cursor:null},[lifecycle(incoming)]);
  expect(next.page.records).toBe(before.page.records);
  expect(next.page.records[0]).toBe(record);
- // Unchanged native content keeps its original reader cut, including issued details.
  expect(next.readCuts?.[record.id]).toEqual(cut('1'));
  expect(next.selection).toBe(before.selection);
  expect(next.details[record.id]).toBe(before.details[record.id]);

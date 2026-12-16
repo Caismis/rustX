@@ -46,12 +46,7 @@ export default function PdfPreview(props: PreviewViewStateProps & { bytes: Uint8
     try {
       owner = new PdfDocumentOwner(bytes, fail, props.maxBytes);
       const owned = owner;
-      // As in Harness, opening the document exposes its page count immediately.
-      // Only viewport-local pages enter the renderer; there is no all-pages scan.
       void owned.document.then(document => { if (live) setLoaded({ bytes, owner: owned, pages: document.numPages }); }, cause => fail(documentFailure(cause)));
-      // Reference geometry belongs to the document rather than page 1's
-      // cancellable render. Scrolling away before its bitmap finishes must not
-      // leave later pages without zoom controls or a fit-width reference.
       void owned.firstPageSize.then(size => { clearTimeout(timer); if (live) setPageWidth(size.width); }, cause => fail(documentFailure(cause)));
     } catch (cause) { fail(documentFailure(cause)); }
     return () => { signal.removeEventListener('abort', retire); retire(); };

@@ -12,7 +12,6 @@ export function validateRaster(bytes: Uint8Array): void {
   }
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (at: number, count: number) => new TextDecoder('latin1').decode(bytes.subarray(at, at + count));
-  // Animation can retain many decoded frames; only a static raster is inline.
   if (size.type === 'png') {
     for (let at = 8; at + 12 <= bytes.length;) {
       const length = data.getUint32(at);

@@ -19,8 +19,6 @@ const limits = (maxCells: number) => ({ maxBytes: 16 * 1024 * 1024, maxCells, ti
 it.each(['5000000', '4294967294', '&#53;000000'])('rejects allocation-driving workbook sheetId %s before the ExcelJS loader', async id => {
   const files = await fixture(['<sheetData/><mergeCells><mergeCell ref="A1:B2"/></mergeCells>']);
   files['xl/workbook.xml'] = new TextEncoder().encode(new TextDecoder().decode(files['xl/workbook.xml']).replace(/sheetId="[^"]+"/, `sheetId="${id}"`));
-  // The loader accessor itself is intercepted: even a broken regression cannot
-  // allocate a huge sparse worksheet array in this test process.
   const load = vi.spyOn(ExcelJS.Workbook.prototype, 'xlsx', 'get').mockImplementation(() => { throw new Error('ExcelJS loader reached'); });
   await expect(convertExcel(zipSync(files, { level: 0 }), 'xlsx', limits(4))).rejects.toMatchObject({ code: 'tooLarge' });
   expect(load).not.toHaveBeenCalled();
@@ -108,7 +106,6 @@ it.each([
   'Sheet1&#33;$A$1:$C$2&#33;$A$1',
   'Sheet1!$A$1,Sheet1!$A$1:$C$2!$A$1',
 ])('rejects the complete ambiguous name reference %s before ExcelJS loading', async value => {
-  // The largest possible expansion in these fixtures is only six cells.
   const bytes = await namedReference(value);
   const load = vi.spyOn(ExcelJS.Workbook.prototype, 'xlsx', 'get');
   await expect(convertExcel(bytes, 'xlsx', limits(4))).rejects.toMatchObject({ code: 'invalid' });

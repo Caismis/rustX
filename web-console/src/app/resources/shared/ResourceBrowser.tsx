@@ -44,9 +44,6 @@ export function ResourceBrowser({ active, client, source: observedSource, target
 }) {
   const tx = useTranslation();
   const [localRefresh, setLocalRefresh] = useState(0);
-  // The writer is rebound from the live descriptor on every render — never
-  // stored — so each save fences the revision the draft was actually seeded
-  // from and binds under the current endpoint and authority.
   const [focus, setFocus] = useState<{ name: string; owner: SourceScope }>();
   useEffect(() => {
     onFocusChange?.(!!focus);
@@ -58,12 +55,8 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   const effective = useSkillCatalog(client, observedSource, active, scope, refresh + localRefresh, executionSession, target);
   const global = useSkillCatalog(client, observedSource, active && scope === 'workspace', 'user', refresh + localRefresh);
   const catalogStatus: 'loading' | 'ready' | 'failed' = !effective || effective.pending ? 'loading' : effective.error ? 'failed' : 'ready';
-  // A source refresh keeps the last response's authority while the follow-up
-  // request is pending. The response that supplies the rows also gates edits.
   const catalogAuthority = effective?.authority;
   const clientAuthority = effective?.clientAuthority;
-  // Registered Workspace editing also reads its catalog from the Client.
-  // A Client catalog scoped to a Session is a read-only observation.
   const canEditCatalog = catalogAuthority === 'authoring' || (catalogAuthority === 'client' && !executionSession);
   const canAuthorPolicy = scope === 'user' || canEditCatalog || (!executionSession && !clientAuthority);
   const source = canAuthorPolicy ? observedSource : undefined;
@@ -74,15 +67,10 @@ export function ResourceBrowser({ active, client, source: observedSource, target
     reportCatalogState.current?.({ status: catalogStatus, authority: catalogAuthority, clientAuthority });
   }, [catalogAuthority, catalogStatus, clientAuthority]);
   const listed = effective?.skills ?? [];
-  // The effective catalog drives selection. Global's own catalog keeps shadowed
-  // definitions accessible by their exact owning scope.
   const skills = scope === 'workspace' && global && !global.error
     ? [...listed.filter(skill => skill.provenance.source === 'workspace'), ...global.skills]
     : listed;
   const descriptors = new Map(skills.map(skill => [rowKey(skill.provenance.source, skill.catalog.name), skill]));
-  // A source read in flight has not yet produced the catalog's source. Withhold
-  // names until that read and the catalog are both settled, so all→exact cannot
-  // start on the previous directory.
   const skillNames = sourceReading ? undefined : defaultEnabledSkillNames(effective);
   const selectable = new Set(listed.map(skill => rowKey(skill.provenance.source, skill.catalog.name)));
   const catalogError = effective?.error ?? global?.error;

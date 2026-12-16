@@ -106,10 +106,6 @@ export class ColdReads {
         cache = { ...cache, loading: true, initialLoading: true, error: undefined };
         publish(cache);
       }
-      // Match the live initial hydration window while runtime startup is still
-      // cold. Publishing each page keeps the newest rows visible immediately;
-      // completing the same DeepSeek Harness window here prevents a second,
-      // larger history shape from appearing when Attach finishes.
       for (let remaining = 15; remaining && current() && cache.page.next_cursor != null && !transcriptWindowReady(cache.page.entries ?? []); remaining--) {
         const before: string = cache.page.next_cursor;
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'older', before }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, current);
@@ -120,8 +116,6 @@ export class ColdReads {
       }
       if (current()) publish({ ...cache, loading: false, initialLoading: false });
     } catch (error) {
-      // Attachment recovery owns native startup errors. Keep any partial durable
-      // rows visible, but never leave their opportunistic preview marked loading.
       const latest = this.port.state().views[id]?.preview;
       if (current() && latest?.conversationId === conversation) {
         this.port.setSession(id, { preview: { conversationId: conversation, history: { ...latest.history, loading: false, initialLoading: false, error: String(error) } } });

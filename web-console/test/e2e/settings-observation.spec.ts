@@ -6,9 +6,6 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, leaveRetainedDetail, openSettingsPage, settledSetting } from './shell-actions';
 import { readSource } from './source-reading';
 
-/** Observe the real socket and hold selected server responses until the test
- * releases them explicitly. Nothing is manufactured: every delivered byte is
- * the real App Server response, only its delivery moment is controlled. */
 async function observationProbe(page: Page) {
   const requests: string[] = [];
   const notifications: string[] = [];
@@ -66,8 +63,6 @@ test('publications and an acknowledgement during outstanding convergence reads c
     await routeWorkspaceHost(page, f); await page.goto('/'); await connectRemote(page, f.endpoint, f.token);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
-    // Context limits live on the Advanced landing itself; a retained detail
-    // (e.g. Connection) can greet the page instead — step back to the list.
     await openSettingsPage(page, 'Advanced');
     const backToAdvanced = settings.getByRole('button', { name: 'Back to Advanced', exact: true });
     await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (seconds)', { exact: true }));
@@ -75,11 +70,6 @@ test('publications and an acknowledgement during outstanding convergence reads c
     const field = settings.getByLabel('Response start timeout (seconds)', { exact: true });
     const unit = settings.getByRole('form', { name: 'Model timeout', exact: true });
     const save = settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true });
-    // The footer Save commits the unit; the staged-draft marker clears when
-    // the write has settled. Settle a save whose acknowledgement already landed:
-    // release held authoritative reads one at a time until the post-commit
-    // read is adopted. Each stale or superseded read may owe exactly one more
-    // bounded read.
     const settle = async () => {
       for (let attempt = 0; attempt < 12 && (await unit.getAttribute('data-draft')); attempt++) {
         await expect.poll(() => probe.heldReads.length).toBeGreaterThan(0);
@@ -89,10 +79,7 @@ test('publications and an acknowledgement during outstanding convergence reads c
       await settledSetting(unit);
     };
 
-    // The initial observation must finish before holding post-write reads;
-    // otherwise the gate itself prevents the policy form becoming editable.
     await expect(field).toBeEnabled();
-    // First save: acknowledgements flow, authoritative reads are held.
     probe.armReads();
     await field.fill('0.019');
     await save.click();
@@ -100,9 +87,6 @@ test('publications and an acknowledgement during outstanding convergence reads c
     await settle();
     expect(probe.writes()).toBe(1);
 
-    // Second save while publications and convergence reads are outstanding:
-    // the acknowledgement neither cancels the reads nor poses as the
-    // observation; every obligation converges through the same read owner.
     const changedBefore = probe.changed();
     probe.releaseReads();
     await expect(field).toBeEnabled();
@@ -113,7 +97,6 @@ test('publications and an acknowledgement during outstanding convergence reads c
     probe.releaseReads();
     await expect(field).toHaveValue('20');
     expect(probe.writes()).toBe(2);
-    // No spin remains after the obligations settle: nothing else is read.
     const settledReads = probe.readsIssued();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(undefined))));
     expect(probe.readsIssued()).toBe(settledReads);
@@ -129,16 +112,11 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     await routeWorkspaceHost(page, f); await page.goto('/'); await connectRemote(page, f.endpoint, f.token);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
-    // Runtime limits live on Advanced; coordination metadata stays internal.
     await openSettingsPage(page, 'Advanced');
     const backToAdvanced = settings.getByRole('button', { name: 'Back to Advanced', exact: true });
     await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (seconds)', { exact: true }));
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
 
-    // The write commits natively, but its acknowledgement is held on the wire.
-    // It lands in a unit other than the one the external edit later touches:
-    // the observation must track authority precisely because this client never
-    // authored anything in it.
     await expect(settings.getByLabel('Maximum concurrent subagents', { exact: true })).toBeEnabled();
     probe.armWrites();
     probe.armReads();
@@ -147,9 +125,6 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     await expect.poll(() => probe.heldWrites.length).toBe(1);
     await expect.poll(() => probe.heldReads.length).toBeGreaterThan(0);
 
-    // A later authored change lands outside this client and is observed
-    // through native publication and an authoritative read before the
-    // acknowledgement arrives.
     const authored = readFileSync(f.settings, 'utf8');
     expect(authored).toContain('stream_idle_timeout_seconds = 600');
     writeFileSync(f.settings, authored.replace('stream_idle_timeout_seconds = 600', 'stream_idle_timeout_seconds = 600.001'));
@@ -157,9 +132,6 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     await remote.client.call('configuration/reconcile', { target: { kind: 'user' } }, 'configuration_receipt');
     const latest = await readSource(remote, { kind: 'user' });
     expect(latest.user.authored?.model_timeout_policy?.stream_idle_timeout_seconds).toBe('600.001');
-    // The held convergence read predates the external edit. Its delivery can
-    // change the revision once before the newer publication is observed, so
-    // wait for the exact external value rather than any unrelated update.
     probe.releaseReads();
     await expect(timeout).toHaveValue('600.001');
 

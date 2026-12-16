@@ -57,8 +57,6 @@ test('default foreground Bash promotes the original process after 120 seconds an
     expect(elapsedMs).toBeGreaterThanOrEqual(120_000);
     expect(elapsedMs).toBeLessThan(130_000);
     await expect(page.getByText('The shell is continuing in the background.', { exact: true })).toBeVisible();
-    // The promotion receipt is mandatory. Its bounded tail read can finish
-    // without a preview, while the same job retains its complete live output.
     const observed = await fixture.control('requests');
     const toolReply = observed.requests[1].body.messages.find(
       (message: { role: string; tool_call_id?: string }) => message.role === 'tool' && message.tool_call_id === 'promotion-bash',
@@ -92,8 +90,6 @@ test('default foreground Bash promotes the original process after 120 seconds an
     await expect(call.locator('code')).toHaveText(receipt.full_output_path);
     await call.getByRole('button', { name: 'Load task details' }).click();
     await expect(call.getByRole('button', { name: `Stop task ${receipt.job_id}` })).toBeEnabled();
-    // A nonblocking output read can lose the execution connection to a concurrent read.
-    // Refresh only that transient response, keeping the same supervised Job.
     const details = call.locator('[data-tool-details]');
     const refresh = call.getByRole('button', { name: 'Refresh observation', exact: true });
     await expect.poll(async () => {
@@ -129,7 +125,6 @@ test('default foreground Bash promotes the original process after 120 seconds an
     await expect(row.getByText(`after pid=${pid}`, { exact: true })).toBeVisible();
     await row.getByRole('button', { name: /^Stop task / }).click();
     await expect(row).toHaveAttribute('data-job-state', 'running');
-    // The PID is in the Client's namespace. The same shell owns this socket until settlement.
     expect(business!.readableEnded).toBe(false);
     await row.getByRole('button', { name: 'Click again to confirm', exact: true }).click();
     await expect(panel.locator('[data-job-state="cancelled"]')).toHaveCount(1);
@@ -137,7 +132,6 @@ test('default foreground Bash promotes the original process after 120 seconds an
     await expect(page.getByText('The shell has stopped.', { exact: true })).toBeVisible();
     const notice = page.locator('[data-inbound-source="job"]');
     await notice.getByRole('button', { expanded: false }).click();
-    // Terminal messages identify the Job without replaying its captured log.
     await expect(notice.locator('[data-tool-details]')).toContainText(receipt.job_id);
     await expect(notice).toContainText('cancelled');
     await expect(notice).not.toContainText(`after pid=${pid}`);

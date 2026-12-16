@@ -1,11 +1,4 @@
 const fixtureOrigin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
-/** Settings visual convergence and browser acceptance (#393).
- *
- * Every reference below is a real rendered state of the deterministic Settings
- * fixture (`test/fixtures/settings.tsx`, variants named in its query string),
- * and every one is paired with the interaction and geometry assertions that
- * make it evidence rather than a picture. axe runs against the same states as
- * supplementary evidence; it never replaces the explicit assertions. */
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { expectStableScreenshot } from './screenshot';
@@ -36,15 +29,10 @@ async function openUserSettings(page: Page) {
 }
 async function setTheme(page: Page, theme: 'Light' | 'Dark') {
   await openUserSettings(page);
-  // General preferences are webui-local and apply the moment they are picked.
   await settingsPage(page).getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: theme, exact: true }).click();
   await returnHome(page);
 }
 
-/** No horizontal page overflow, and nothing inside the Settings panel is
- * pushed past its edges — `.options` clips on the inline axis, so clipped
- * overflow is checked element by element, not only by scroll width. Only a
- * control that scrolls on its own (a `pre`, a table) may be wider. */
 async function expectNoHorizontalOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   if (!await settingsPage(page).isVisible()) return;
@@ -69,8 +57,6 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(escaped).toEqual([]);
 }
 
-/** axe over one rendered scope. Serious and critical violations are
- * regressions; no rule is disabled. */
 async function expectAccessible(page: Page, scope: string) {
   const results = await new AxeBuilder({ page }).include(scope).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   const serious = results.violations.filter(violation => violation.impact === 'serious' || violation.impact === 'critical');
@@ -78,7 +64,6 @@ async function expectAccessible(page: Page, scope: string) {
 }
 const settingsScope = '[data-settings-page]';
 
-/** Measured panel geometry, in CSS pixels. */
 async function panelBox(page: Page) {
   return settingsPage(page).evaluate(el => {
     const panel = el.parentElement!, rect = panel.getBoundingClientRect(), style = getComputedStyle(panel);
@@ -91,7 +76,6 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   await openUserSettings(page);
   const settings = settingsPage(page);
   const frame = await panelBox(page);
-  // Settings fills the content area beside the permanent primary rail.
   expect(frame.width).toBe(1440 - 56);
   expect(frame.height).toBe(1000); expect(frame.radius).toBe('0px');
   const rail = page.getByRole('tablist', { name: 'Settings pages' });
@@ -99,11 +83,9 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   await expect(rail.getByRole('tab')).toHaveText(pages);
   await expect(settingsSectionMenu(page)).toBeHidden();
   const navigation = await page.getByRole('navigation', { name: 'Settings navigation' }).evaluate(nav => nav.getBoundingClientRect().width);
-  // Wide enough that "Tools & Permissions" renders without truncation.
   expect(navigation).toBeGreaterThanOrEqual(208); expect(navigation).toBeLessThanOrEqual(224);
   const cell = await rail.getByRole('tab', { name: 'Models' }).evaluate(el => ({ height: el.getBoundingClientRect().height, radius: getComputedStyle(el).borderTopLeftRadius, font: getComputedStyle(el).fontSize }));
   expect(cell).toEqual({ height: 40, radius: '12px', font: '14px' });
-  // Six distinct glyphs; the label, not the glyph, names each page.
   const glyphs = await rail.getByRole('tab').evaluateAll(tabs => tabs.map(tab => tab.querySelector('svg')!.innerHTML));
   expect(new Set(glyphs).size).toBe(6);
   for (const name of pages) await expect(rail.getByRole('tab', { name, exact: true })).toHaveAccessibleName(name);
@@ -111,11 +93,8 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   const references: Record<string, string> = { General: 'settings-general-light.png', Models: 'settings-models-light.png', Agent: 'settings-agent-light.png', 'Tools & Permissions': 'settings-tools-light.png', Extensions: 'settings-extensions-light.png' };
   for (const name of pages) {
     await openSettingsPage(page, name);
-    // One stable page frame: a section change never resizes or moves it.
     expect(await panelBox(page)).toEqual(frame);
     await expect(settings.getByRole('heading', { level: 1, name: name === 'Models' ? 'Model Settings' : name, exact: true })).toBeVisible();
-    // The owner and observation state live in the fixed header of every scoped
-    // page; General is webui-only and carries no scope segment.
     if (name !== 'General') await expect(settings.getByRole('button', { name: 'User (global)', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect(settings.locator('[data-lifecycle="ready"]')).toBeVisible();
     await expectNoHorizontalOverflow(page);
@@ -123,14 +102,12 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
     if (references[name]) await expectStableScreenshot(settings, references[name]);
   }
 
-  // Provider cards and the general Settings forms share the Harness spacing and radius.
   await openSettingsPage(page, 'Agent');
   const instructions = settings.getByRole('form', { name: 'Global instructions' });
   await expect(instructions.getByRole('button', { name: 'Configuration details', exact: true })).toHaveCount(0);
   await expect(instructions).toHaveAttribute('data-authored', 'absent');
   await expect(settings.getByText('/home/user/rustx/.agents/AGENTS.md', { exact: true })).toBeVisible();
   await expect(settings.getByRole('button', { name: /^Author (Global instructions|Project guidance)$/ })).toHaveCount(0);
-  // An edit stages a draft; the footer Save commits it and clears the marker.
   await expect(instructions).not.toHaveAttribute('data-draft', /./);
   await instructions.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('Review the changes.');
   await expect(instructions).toHaveAttribute('data-draft', 'true');
@@ -149,7 +126,6 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
   });
   expect(row.height).toBeGreaterThanOrEqual(42); expect(row.padding).toBe('10px 8px'); expect(row.radius).toBe('10px');
 
-  // Provider → detail keeps status and actions next to the object.
   await settings.getByRole('button', { name: 'transport →', exact: true }).click();
   await expect(settings.getByRole('heading', { name: 'Provider transport', exact: true }).first()).toBeVisible();
   await expect(settings.getByRole('button', { name: 'Provider actions', exact: true })).toBeVisible();
@@ -163,8 +139,6 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   const settings = settingsPage(page);
   await openWorkspaceSettings(page, 'Workspace A');
   await expect(settings.getByRole('button', { name: 'Workspace A', exact: true })).toBeVisible();
-  // Inherited (clean module): Follow global settings starts ON on Advanced and
-  // shows the inherited values read-only; toggling OFF opens them with 0 writes.
   await openSettingsPage(page, 'Advanced');
   const followAdvanced = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followAdvanced).toBeChecked();
@@ -179,8 +153,6 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await expect(followAdvanced).toBeChecked();
   await expect(following.getByRole('form', { name: 'Model timeout' })).toBeVisible();
 
-  // Mixed module (Tools & Permissions): Workspace A overrides Built-in tools
-  // while inheriting Approval mode without per-unit Override / Use global default buttons.
   await openSettingsPage(page, 'Tools & Permissions');
   const followTools = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followTools).not.toBeChecked();
@@ -192,15 +164,12 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   await expectAccessible(page, settingsScope);
   await expectStableScreenshot(settings, 'settings-workspace-inherited-light.png');
 
-  // Overridden and dirty: sub-options start visible; an edit stages a draft
-  // that the footer Save commits.
   await openSettingsPage(page, 'Agent');
   const followAgent = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   await expect(followAgent).not.toBeChecked();
   const guidance = settings.getByRole('form', { name: 'Project guidance' });
   await expect(settings.getByRole('form', { name: /^(Agent name|Description|Global instructions)$/ })).toHaveCount(0);
   await expect(guidance).toHaveAttribute('data-authored', 'present');
-  // Workspace writes cross the Product Host boundary, not the User RPC socket.
   const writes = () => page.evaluate(() => (window as unknown as { rustxWorkspaceWrites: () => number }).rustxWorkspaceWrites());
   await guidance.getByRole('switch', { name: 'Automatically load project guidance' }).click();
   await expect(guidance).toHaveAttribute('data-draft', 'true');
@@ -209,8 +178,6 @@ test('Workspace inherited and overridden units, restore versus deletion, nested 
   expect(await writes()).toBe(1);
   await expectStableScreenshot(settings, 'settings-workspace-override-light.png');
 
-  // Turning Follow global settings ON while overrides exist confirms the
-  // destructive clear first; confirming commits it without the footer Save.
   await followAgent.click();
   await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
   await expect(followAgent).toBeChecked();
@@ -225,7 +192,6 @@ test('deletion confirmation, CAS conflict review, loading and read failure are d
   await openUserSettings(page);
   await openSettingsPage(page, 'Models');
   await settings.getByRole('button', { name: 'transport →', exact: true }).click();
-  // A real deletion: an alert dialog whose confirm action is destructive.
   await settings.getByRole('button', { name: 'Provider actions', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   const deletion = page.getByRole('alertdialog', { name: 'Remove Provider transport from User configuration?' });
@@ -236,8 +202,6 @@ test('deletion confirmation, CAS conflict review, loading and read failure are d
   await deletion.getByRole('button', { name: 'Cancel' }).click();
   await expect(deletion).toHaveCount(0);
 
-  // CAS conflict: the draft and its base survive, the review is local to the
-  // unit, and applying the retained changes requires explicit review.
   const endpoint = settings.getByLabel('Base URL', { exact: true });
   await endpoint.fill('https://user.invalid/v2');
   const unit = settings.getByRole('form', { name: 'Provider transport' });
@@ -250,7 +214,6 @@ test('deletion confirmation, CAS conflict review, loading and read failure are d
   await expectStableScreenshot(settings, 'settings-conflict-light.png');
   expect(errors).toEqual([]);
 
-  // A read that never answers: skeleton loading state, never an empty configuration.
   errors = await start(page, '?scenario=loading');
   await openUserSettings(page);
   await openSettingsPage(page, 'Models');
@@ -261,7 +224,6 @@ test('deletion confirmation, CAS conflict review, loading and read failure are d
   await expectStableScreenshot(settings, 'settings-loading-light.png');
   expect(errors).toEqual([]);
 
-  // A failed read: an alert with the native reason, and the lifecycle says so.
   errors = await start(page, '?scenario=read-error');
   await openUserSettings(page);
   await openSettingsPage(page, 'Models');
@@ -292,15 +254,12 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await page.setViewportSize({ width: 390, height: 844 });
   await openUserSettings(page);
   const settings = settingsPage(page), menu = settingsSectionMenu(page);
-  // The narrow panel replaces the rail with one section menu in its header.
   await expect(page.getByRole('tablist', { name: 'Settings pages' })).toBeHidden();
   await expect(menu).toBeVisible();
   await expect(menu).toHaveAccessibleName('Settings page: General');
   await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeInViewport();
   await expect(page.getByRole('button', { name: 'Close Settings' })).toHaveCount(0);
 
-  // Keyboard: Enter opens on the first row, the current page is announced,
-  // Escape closes only the menu and returns focus to its trigger.
   await menu.focus(); await page.keyboard.press('Enter');
   const list = page.getByRole('menu');
   await expect(list.getByRole('menuitem', { name: 'General' })).toBeFocused();
@@ -316,7 +275,6 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await expect(settings).toBeVisible();
   await expect(menu).toBeFocused();
 
-  // Every page at 390, with long identities, paths and native diagnostics.
   for (const name of pages) {
     await openSettingsPage(page, name);
     expect(await selectedSettingsPage(page)).toBe(name);
@@ -324,9 +282,6 @@ test('390 × 844: section menu, list → detail → back, long identities and no
     await expectNoHorizontalOverflow(page);
     await expectAccessible(page, settingsScope);
   }
-  // Workspace scope must satisfy the same side-escape check at 390px: the
-  // scope toolbar (segment + workspace chooser + reload) wraps inside the
-  // panel and never slides under the primary nav rail.
   await openWorkspaceSettings(page, 'Workspace A');
   for (const name of pages.filter(name => name !== 'General')) {
     await openSettingsPage(page, name);
@@ -337,7 +292,6 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await expect(settings.getByRole('button', { name: `${longProvider} →`, exact: true })).toBeVisible();
   await expectStableScreenshot(page, 'settings-mobile-dark.png');
 
-  // The detail replaces the list in-page; 'Model Settings' walks back.
   await settings.getByRole('button', { name: `${longProvider} →`, exact: true }).click();
   await expect(settings.getByRole('form', { name: `Provider ${longProvider}` })).toBeVisible();
   await expect(settings.getByRole('heading', { level: 1 })).toHaveText(longProvider);
@@ -357,7 +311,6 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await settings.getByRole('button', { name: 'Model Settings', exact: true }).click();
   await expect(settings.getByRole('button', { name: `${longProvider} →`, exact: true })).toBeVisible();
 
-  // Model detail through the Provider, with its long identity.
   await settings.getByRole('button', { name: `${longProvider} →`, exact: true }).click();
   await settings.getByRole('listitem', { name: longModel, exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
   const modelDialog = page.getByRole('dialog', { name: `Model ${longModel}`, exact: true });
@@ -382,7 +335,6 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await savePage(settings);
   await expect(automatic).toBeChecked();
 
-  // Subagent details now belong to their independent resource module.
   const agents=await openResourceModule(page,'subagents','Workspace A');
   await agents.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
   await expect(agents.getByRole('heading', { name: 'Edit subagent', exact: true })).toBeVisible();
@@ -398,8 +350,6 @@ test('390 × 844: section menu, list → detail → back, long identities and no
   await expect(agents.getByText('Project guidance files', { exact: true })).toHaveCount(0);
   await openSettingsPage(page,'Extensions');
 
-  // Escape preserves the Settings page when no transient layer is open.
-  // Leaving and returning through primary navigation restores its section.
   await page.keyboard.press('Escape'); await expect(settings).toBeVisible();
   await returnHome(page); await expect(settings).toBeHidden();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -415,7 +365,6 @@ test('layout follows the Settings panel width, not the window', async ({ page })
   await openUserSettings(page);
   const rail = page.getByRole('tablist', { name: 'Settings pages' });
   await expect(rail).toBeVisible(); await expect(settingsSectionMenu(page)).toBeHidden();
-  // The same 1440px window, with the panel itself constrained: narrow layout.
   const constrain = (width: string) => settingsPage(page).evaluate((el, value) => { el.parentElement!.style.width = value; }, width);
   await constrain('480px');
   await expect(rail).toBeHidden(); await expect(settingsSectionMenu(page)).toBeVisible();
@@ -435,23 +384,15 @@ test('an open section menu settles closed when the panel widens under it', async
   const constrain = (width: string) => settings.evaluate((el, value) => { el.parentElement!.style.width = value; }, width);
   await constrain('480px');
   await expect(trigger).toBeVisible(); await expect(rail).toBeHidden();
-  // Opened from the keyboard: the portaled menu holds focus on its current row.
   await trigger.focus(); await page.keyboard.press('Enter');
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: 'General', exact: true })).toBeFocused();
 
-  // The panel widens while the menu is still open. The container query moves
-  // navigation to the rail and takes the trigger out of layout; the menu has
-  // no anchor left, so it settles closed rather than floating over the rail.
   await constrain('');
   await expect(rail).toBeVisible();
   await expect(trigger).toBeHidden();
   await expect(menu).toHaveCount(0);
-  // Its owner's open state settled with it: the hidden trigger says closed.
   await expect(settings.getByRole('button', { name: /^Settings page: /, includeHidden: true })).toHaveAttribute('aria-expanded', 'false');
-  // The keyboard is on no removed row, not on the hidden trigger and not on
-  // the page body: the Settings page, the focus owner the panel names for
-  // its section menu, holds it, as when it first opened.
   await expect(settings).toBeFocused();
   const focus = await page.evaluate(() => {
     const active = document.activeElement!;
@@ -459,10 +400,6 @@ test('an open section menu settles closed when the panel widens under it', async
   });
   expect(focus).toEqual({ body: false, menuitem: false, rendered: true });
 
-  // Wide Settings keyboard navigation works from there exactly as from a
-  // freshly opened page: Tab walks the header and reaches the current page
-  // on the rail and the arrows move between sections. Escape leaves Settings
-  // visible; primary Home navigation leaves the page.
   await page.keyboard.press('Tab');
   await expect(rail.getByRole('tab', { name: 'General' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
@@ -475,10 +412,6 @@ test('an open section menu settles closed when the panel widens under it', async
   expect(errors).toEqual([]);
 });
 
-/** Record, on every animation frame from now on, whether the keyboard sat on
- * the page body; `bodyFrames` reads (and stops) the record. A presentation
- * change may take a focused control out of layout, but no rendered frame may
- * find the keyboard dropped to the document. */
 const watchBodyFrames = (page: Page) => page.evaluate(() => {
   const record = window as unknown as { rustxBodyFrames: number; rustxBodyWatch: boolean };
   record.rustxBodyFrames = 0; record.rustxBodyWatch = true;
@@ -495,10 +428,6 @@ const bodyFrames = (page: Page) => page.evaluate(() => {
   return record.rustxBodyFrames;
 });
 
-// The two tests below take the focused navigation control itself out of
-// layout. Nothing in the panel knows the container is narrow or wide: the
-// container query alone swaps the presentations, and the panel answers only
-// the fact that the control holding the keyboard is no longer rendered.
 test('a focused rail tab hands the keyboard to the section trigger when the panel narrows', async ({ page }) => {
   const errors = await start(page);
   await openUserSettings(page);
@@ -511,25 +440,19 @@ test('a focused rail tab hands the keyboard to the section trigger when the pane
   await expect(settings.getByRole('heading', { level: 1, name: 'Extensions', exact: true })).toBeVisible();
   const requests = (await nativeRequests(page)).length;
 
-  // The window stays 1440px wide; only the panel narrows under the rail.
   await watchBodyFrames(page);
   await constrain('480px');
   await expect(rail).toBeHidden(); await expect(trigger).toBeVisible();
-  // The keyboard continues on the visible selector for the same page: not on
-  // the hidden tab, and at no rendered frame on the page body.
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveAccessibleName('Settings page: Extensions');
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await settled(page);
   expect(await bodyFrames(page)).toBe(0);
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
-  // Presentation only: the same page, no menu opened, no native traffic.
   expect(await selectedSettingsPage(page)).toBe('Extensions');
   await expect(page.getByRole('menu')).toHaveCount(0);
   expect(await nativeRequests(page)).toHaveLength(requests);
 
-  // The selector works from where the keyboard landed, and Escape closes
-  // only its menu, handing the keyboard back to it inside Settings.
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: 'Extensions', exact: true })).toBeVisible();
@@ -550,14 +473,11 @@ test('a focused closed section trigger hands the keyboard to the selected rail t
   await constrain('480px');
   await expect(rail).toBeHidden(); await expect(trigger).toBeVisible();
   await openSettingsPage(page, 'Extensions');
-  // The menu is closed and its trigger holds the keyboard.
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('menu')).toHaveCount(0);
   const requests = (await nativeRequests(page)).length;
 
-  // With no menu open there is no floating surface to report its anchor
-  // hidden: the trigger alone leaves layout as the panel widens.
   await watchBodyFrames(page);
   await constrain('');
   await expect(trigger).toBeHidden(); await expect(rail).toBeVisible();
@@ -569,8 +489,6 @@ test('a focused closed section trigger hands the keyboard to the selected rail t
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   expect(await nativeRequests(page)).toHaveLength(requests);
 
-  // Rail navigation continues from there at once: the arrows move between
-  // pages, and Escape, with no transient layer open, closes Settings.
   await page.keyboard.press('ArrowUp');
   await expect(rail.getByRole('tab', { name: 'Tools & Permissions' })).toBeFocused();
   await expect(rail.getByRole('tab', { name: 'Tools & Permissions' })).toHaveAttribute('aria-selected', 'true');
@@ -585,10 +503,7 @@ test('a focused closed section trigger hands the keyboard to the selected rail t
   expect(errors).toEqual([]);
 });
 
-/** Observe rendered frames after a responsive layout transition. */
 const settled = (page: Page) => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-/** Where the keyboard is: never the page body, never a disabled control,
- * always inside the Settings page. */
 const keyboard = (page: Page) => page.evaluate(() => {
   const active = document.activeElement!;
   return { body: active === document.body, disabled: active.matches(':disabled'), settings: active.closest('[data-settings-page]') !== null, rendered: active.getClientRects().length > 0, connected: active.isConnected };
@@ -613,7 +528,6 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   const cancel = deletion.getByRole('button', { name: 'Cancel', exact: true });
   const writes = async () => (await nativeRequests(page)).filter(request => request.method === 'configuration/sourceWrite').length;
 
-  // Cancel: nothing is written and focus returns to the trigger.
   await expect(remove).toBeEnabled(); await remove.focus(); await expect(remove).toBeFocused();
   await openDeletion();
   await expect(cancel).toBeFocused();
@@ -623,7 +537,6 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   await expect(settings).toBeVisible();
   expect(await writes()).toBe(0);
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
-  // Escape: only the confirmation closes, and focus returns to the trigger.
   await openDeletion();
   await expect(cancel).toBeFocused();
   await page.keyboard.press('Escape');
@@ -633,7 +546,6 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   expect(await writes()).toBe(0);
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
 
-  // With the transient layer gone, Escape leaves the Settings page intact.
   await page.keyboard.press('Escape');
   await expect(settings).toBeVisible();
   await page.getByRole('button', { name: 'Home', exact: true }).click();
@@ -646,9 +558,6 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   await settings.getByRole('button', { name: 'transport →', exact: true }).click();
   await expect(remove).toBeEnabled(); await remove.focus(); await expect(remove).toBeFocused();
 
-  // Confirm: the deletion modal submits immediately and holds the write in
-  // flight. The unit's controls, the trigger among them, are closed until
-  // native answers, so focus settles on the unit itself — not the body.
   await openDeletion();
   await expect(cancel).toBeFocused();
   await page.keyboard.press('Tab');
@@ -658,18 +567,14 @@ test('confirming a removal settles focus on its unit while the write is in fligh
   await expect.poll(writes).toBe(1);
   await expect(remove).toBeDisabled();
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
-  // The native response is still held; the trigger is still closed.
   await expect(remove).toBeDisabled();
 
-  // Native answers: the removal settles normally, exactly once, and the
-  // keyboard is still inside the unit's workflow.
   await releaseWrites(page);
   await expect(unit).toHaveCount(0);
   await expect(remove).toHaveCount(0);
   await expect.poll(writes).toBe(1);
   await expect(settings.getByRole('region', { name: 'Model Settings', exact: true })).toBeFocused();
   await expect(settings.getByRole('button', { name: 'transport →', exact: true })).toHaveCount(0);
-  // Tab continues from Models after its removed provider editor unmounts.
   await page.keyboard.press('Tab');
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
@@ -682,14 +587,10 @@ test('toggling Follow global settings commits the restore of inheritance while t
   await openSettingsPage(page, 'Agent');
   const follow = settings.getByRole('switch', { name: 'Follow global settings', exact: true });
   const unit = settings.getByRole('form', { name: 'Project guidance' });
-  // This Workspace mutation travels through the native Product Host boundary.
   const writes = () => page.evaluate(() => (window as unknown as { rustxHeldWorkspaceWrites: () => number }).rustxHeldWorkspaceWrites());
 
-  // Toggling Follow global settings ON submits the removal immediately; the
-  // write is held in flight while the switch already reads as following.
   await expect(follow).not.toBeChecked(); await follow.focus(); await expect(follow).toBeFocused();
   await page.keyboard.press('Space');
-  // Restoring inheritance clears workspace overrides, which confirms first.
   await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
   await expect(follow).toBeChecked();
   await expect(unit).toHaveCount(0);
@@ -716,9 +617,6 @@ for (const unavailable of ['disabled', 'hidden', 'removed'] as const) test(`dism
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   const confirmation = page.getByRole('alertdialog');
   await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
-  // Simulate an invoking control becoming unavailable while the modal owns
-  // focus. The other unit controls remain usable, so settlement must be the
-  // form itself, not an arbitrary descendant selected by a focus heuristic.
   await trigger.evaluate((node, reason) => {
     if (reason === 'removed') node.remove();
     else if (reason === 'hidden') (node as HTMLElement).style.display = 'none';
@@ -739,9 +637,6 @@ test('Keep editing a keyboard navigation request does not reopen the discard pro
   await openUserSettings(page);
   const settings = settingsPage(page);
   await openSettingsPage(page, 'Agent');
-  // Stage a draft, then request another page from the rail by keyboard: the
-  // guard asks, Keep editing answers, and the keyboard landing on the
-  // still-selected tab must not read as another navigation request.
   const instructions = settings.getByRole('form', { name: 'Global instructions' });
   await instructions.getByRole('textbox', { name: 'Global instructions', exact: true }).fill('Review the changes.');
   await expect(settings.getByRole('button', { name: 'Keep editing', exact: true })).toHaveCount(0);
@@ -751,8 +646,6 @@ test('Keep editing a keyboard navigation request does not reopen the discard pro
   await expect(page.getByRole('button', { name: 'Keep editing', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Keep editing', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Keep editing', exact: true })).toHaveCount(0);
-  // The prompt stays closed: focus settled on the still-selected Agent tab,
-  // and the draft remains editable.
   await expect(rail.getByRole('tab', { name: 'Agent', exact: true })).toBeFocused();
   await expect(instructions.getByRole('textbox', { name: 'Global instructions', exact: true })).toHaveValue('Review the changes.');
   await new Promise(resolve => setTimeout(resolve, 400));
@@ -765,7 +658,6 @@ test('reduced motion removes Settings transitions', async ({ page }) => {
   await expect(banner(page)).toHaveCount(0);
   await openUserSettings(page);
   await openSettingsPage(page, 'Agent');
-  // The coss switch root is the track; duration-200 is the design motion.
   const track = settingsPage(page).getByRole('switch').first();
   await expect(track).toHaveCSS('transition-duration', '0s');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -783,10 +675,8 @@ test.describe('touch', () => {
     await page.getByRole('menuitem', { name: 'Tools & Permissions' }).tap();
     await expect(menu).toHaveAccessibleName('Settings page: Tools & Permissions');
     expect(await selectedSettingsPage(page)).toBe('Tools & Permissions');
-    // A tap outside the open menu dismisses it without closing Settings.
     await menu.tap();
     await expect(page.getByRole('menu')).toBeVisible();
-    // Well below the open list, inside the Settings panel.
     await page.touchscreen.tap(195, 780);
     await expect(page.getByRole('menu')).toHaveCount(0);
     await expect(settingsPage(page)).toBeVisible();
@@ -803,8 +693,6 @@ test('Session configuration banner: preparing, waiting and failed, compact and o
   await expect(banner(page)).toHaveCount(0);
   expect(errors).toEqual([]);
 
-  // Waiting: the prepared change applies by itself after current work; the
-  // browser confirms, schedules and cancels nothing.
   errors = await start(page, '?session=ready');
   const waiting = banner(page).locator('[data-state="waiting"]');
   await expect(waiting).toContainText('Configuration changes will apply automatically after the current work settles.');
@@ -814,9 +702,6 @@ test('Session configuration banner: preparing, waiting and failed, compact and o
   expect((await nativeRequests(page)).filter(request => ['configuration/reconcile', 'turn/interrupt'].includes(request.method))).toEqual([]);
   expect(errors).toEqual([]);
 
-  // Failed: the native diagnostic, one action per native owner — here User
-  // and Workspace B, although the focused Session lives in /workspace/A — and
-  // a native Retry.
   errors = await start(page, '?session=failed');
   const failed = banner(page).locator('[data-state="failed"]');
   await expect(failed).toContainText('previous configuration');
@@ -826,7 +711,6 @@ test('Session configuration banner: preparing, waiting and failed, compact and o
   await failed.getByRole('button', { name: 'Open Workspace Settings — /workspace/B' }).click();
   await expect(settingsPage(page).getByRole('button', { name: 'Workspace B', exact: true })).toBeVisible();
   await returnHome(page);
-  // Narrow: the reason and the actions wrap; nothing scrolls sideways.
   await setTheme(page, 'Dark');
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(failed.getByRole('button', { name: 'Open Workspace Settings — /workspace/B' })).toBeVisible();
@@ -839,8 +723,6 @@ test('Session configuration banner neither flickers nor rereads configuration wh
   const errors = await start(page, '?session=ready');
   const waiting = banner(page).locator('[data-state="waiting"]');
   await expect(waiting).toContainText('Configuration changes will apply automatically after the current work settles.');
-  // Record every DOM mutation that ever shows the unavailable line, so a single
-  // painted frame of it fails the test.
   await page.evaluate(() => {
     const record = window as unknown as { rustxUnavailableFrames: number };
     record.rustxUnavailableFrames = 0;
@@ -874,7 +756,6 @@ test('Provider split-panel deletion preserves exact unit CAS and updates the nav
   await openDeletion();
   await confirmation.getByRole('button', { name: 'Remove Provider transport', exact: true }).click();
   await expect(confirmation).toHaveCount(0);
-  // Confirming deletion inside the alertdialog immediately submits the CAS write.
   await expect.poll(async () => (await nativeRequests(page)).filter(request => request.method === 'configuration/sourceWrite')).toHaveLength(1);
   const write = (await nativeRequests(page)).find(request => request.method === 'configuration/sourceWrite')!;
   expect(write.params).toMatchObject({ target: { kind: 'user' }, expected_revision: 'user-1', mutation: { kind: 'config', mutation: { unit: 'provider', id: 'transport', authored: null } } });
@@ -898,7 +779,6 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     const capability = model.getByRole('switch', { name: 'Structured output', exact: true });
     await expect(capability).toHaveCount(1);
     await expect(capability).not.toBeChecked();
-    // The settings row itself is the click target that actuates the toggle.
     await capability.locator('xpath=..').click();
     await expect(capability).toBeChecked();
     await expect(model.getByRole('button', { name: `Save Model ${longModel}`, exact: true })).toBeEnabled();
@@ -935,7 +815,6 @@ test('General has no footer; structured pages and the provider editor keep one f
   await selectCossOption(mode, 'remote');
   await expect(settings.getByLabel('WebSocket endpoint', { exact: true })).toBeVisible();
   await expect(settings.getByLabel('Access token', { exact: true })).toBeVisible();
-  // Single clean border comes from the Input primitive wrapper; inner input has border 0.
   const endpointBorder = await settings.getByLabel('WebSocket endpoint', { exact: true }).evaluate(el => getComputedStyle(el).borderTopWidth);
   expect(endpointBorder).toBe('0px');
   await settings.screenshot({ path: test.info().outputPath('connection-settings-light.png') });

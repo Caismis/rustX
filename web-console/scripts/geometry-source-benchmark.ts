@@ -25,7 +25,6 @@ const outputPath = path.resolve(process.argv[outputIndex + 1]);
 const execFileAsync = promisify(execFile);
 const git = async (...args: string[]) => (await execFileAsync('git', args, { cwd: root, encoding: 'utf8' })).stdout.trim();
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
-// Freeze baseline bytes before loading either implementation or timing samples.
 const baselineSources = new Map(await Promise.all([geometryPath, workspacePath].map(async name => [name, (await execFileAsync('git', ['show', `${baselineRevision}:${name}`], { cwd: root, encoding: 'utf8' })).stdout] as const)));
 const currentHashes = new Map([geometryPath, workspacePath].map(name => [name, sha256(fs.readFileSync(path.join(root, name)))]));
 const loadedSources = new Map<string, string>();
@@ -57,8 +56,6 @@ type Request = { id: number; source: string; offset: number; length: number; sub
 type Context = { origin: number; request: Request };
 const context = new AsyncLocalStorage<Context>();
 const originalRead = fs.read;
-// The production workspace implementation calls the real fs.read. Preserve its
-// behavior, measuring callback settlement and retaining the page association.
 fs.read = ((fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number, position: number | null, callback: (error: NodeJS.ErrnoException | null, bytesRead: number, buffer: NodeJS.ArrayBufferView) => void) => {
   const scope = context.getStore();
   const start = performance.now();
@@ -154,8 +151,6 @@ async function sample(variant: Variant, mode: Mode, delayMs: number, pair: numbe
   try {
     if (mode === 'controlled-shared') {
       const first = geometry('geometry-a', sharedBytes), second = geometry('geometry-b', sharedBytes);
-      // Original-byte download demand joins the same real PreviewDemand after
-      // the two initial geometry pages; it must get the next available slot.
       const download = readFor('download', pageBytes)({ kind: 'bytes', range: { offset: 0, length: pageBytes } }, signal).then(result => {
         completed.push({ source: 'download', endedMs: performance.now() - origin, data: result.data, version: result.version });
       });
@@ -163,7 +158,6 @@ async function sample(variant: Variant, mode: Mode, delayMs: number, pair: numbe
     } else await geometry('geometry', sizeBytes);
     elapsedMs = performance.now() - origin;
   } finally { clearInterval(sampler); sampleMemory(); }
-  // Hashing, result checks and summary calculations are outside the interval.
   const results = completed.map(result => {
     const expected = result.source === 'download' ? sha256(source.subarray(0, pageBytes)) : mode === 'controlled-shared' ? sharedHash : expectedHash;
     const digest = sha256(result.data);
@@ -194,8 +188,6 @@ async function sample(variant: Variant, mode: Mode, delayMs: number, pair: numbe
 
 const samples: Awaited<ReturnType<typeof sample>>[] = [];
 try {
-  // Warm production geometry and workspace paths outside recorded intervals.
-  // Eight MiB exercises multiple pages without another large disk fixture.
   const warmBytes = Math.min(sizeBytes, 8 * 1024 * 1024);
   for (const baseline of [true, false]) {
     const baselineRead = baselineGeometry.readGeometrySource as (read: (options: FileReadOptions, signal: AbortSignal) => Promise<FileBytes>, signal: AbortSignal) => Promise<{data:Uint8Array;version:string}>;

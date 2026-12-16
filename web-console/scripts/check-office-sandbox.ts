@@ -1,4 +1,3 @@
-/** CI/operator admission probe: same controls and mounts as real conversion. */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

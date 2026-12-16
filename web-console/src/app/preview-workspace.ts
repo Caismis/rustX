@@ -137,7 +137,6 @@ export class PreviewWorkspaceOwner {
       return viewer === 'geometry';
     }) : [])].slice(0, PREVIEW_POLICY.activeBodies);
     this.bodyOrder = admitted;
-    // Abort every displaced owner before acquiring a replacement resource.
     for (const [id, lease] of this.leases) if (!admitted.includes(id)) { lease.dispose(); this.leases.delete(id); }
     if (workspace && visible.length) {
       this.resourceScope = workspace.scope;
@@ -199,7 +198,7 @@ export class PreviewWorkspaceOwner {
   private without(w: SessionPreviewWorkspace, id: number): SessionPreviewWorkspace {
     const tab = w.tabs.find(tab => tab.id === id)!;
     const siblings = w.tabs.filter(other => other.pane === tab.pane), index = siblings.indexOf(tab);
-    const next = siblings[index + 1] ?? siblings[index - 1]; // right sibling first, then left
+    const next = siblings[index + 1] ?? siblings[index - 1];
     const panes = w.panes.flatMap(pane => pane.id !== tab.pane || pane.selected !== id ? [pane] : next ? [{ ...pane, selected: next.id }] : []);
     return { ...w, tabs: w.tabs.filter(tab => tab.id !== id), panes, activePane: panes.some(pane => pane.id === w.activePane) ? w.activePane : panes[0]?.id ?? w.activePane };
   }
@@ -215,7 +214,6 @@ export class PreviewWorkspaceOwner {
     let w = this.current(); if (!w || w.panes.length >= PREVIEW_POLICY.panes || w.tabs.length < 2 || !splitFits(this.width)) return;
     const selected = w.panes[0].selected, newPane = ++this.paneSequence;
     this.leases.get(selected)?.dispose(); this.leases.delete(selected);
-    // Retirement can synchronously save the final geometry camera pose.
     w = this.current(); if (!w?.tabs.some(tab => tab.id === selected)) return;
     const next = this.without(w, selected);
     this.replace({ ...next, tabs: w.tabs.map(tab => tab.id === selected ? { ...tab, pane: newPane } : tab), panes: [...next.panes, { id: newPane, selected }], activePane: newPane, ratio: .5 });
@@ -233,17 +231,11 @@ export class PreviewWorkspaceOwner {
   setRatio(ratio: number) { const w = this.current(); if (w && splitFits(this.width)) this.replace({ ...w, ratio: clampSplit(ratio, this.width) }); }
   updateView(id: number, patch: Partial<PreviewViewState>) {
     const w = this.current(); if (!w?.tabs.some(tab => tab.id === id)) return;
-    // A body can flush its last scroll position while hidden, never after occurrence deletion.
     this.sessions.set(w.scope.sessionId, { ...w, tabs: w.tabs.map(tab => tab.id === id ? { ...tab, view: { ...tab.view, ...patch } } : tab) });
-    // Inert metadata cannot change body admission. In particular, an abort-time
-    // final camera flush must not reacquire panes inside synchronous retirement.
     this.publish(false);
   }
   toggleFullscreen(commitPresentation: (publish: () => void) => void) {
     const w = this.current(); if (!w) return;
-    // Same keyed visible tree: request a synchronous layout commit, without
-    // acquiring against the old coordinate system. Its layout effect measures
-    // the new presentation before reconciling the existing leases.
     this.sessions.set(w.scope.sessionId, { ...w, fullscreen: !w.fullscreen });
     const layoutWidth = this.width;
     this.invalidateGeometry();

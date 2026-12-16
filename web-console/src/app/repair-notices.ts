@@ -18,9 +18,6 @@ export interface PresentedRepair {
   receipt: ConfigRepairReceipt;
 }
 
-/** How much a receipt matters to a combined notice: a publication whose
- * durability was not confirmed — reread before editing or retrying — outranks
- * a repair that published nothing, which outranks a committed one. */
 const SEVERITY: Record<ConfigRepairReceipt['status'], number> = { repaired: 0, unresolved: 1, commit_uncertain: 2 };
 
 /** What a combined notice is about: the item whose receipt is most severe,
@@ -93,7 +90,7 @@ export class RepairAcknowledgements {
   acknowledge(identities: readonly RepairIdentity[]): void {
     const added = identities.map(({ authorityId, receiptId }): Acknowledgement => [authorityId, receiptId]);
     this.#acknowledged = merge(this.#persisted(), this.#acknowledged, added);
-    try { this.#storage?.setItem(RepairAcknowledgements.KEY, JSON.stringify(this.#acknowledged)); } catch { /* storage is a convenience only */ }
+    try { this.#storage?.setItem(RepairAcknowledgements.KEY, JSON.stringify(this.#acknowledged)); } catch {  }
     this.#changed();
   }
 
@@ -134,8 +131,6 @@ export class RepairAcknowledgements {
   }
 }
 
-/** `persisted`, then this tab's identities it lacks, then `added` moved to the
- * end as the newest; bounded to the most recent `LIMIT`. */
 function merge(persisted: readonly Acknowledgement[], memory: readonly Acknowledgement[], added: readonly Acknowledgement[]): Acknowledgement[] {
   const key = ([authority, id]: Acknowledgement) => JSON.stringify([authority, id]);
   const fresh = new Set(added.map(key));
@@ -156,14 +151,10 @@ function merge(persisted: readonly Acknowledgement[], memory: readonly Acknowled
   return result.slice(-RepairAcknowledgements.LIMIT);
 }
 
-/** The browser's persistent storage, when this document may use it. Reading
- * `localStorage` itself throws a `SecurityError` where storage is denied; the
- * acknowledgements then live in memory for this page only. */
 function browserStorage(): Storage | undefined {
   try { return globalThis.localStorage; } catch { return undefined; }
 }
 
-/** Where this document receives other tabs' `storage` events, if anywhere. */
 function browserEvents(): StorageEvents | undefined {
   return typeof globalThis.addEventListener === 'function' ? globalThis : undefined;
 }
@@ -176,6 +167,5 @@ export function unacknowledgedRepairs(observations: Readonly<Record<string, Sour
   return Object.values(observations ?? {})
     .flatMap(({ authorityId, receipt }) => receipt ? [{ authorityId, receipt }] : [])
     .filter(repair => !acknowledged.has(repairIdentity(repair)))
-    // User first, then Workspaces: a stable, owner-ordered presentation.
     .sort((a, b) => (a.receipt.target.kind === 'user' ? 0 : 1) - (b.receipt.target.kind === 'user' ? 0 : 1));
 }

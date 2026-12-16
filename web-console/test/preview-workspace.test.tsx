@@ -243,13 +243,12 @@ it.each(['collapse', 'workbench'] as const)('%s invalidates hidden wide geometry
   const retained = workspace(), oldDelivery = resize;
   act(() => mode === 'collapse' ? owner.collapse() : owner.showWorkbench());
   expect(live()).toHaveLength(0);
-  width = 390; // external layout changes while hidden; no positive hidden measurement
+  width = 390;
   const createdBeforeReveal = leases.created.length;
   act(() => {
     owner.reveal();
     expect(live().map(lease => lease.id)).toEqual([retained.panes.find(p => p.id === retained.activePane)!.selected]);
     expect(leases.created.slice(createdBeforeReveal)).toHaveLength(1);
-    // Even a queued callback from the old visible presentation cannot authorize it.
     width = 1000; oldDelivery(); width = 390;
     expect(live()).toHaveLength(1);
     expect(leases.created.slice(createdBeforeReveal)).toHaveLength(1);

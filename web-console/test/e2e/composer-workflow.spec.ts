@@ -64,7 +64,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     if (width === 390) expect(parseFloat(await input.evaluate(element => getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
     await input.fill('保持草稿和光标位置');
     await input.evaluate(element => { const input = element as HTMLTextAreaElement; input.setSelectionRange(3, 3); input.blur(); });
-    // The 8px top pad belongs to the card, outside the textarea's hit target.
     await card.click({ position: { x: 30, y: 4 } });
     await expect(input).toBeFocused();
     expect(await input.evaluate(element => (element as HTMLTextAreaElement).selectionStart)).toBe(3);

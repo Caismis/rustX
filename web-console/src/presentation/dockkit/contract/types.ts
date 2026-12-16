@@ -1,18 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Layout model and operation vocabulary. Types only: no runtime code, no React,
- * no DOM, and no host concepts — a tab's `kind` is an opaque string this kit
- * never interprets, so the embedder owns what content families exist.
- *
- * The model is a normalized recursive split tree. `nodes` holds every split and
- * pane keyed by id; `rootId` names the docked root; `floats` lists floating
- * panes bottom-to-top. A floating panel is not a second concept — it is a pane
- * whose `host` is `'float'`, capacity 1 tab, drawn without a tab strip.
- *
- * Ids are branded: a pane, a split, and a tab id never stand in for one another
- * or for a bare string, and only a mint (or a DOM round trip of an id the kit
- * wrote itself) produces one.
- */
 type Branded<T extends string> = string & { readonly __brand: T }
 
 /** Identity of a pane node in `LayoutState.nodes`. */
@@ -120,7 +106,6 @@ export interface LayoutState {
 
 /** Recipe for putting a pane back where it was, used by `insertPane`. */
 export type PaneAttachment =
-  /** Re-insert as a child of an existing split, restoring that split's sizes verbatim. */
   | { readonly mode: 'child'; readonly parentId: SplitId; readonly index: number; readonly sizes: readonly number[] }
   /** Re-create a collapsed split in `targetId`'s slot; `split` already lists both children. */
   | { readonly mode: 'wrap'; readonly targetId: NodeId; readonly split: SplitNode }
@@ -136,7 +121,6 @@ export type PaneAttachment =
  * exactly; they are applied like any other operation.
  */
 export type LayoutOp =
-  /** Give `paneId` a new empty sibling pane along `axis`. */
   | {
     readonly type: 'split'
     readonly paneId: PaneId

@@ -1,9 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Interaction limits and dock geometry. The model itself is unbounded; these
- * are the V1 rules the interaction layer enforces before it dispatches, kept
- * pure so they can be asserted without a browser.
- */
 import type { DockZone, LayoutState, SplitAxis, SplitDirection } from '../contract/types.ts'
 import { assertNever, dockPaneIds } from './tree.ts'
 
@@ -88,11 +83,6 @@ export function clampSizes(sizes: readonly number[], minimum = MIN_PANE_FRACTION
   const positive = sizes.map(size => (size > 0 ? size : 0))
   const total = positive.reduce((sum, size) => sum + size, 0)
   let shares = total > 0 ? positive.map(size => size / total) : positive.map(() => 1 / sizes.length)
-  // Pin every share under the floor at the floor and hand the remainder to the
-  // others in proportion; a share that only now drops under joins the pinned
-  // set on the next pass, so the result holds the floor exactly. The free
-  // shares sit at or above the floor and sum to at least the remainder, so at
-  // least one stays free and their total stays positive.
   const pinned = new Set<number>()
   for (;;) {
     const under = shares.flatMap((share, index) => (!pinned.has(index) && share < floor ? [index] : []))

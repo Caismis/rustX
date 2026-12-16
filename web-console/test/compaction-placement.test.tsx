@@ -25,7 +25,7 @@ it('keeps each checkpoint after its original response tail through later replies
   fireEvent.click(ui.getByRole('button', { name: 'Context compacted · View compaction summary' }));
   ui.rerender(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, second, entry('30', 'Latest answer')] } }} compactions={[...marks, marker('2', '20')]}/>);
   expect(ui.container.querySelector('[data-compaction-checkpoint="1"]')).toBe(checkpoint);
-  expect(ui.getByText('Summary 1')).toBeTruthy(); // No remount/collapse on new output.
+  expect(ui.getByText('Summary 1')).toBeTruthy();
   before(checkpoint, ui.getByText('Next answer'));
   before(ui.getByText('Next answer'), ui.container.querySelector('[data-compaction-checkpoint="2"]')!);
   before(ui.container.querySelector('[data-compaction-checkpoint="2"]')!, ui.getByText('Latest answer'));
@@ -55,7 +55,6 @@ it('splits process steps at an automatic checkpoint rather than collecting later
   }
   const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, later] } }} compactions={[marker('1', '10')]}/>);
   const checkpoint = ui.container.querySelector('[data-compaction-checkpoint]')!;
-  // Hidden process content still has the correct chronological DOM seat.
   before(ui.getByText('Before compression'), checkpoint);
   before(checkpoint, ui.getByText('After compression'));
 });

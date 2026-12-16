@@ -21,8 +21,6 @@ function writePackage(directory: string, identity: string, url?: string) {
   }));
 }
 
-// Global Plugin HTTP packages allow cleartext on loopback. The shared MCP
-// fixture listens on a non-loopback interface for Workspace network tests.
 async function loopbackEndpoint(endpoint: string) {
   const upstream = new URL(endpoint);
   const server = createServer(browser => {
@@ -116,8 +114,6 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await choose(plugins, 'Exposure for measure', 'Code Mode');
     const measure = plugins.getByRole('combobox', { name: 'Exposure for measure', exact: true });
     await expect(measure).toHaveAttribute('data-value', 'code_mode');
-    // The raw member's approval policy is independent of its route. Neither
-    // edit needs a catalog probe against the gated server.
     const memberRules = plugins.locator('span:text-is("measure") + details');
     await memberRules.locator('summary').click();
     await choose(memberRules, 'Plan', 'Deny');

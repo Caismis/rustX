@@ -1,6 +1,3 @@
-/** Issue #491 acceptance: the scoped Workflow file library and the React
- * Flow editor over the real native App Server and Product Host, with
- * isolated User and Workspace roots. No model request is ever made. */
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Locator } from '@playwright/test';
 import { mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
@@ -22,13 +19,11 @@ async function seed(fixture: Awaited<ReturnType<typeof startDogfood>>) {
   const global = join(fixture.directory, 'home/rustx/.agents');
   for (const directory of [join(global, 'workflows'), join(global, 'agents'), join(fixture.workspaceA, '.agents/workflows'), join(fixture.workspaceB, '.agents/workflows')]) mkdirSync(directory, { recursive: true });
   writeFileSync(join(global, 'agents/reviewer.toml'), example('workflow-templates/.agents/agents/reviewer.toml'));
-  // The same identity in Global and both Workspaces stays three files.
   for (const root of [join(global, 'workflows'), join(fixture.workspaceA, '.agents/workflows'), join(fixture.workspaceB, '.agents/workflows')]) {
     writeFileSync(join(root, 'typed_agent.yaml'), example('workflow-templates/.agents/workflows/typed_agent.yaml'));
   }
   writeFileSync(join(fixture.workspaceA, '.agents/workflows/parallel_review.yaml'), example('.agents/workflows/parallel_review.yaml'));
   writeFileSync(join(fixture.workspaceA, '.agents/workflows/implement_and_review.yaml'), example('.agents/workflows/implement_and_review.yaml'));
-  // Modification times are shown; references need one fixed instant.
   const instant = new Date('2026-10-21T12:42:00Z');
   for (const root of [join(global, 'workflows'), join(fixture.workspaceA, '.agents/workflows'), join(fixture.workspaceB, '.agents/workflows')]) {
     for (const name of readdirSync(root)) utimesSync(join(root, name), instant, instant);
@@ -225,16 +220,12 @@ test('incomplete candidate variable picking and file-owned keyboard positions pr
     // Declarations and lexical proof were usable before the Model instruction
     // was complete. Save still requires the ordinary native compiler rules.
     const text = editor(page).getByLabel('Model node text', { exact: true });
-    // The Return inspector pans that card into view. Locate the Model through
-    // keyboard focus before proving its ordinary pointer interaction again.
     await text.focus(); await text.press('Enter');
     await text.click(); await inspector.getByRole('textbox', { name: 'SYSTEM', exact: true }).fill('Produce the summary.');
     await text.focus(); await page.keyboard.press('ArrowRight');
     await expect(page.getByText('Unsaved changes', { exact: true }).first()).toBeVisible();
     await page.getByRole('button', { name: 'Save File', exact: true }).click();
     await expect.poll(() => parse(readFileSync(file, 'utf8')).editor.nodes.find((node: any) => node.address.node === 'text')?.position.x).toBe(5);
-    // A committed file can precede the save acknowledgement and observed
-    // reread. Navigation must wait for the editor to settle that receipt.
     await expect(page.getByText('No unsaved changes', { exact: true })).toBeVisible();
     const saved = parse(readFileSync(file, 'utf8'));
     expect(saved.editor.notes).toEqual(notes);
@@ -263,7 +254,6 @@ test('conflicts keep edits, invalid files stay preserved, and leaving asks first
     await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token);
     await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
-    // An invalid file is listed with its native diagnostic and never replaced.
     await expect(card(page, 'broken')).toContainText('Unreadable file');
     await card(page, 'broken').getByRole('button', { name: 'broken', exact: true }).click();
     await expect(page.getByText(/^This file can't be opened in the editor\./)).toBeVisible();
@@ -272,17 +262,14 @@ test('conflicts keep edits, invalid files stay preserved, and leaving asks first
     await captureEvidence(page, '20-preserved-invalid-file', info);
     await page.getByRole('button', { name: 'Back to Workflows', exact: true }).first().click();
 
-    // The editor screen shows the real Start and its concurrent next steps.
     await card(page, 'parallel_review').getByRole('button', { name: 'parallel_review', exact: true }).click();
     await editor(page).getByLabel('Workflow Start', { exact: true }).focus(); await editor(page).getByLabel('Workflow Start', { exact: true }).press('Enter');
     await expect(page.getByRole('complementary', { name: 'Inspector' })).toContainText('Add parallel node');
-    // Park the cursor: a hover left over the bare description field paints it.
     await page.mouse.move(0, 0);
     await expectStableScreenshot(page.locator('[data-workflows-level="editor"]'), 'workflow-editor.png');
     await accessible(page, '[data-workflows-level="editor"] header');
     await accessible(page, '[aria-label="Inspector"]');
 
-    // Reference chips show the producer's new title while its identity stays intact.
     await editor(page).getByLabel('Agent node reviews_quality_refine', { exact: true }).focus();
     await editor(page).getByLabel('Agent node reviews_quality_refine', { exact: true }).press('Enter');
     const inspector = page.getByRole('complementary', { name: 'Inspector' });
@@ -291,7 +278,6 @@ test('conflicts keep edits, invalid files stay preserved, and leaving asks first
     await expect(editor(page).getByLabel('Agent node reviews_quality_refine', { exact: true })).toContainText('Clarity');
     await expect(editor(page).getByLabel('Branch node decision')).toContainText('Clarity');
 
-    // An external edit since opening is a conflict; local edits are kept.
     const path = join(fixture.workspaceA, '.agents/workflows/parallel_review.yaml');
     writeFileSync(path, `${readFileSync(path, 'utf8')}\n# external edit\n`);
     await page.getByRole('button', { name: 'Save File', exact: true }).click();
@@ -300,13 +286,11 @@ test('conflicts keep edits, invalid files stay preserved, and leaving asks first
     expect(readFileSync(path, 'utf8')).toContain('# external edit');
     await captureEvidence(page, '21-source-conflict', info);
 
-    // Leaving with unsaved edits asks first; Keep editing stays on the file.
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Home', exact: true }).click();
     const leave = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
     await expect(leave).toBeVisible();
     await leave.getByRole('button', { name: 'Keep editing', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'parallel_review', exact: true })).toBeVisible();
-    // All independent modules use the same guarded Workflow departure.
     for(const destination of ['Settings','Manage subagents','MCP servers','Skills']){
       await page.getByRole('navigation',{name:'Primary navigation'}).getByRole('button',{name:destination,exact:true}).click();
       await expect(leave).toBeVisible();
@@ -321,7 +305,6 @@ test('conflicts keep edits, invalid files stay preserved, and leaving asks first
     await expect(page.getByLabel('Message', { exact: true })).toBeVisible();
     expect(readFileSync(path, 'utf8')).toContain('# external edit');
 
-    // Narrow viewport: the inspector becomes a bottom sheet over the canvas.
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
     await card(page, 'parallel_review').getByRole('button', { name: 'parallel_review', exact: true }).click();
     await editor(page).getByLabel('Branch node decision').focus(); await editor(page).getByLabel('Branch node decision').press('Enter');
@@ -364,8 +347,6 @@ test('keyboard selection and node-move undo', async ({ page }, testInfo) => {
     await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token);
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
 
-    // A natively valid file whose numbers the browser would retype (1.0
-    // becomes 1) opens read-only, located at the exact number.
     await expect(card(page, 'floats')).toContainText('cannot preserve this number exactly');
     await expect(card(page, 'floats')).toContainText('block.nodes.check.arguments.value.offset');
     await card(page, 'floats').getByRole('button', { name: 'floats', exact: true }).click();
@@ -374,7 +355,6 @@ test('keyboard selection and node-move undo', async ({ page }, testInfo) => {
     expect(readFileSync(floats, 'utf8')).toBe(FLOATS);
     await page.getByRole('button', { name: 'Back to Workflows', exact: true }).first().click();
 
-    // Keyboard: focus an existing node, activate it, edit it in the inspector.
     await card(page, 'parallel_review').getByRole('button', { name: 'parallel_review', exact: true }).click();
     const ready = editor(page).getByLabel('Output node ready');
     await expect(ready).toBeVisible();
@@ -382,7 +362,6 @@ test('keyboard selection and node-move undo', async ({ page }, testInfo) => {
     await page.keyboard.press('Enter');
     const inspector = page.getByRole('complementary', { name: 'Inspector' });
     await expect(inspector.getByRole('textbox', { name: 'Node title', exact: true })).toHaveValue('ready');
-    // Moving and changing the display title keep the same node identity and layout.
     await ready.click({ trial: true, position: { x: 40, y: 20 } });
     const initial = (await ready.boundingBox())!;
     await page.mouse.move(initial.x + 40, initial.y + 20);
@@ -396,8 +375,6 @@ test('keyboard selection and node-move undo', async ({ page }, testInfo) => {
     await expect(ready).toContainText('Accepted');
     await expect.poll(async () => Math.round((await ready.boundingBox())!.y)).toBe(Math.round(authored.y));
 
-    // One completed drag is one document step: Undo reverts it before the
-    // older title edit. The complete document reaches the file only on Save.
     const decision = editor(page).getByLabel('Branch node decision');
     await decision.click({ trial: true, position: { x: 40, y: 20 } });
     const start = (await decision.boundingBox())!;
@@ -439,7 +416,6 @@ test('object keys spelled like paths stay separate fields, and rejected field te
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   try {
     await seed(fixture);
-    // JSON is YAML: the very document the component tests use.
     const path = join(fixture.workspaceA, '.agents/workflows/colliding.yaml');
     writeFileSync(path, JSON.stringify(COLLIDING_FIELDS, null, 2));
     await routeWorkspaceHost(page, fixture);
@@ -452,13 +428,11 @@ test('object keys spelled like paths stay separate fields, and rejected field te
     const done = editor(page).getByLabel('Tool node done');
     await done.focus();
     await page.keyboard.press('Enter');
-    // Each value editor is the group its authored key labels.
     await expect(inspector.getByLabel('Literal JSON')).toHaveCount(2);
     const direct = inspector.getByRole('group', { name: 'a.fields.b', exact: true }).getByLabel('Literal JSON');
     const nested = inspector.getByRole('group', { name: 'a', exact: true }).getByRole('group', { name: 'b', exact: true }).getByLabel('Literal JSON');
     await expect(direct).toHaveValue('1');
     await expect(nested).toHaveValue('2');
-    // Negative zero is refused in the field before anything is written.
     await direct.fill('-0');
     await page.keyboard.press('Control+s');
     await expect(inspector.getByText('This number would change in the browser editor', { exact: false })).toBeVisible();
@@ -478,8 +452,6 @@ test('object keys spelled like paths stay separate fields, and rejected field te
   } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
-/** Issue #496: one Model node, one native output union, real source CAS and
- * Rust checking. Model generation itself is covered by native adapter tests. */
 test('new Model → Text → check/save/reopen → default and custom JSON Schema → check/save/reopen', async ({ page }) => {
   const fixture = await startDogfood('tui_multi_session');
   const errors: string[] = [];
@@ -501,14 +473,12 @@ test('new Model → Text → check/save/reopen → default and custom JSON Schem
     await node.press('Enter');
     await expect(inspector.getByRole('textbox', { name: 'SYSTEM', exact: true })).toBeVisible();
   };
-  // The saved Model is read back from the file after each check and save.
   const checkAndSave = async () => {
     await expect(page.getByRole('button', { name: 'Checklist', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Save File', exact: true }).click();
     await expect(page.getByText('No unsaved changes', { exact: true })).toBeVisible();
     await selectModel();
   };
-  // As Dify: structured_output's Configure opens the schema in a dialog.
   const schemaDialog = structuredDialog(page);
   const openSchema = async () => {
     if (!(await schemaDialog.count())) await inspector.getByRole('button', { name: 'Configure', exact: true }).click();
@@ -557,7 +527,6 @@ test('new Model → Text → check/save/reopen → default and custom JSON Schem
     await parameters.getByLabel('Request parameters').fill('{"temperature":0.25}');
     await page.keyboard.press('Escape');
     await expect(parameters).toHaveCount(0);
-    // A new Workflow's Start has no input fields, so there is no variable to insert.
     await inspector.getByRole('textbox', { name: 'USER', exact: true }).fill('Summarize the release notes.');
     const structured = inspector.getByRole('switch', { name: 'Structured output' });
     await expect(structured).toHaveAttribute('aria-checked', 'false');
@@ -576,8 +545,6 @@ test('new Model → Text → check/save/reopen → default and custom JSON Schem
     await expect(structured).toHaveAttribute('aria-checked', 'false');
     await page.screenshot({ path: '/tmp/rustx-model-editor-text.png', fullPage: false, animations: 'disabled' });
     await structured.click();
-    // The untouched default must pass the same native strict schema check as
-    // an authored schema; the downstream Return accepts either Model output.
     const defaultSchema = { type: 'object', properties: {}, required: [], additionalProperties: false };
     await openSchema();
     await expect(schemaDialog.getByRole('textbox', { name: 'JSON', exact: true })).toHaveText(JSON.stringify(defaultSchema, null, 2), { useInnerText: true });
@@ -594,7 +561,6 @@ test('new Model → Text → check/save/reopen → default and custom JSON Schem
     await replaceJson(schemaDialog.getByRole('textbox', { name: 'JSON', exact: true }), JSON.stringify(schema, null, 2));
     await closeSchema();
     await expect(inspector.locator('ul').getByText('risk', { exact: true })).toBeVisible();
-    // Save/reopen must preserve that same declared output type.
     await checkAndSave();
     expect(readModel().output).toEqual({ type: 'json_schema', schema });
     await reopen();
@@ -604,8 +570,6 @@ test('new Model → Text → check/save/reopen → default and custom JSON Schem
     await accessible(page, '[data-workflows-level="editor"]');
     await page.screenshot({ path: '/tmp/rustx-model-editor-json-schema.png', fullPage: false, animations: 'disabled' });
     await page.setViewportSize({ width: 900, height: 900 });
-    // A modal schema editor inerts the inspector behind it by design; the
-    // narrow-layout probe is the dialog still fitting the viewport.
     await expect(schemaDialog).toBeVisible();
     await openSchema();
     await expect(schemaDialog.getByRole('textbox', { name: 'JSON', exact: true })).toBeVisible();
@@ -616,7 +580,6 @@ test('new Model → Text → check/save/reopen → default and custom JSON Schem
   } finally { await stopDogfoodPage(page, fixture, false); }
 });
 
-// Each scope owns a complete transfer/commit/reread budget for this multi-MiB file.
 for (const [scope, id] of [['Workspace', 'large_workspace'], ['Global', 'large_global']] as const) test(`large Workflow documents and oversized check schemas load, edit and save in ${scope} scope`, async ({ page }, info) => {
   const fixture = await startDogfood('web_console_dogfood');
   const errors: string[] = [];
@@ -650,8 +613,6 @@ for (const [scope, id] of [['Workspace', 'large_workspace'], ['Global', 'large_g
     const file = scope === 'Workspace' ? join(fixture.workspaceA, `.agents/workflows/${id}.yaml`) : join(fixture.directory, `home/rustx/.agents/workflows/${id}.yaml`);
     await routeWorkspaceHost(page, fixture);
     await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
-    // Session navigation is a prerequisite, not part of large Workflow authoring.
-    // Install the large inventory after its settings capture has completed.
     writeFileSync(file, documentBytes);
     await expect(page).toHaveTitle(/rustX/i);
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();
@@ -663,8 +624,6 @@ for (const [scope, id] of [['Workspace', 'large_workspace'], ['Global', 'large_g
     await inspector.getByRole('textbox', { name: 'Node title', exact: true }).fill(`Large ${scope} result`);
     await inspector.getByRole('textbox', { name: 'Node title', exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Save File', exact: true }).click();
-    // Await the transfer/commit/reread lifecycle before checking its result;
-    // document admission does not impose a five-second save latency contract.
     await page.getByRole('button', { name: 'Save File', exact: true }).waitFor({ state: 'visible' });
     await expect(page.getByText('No unsaved changes', { exact: true })).toBeVisible();
     const saved = parse(readFileSync(file, 'utf8'));

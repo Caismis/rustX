@@ -54,7 +54,6 @@ async function serve(dir: string, hostConfigFile: string) {
   } catch (error) { await stop(); throw error; }
 }
 
-/** Observe upload calls and frame metadata without touching bytes or adding GPU copies. */
 async function observeUploads(page: Page) {
   await page.addInitScript(() => {
     const frames: { at: number; lod?: string; calls: number; bytes: number; cpuMs: number; firstCallAt: number | null }[] = [];

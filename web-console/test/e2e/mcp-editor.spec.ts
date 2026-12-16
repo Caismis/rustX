@@ -46,14 +46,12 @@ test('MCP Back guards unsaved JSON and footer Cancel resets the JSON and form to
   await surface.getByRole('button', { name: 'JSON', exact: true }).click();
   const json = surface.getByLabel('Complete configuration', { exact: true });
   await json.fill('{unfinished');
-  // Staged edits guard the detail's back gesture; keeping them stays put.
   await surface.getByRole('button', { name: 'MCP servers', exact: true }).click();
   const modal = page.getByRole('dialog');
   await expect(modal).toBeVisible();
   await modal.getByRole('button', { name: 'Keep editing', exact: true }).click();
   await expect(json).toHaveText('{unfinished', { useInnerText: true });
   await expect(surface.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
-  // The footer Cancel discards the staged draft back to the committed config.
   await surface.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect.poll(async () => JSON.parse(await json.innerText())['draft-mcp'].command).toBe('initial');
   await expect(surface.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
@@ -87,7 +85,6 @@ for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON
   await expect(page.getByRole('tab',{name:'Global',exact:true})).toHaveCount(0);
   await expect(form.getByLabel('Command',{exact:true})).toBeVisible();
   await expect(form.getByLabel('Arguments (space-separated)',{exact:true})).toBeVisible();
-  // coss inputs size the bordered control wrapper; the text entry inside is inset by the border.
   await expect(form.getByLabel('Command',{exact:true}).locator('xpath=ancestor::*[@data-slot="input-control"]')).toHaveCSS('height','36px');
   await expect(form.getByLabel('Command',{exact:true})).toHaveCSS('font-size','13px');
   await expect(form.getByRole('button',{name:'Add Arguments'})).toHaveCount(0);
@@ -95,9 +92,6 @@ for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON
   const type=await form.getByRole('combobox',{name:'Type',exact:true}).boundingBox();
   expect(type!.width).toBeLessThanOrEqual(240);
   if (width===1440) {
-    // coss inputs paint their border on the control wrapper: the visual field
-    // width the compact form contracts is the wrapper's, the text entry inside
-    // is inset by that border.
     expect((await form.getByLabel('Name',{exact:true}).locator('xpath=ancestor::*[@data-slot="input-control"]').boundingBox())!.width).toBe(240);
     expect((await form.boundingBox())!.height).toBeLessThan(480);
   }
@@ -165,7 +159,6 @@ test('Chinese MCP reference states contain only the intended controls', async ({
   await expect(form.getByLabel('名称',{exact:true})).toBeVisible();
   await expect(form.getByText(/高级选项|工作目录|保留现有|空列表|新建 用户 定义/)).toHaveCount(0);
   await surface.screenshot({path:'/tmp/rustx-mcp-form-zh.png'});
-  // The native reference-only credential contract is intentionally unchanged.
   await form.getByText('环境变量引用（可选）',{exact:true}).click();
   await expect(form.getByLabel('环境变量（JSON）',{exact:true})).toBeVisible();
   await surface.screenshot({path:'/tmp/rustx-mcp-env-zh.png'});
@@ -205,7 +198,6 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveAttribute('data-status','reachable');
     await expect(surface.getByRole('listitem',{name:'broken'}).locator('[data-status]')).toHaveAttribute('data-status','connection_failed');
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveCSS('background-color',await page.locator('body').evaluate(el=>{
-      // Resolve the token through the browser so the expectation uses the same serialization as computed style.
       const probe=el.appendChild(document.createElement('span'));
       probe.style.backgroundColor='var(--success)';
       const color=getComputedStyle(probe).backgroundColor;
@@ -216,7 +208,6 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
     await expect(page.getByRole('region',{name:'MCP servers',exact:true}).getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
     await expect(surface.getByRole('img',{name:'Connection test succeeded.'})).toBeVisible();
     if (scope === 'Workspace A') {
-      // Global cards cannot inherit a Workspace-scoped probe result.
       for (const name of ['exa','broken']) await expect(inherited.getByRole('listitem',{name,exact:true}).locator('[data-status]')).toHaveAttribute('data-status','unknown');
     }
   }

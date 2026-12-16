@@ -30,22 +30,15 @@ function ConfigurationObservation({ actor, client, connection, openOwningSetting
   actor: SessionConfigurationActor; client: AppServerClient; connection: ConnectionState; openOwningSettings?: (owner: SourceTarget) => void;
 }) {
   const tx = useTranslation();
-  // Retain actionable configuration details while a reconnect read is in flight.
   const application = useSelector(actor, snapshot => snapshot.context.application ?? snapshot.context.staleApplication);
   const readError = useSelector(actor, snapshot => snapshot.context.readError);
   const [retrying, setRetrying] = useState(false);
-  // A physical outage is already actionable beside Settings. Keep explicit
-  // configuration facts without repeating that outage.
   const unavailable = connection === 'connected' && !!readError;
-  // Per-unit native observations. Independent units may simultaneously be
-  // preparing, waiting, failed or already applied; none of them is flattened
-  // into one global success state.
   const observations = observedUnits.map(unit => ({ unit, result: observedResult(unitApplication(application, unit)) })).filter(row => row.result.state !== 'unavailable');
   const of = (state: string) => observations.filter(row => row.result.state === state);
   const waiting = of('ready'), failed = of('failed'), uncertain = of('uncertain'), restart = of('restart_pending');
   if (!unavailable && !waiting.length && !failed.length && !uncertain.length && !restart.length && !readError) return null;
   const owners = applicationOwners(application);
-  // Retry is a native rescan of the owning sources; it never replays a save.
   const retry = async () => {
     setRetrying(true);
     try {
@@ -75,10 +68,6 @@ function ConfigurationObservation({ actor, client, connection, openOwningSetting
 type LineState = 'unavailable' | 'waiting' | 'failed';
 const dots: Record<LineState, StateDotState> = { unavailable: 'idle', waiting: 'warning', failed: /* i18n-raw: internal severity identity */ 'error' };
 
-/** One native fact of the banner, on one compact horizontal line: its state,
- * its text, the per-unit detail, and the action that belongs to exactly this
- * fact. The state is always written out; the dot only repeats it. On a narrow
- * Session the line wraps instead of truncating. */
 function Line({ state, text, detail, actions }: {
   state: LineState; text: string; detail?: readonly string[]; actions?: ReactNode;
 }) {

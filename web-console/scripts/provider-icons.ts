@@ -1,4 +1,3 @@
-/** Generate the locally bundled brand catalog from the exact pinned LobeHub package. */
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { XMLParser } from 'fast-xml-parser';

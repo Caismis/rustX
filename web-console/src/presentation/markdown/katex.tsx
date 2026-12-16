@@ -37,7 +37,6 @@ function styleObject(css: string): CSSProperties {
   return style
 }
 
-/** Map one parsed DOM node onto a React element (text nodes pass through). */
 function domToReact(node: ChildNode, key: number): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent
   /* v8 ignore next 2 -- KaTeX output holds only elements and text; other
@@ -72,8 +71,6 @@ export function renderTexToReact(value: string, displayMode: boolean): ReactNode
     try {
       html = katex.renderToString(value, { displayMode, strict: 'ignore', throwOnError: false })
     } catch {
-      // KaTeX renders ParseErrors itself under throwOnError: false; only its
-      // internal errors reach here, so mirror rehype-katex's manual span.
       /* v8 ignore next 8 */
       return (
         <span

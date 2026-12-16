@@ -69,8 +69,6 @@ export function useComposerContent(client: AppServerClient, view: SessionView | 
       error: String(error).slice(0, 512) })); });
     return () => { mounted = false; };
   }, [client, goalIdentity]);
-  // A same-owner Todo revision keeps its last complete list while refreshing;
-  // a replaced observation or an inline/absent Todo always uses native contents.
   const retainedTodos = todo ? todos?.value : undefined;
   const currentTodos = todos?.identity === todoIdentity ? todos : undefined;
   const currentGoal = loadedGoal?.owner === client && loadedGoal.identity === goalIdentity ? loadedGoal : undefined;

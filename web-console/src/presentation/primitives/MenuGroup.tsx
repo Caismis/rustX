@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Accessible menu groups with shared sticky-heading presentation and viewport observation. */
 import { useId, type ReactNode } from 'react'
 
 /**
@@ -66,7 +65,6 @@ export function observeStickyMenuGroups(viewport: HTMLElement): () => void {
       if (entry.target !== viewport || entry.contentRect.height === viewportHeight) continue
       viewportHeight = entry.contentRect.height
       stripObserver?.disconnect()
-      // A full section crossing this strip is observable even when scrolling skips its start sentinel.
       const observer = new IntersectionObserver((intersections) => {
         if (disposed || stripObserver !== observer) return
         for (const intersection of intersections) {
@@ -77,7 +75,6 @@ export function observeStickyMenuGroups(viewport: HTMLElement): () => void {
             group.atTop = intersection.isIntersecting && intersection.boundingClientRect.bottom > top
             group.topTime = intersection.time
           }
-          // Both observers describe the section's normal-flow start; the newest sample wins.
           if (intersection.time >= group.aboveTime) {
             group.above = intersection.boundingClientRect.top < top
             group.aboveTime = intersection.time

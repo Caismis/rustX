@@ -51,8 +51,6 @@ for (const width of [1440, 390]) {
         request_params: { temperature: 0.4, seed: 19 }, max_output_tokens: 333 },
     };
     try {
-      // Creation normally persists the default. Only the stopped native fixture
-      // may seed absence; its replacement owner performs all tested mutations.
       const id = await fixture.seedInheritedSession(`profile = "high"
 request_params = '{"temperature":0.2,"seed":17}'
 max_output_tokens = { mode = "limit", tokens = 777 }
@@ -101,15 +99,12 @@ max_output_tokens = { mode = "limit", tokens = 333 }
         const application = (await configuration()).application;
         return Object.values(application?.units ?? {}).some(unit => unit?.status === 'preparing');
       }).toBe(false);
-      // Finish the checkpoint's native read-domain repairs before measuring native NoOp.
       await checkpoint();
       const stableSnapshot = await checkpoint();
       const stableConfiguration = await configuration();
       const catalogPath = join(fixture.directory, 'runtime/sessions/catalog.json');
       const stableBytes = readFileSync(catalogPath);
 
-      // The slash picker is a second real deliberate gesture. Its old local
-      // equality guard must not suppress the request either.
       const input = page.getByRole('textbox', { name: 'Message', exact: true });
       await input.fill('/model');
       const picker = page.locator('[data-model-picker]');
@@ -126,8 +121,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }
       expect(repeated.checkpoint.snapshot.model).toEqual(stableSnapshot.checkpoint.snapshot.model);
       expect(repeated.checkpoint.snapshot.resources).toEqual(stableSnapshot.checkpoint.snapshot.resources);
       expect(await configuration()).toEqual(stableConfiguration);
-      // Internal Ready identity/preparation-worker invariants remain owned by
-      // model_selection_noop.rs; this boundary checks their public projection.
       await page.screenshot({ path: `/tmp/rustx-471-explicit-current-model-${width}.png` });
       await page.reload();
       await expect(page).toHaveTitle(/rustX/);
@@ -149,15 +142,10 @@ max_output_tokens = { mode = "limit", tokens = 333 }
   });
 }
 
-// Each acknowledgement outcome once, each at the other width: a received
-// acknowledgement on desktop and a lost one, recovered through reconnect, in
-// the narrow layout. Neither the width-specific placement nor the lost-ACK
-// recovery depends on the other.
 for (const [width, acknowledgement, change] of [[1440, 'received', 'profile'], [390, 'lost', 'profile'], [1440, 'received', 'model']] as const) {
   const changeModel = change === 'model';
   const selection = changeModel ? 'different-model reset' : 'same-model profile selection';
   test(`live ${selection} (${width}, acknowledgement ${acknowledgement})`, { tag: acknowledgement === 'lost' ? ['@smoke'] : [] }, async ({ page }) => {
-    // The first provider stream stays open through the model mutation and reload.
     const fixture = await startDogfood(changeModel ? 'live_model_switch' : 'tui_multi_session');
     let passed = false;
     const errors: string[] = [];
@@ -214,15 +202,11 @@ for (const [width, acknowledgement, change] of [[1440, 'received', 'profile'], [
       await page.screenshot({ path: `/tmp/rustx-471-live-model-${width}-${acknowledgement}-${change}.png` });
       expect(wire.requests.filter(request => request.method === 'session/setModel').map(request => request.params.config)).toEqual([original, requested]);
 
-      // Reload while the original request remains physically active. Native
-      // attach must restore both authorities, with no mutation replay.
       await page.reload();
       await connectRemote(page, fixture.endpoint, fixture.token);
       const expand = page.getByRole('button', { name: 'Home', exact: true });
       if (await expand.isVisible()) await expand.click();
       await page.locator(`button[data-session-id="${sessionId}"]`).click();
-      // Let the native attachment publish its route before dismissing the
-      // sidebar: dismissing a pending navigation deliberately cancels it.
       await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
       if (width < 600 && await collapse.isVisible()) await collapse.click();
       await expect(trigger).toContainText(selectedLabel);
@@ -391,7 +375,6 @@ for (const width of [1440, 390]) test(`switching A → B → A restores each Ses
       await expect(page.locator(`button[data-session-id="${id}"]`)).toHaveAttribute('aria-current', 'page');
       await expect(trigger).toContainText(models[index]);
       await expect(trigger).toHaveAttribute('aria-expanded','false');
-      // Empty Sessions can detach when left. Read only from the selected Session's current attachment.
       const selected = await sessionSnapshot(wire, id);
       expect(selected.model_status?.body_deferred).toBe(true);
       expect(selected.model_status?.binding_revision).toBe(first.model_status?.binding_revision);

@@ -4,9 +4,6 @@ import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../../protoco
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { traceAttemptKey } from '../../../protocol/app-server/trace-identity';
 
-// DSH loads at least 50 messages and two Turns, with a 500-message ceiling.
-// rustX transports bounded record pages, so assemble that reading window from
-// native pages rather than exposing a manual load action for each wire chunk.
 export const HISTORY_MIN_MESSAGES = 50;
 export const HISTORY_MIN_TURNS = 2;
 export const HISTORY_MAX_MESSAGES = 500;

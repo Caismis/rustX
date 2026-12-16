@@ -1,7 +1,5 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-// HoverCard: coss ui/Base UI preview-card positioning and portal behavior
-// behind rustX's grouped dwell, copy feedback and file-preview ownership rules.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject, SyntheticEvent } from 'react'
 import clsx from 'clsx'
@@ -199,8 +197,6 @@ export function HoverCard({
     }
   }, [open, previewAnchor, previewRect])
 
-  // Base UI positions the card, but the product still owns retirement when
-  // the row or file card that owns the anchor becomes hidden or clipped away.
   useEffect(() => {
     if (!open) return
     const target = previewAnchor?.current ?? rootRef.current?.querySelector<HTMLElement>('button, [role="button"]') ?? rootRef.current
@@ -217,8 +213,6 @@ export function HoverCard({
     }, { threshold: 0 })
     observer?.observe(target)
     const check = () => { if (hidden()) close() }
-    // Attribute hiding fires no scroll, resize or intersection event of its
-    // own: watch the anchor chain the way the pre-coss floating-ui wiring did.
     const visibility = new MutationObserver(check)
     for (let element: HTMLElement | null = target; element; element = element.parentElement) {
       visibility.observe(element, { attributes: true, attributeFilter: ['hidden', 'inert'] })

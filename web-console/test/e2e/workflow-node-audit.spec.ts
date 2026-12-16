@@ -315,7 +315,6 @@ for (const width of [1440, 390])
         let releaseAnalysis!: () => void, analysisRequested!: () => void;
         const heldAnalysis = new Promise<void>(resolve => { releaseAnalysis = resolve; });
         const binaryAnalysis = new Promise<void>(resolve => { analysisRequested = resolve; });
-        // Keep the new left-operand analysis in flight through the next edit.
         await page.route('**/product-host/workflow', async route => {
           const operation = route.request().postDataJSON()?.operation;
           if (operation?.kind === 'analyze' &&

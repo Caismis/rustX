@@ -179,7 +179,6 @@ it('reads an unchanged workflow at its freshly advertised native cut after the o
   expect(ui.result.current.nodes.get(fixture.roots[0].id)?.error).toBeUndefined();
   expect(ui.result.current.nodes.get(fixture.roots[0].id)?.cut).toEqual(fresh);
   expect(ui.result.current.nodes.get(fixture.roots[0].id)?.nodes).toHaveLength(2);
-  // The fresh row cut does not replace the independently retained Tool body.
   expect(refreshed.readCuts?.[fixture.calls[0].id]).toEqual(fixture.cut);
 });
 
@@ -282,7 +281,6 @@ it('Trajectory opens a WorkflowStarted-only root without nodes[0] inference and 
   });
   expect(openRunCanvas.mock.calls[0][0].runId).toBeUndefined();
 
-  // Cached detail at the SAME cut supplies typed run_id & workflow_id directly; a stale cut detail does not.
   const longRunId = {
     conversation_id: fixture.cut.conversation_id,
     origin: { type: 'tool' as const, attempt_id: `att"\\${'k'.repeat(200)}` },

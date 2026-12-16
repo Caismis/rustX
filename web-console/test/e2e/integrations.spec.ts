@@ -32,7 +32,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     let settings = page.getByRole('region', { name: 'Settings', exact: true });
     expect(await selectedSettingsPage(page)).toBe('General');
-    // Ordinary settings keep internal source paths out of the page.
     await openSettingsPage(page, 'Advanced');
     await expect(settings).not.toContainText(fixture.settings);
     settings=await openResourceModule(page,'mcp','Global');
@@ -47,8 +46,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     settings=page.getByRole('region',{name:'Settings',exact:true});
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     expect(existsSync(join(fixture.directory, 'mcp-started'))).toBe(false);
-    // Author the registered Workspace source from its draft, outside the
-    // existing Session's live MCP catalog.
     await chooseWorkspace(page, 'Workspace A');
     await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
     settings=await openResourceModule(page,'mcp','Workspace A');
@@ -57,7 +54,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     const globalMcpFile = join(fixture.directory, 'home/rustx/.agents/mcp.toml');
     const workspaceMcpFile = join(fixture.workspaceA, '.agents/mcp.toml');
     await editMcpConnection(globalMcp, 'local-fixture');
-    // Opening a Global card from a Workspace keeps the Global authoring target.
     await expect(settings.getByRole('form', { name: 'Edit MCP server', exact: true }).getByText('Global', { exact: true })).toBeVisible();
     await expect(settings.getByLabel('Command', { exact: true })).toHaveValue('python3');
     await expect(settings.getByLabel('Command', { exact: true })).toBeEnabled();
@@ -68,7 +64,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await expect(globalMcp.getByRole('listitem', { name: 'local-fixture', exact: true })).toContainText('global-fixture-command');
     expect(readFileSync(globalMcpFile, 'utf8')).toContain('global-fixture-command');
     expect(existsSync(workspaceMcpFile)).toBe(false);
-    // Only the explicit Workspace override begins a Workspace definition.
     await globalMcp.getByRole('button', { name: 'Actions for local-fixture', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Override in Workspace', exact: true }).click();
     await expect(settings.getByRole('form', { name: 'Edit MCP server', exact: true }).getByText('Workspace A', { exact: true })).toBeVisible();
@@ -83,9 +78,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     expect(readFileSync(globalMcpFile, 'utf8')).not.toContain('unused-workspace-command');
     await editMcpConnection(installedMcp, 'local-fixture');
     await settings.getByLabel('Command', { exact: true }).fill('preserved-draft');
-    // The reviewed draft must be submitted before the external edit. An edit
-    // before clicking can instead invalidate a publication-owned read and
-    // correctly prevent submission, which never exercises the native write CAS.
     invalidateNextWrite = true;
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(settings.getByRole('alert').filter({hasText:'was not saved because it changed elsewhere'})).toBeVisible();
@@ -134,7 +126,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await choose(settings, 'Exposure for todo', 'Code Mode');
     await expect(settings.getByRole('combobox', { name: 'Tool mode', exact: true })).toHaveAttribute('data-value', 'code_only');
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
-    // A committed save closes the editor; the catalog entry opens it again.
     await settings.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
     await expect(settings.getByLabel('Description',{exact:true})).toHaveValue('Independent review profile');
     const profile = readFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.toml'), 'utf8');
@@ -146,7 +137,6 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await expect(settings.getByRole('combobox', { name: 'Tool mode', exact: true })).toHaveAttribute('data-value', 'code_only');
     await expect(builtin('bash')).toHaveAttribute('data-value', 'disabled');
     await expect(settings.getByRole('combobox', { name: 'Exposure for todo' })).toHaveAttribute('data-value', 'code_mode');
-    // A clean editor's footer Cancel is disabled; leaving is the breadcrumb.
     await settings.getByRole('button',{name:'Subagents',exact:true}).click();
     await settings.screenshot({ path: test.info().outputPath('cfg3-named-agent.png') });
     await openSettingsPage(page, 'Advanced');
@@ -156,14 +146,11 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('cfg3-settings-mobile.png'), fullPage: true });
-    // A Workspace surface has no General page: appearance is set globally, from
-    // the desktop layout where the Workspace object action is reachable.
     await page.setViewportSize({ width: 1440, height: 1000 });
     await returnHome(page);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     settings=page.getByRole('region',{name:'Settings',exact:true});
     await settings.getByRole('button', { name: 'User (global)', exact: true }).click();
-    // Scope switching retains the current tab; Appearance lives on General.
     await openSettingsPage(page, 'General');
     await settings.getByRole('group', { name: 'Appearance', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
     await returnHome(page);

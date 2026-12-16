@@ -42,7 +42,7 @@ it('an explicit snapshot overlapping events installs its cut then replays only l
   s.held.add('session/checkpoint'); const read = s.client.refresh('A');
   const request = await s.waitFor('session/checkpoint', 1);
   emit(s, '3', delta()); emit(s, '4', delta(1));
-  expect(s.client.getSnapshot().views.A.cursor).toBe('2'); // Recovery pauses folding until the new exact handoff.
+  expect(s.client.getSnapshot().views.A.cursor).toBe('2');
   s.socket.success(request, {type:'checkpoint', checkpoint:checkpoint(before,'2')});
   await read;
   emit(s, '3', delta()); emit(s, '4', delta(1)); emit(s, '4', delta());
@@ -145,7 +145,7 @@ it('resync during an explicit snapshot survives acquisition and installs an exac
   const subscribe = await s.waitFor('session/subscribe', 1);
   expect(subscribe.params).toEqual({ target, after_cursor: '7' });
   expect(s.client.getSnapshot().views.A.attachment).toBe('resynchronizing');
-  emit(s, '3', delta()); // An in-flight old-registration event precedes the acquired cut.
+  emit(s, '3', delta());
   expect(s.client.getSnapshot().views.A.cursor).toBe('7');
   s.socket.success(subscribe, { type: 'subscribed', after_cursor: '7' });
   await refresh;
@@ -154,7 +154,7 @@ it('resync during an explicit snapshot survives acquisition and installs an exac
   expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
   expect(s.requests.some(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
-  emit(s, '8', delta()); // Now the registered continuation advances normally.
+  emit(s, '8', delta());
   expect(s.client.getSnapshot().views.A.cursor).toBe('8');
 });
 
@@ -192,7 +192,7 @@ it('registered native replay preceding subscribe ACK advances the cut without en
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: s.target('A'), after_cursor: '2', earliest_serviceable: '5' } });
   s.socket.success(snapshot, {type:'checkpoint', checkpoint:checkpoint(authoritative,'7')});
   const subscribe = await s.waitFor('session/subscribe', 1);
-  const acknowledgement = s.commit(subscribe); // Native registration precedes its response delivery.
+  const acknowledgement = s.commit(subscribe);
   emit(s, '3', delta()); emit(s, '8', delta()); emit(s, '8', delta());
   expect(s.client.getSnapshot().views.A).toMatchObject({ cursor: '7', attachment: 'resynchronizing' });
   expect(s.client.getSnapshot().views.A.snapshot?.attempt?.in_flight?.blocks).toEqual([]);
@@ -203,8 +203,6 @@ it('registered native replay preceding subscribe ACK advances the cut without en
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
 });
 
-// Await the actual coalesced owner so rejection is observed without sleeps or
-// a subsequent invalidation that could conceal a stale installation.
 it.each(['explicit refresh', 'resync'] as const)('snapshot Trace authority supersedes a held older read during %s', async mode => {
   const s = new Server(); servers.push(s);
   const running = traceRecord(1, { state: 'running', timing: { started_at: '2026-09-15T00:00:00Z' }, message_id: null });
@@ -247,8 +245,6 @@ it('same Session attachment replacement rejects a held Trace response', async ()
   s.held.add('session/trace'); emit(s, '1', { type: 'trace_changed' });
   const old = await s.waitFor('session/trace', 1);
   const oldWork = s.client['traces']['traceReads'].get('A')!.work;
-  // Unrelated supplementary metadata may settle after attachment readiness.
-  // Hold it so object identity measures only the retired Trace response.
   s.held.add('session/settings');s.held.add('thread/read');s.held.add('session/summary');
   await s.client.release('A'); await s.client.attach('A');
   const replacement = s.client.getSnapshot().views.A;
@@ -295,8 +291,6 @@ it.each([
   for (let cursor = 2; cursor <= invalidations + 1; cursor++) emit(s, String(cursor), { type: 'trace_changed' });
   const beforeFailure = s.client.getSnapshot().views.A;
   expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
-  // Fail immediately if the owner exits instead of dispatching the owed read;
-  // neither a timeout nor another notification establishes the ordering.
   const next = Promise.race([
     s.waitFor('session/trace', 2),
     work.then(() => { throw new Error('Trace owner exited with a read still owed'); }),
@@ -381,7 +375,7 @@ it('Agent and Job domains join cursor replay after resync without snapshot polli
   const installed = s.client.getSnapshot().views.A.snapshot!;
   emit(s, '3', { type: 'job_updated', position:0, job: { handle: '1000', job_id: 'job-1', tool_id: 'bash', tool_name: 'bash', state: 'succeeded' } });
   emit(s, '4', { type: 'agent_updated', position:0, agent: incrementalAgent('activation-2') });
-  emit(s, '4', { type: 'agent_updated', position:0, agent: incrementalAgent() }); // duplicate cannot retarget
+  emit(s, '4', { type: 'agent_updated', position:0, agent: incrementalAgent() });
   s.socket.success(waitRequest, { type: 'agent_wait', agent_id: 'durable-child', activation_id: 'activation-1', outcome: 'succeeded' });
   expect((await waiting).activation_id).toBe('activation-1');
   expect(s.requests.filter(row => row.request.method === 'agent/wait')).toHaveLength(1);

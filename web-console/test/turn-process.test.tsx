@@ -18,7 +18,6 @@ it('folds only native completed membership across steering and interleaved Attem
   for (const text of ['Answer first', 'Answer final', 'Answer live', 'steering']) expect(screen.getByText(text).closest('[hidden]')).toBeNull();
   fireEvent.click(folded);
   expect(screen.getAllByRole('button', { name: 'Analysis completed' })[0].closest('[hidden]')).toBeNull();
-  // A settled Attempt's reasoning sits in its Harness step group until opened.
   const steps = screen.getAllByRole('button', { name: 'Analysis completed' });
   expect(steps).toHaveLength(3);
   for (const step of steps) fireEvent.click(step);
@@ -125,7 +124,7 @@ it.each(['failed', 'cancelled', 'timed_out', 'limit_exceeded'] as const)('native
   const control = screen.getByRole('button', { name: label });
   const identity = control.getAttribute('data-turn-process');
   expect(control.closest('[data-chat-turn-owner]')?.getAttribute('data-chat-turn-owner')).toBe(`turn:${identity}`);
-  expect(control.closest('[data-chat-anchor-key]')).toBeNull(); // Native cursor 2 is outside this terminal-only page.
+  expect(control.closest('[data-chat-anchor-key]')).toBeNull();
   expect(identity).toBe(JSON.stringify(['c', 'failed-native']));
   expect(control.getAttribute('data-turn-process-messages')).toBe('2');
   expect(control.getAttribute('data-turn-process-tool-calls')).toBe('1');
@@ -148,7 +147,6 @@ it.each(['failed', 'cancelled', 'timed_out', 'limit_exceeded'] as const)('native
   const later = row('later', { ...process('later', 'later'), control_cursor: '6' }); later.cursor = '6';
   ui.rerender(<AgentTranscript snapshot={{ ...state, transcript: { entries: [...reconstructed, later] } }}/>);
   expect(screen.getByRole('button', { name: label })).toBe(control);
-  // An isolated member page is independently resolvable without the terminal row.
   ui.rerender(<AgentTranscript snapshot={{ ...state, transcript: { entries: [intermediate] } }}/>);
   expect(screen.getByRole('button', { name: label })).toBe(control);
   expect(control.getAttribute('data-turn-process-messages')).toBe('2');
@@ -180,10 +178,6 @@ it('native successful completion identifies its exact inline member while a nume
 });
 
 it('a settled Turn first shown from its canonical head folds behind its disclosure once the durable transcript holds it', () => {
-  // Browser acceptance interacts with this settled presentation: until the
-  // source-owned transcript window holds the Message, its process is shown
-  // directly with no disclosure; the durable entry then replaces those seats
-  // with a collapsed Turn disclosure over closed step groups.
   const owner = { ...process('image', 'final'), tool_call_count: 1 };
   const call = { role: 'assistant' as const, id: 'call', content: [{ type: 'reasoning' as const, text: 'Thought call' }, { type: 'text' as const, text: 'Answer call' }] };
   const final = { role: 'assistant' as const, id: 'final', content: [{ type: 'text' as const, text: 'Answer final' }] };

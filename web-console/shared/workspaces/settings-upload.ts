@@ -4,7 +4,6 @@ import { WorkspaceHostError, type WorkspaceConfigurationCommit, type WorkspaceCo
 
 export const SETTINGS_CHUNK_BYTES = 64 * 1024;
 export const SETTINGS_CHUNK_BASE64 = 4 * Math.ceil(SETTINGS_CHUNK_BYTES / 3);
-// The chunk route carries only a canonical UUID, an exact offset and padded base64.
 export const SETTINGS_CHUNK_BODY = SETTINGS_CHUNK_BASE64 + JSON.stringify({
   upload_id: '0'.repeat(36), offset: Number.MAX_SAFE_INTEGER, data: '',
 }).length;
@@ -39,9 +38,7 @@ export async function writeWorkspaceSettings(transport: SettingsUpload, id: stri
       throw new WorkspaceHostError('Workspace settings acknowledgement lost', undefined, true);
     }
   } catch (cause) {
-    // Commit consumes its upload even on rejection. Abort also covers failures
-    // before dispatch. Disconnect and native idle expiry own lost aborts.
-    try { await transport.abort({ upload_id }); } catch { /* Preserve the original failure. */ }
+    try { await transport.abort({ upload_id }); } catch {  }
     throw cause;
   }
 }

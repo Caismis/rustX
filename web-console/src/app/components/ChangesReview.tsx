@@ -238,7 +238,6 @@ export function ChangeComparison({ request, index, visible = true, preview = fal
   const identity = JSON.stringify([request.target, request.attemptId, absoluteIndex]);
   const [retry, setRetry] = useState(0);
   const state = useReadSnapshot<{ comparison?: FileComparison | null; error?: boolean }>((signal, publish, previous) => {
-    // A settled comparison survives tab switches. An abandoned read restarts on return.
     if (previous) return;
     const owned = () => !signal.aborted && request.owned();
     void request.client.request({ method: 'conversation/changeDiff', params: { target: request.target, attempt_id: request.attemptId, index: absoluteIndex } }, 'workspace_change_diff', undefined, owned, signal)

@@ -40,8 +40,6 @@ export function orderedKeys(document: WorkflowDocument, target: WorkflowOrderTar
 type RewriteBlock = (block: BlockPath) => BlockPath | undefined;
 type RewriteNode = (node: WorkflowNodeAddress) => WorkflowNodeAddress | undefined;
 
-/** Metadata and executable structural edits are one document transaction.
- * A note is removed only when its owning Block is removed. */
 function rewrite(editor: WorkflowEditorMetadata | null | undefined, block: RewriteBlock, node: RewriteNode,
   fields: (target: WorkflowOrderTarget, fields: string[]) => string[] = (_, fields) => fields,
   orderTarget: (target: WorkflowOrderTarget) => WorkflowOrderTarget | undefined = target => target): WorkflowEditorMetadata | null | undefined {
@@ -54,8 +52,6 @@ function rewrite(editor: WorkflowEditorMetadata | null | undefined, block: Rewri
     if ('address' in target) { const address = node(target.address); return address ? [{ ...entry, fields: fields(entry.target, entry.fields), target: { ...target, address } }] : []; }
     const path = block(target.block); return path ? [{ ...entry, target: { ...target, block: [...path] } }] : [];
   });
-  // A stale destination entry is authored content too. Refuse a collision,
-  // rather than erase it or let a rename silently replace it.
   for (const identities of [nodes.map(n => n.address), orders.map(o => o.target)]) {
     const keys = identities.map(identity => JSON.stringify(identity));
     if (new Set(keys).size !== keys.length) throw new CommandRejected('duplicate_identifier');
@@ -66,7 +62,6 @@ function rewrite(editor: WorkflowEditorMetadata | null | undefined, block: Rewri
 
 function within(block: BlockPath, parent: BlockPath): boolean { return block.length >= parent.length && sameBlockPath(block.slice(0, parent.length), parent); }
 
-/** Test the original destination, including metadata with no source counterpart. */
 function refuseOccupiedPresentation(document: WorkflowDocument, block: (path: BlockPath) => boolean, node: (address: WorkflowNodeAddress) => boolean,
   order: (order: WorkflowFieldOrder) => boolean = () => false): void {
   const editor = document.editor;

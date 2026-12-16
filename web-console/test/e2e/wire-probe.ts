@@ -9,8 +9,6 @@ import { RpcFailure } from '../../src/client/errors';
 type NativeRead = 'session/checkpoint' | 'session/effectiveConfiguration';
 type NativeReadResult<M extends NativeRead> = Extract<MethodResult, { type: M extends 'session/checkpoint' ? 'checkpoint' : 'effective_configuration' }>;
 
-/** Observe the real socket; hold replies or lose a committed acknowledgement.
- * No snapshots, notifications, or semantic results are manufactured here. */
 export async function wireProbe(page: Page, observer?: {
   notification?: (notification: Notification) => void;
   result?: (result: MethodResult) => void;
@@ -20,8 +18,6 @@ export async function wireProbe(page: Page, observer?: {
   const responses: { id: string | number; method: string; result: any }[] = [];
   const requestTimes = new Map<string | number, number>();
   const notifications: { method: string; params: any }[] = [];
-  // Immutable lineage metadata from real native reads, never a guessed ID or
-  // attachment authority. It remains valid across physical reconnections.
   const threadSessions = new Map<string, string>();
   let lose: string | undefined;
   let lost = 0;
@@ -43,8 +39,6 @@ export async function wireProbe(page: Page, observer?: {
     const attaching = new Map<string | number, string>();
     const nodeReads = new Map<string | number, string>();
     const reads = new Map<string, { message: string; resolve: (result: MethodResult) => void; reject: (error: Error) => void }>();
-    // The test is a second writer on the browser's physical connection. Share
-    // its real six ordinary slots without throttling the browser's own traffic.
     const ordinary = new Map<string | number, { message: string | Buffer; forwarded: boolean }>();
     const waitingReads: string[] = [];
     let activeRead: string | undefined;
@@ -52,7 +46,6 @@ export async function wireProbe(page: Page, observer?: {
     const forwardedOrdinary = () => Array.from(ordinary.values()).filter(request => request.forwarded).length;
     const pump = () => {
       if (retired) return;
-      // Repay capacity borrowed from the browser before another artificial read.
       for (const request of ordinary.values()) {
         if (request.forwarded || forwardedOrdinary() + (activeRead ? 1 : 0) >= 6) continue;
         request.forwarded = true;
@@ -99,7 +92,6 @@ export async function wireProbe(page: Page, observer?: {
         requestTimes.set(request.id, performance.now());
         requests.push(request); methods.set(request.id, request.method);
         if (request.method === 'session/node') nodeReads.set(request.id, request.params.session_id);
-        // A replacement claim must publish its own real ACK before direct reads.
         if (request.method === 'thread/resume') {
           const sessionId = threadSessions.get(request.params.threadId);
           if (!sessionId) throw new Error('Thread resume requires observed native Session/Node metadata.');
@@ -108,8 +100,6 @@ export async function wireProbe(page: Page, observer?: {
           attaching.set(request.id, sessionId);
         }
         if (Object.hasOwn(METHOD_POLICY, request.method) && requestLane(request.method as MethodName) === 'rpc') {
-          // Only a probe-caused extra occupant may wait. A browser's own
-          // seventh request still reaches Native and exposes its real refusal.
           const forwarded = !(activeRead && ordinary.size < 6 && forwardedOrdinary() + 1 >= 6);
           ordinary.set(request.id, { message, forwarded });
           if (forwarded) server.send(message);
@@ -136,7 +126,6 @@ export async function wireProbe(page: Page, observer?: {
         pump();
         return;
       }
-      // Native has settled this association even when the test holds its ACK.
       ordinary.delete(response.id);
       if (response.method) notifications.push(response);
       const method = methods.get(response.id);
@@ -147,8 +136,6 @@ export async function wireProbe(page: Page, observer?: {
         if (response.method) observer?.notification?.(response);
         if (method && response.result) observer?.result?.(response.result);
         const observation = attachedSession ? attachments.get(attachedSession) : undefined;
-        // A late held ACK still reaches the real browser, but only the newest
-        // request of this Session may satisfy its current-target barrier.
         if (observation && observation.requestId === response.id) {
           if (response.result?.type === 'attached') {
             observation.target = response.result.target;
@@ -181,7 +168,6 @@ export async function wireProbe(page: Page, observer?: {
         if (method === lose && response.result) {
           lose = undefined; lost++;
           retire();
-          // Closing forces immediate uncertainty; no wall-clock request timeout.
           socket.close({ code: 1011, reason: 'Acceptance: committed acknowledgement lost' });
           server.close();
           return;
@@ -192,9 +178,6 @@ export async function wireProbe(page: Page, observer?: {
     });
   });
   return { requests, responses, notifications, requestTimes,
-    /** Fold only the current checkpoint's real registration, including typed
-     * patches. Missing or duplicate cursors are fixture failures, not repaired
-     * with history pages or another registration's replay. */
     projection(target: AttachmentTarget) {
       const newest = [...responses].reverse();
       const checkpoint = newest.find(row => row.method === 'session/checkpoint'
@@ -213,9 +196,6 @@ export async function wireProbe(page: Page, observer?: {
       }
       return snapshot;
     },
-    /** A real Attach ACK delivered on the current physical browser transport.
-     * Historical responses remain available for assertions and request counts.
-     * Held/lost replies and replies from retired sockets cannot satisfy this barrier. */
     attachedTarget(sessionId: string) {
       if (!currentAttachedTarget) return Promise.reject(new Error('Attached target requires a browser transport.'));
       return currentAttachedTarget(sessionId);
@@ -226,8 +206,6 @@ export async function wireProbe(page: Page, observer?: {
       const index = method === undefined ? 0 : held.findIndex(reply => reply.method === method);
       if (index >= 0) held.splice(index, 1)[0]?.send();
     },
-    /** Existing native read RPCs use the browser's physical connection.
-     * Probe IDs never enter its client; no authority or result is manufactured. */
     async read<M extends NativeRead>(method: M, target: AttachmentTarget): Promise<NativeReadResult<M>> {
       if (!nativeRead) throw new Error('Native read requires a browser transport.');
       const result = await nativeRead(method, { target });

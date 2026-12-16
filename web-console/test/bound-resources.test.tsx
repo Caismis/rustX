@@ -354,8 +354,6 @@ it.each(['failed', 'client'] as const)('revokes a Skill transfer after the next 
     const before = requests;
     rechecking = true;
 
-    // A new source observation triggers the scoped catalog on the same Session
-    // without remounting the page through its manual Refresh.
     await act(async () => {
       configurationSystem(subject.client).settingsTarget(workspaceSettingsTarget('A', 'A'), () => host).send({ type: 'REFRESH' });
     });

@@ -14,8 +14,6 @@ import { Server, snapshot, endpoint } from './fixture';
 import { modelPreferences, NewSessionModelPreference } from '../src/app/model-preference';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 let server: Server;
-// These catalog tests model a browser without a saved preference. The real
-// preference/creation interaction is covered by the production browser fixture.
 beforeEach(() => { vi.spyOn(modelPreferences(), 'read').mockImplementation(new NewSessionModelPreference().read); });
 afterEach(() => { cleanup(); server?.client.disconnect(); vi.restoreAllMocks(); });
 const capabilities = { inputModalities: ['text' as const], outputModalities: ['text' as const], jsonSchemaOutput: false };
@@ -24,16 +22,11 @@ function nativeModel(model: string, profiles: string[] = [], defaultProfile?: st
     profiles: profiles.map(id => ({ id })), ...(defaultProfile ? { defaultProfile } : {}), credentialSource: { type: 'environment', variable: 'KEY' } };
 }
 const authored = { provider: 'transport', id: 'wire', context_window: '128000', max_output_tokens: 8192, capabilities: { input_modalities: ['text' as const], output_modalities: ['text' as const], json_schema_output: false } };
-/** A Workspace source read whose configuration documents name a model the
- * native Session catalog does not publish, and whose catalog carries native
- * reasoning vocabulary the documents never mention. */
 function workspaceSource(session_models: SourceSettings['session_models'] = { kind: 'available', default_model: { model: 'fixture/native' }, catalog: { models: [nativeModel('fixture/native', ['low', 'high'], 'high'), nativeModel('fixture/second')] } }): SourceSettings {
   return { ...cfg3Source(), target: { kind: 'workspace', directory: '/workspace' }, prospective_approval_mode: 'plan',
     resolved: { models: { 'fixture/configuration-only': authored, 'fixture/native': authored } }, session_models };
 }
 async function mount({ current = () => true, source = workspaceSource(), configureWorkspace, ready = true, workspaceHost }: { workspaceHost?: Partial<ProductHostWorkspaces>; current?: () => boolean; source?: SourceSettings; configureWorkspace?: (id: string) => Promise<{ kind: 'read'; projection: SourceSettings }>; ready?: boolean } = {}) {
-  // As in App, the route fence is a new function for every connection
-  // generation, so every transport transition hands the composer a new one.
   function Composer({visible = true, binding = 'draft'}: {visible?: boolean; binding?: string}) {
     const generation = useSyncExternalStore(server.client.subscribe, () => server.client.getSnapshot().generation);
     const fenced = useMemo(() => () => current(), [generation]);
@@ -87,7 +80,6 @@ it('returning to a retained composer and starting a new draft each reread the Wo
   expect(host.configureWorkspace).toHaveBeenCalledTimes(1);
   await present({visible:true});
   await waitFor(() => expect(host.configureWorkspace).toHaveBeenCalledTimes(2));
-  // A reread updates choices without replacing the editor or explicit draft intent.
   expect(screen.getByRole('textbox', {name:'Message'})).toBe(input);
   expect(input).toHaveProperty('value', 'Preserved draft');
   expect(screen.getByRole('button', {name:'Model and thinking effort'}).textContent).toContain('fixture/second');
@@ -156,8 +148,6 @@ it('confirmed create survives transport replacement without publishing an unadmi
   server.handlers.set('thread/start', () => ({  thread: threadFor({ id: 'native-committed', active_node: 'node-native', active_conversation_id: 'conversation-native', node_count: 1, created_at: '0', updated_at: '0' }), type: 'session_transition', session: { id: 'native-committed', active_node: 'node-native', active_conversation_id: 'conversation-native', node_count: 1, created_at: '0', updated_at: '0' } }));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
   const request = await server.waitFor('thread/start', 1);
-  // Deliver the acknowledgement first; the transport replacement then occurs
-  // before the client owner starts its next, separately fenced continuation.
   await act(async () => { server.reply(request); await Promise.resolve(); server.socket.close(); });
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('native-committed'));
   expect(opened).not.toHaveBeenCalled();
@@ -188,7 +178,6 @@ it('offers exactly the native Session catalog, in native order, never a configur
   expect(modelChoices()).toEqual(['fixture/native', 'fixture/second']);
   expect(screen.queryByRole('menuitemradio', { name: 'fixture/configuration-only' })).toBeNull();
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'fixture/native' })));
-  // The native default profile is shown as published, not invented.
   expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toBe('fixture/nativehigh');
   fireEvent.click(screen.getByRole('button', { name: 'Model and thinking effort' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'Thinking effort' }));
@@ -232,8 +221,6 @@ it('an obsolete Workspace catalog read cannot replace the current Workspace cata
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Choose Workspace' })));
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace B' })));
   await openModelMenu();
-  // Choosing the Workspace starts an asynchronous Host-owned catalog read;
-  // wait for that read rather than assuming the click itself yielded it.
   await waitFor(() => expect(modelChoices()).toEqual(['fixture/current-workspace']));
   expect(screen.getAllByRole('status').some(row => row.textContent?.includes('fixture/native is unavailable'))).toBe(true);
   await act(async () => obsolete.resolve({ kind: 'read', projection: workspaceSource({ kind: 'available', default_model: { model: 'fixture/native' }, catalog: { models: [nativeModel('fixture/obsolete-workspace')] } }) }));
@@ -323,8 +310,6 @@ it('a draft Session pins or follows the native default Profile exactly as chosen
     expect(screen.getByRole('menuitemradio', { name: current }).getAttribute('aria-checked')).toBe('true');
     await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name })));
   };
-  // Repeated default choices stay local; another strength pins its exact
-  // native Profile, and the named default clears that pin again.
   await profileRow('high', 'high');
   await profileRow('high', 'high');
   await profileRow('low', 'high');
@@ -359,14 +344,11 @@ it('the persisted new-Session preference keeps a pinned Profile and an absent on
     expect(reloaded.read(authority)).toEqual({ model: 'fixture/native' });
     expect(Object.hasOwn(reloaded.read(authority)!, 'profile')).toBe(false);
   }
-  // Returning a pinned preference to the Model default persists as absent.
   reloaded.select('authority-a', { model: 'fixture/native' });
   expect(new NewSessionModelPreference(storage).read('authority-a')).toEqual({ model: 'fixture/native' });
 });
 
 it('a persisted Profile the catalog stops declaring blocks Send until it is cleared explicitly, then creates the Session without it', async () => {
-  // A preference saved while `example/chat` declared `fast`, read after reload
-  // against a catalog whose same Model declares no Profiles.
   const stored = new Map([['rustx-new-session-model-v1', JSON.stringify({ [endpoint]: { model: 'example/chat', profile: 'fast' } })]]);
   const reloaded = new NewSessionModelPreference({ getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } });
   vi.mocked(modelPreferences().read).mockImplementation(reloaded.read);
@@ -378,13 +360,11 @@ it('a persisted Profile the catalog stops declaring blocks Send until it is clea
   await waitFor(() => expect(screen.getByText(/not in this Workspace's native model catalog/)).toBeTruthy());
   expect(send().disabled).toBe(true);
   expect(trigger().textContent).toBe('example/chatfast');
-  // Choosing the selected Model keeps the stale pin.
   fireEvent.click(trigger());
   expect(screen.getByText('Thinking effort fast is unavailable for example/chat in this Workspace.')).toBeTruthy();
   if (document.querySelector('[data-model-menu]')?.getAttribute('data-pane') === 'root') fireEvent.click(screen.getByRole('menuitem', { name: 'Model' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'example/chat' })));
   expect(send().disabled).toBe(true);
-  // The explicit recovery action clears only the pin.
   fireEvent.click(trigger());
   fireEvent.click(screen.getByRole('menuitem', { name: 'Thinking effort' }));
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'Use model defaults' })));
@@ -396,7 +376,6 @@ it('a persisted Profile the catalog stops declaring blocks Send until it is clea
   await act(async () => fireEvent.click(send()));
   expect((await server.waitFor('thread/start', 1)).params).toMatchObject({ submission: true, settings: { cwd: '/workspace', model: { model: 'example/chat' } } });
   expect(methods().filter(method => method === 'thread/start' || method === 'session/setModel')).toEqual(['thread/start']);
-  // The committed creation persists the recovered intent: no Profile at all.
   expect(JSON.parse(stored.get('rustx-new-session-model-v1')!)).toEqual({ [endpoint]: { model: 'example/chat' } });
   expect(new NewSessionModelPreference({ getItem: key => stored.get(key) ?? null, setItem: () => {} }).read(endpoint)).toEqual({ model: 'example/chat' });
 });

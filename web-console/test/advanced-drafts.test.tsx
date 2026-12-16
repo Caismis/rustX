@@ -9,8 +9,6 @@ import { boundedSettings, Server } from './fixture';
 import { cfg3Source } from './cfg3-data';
 import { openSettingsNavigation, SettingsSurface } from './settings-harness';
 
-// Advanced stages structured edits until its page Save. Neither leaving for
-// Connection nor switching environment variables may lose a staged edit.
 let server: Server;
 beforeEach(() => { localStorage.clear(); server = new Server(); });
 afterEach(() => { cleanup(); localeController.setLocale('en'); server.client.disconnect(); });
@@ -104,7 +102,6 @@ it('Save commits every staged environment value, including one whose variable is
   };
   stage('SERVICE_A_TOKEN', 'a-secret');
   stage('SERVICE_B_TOKEN', 'b-secret');
-  // The earlier staged value stays listed on the page its Save commits.
   expect(screen.getByRole('group', { name: 'Environment SERVICE_A_TOKEN' })).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));

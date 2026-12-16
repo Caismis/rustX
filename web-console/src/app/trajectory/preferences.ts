@@ -18,7 +18,7 @@ class BooleanPreferenceStore {
         const parsed = JSON.parse(raw);
         if (typeof parsed === 'boolean') this.value = parsed;
       }
-    } catch { /* Ignore unavailable or corrupt storage. */ }
+    } catch {  }
   }
 
   getSnapshot = () => this.value;
@@ -29,7 +29,7 @@ class BooleanPreferenceStore {
   set = (next: boolean) => {
     if (this.value === next) return;
     this.value = next;
-    try { browserStorage()?.setItem(this.key, JSON.stringify(next)); } catch { /* Ignore quota/storage errors. */ }
+    try { browserStorage()?.setItem(this.key, JSON.stringify(next)); } catch {  }
     this.listeners.forEach(listener => listener());
   };
 }

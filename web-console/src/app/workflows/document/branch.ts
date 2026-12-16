@@ -6,7 +6,7 @@ export function conditionsOf(condition: Predicate): readonly Predicate[] {
 }
 /** Shared card/handle geometry, so every CASE keeps its own aligned exit. */
 export function branchGeometry(node: Branch) {
-  let offset = 53; // border + padding + header + body margin
+  let offset = 53;
   const cases = node.cases.map(item => {
     const top = offset + 12;
     offset += 24 + conditionsOf(item.condition).length * 26;

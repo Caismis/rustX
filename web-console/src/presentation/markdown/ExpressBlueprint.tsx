@@ -91,7 +91,6 @@ export default function ExpressBlueprint({ source }: { source: string }) {
     const delta = deferred.slice(draft.source.length);
     if (!delta) return;
     draft.source = deferred;
-    // Render geometry only. Draft props never reach a renderer or event handler.
     let changed = false;
     try {
       for (const part of draft.stream.feed(delta)) {
@@ -107,7 +106,6 @@ export default function ExpressBlueprint({ source }: { source: string }) {
         }
       }
     } catch {
-      // A rejected stream can still finish through the settled chat renderer.
     }
     if (changed) setTree(blueprint(draft.components));
   }, [deferred]);

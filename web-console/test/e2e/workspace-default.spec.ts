@@ -48,7 +48,7 @@ for (const width of [1440, 390]) test(`startup and Home use registered Workspace
     passed = true;
   } finally {
     classification.resolve(); await page.close(); await native.shutdown();
-    const report = await fixture.stop(false); // Navigation deliberately makes no provider request.
+    const report = await fixture.stop(false);
     if (passed) expect(report.requestCount).toBe(0);
   }
 });
@@ -81,8 +81,6 @@ for (const width of [1440, 390]) test(`unsent manual Workspace choice survives r
     await expectDraftA(page);
     expect(wire.requests.filter(request => request.method === 'thread/start')).toHaveLength(0);
     await page.reload(); await connectRemote(page, fixture.endpoint, fixture.token); await expectDraftA(page);
-    // Exercise the composer's chooser too, then restore the older Workspace A
-    // even though Native still reports the more recent Session in Workspace B.
     const picker = page.getByRole('button', { name: 'Choose Workspace', exact: true });
     await picker.click(); await page.getByRole('menuitem', { name: 'Workspace B', exact: true }).click();
     await picker.click(); await page.getByRole('menuitem', { name: 'Workspace A', exact: true }).click();
@@ -94,8 +92,6 @@ for (const width of [1440, 390]) test(`unsent manual Workspace choice survives r
     const context = page.context(); await page.close();
     fresh = await context.newPage(); await fresh.setViewportSize({ width, height: 1000 }); observe(fresh);
     await routeWorkspaceHost(fresh, fixture); const restartedWire = await wireProbe(fresh);
-    // A new origin has no localStorage from the first page. The persisted Host
-    // preference must restore A even when the Web carrier's port changes.
     await fresh.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? '5174'}/`); await connectRemote(fresh, fixture.endpoint, fixture.token); await expectDraftA(fresh);
     await expect(fresh).toHaveTitle(/rustX/i);
     await fresh.getByRole('textbox', { name: 'Message', exact: true }).fill('Restored Workspace A before sending');

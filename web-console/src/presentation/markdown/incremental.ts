@@ -60,14 +60,6 @@ export interface IncrementalBlocks {
   readonly generation: number
 }
 
-/**
- * A block's render key: its absolute source start offset. A position-less
- * node (a grammar is free to omit positions) falls back to a negative
- * list-index key — unique within one update's tail, which is the only place
- * the fallback can occur: freezing requires the cut block's position, so a
- * position-less parse keeps every block in the tail (real grammars always
- * stamp positions and never take this path).
- */
 function blockKey(node: RootContent, base: number, index: number): number {
   const offset = node.position?.start.offset
   return offset === undefined ? -(index + 1) : base + offset
@@ -86,7 +78,6 @@ interface OpenFenceState {
   readonly endedWithCarriageReturn: boolean
 }
 
-/** Return the first line terminator at or after `start`, including a CRLF pair. */
 function lineTerminatorEnd(text: string, start: number): number | undefined {
   for (let index = start; index < text.length; index += 1) {
     const char = text[index]
@@ -96,10 +87,6 @@ function lineTerminatorEnd(text: string, start: number): number | undefined {
   return undefined
 }
 
-/**
- * Source prefix before the last completed line. Keeping that line beside the
- * current partial line lets the grammar retain its trailing-newline semantics.
- */
 function committableLinePrefixLength(text: string): number {
   let previousEnd = 0
   let end = 0
@@ -118,7 +105,6 @@ function committableLinePrefixLength(text: string): number {
   return previousEnd
 }
 
-/** Exact source terminator ending a non-empty committable prefix. */
 function trailingLineTerminator(text: string): '\n' | '\r' | '\r\n' {
   return text.endsWith('\r\n') ? '\r\n' : text.endsWith('\r') ? '\r' : '\n'
 }
@@ -142,7 +128,6 @@ function containsClosingFence(text: string, marker: '`' | '~', markerLength: num
   return false
 }
 
-/** Advance an mdast point across one append while treating a split CRLF as one line ending. */
 function advancePoint(
   point: OpenFenceState['end'],
   appended: string,
@@ -268,8 +253,6 @@ export class IncrementalMarkdownParser {
       ? ''
       : this.fenceValue(state, pending.slice(0, stableLength))
     if (stableValue === undefined) return undefined
-    // OpenFenceState is private and is installed only from this exact retained
-    // code entry; updates replace that entry with another positioned Code.
     const block = state.tail[state.codeIndex] as PositionedBlock
     const previousNode = block.node as Code & { position: NonNullable<Code['position']> }
     const end = advancePoint(

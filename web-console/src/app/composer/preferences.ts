@@ -9,13 +9,13 @@ export class ComposerPreferences {
   private value: BusyEnterBehavior = 'queue';
   private readonly listeners = new Set<() => void>();
   constructor(private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = browserStorage()) {
-    try { if (storage?.getItem(COMPOSER_PREFERENCE_KEY) === 'steer') this.value = 'steer'; } catch { /* Queue is the safe default. */ }
+    try { if (storage?.getItem(COMPOSER_PREFERENCE_KEY) === 'steer') this.value = 'steer'; } catch {  }
   }
   getSnapshot = () => this.value;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   setBusyEnter(value: BusyEnterBehavior) {
     if (value !== 'queue' && value !== 'steer') return;
-    try { this.storage?.setItem(COMPOSER_PREFERENCE_KEY, value); } catch { /* Live use remains available. */ }
+    try { this.storage?.setItem(COMPOSER_PREFERENCE_KEY, value); } catch {  }
     if (this.value === value) return;
     this.value = value;
     for (const listener of this.listeners) listener();

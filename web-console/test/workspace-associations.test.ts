@@ -58,7 +58,7 @@ it('retains confirmed evidence during cloned, title-only, reordered and disconne
   await f.observed(2);
   expect(f.owner.getSnapshot().entries.get('A')).toMatchObject({ confirmed, status: 'refreshing' });
   expect(f.host.resolveWorkspace).not.toHaveBeenCalled(); expect(f.host.registerClientWorkspace).not.toHaveBeenCalled();
-  f.stop(); expect(f.listeners.size).toBe(1); // The browser-lifetime Shell authority observer remains.
+  f.stop(); expect(f.listeners.size).toBe(1);
   f.navigation.stop(); expect(f.listeners.size).toBe(0);
 });
 it('retains recent native activity across metadata searches without another classification read', async () => {
@@ -237,7 +237,6 @@ it.each(['success', 'failure'])('current demand settles independently of obsolet
   const f = await fixture(); const old = f.reads[0];
   expect(f.capacity()).toEqual({ active: 1, maxActive: 1 });
   const lists = vi.mocked(f.host.listWorkspaces).mock.calls.length;
-  // The same native observable update as pagination/search, with no refresh.
   f.publish({ sessions: [row('X', '/B')] });
   expect(f.reads).toHaveLength(2);
   const fresh = await f.observed(2);
@@ -249,7 +248,7 @@ it.each(['success', 'failure'])('current demand settles independently of obsolet
   const current = f.owner.getSnapshot().entries.get('X')?.confirmed;
   expect(current).toEqual({ workspaceId: 'B' });
   expect(f.owner.getSnapshot().status).toBe('ready');
-  expect(f.capacity().active).toBe(1); // A is still unanswered after B is ready.
+  expect(f.capacity().active).toBe(1);
   await act(async () => {
     if (outcome === 'success') old.gate.resolve([{ authorized: true, workspaceId: 'A' }, { authorized: true, workspaceId: 'B' }]);
     else old.gate.reject(new Error('obsolete'));
@@ -268,14 +267,12 @@ it('read completion releases only its own slot while newer reads cover current d
   expect(f.reads).toHaveLength(2); const b = f.reads[1];
   f.publish({ sessions: [row('Y', '/A')] });
   expect(f.reads).toHaveLength(2); expect(f.owner.getSnapshot().status).toBe('pending');
-  // A's cleanup must leave B tracked. Its freed slot starts C's queued demand.
   a.gate.resolve([{ authorized: true, workspaceId: 'A' }, { authorized: true, workspaceId: 'B' }]);
   const c = await f.observed(3); expect(c.cwds).toEqual(['/A']);
   f.publish({ sessions: [row('Z', '/B')] });
   expect(f.reads).toHaveLength(3); expect(f.capacity()).toEqual({ active: 2, maxActive: 2 });
   c.gate.resolve([{ authorized: true, workspaceId: 'A' }]);
   const d = await f.observed(4); expect(d.cwds).toEqual(['/B']);
-  // B settles after A and C, but cannot remove D or start a duplicate D.
   await act(async () => b.gate.resolve([{ authorized: true, workspaceId: 'B' }]));
   expect(f.owner.getSnapshot().status).toBe('pending'); expect(f.reads).toHaveLength(4);
   f.publish({ sessions: [row('Z', '/B'), row('B')] });
@@ -294,7 +291,6 @@ it.each(['different', 'equivalent'] as const)('mutation completion validates %s 
   else await f.authority.observe();
   if (kind === 'different') { const read = await f.observed(2); const ready = settled(f.owner); read.gate.resolve([{ authorized: true, workspaceId: 'A' }, { authorized: true, workspaceId: 'B' }]); await ready; }
   vi.mocked(f.host.listWorkspaces).mockRejectedValue(new Error('reread failed'));
-  // A navigation decision never defines Product Host mutation validity.
   f.navigation.invalidate();
   const before = f.owner.getSnapshot();
   expect(commit.commit('A')).toBe(kind === 'equivalent');
@@ -316,17 +312,14 @@ it('captureMutation(catalog) refuses a capability for a catalog outside the acce
   const rendered = f.owner.getSnapshot().catalog!;
   const intent = f.owner.captureMutation(rendered)!;
   expect(intent.scope).toEqual({ authorityId: 'host-1', endpoint });
-  // The accepted Host scope is replaced after the action was rendered from A.
   vi.mocked(f.host.listWorkspaces).mockResolvedValue(catalog('host-2'));
   await act(async () => { await f.authority.observe(); });
   const replacement = f.owner.getSnapshot().catalog!;
   expect(replacement.authorityId).toBe('host-2');
-  // A capability is only obtainable from the exact catalog that rendered the action.
   expect(f.owner.captureMutation(rendered)).toBeUndefined();
   expect(intent.current()).toBe(false);
   expect(intent.commit('A')).toBe(false);
   expect(f.owner.captureMutation(replacement)).toMatchObject({ scope: { authorityId: 'host-2', endpoint } });
-  // The stale intent reaches no Product Host metadata write.
   expect(f.host.renameWorkspace).not.toHaveBeenCalled();
   expect(f.host.registerClientWorkspace).not.toHaveBeenCalled();
   expect(f.host.removeWorkspace).not.toHaveBeenCalled();
@@ -348,7 +341,6 @@ it.each(['success', 'failure'] as const)('same-Host mutation survives native rep
   vi.mocked(f.host.listWorkspaces)
     .mockImplementationOnce(signal => { preCommitSignal = signal; return r1.promise; })
     .mockReturnValueOnce(r2.promise);
-  // Only native identity changes. H1/E is still current while its display baseline is absent.
   f.publish({ authorityId: 'native-2', authorityRevision: 1, generation: 2 });
   expect(f.owner.getSnapshot().catalog).toBeUndefined();
   expect(preCommitSignal?.aborted).toBe(false);
@@ -358,7 +350,6 @@ it.each(['success', 'failure'] as const)('same-Host mutation survives native rep
   expect(replaced).not.toHaveBeenCalled();
   completion.resolve();
   expect(await mutation).toBe(true);
-  // These assertions precede both catalog answers: commit retired R1 and started R2.
   expect(preCommitSignal?.aborted).toBe(true);
   expect(f.host.listWorkspaces).toHaveBeenCalledTimes(3);
   expect(f.owner.getSnapshot().catalog).toBeUndefined();
@@ -458,7 +449,6 @@ it('selecting off-page demand after a satisfied 32-row page reads only that cwd 
   expect(f.host.listWorkspaces).toHaveBeenCalledTimes(lists); expect(f.reads).toHaveLength(3); f.stop();
 });
 
-/** Catalog reads answered by the test, in call order; `started(n)` resolves when read n begins. */
 function heldCatalogs() {
   const lists: ReturnType<typeof deferred<WorkspaceCatalog>>[] = [];
   const waiters = new Map<number, () => void>();
@@ -469,8 +459,6 @@ function heldCatalogs() {
 const retired = { 'another Host': catalog('host-A'), 'the same Host at another endpoint': { ...catalog('host-B'), endpoint: 'ws://localhost:9000/' } };
 it.each((['display', 'admission'] as const).flatMap(stale => Object.keys(retired).map(kind => [stale, kind] as [typeof stale, keyof typeof retired])))('an initial %s observation of %s cannot replace the first accepted Host', async (stale, kind) => {
   const held = heldCatalogs(); const f = await fixture(held.list, false);
-  // Both reads start before any authority is accepted: the stale one is display
-  // (a superseded catalog read) or an admission observation of the same Product Host.
   let admission: Promise<unknown> | undefined;
   if (stale === 'display') f.owner.refresh(); else admission = f.authority.observe();
   const [first, second] = held.lists;
@@ -481,8 +469,6 @@ it.each((['display', 'admission'] as const).flatMap(stale => Object.keys(retired
   let completed: Promise<void>;
   if (admission) completed = expect(admission).rejects.toMatchObject({ kind: 'authority_replaced' });
   else {
-    // Explicit completion handle for the stale display read: with both catalog
-    // slots busy, a queued refresh starts only from that read's own settlement.
     f.owner.refresh(); await held.started(3);
     f.owner.refresh();
     completed = held.started(4);
@@ -494,7 +480,6 @@ it.each((['display', 'admission'] as const).flatMap(stale => Object.keys(retired
   expect(f.owner.getSnapshot().entries.get('A')?.confirmed).toEqual({ workspaceId: 'A' });
   expect(f.owner.getSnapshot().entries.get('B')?.confirmed).toEqual({ workspaceId: 'B' });
   if (stale === 'display') {
-    // The queued refresh confirms the accepted Host; display then settles normally.
     held.lists[2].resolve(catalog('host-B')); held.lists[3].resolve(catalog('host-B'));
     const read = await f.observed(2); read.gate.resolve(read.cwds.map(cwd => ({ authorized: true, workspaceId: cwd.slice(1) })));
   }
@@ -512,7 +497,6 @@ it.each(Object.keys(retired) as (keyof typeof retired)[])('initial same-Host obs
   expect(observation.current()).toBe(true);
   expect(f.owner.getSnapshot().entries.get('A')).toMatchObject({ confirmed: { workspaceId: 'A' }, status: 'ready' });
   expect(f.reads).toHaveLength(1);
-  // A read started after B was accepted legitimately replaces it.
   const replacement = kind === 'another Host' ? catalog('host-C') : retired[kind];
   const accepted = new Promise<void>(resolve => { const stop = f.authority.subscribe(() => { stop(); resolve(); }); });
   f.owner.refresh(); held.lists[2].resolve(replacement);
@@ -525,7 +509,6 @@ it.each(Object.keys(retired) as (keyof typeof retired)[])('initial same-Host obs
     read.gate.resolve(read.cwds.map(cwd => ({ authorized: true, workspaceId: cwd.slice(1) })));
     await vi.waitFor(() => expect(f.owner.getSnapshot()).toMatchObject({ status: 'ready', catalog: { authorityId: 'host-C' } }));
   } else {
-    // A Host bound to another endpoint is never display authority for this native endpoint.
     await vi.waitFor(() => expect(f.owner.getSnapshot().status).toBe('unavailable'));
     expect(f.owner.getSnapshot().catalog).toBeUndefined(); expect(f.reads).toHaveLength(1);
   }
@@ -534,7 +517,6 @@ it.each(Object.keys(retired) as (keyof typeof retired)[])('initial same-Host obs
 it('normalized-equal endpoints confirm one Host scope; a different port replaces it', async () => {
   const held = heldCatalogs(); const f = await fixture(held.list, false);
   const accepted = vi.fn(); f.authority.subscribe(accepted);
-  // Each observation completes before the next starts; the display read stays unanswered.
   const at = (target: string) => { const read = f.authority.observe(); held.lists.at(-1)!.resolve({ ...catalog('host-1'), endpoint: target }); return read; };
   const first = await at('ws://LOCALHOST:80');
   expect(accepted).toHaveBeenCalledTimes(1);

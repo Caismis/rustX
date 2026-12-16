@@ -24,8 +24,6 @@ for (const locale of ['en', 'zh'] as const) for (const narrow of [false, true]) 
     const close = menu.getByRole('menuitem', { name: locale === 'en' ? 'Close' : '关闭', exact: true });
     const closeOthers = menu.getByRole('menuitem', { name: locale === 'en' ? 'Close other tabs' : '关闭其他标签页', exact: true });
     await expect(menu).toBeVisible();
-    // The file is the last tab: it closes alone or leaves its siblings, with no
-    // right-hand group to close.
     await expect(menu.getByRole('menuitem')).toHaveCount(2);
     await expect(close).toBeVisible();
     await expect(closeOthers).toBeEnabled();

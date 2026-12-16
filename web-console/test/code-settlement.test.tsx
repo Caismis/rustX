@@ -7,8 +7,6 @@ for (const loadBeforeSettlement of [true, false]) it(`canonical Rust settlement 
   vi.resetModules();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  // Hold only the real Rust grammar import; production loading/registration and
-  // useSyncExternalStore notifications remain real. No timer/order assumption.
   vi.doMock('@shikijs/langs/rust', async () => {
     await gate;
     return vi.importActual('@shikijs/langs/rust');
@@ -26,7 +24,6 @@ for (const loadBeforeSettlement of [true, false]) it(`canonical Rust settlement 
   await act(async () => { release(); await registered; });
   expect(grammarLoadCount()).toBe(1);
   expect(live.container.querySelector('pre.shiki')).not.toBeNull();
-  // Same mounted instance; registration has actually re-rendered it before settle.
   live.rerender(<CodeBlock {...props} />);
   const cold = render(<CodeBlock {...props} />);
   expect(live.container.innerHTML).toBe(cold.container.innerHTML);

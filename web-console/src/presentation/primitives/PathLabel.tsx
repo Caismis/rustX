@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-/** A single-line file path whose trailing characters remain visible in narrow toolbars. */
 import { useLayoutEffect, useRef, type HTMLAttributes } from 'react'
 import clsx from 'clsx'
 const pathPartsOf = (path: string) => { const i = path.lastIndexOf('/'); return { directory: path.slice(0, i + 1), name: path.slice(i + 1) }; }
@@ -18,7 +17,6 @@ export function PathLabel({ path, className, ...attributes }: {
   const textRef = useRef<HTMLSpanElement>(null)
   const { directory, name } = pathPartsOf(path)
   useLayoutEffect(() => {
-    // Both spans mount unconditionally before this layout effect runs.
     const outer = boxRef.current as HTMLSpanElement
     const inner = textRef.current as HTMLSpanElement
     const apply = (): void => {

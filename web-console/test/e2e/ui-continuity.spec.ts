@@ -26,7 +26,6 @@ for (const mode of ['standard', 'compact']) test(`published reasoning keeps its 
   await expect(page.locator('[data-retained-body]')).toHaveCount(1);
   await expect(page.locator('[data-variant="think"]')).toHaveAttribute('data-expanded', 'true');
   expect(await body.evaluate(element => element.scrollTop)).toBe(96);
-  // Publication can add the native Attempt header; the inner reading offset stays fixed.
   const offset = await body.evaluate(element => element.querySelector('[data-variant="think"]')!.getBoundingClientRect().top - element.getBoundingClientRect().top);
   expect(offset).toBe(before);
 });

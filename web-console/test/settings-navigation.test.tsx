@@ -11,9 +11,6 @@ import { ConnectionController } from '../src/connection/controller';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { openSettingsNavigation, SettingsSurface } from './settings-harness';
 
-// Deterministic owner-navigation fencing. `listWorkspaces` is the only
-// asynchronous preparation; every test drives it with an explicit deferred
-// promise. No sleep, timer or scheduling guess establishes an ordering.
 let server: Server;
 beforeEach(() => { localStorage.clear(); server = new Server(); });
 afterEach(() => { cleanup(); server.client.disconnect(); });
@@ -42,8 +39,6 @@ function hostWith(list: ProductHostWorkspaces['listWorkspaces']): ProductHostWor
     configureWorkspace: async () => { throw new Error('not used'); },
   };
 }
-/** Mount the product shell with a Session configuration failure that names the
- * Workspace author as one owner, then hand back the held catalog lookup. */
 async function mountOwnerFailure() {
   server.handlers.set('session/configuration', () => ({ type: 'session_configuration', projection:(applicationReceipt((failing([{ kind: 'workspace', directory: '/workspace/A' }])))) }));
   let held: (ReturnType<typeof deferred<WorkspaceCatalog>> & { started: ReturnType<typeof deferred<void>> }) | undefined;
@@ -69,8 +64,6 @@ async function mountOwnerFailure() {
     startLookup() {
       const lookup = { ...deferred<WorkspaceCatalog>(), started: deferred<void>() };
       held = lookup;
-      // Some cases invoke the owner entry point while the retained Home
-      // surface is hidden by the independent Settings page.
       fireEvent.click(screen.getByRole('button', { name: 'Open Workspace Settings — /workspace/A', hidden: true }));
       return lookup;
     },
@@ -105,7 +98,6 @@ it('navigation B: a newer Workspace Settings decision fences a stale owner-looku
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace settings' })); });
   await screen.findByRole('button', { name: /^Workspace B$/ });
   await release(held);
-  // Workspace B stays the target; the failed lookup for A cannot retarget it.
   expect(screen.getByRole('button', { name: /^Workspace B$/ })).toBeTruthy();
   expect(screen.queryByText(/stale owner lookup failed/)).toBeNull();
 });
@@ -142,7 +134,6 @@ it('navigation D: an authority replacement fences a stale owner-lookup failure',
   fireEvent.click(screen.getByRole('button', { name: 'Open Workspace Settings — /workspace/A' }));
   await act(async () => { await client.connect('wss://remote.example/', TOKEN, 'replace-authority'); });
   await act(async () => { held.reject(new Error('stale owner lookup failed')); await held.promise.catch(() => {}); });
-  // No navigation commits under the retired authority and no stale error is published.
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByText(/stale owner lookup failed/)).toBeNull();
   await client.disconnect();
@@ -163,23 +154,16 @@ it('navigation success: a delayed successful lookup is fenced by a newer navigat
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); });
   await screen.findByRole('heading', { name: 'General' });
   await release(held, true);
-  // The late success cannot reopen or retarget the newer Settings decision.
   expect(screen.getByRole('heading', { name: 'General' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Workspace A$/ })).toBeNull();
 });
 
-/** Connection is the Advanced sub-surface of the global client: the Advanced
- * page is selected and the Connection form is what it shows. */
 function connectionShown() {
   return screen.getByRole('tab', { name: 'Advanced' }).getAttribute('aria-selected') === 'true'
     && !!screen.queryByRole('region', { name: 'Connection Settings' });
 }
 const selected = (name: string) => screen.getByRole('tab', { name }).getAttribute('aria-selected');
 
-/** Reach the disconnected recovery surface with an owner lookup still in
- * flight. Leaving the Session view and losing the transport are not Settings
- * navigation decisions, so neither of them fences the lookup — only the
- * "Show details" gesture does. */
 async function recoveryWithStaleLookup() {
   const { startLookup } = await mountOwnerFailure();
   const held = startLookup();
@@ -196,8 +180,6 @@ async function recoveryWithStaleLookup() {
 it('navigation E: recovery Show details fences a delayed successful owner lookup', async () => {
   const held = await recoveryWithStaleLookup();
   await release(held, true);
-  // Connection Settings remains the selected Settings surface, and the late
-  // success can neither retarget it to the owning Workspace nor reopen it.
   expect(connectionShown()).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: /Back to Advanced/ }));
   expect(screen.getByRole('button', { name: 'User (global)' })).toBeTruthy();
@@ -213,10 +195,6 @@ it('navigation E: recovery Show details fences a stale owner-lookup failure', as
   expect(screen.getByRole('button', { name: 'User (global)' })).toBeTruthy();
 });
 
-// One owner for the displayed Settings page: the navigation machine. A
-// top-level decision taken while the dialog stays mounted is what the dialog
-// shows, whatever page the user had selected inside it.
-
 it('navigation F: a Connection decision while Settings stays mounted shows Connection', async () => {
   await mountOwnerFailure();
   fireEvent.click(screen.getByRole('button', { name: 'View options' }));
@@ -226,9 +204,6 @@ it('navigation F: a Connection decision while Settings stays mounted shows Conne
   await screen.findByRole('heading', { name: 'General' });
   fireEvent.click(screen.getByRole('tab', { name: 'Tools & Permissions' }));
   expect(selected('Tools & Permissions')).toBe('true');
-  // The dialog is still mounted when the recovery surface decides otherwise.
-  // The modal hides the page behind it from the accessibility tree, so the
-  // decision is taken on the recovery button the dialog covers.
   fireEvent.click(screen.getByRole('button', { name: 'Show details', hidden: true }));
   expect(connectionShown()).toBe(true);
   expect(selected('Tools & Permissions')).toBe('false');
@@ -243,18 +218,10 @@ it('navigation F: an owning-Workspace decision while Settings stays mounted open
   const held = startLookup();
   await release(held, true);
   expect(screen.getByRole('button', { name: /^Workspace A$/ })).toBeTruthy();
-  // A Workspace surface is constrained: no General page, and it lands on Models.
   expect(screen.queryByRole('tab', { name: 'General' })).toBeNull();
   expect(selected('Models')).toBe('true');
   expect(selected('Tools & Permissions')).toBe('false');
 });
-
-// ── #392 Connection is client-owned: the real App composition ───────────────
-//
-// `App` always hands Settings a `ConnectionController`. These run the real
-// product shell, so a Workspace surface is exercised with exactly the
-// controller the product supplies — the presence of that controller must never
-// be what decides whether Connection is reachable.
 
 async function mountApp() {
   await server.connect();
@@ -288,14 +255,11 @@ it('N10 real App: Workspace Settings → Advanced exposes no Connection although
 });
 
 it('N10 real App: OPEN.CONNECTION from Workspace Settings retargets to User Advanced/Connection', async () => {
-  // No Session view is open, so a lost transport shows the recovery surface.
   await mountApp();
   await openWorkspaceB();
   fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   expect(screen.queryByRole('region', { name: 'Connection Settings' })).toBeNull();
   await act(async () => { await server.client.disconnect(); });
-  // The recovery surface's explicit Connection decision, taken while the
-  // Workspace dialog stays mounted over it.
   fireEvent.click(screen.getByRole('button', { name: 'Show details', hidden: true }));
   expect(screen.getByRole('button', { name: 'User (global)' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Workspace B$/ })).toBeNull();
@@ -334,8 +298,6 @@ it('N11 a Workspace navigation state cannot be forced into Connection, with the 
   expect(navigation.getSnapshot().context).toMatchObject({ page: 'advanced', focus: {} });
   expect(screen.queryByRole('region', { name: 'Connection Settings' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Connection' })).toBeNull();
-  // The same composition on the User target does reach it, so the absence
-  // above is the capability and not a missing fixture.
   act(() => { navigation.send({ type: 'OPEN', target: userSettingsTarget }); });
   act(() => { navigation.send({ type: 'SELECT', page: 'advanced' }); });
   await screen.findByRole('button', { name: 'Rescan configuration files' });

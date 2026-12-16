@@ -17,8 +17,6 @@ test('MCP keeps its resource scope separate from Settings and opens global defin
  await search.clear();
  await expect(inherited.getByRole('listitem',{name:'exa',exact:true})).toBeVisible();
  await openSettingsPage(page,'General');
- // General is webui-only and carries no scope segment; the resource module
- // must keep its own selection regardless.
  await expect(page.getByRole('region',{name:'Settings',exact:true}).getByRole('heading',{name:'General',exact:true})).toBeVisible();
  await openResourceModule(page,'mcp');
  await expect(mcp.getByRole('tab',{name:'Workspace',exact:true})).toHaveAttribute('aria-selected','true');
@@ -44,9 +42,6 @@ test('MCP module shares compact typography and fits a narrow page',async({page})
  await captureEvidence(mcp,'mcp-editor-narrow');
  const bounds=await mcp.evaluate(el=>({client:el.clientWidth,scroll:el.scrollWidth}));
  expect(bounds.scroll).toBeLessThanOrEqual(bounds.client);
- // scrollWidth stays quiet when a clipped ancestor hides overflow, so also
- // walk every rendered element: none may escape the page's box sideways
- // (e.g. slide under the primary nav rail).
  const escaped=await mcp.evaluate(root=>{
   const box=root.getBoundingClientRect();
   return [...root.querySelectorAll('*')].filter(el=>{

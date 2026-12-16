@@ -13,7 +13,6 @@ export function SkillIcon({ icon, size = 18 }: { icon?: SkillDisplayIcon | null;
   if (icon?.kind === 'iconify') return <BundledIcon name={icon.name} size={size} fallback={fallback} />;
   if (icon?.kind === 'asset') {
     const src = skillAssetUrl(icon);
-    // Keep SVG assets in the browser's image context.
     if (failed !== src) return <img src={src} alt="" width={size} height={size}
       style={{ objectFit: 'contain', flexShrink: 0 }} onError={() => setFailed(src)} />;
   }

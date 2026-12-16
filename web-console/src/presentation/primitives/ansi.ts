@@ -75,10 +75,8 @@ const STYLE_BY_DECORATION: Record<string, CSSProperties | undefined> = {
   hidden: { visibility: 'hidden' },
 }
 
-/** OSC strings (window title, hyperlinks), with or without their terminator. */
 const OSC_SEQUENCE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g
 
-/** Escape sequences other than CSI: charset selection, single-shift, reset. */
 const NON_CSI_ESCAPE = /\u001b(?!\[)[\u0020-\u002f]*[\u0030-\u007e]?/g
 
 /**
@@ -88,33 +86,15 @@ const NON_CSI_ESCAPE = /\u001b(?!\[)[\u0020-\u002f]*[\u0030-\u007e]?/g
  */
 const INERT_CONTROL = /[\u0000-\u0007\u000b-\u001a\u001c-\u001f\u007f]/g
 
-/**
- * Lines whose cursor movements have to be replayed: a carriage return, a
- * backspace, or an erase-in-line. The erase pattern matches the SAME CSI shape
- * `replayLine` parses (parameters may carry `;` and intermediate bytes), so a
- * form like `\x1b[1;2K` cannot slip past this guard and skip its own erase.
- */
 const NEEDS_REPLAY = /\r|\u0008|\u001b\[[\u0030-\u003f]*[\u0020-\u002f]*K/
 
 /** SGR sequences alone, for folding state through a line that needs no replay. */
 const SGR_SEQUENCE = /\u001b\[([\u0030-\u003f]*)[\u0020-\u002f]*m/g
 
-/** Terminal tab stop width; a tab advances to the next multiple of this. */
 const TAB_WIDTH = 8
 
-/**
- * Combining marks and other zero-width code points: a terminal advances no
- * column for them, so `e` + U+0301 occupies one cell and a two-column redraw
- * covers both code points.
- */
 const ZERO_WIDTH = /^[\p{Mn}\p{Me}\p{Cf}\u200b-\u200f\u2060]$/u
 
-/**
- * Characters a terminal advances two columns for: CJK scripts, fullwidth forms,
- * CJK punctuation, and characters with emoji presentation. Text-presentation
- * symbols (`\u2713`, `\u26a0` and the rest of U+2600-U+27BF) are ONE column and
- * must stay out of this set.
- */
 const WIDE_CHAR = new RegExp(
   '\\p{Script=Han}|\\p{Script=Hiragana}|\\p{Script=Katakana}|\\p{Script=Hangul}'
   // Emoji presentation only: the U+2600-U+27BF symbol block is mostly SINGLE
@@ -155,14 +135,12 @@ interface SgrState {
   attrs: readonly string[]
 }
 
-/** The default state: no color, no attributes. */
 const SGR_NONE: SgrState = { fg: '', bg: '', attrs: [] }
 
 // Keep only decorations supported by anser; unknown parameters must not grow
 // the state copied into every replayed cell.
 const ATTR_OPENERS = new Set(['1', '2', '3', '4', '5', '7', '8', '9'])
 
-/** Attribute closers, mapped to the opener parameters each one turns off. */
 const ATTR_CLOSERS: Record<string, readonly string[]> = {
   21: ['1'], 22: ['1', '2'], 23: ['3'], 24: ['4'], 25: ['5'], 27: ['7'], 28: ['8'], 29: ['9'],
 }
@@ -231,7 +209,6 @@ function openSgr(state: SgrState): string {
   return codes.length === 0 ? '' : `\u001b[${codes.join(';')}m`
 }
 
-/** Whether two states are the same, so a boundary is only emitted on a change. */
 function sameSgr(a: SgrState, b: SgrState): boolean {
   return a.fg === b.fg && a.bg === b.bg && a.attrs.length === b.attrs.length
     && a.attrs.every((attr, index) => attr === b.attrs[index])
@@ -260,17 +237,11 @@ function sameSgr(a: SgrState, b: SgrState): boolean {
 function replayLine(line: string, entrySgr: SgrState): { text: string; sgr: SgrState } {
   // Same shape anser splits on, so a sequence is one unit here as well.
   const csi = /\u001b\[([\u0030-\u003f]*)[\u0020-\u002f]*([\u0040-\u007e])/g
-  /** Per column: the state in force when it was written, and its character. */
   const columns: (Cell | undefined)[] = []
   let cursor = 0
-  // State is tracked exactly as a terminal tracks it: each cell is stamped with
-  // whatever was in force at the moment of the write, so a later redraw cannot
-  // restyle the cells it does not reach. It enters carrying the previous line's
-  // state, since a newline does not reset it.
   let sgr = entrySgr
   let at = 0
 
-  /** Clear a cell and, for a wide pair, its partner: a terminal erases both. */
   const clear = (index: number, fill: string): void => {
     const cell = columns[index]
     if (cell?.spacer === true && index > 0) columns[index - 1] = { sgr, char: fill }
@@ -293,22 +264,13 @@ function replayLine(line: string, entrySgr: SgrState): { text: string; sgr: SgrS
         continue
       }
       if (ZERO_WIDTH.test(char)) {
-        // No column of its own: it attaches to the cell already written, so a
-        // redraw that covers that cell covers the mark with it. With no cell to
-        // attach to (line start, or straight after a redraw to column 0) a
-        // terminal shows nothing rather than a lone accent.
         const base = cursor > 0 ? columns[cursor - 1] : undefined
         if (base !== undefined) columns[cursor - 1] = { sgr: base.sgr, char: base.char + char }
         continue
       }
-      // Writing over either half of a wide pair blanks the other half, since a
-      // terminal cannot leave one cell of a two-cell glyph standing.
       clear(cursor, ' ')
       columns[cursor] = { sgr, char }
       cursor++
-      // A wide character occupies two columns; the trailing one is a spacer,
-      // marked so that overwriting the lead cell leaves a blank behind instead
-      // of closing the gap and shifting everything after it left.
       if (isWide(char)) { columns[cursor] = { sgr, char: '', spacer: true }; cursor++ }
     }
   }
@@ -316,18 +278,9 @@ function replayLine(line: string, entrySgr: SgrState): { text: string; sgr: SgrS
   for (const match of line.matchAll(csi)) {
     consume(line.slice(at, match.index))
     at = match.index + match[0].length
-    // Both groups are mandatory in the pattern, so destructuring types them as
-    // strings without a fallback that could never run.
     const params = String(match[1])
     const final = String(match[2])
     if (final === 'K') {
-      // Erase in line: the fixed companion of `\r` in every spinner and progress
-      // bar. Without it a shorter redraw leaves the previous frame's tail
-      // standing, which is text the terminal never showed. `1` blanks from the
-      // line start THROUGH the cursor column (inclusive, per the CSI spec)
-      // rather than dropping those cells, since the cursor does not move and a
-      // later write can still land past them. Only the FIRST parameter selects
-      // the mode; a terminal ignores the rest (`1;2K` erases exactly as `1K`).
       const mode = String(params.split(';')[0])
       if (mode === '1') for (let index = 0; index <= cursor; index++) clear(index, ' ')
       else columns.length = mode === '2' ? 0 : cursor
@@ -353,17 +306,9 @@ function replayLine(line: string, entrySgr: SgrState): { text: string; sgr: SgrS
       out += openSgr(column.sgr)
       active = column.sgr
     }
-    // A spacer still holds its column. While its lead cell survives, the wide
-    // glyph spans both and the spacer emits nothing; once a later write replaced
-    // that lead, the terminal blanks the spacer instead of closing the gap, so
-    // emitting nothing would shift everything after it one column left.
     const leadIntact = index > 0 && isWide(columns[index - 1]?.char ?? '')
     out += column.spacer === true && !leadIntact ? ' ' : column.char
   }
-  // Converge to the state the SCAN ended in, not the last written cell's: a
-  // sequence after the final write (the `\x1b[0m` closing a colored line) changes
-  // no cell yet still ends the run, and it has to reach both the DOM and the
-  // next line. Without this a line ending in a reset leaked its color onward.
   if (!sameSgr(active, sgr)) {
     if (!sameSgr(active, SGR_NONE)) out += '\u001b[0m'
     out += openSgr(sgr)
@@ -371,7 +316,6 @@ function replayLine(line: string, entrySgr: SgrState): { text: string; sgr: SgrS
   return { text: out, sgr }
 }
 
-/** One replayed column: the state it was written with, and its character. */
 interface Cell {
   sgr: SgrState
   char: string

@@ -336,7 +336,6 @@ it('a detail reply is fenced by the epoch it was requested in', () => {
   const cache = selectTrace(replaceTrace({ records: [entry(1)], next_cursor: null }), 'trace:1');
   const requested = beginTraceDetail(cache, 'trace:1');
   expect(requested.details['trace:1']).toMatchObject({ epoch: cache.epoch, loading: true });
-  // Explicit navigation replaces the read domain and retires its pending detail.
   const rebased = replaceTrace({ records: [entry(50)], next_cursor: null }, requested);
   expect(rebased.epoch).toBeGreaterThan(cache.epoch);
   const stale = completeTraceDetail(rebased, 'trace:1', cache.epoch, detail(1));
@@ -586,7 +585,6 @@ it('cold trace supports paging and details without runtime attachment, and retir
   expect(server.client.getSnapshot().views.A.trace?.details['trace:10']).toBeUndefined();
 });
 
-// T20: count alone cannot bound a cache containing a few enormous details.
 it('bounds encoded detail bytes while preserving selection and native interval', () => {
   let cache=selectTrace(replaceTrace({records:[entry(1),entry(2),entry(3)]}),'trace:1');
   const huge='🙂'.repeat(1_800_000);
@@ -666,7 +664,6 @@ it('loadLineageTrace retires pending reads across reattachment and skips leading
   const staleCount = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
   const staleLoad = server.client.loadLineageTrace('A');
   const staleRequest = await server.waitFor('session/traceHistory', staleCount + 1);
-  // Release and reattach starts a fresh TraceCache with the same epoch=1.
   server.held.delete('session/traceHistory');
   await server.client.release('A');
   await server.client.attach('A');
@@ -683,7 +680,6 @@ it('loadLineageTrace retires pending reads across reattachment and skips leading
   });
   await staleLoad;
   expect(server.client.getSnapshot().views.A.trace?.lineageRecords).toBeUndefined();
-  // First page for empty live head contains only local records; loader must advance to ancestor slot.
   server.socket.success(localPageRequest, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
     page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(1)], next_cursor: nextSlotCursor },
@@ -797,8 +793,6 @@ it.each([false, true])('keeps a concurrently published live head while lineage r
   const expired = server.commit(detailRequest);
   server.held.delete('session/traceHistoryDetail');
   server.socket.deliver(expired);
-  // Recovery now waits on the held prefix page. Publish the newer live head
-  // first and hold its repair so recovery resumes with those rows resident.
   server.held.add('session/trace');
   const traceCount = server.requests.filter(row => row.request.method === 'session/trace').length;
   const publication = checkpoint(snapshot(), '1');

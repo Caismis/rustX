@@ -33,8 +33,6 @@ export class OfficeConverter {
       if (this.poisoned) throw new OfficeSettlementError();
       slot.controller.signal.throwIfAborted();
       const runtime = await this.start(slot);
-      // Idle crashes retire the private tree too. A later acquisition waits
-      // for that retirement before starting a replacement engine.
       void runtime.sandbox.closed.then(() => this.retire(slot), () => this.retire(slot)).catch(() => {});
       return runtime;
     })();

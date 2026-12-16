@@ -6,8 +6,6 @@ import type { FilePreviewLease } from '../src/client/session-files';
 
 type Viewer = (props: GeometryPreviewProps) => React.ReactNode;
 const runtime = vi.hoisted(() => ({ load: vi.fn<() => Viewer | Promise<Viewer>>() }));
-// A deferred default models import completion independently for overlapping
-// attempts, without resetting the mounted ArtifactPreview or its content owner.
 vi.mock('../src/app/components/documents/geometry/GeometryPreview', () => ({ get default() { return runtime.load(); } }));
 afterEach(() => { cleanup(); vi.resetModules(); runtime.load.mockReset(); });
 

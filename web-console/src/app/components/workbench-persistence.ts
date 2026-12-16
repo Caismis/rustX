@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** Validated current-layout snapshots; undo history belongs to the live window. */
 import { EMPTY_HISTORY, type History } from '../../presentation/dockkit/engine/sequence';
 import type { LayoutState } from '../../presentation/dockkit/contract/types';
 import { applyOp } from '../../presentation/dockkit/engine/operations';
@@ -18,8 +17,6 @@ const nodeId = (value: unknown) => id(value, paneId) || id(value, splitId);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const positive = (value: unknown) => finite(value) && value > 0;
 
-// This application deliberately has no schema framework. Validate the source
-// layout contract at the storage boundary before its reference graph is used.
 function parseSurface(value: unknown): Pick<SurfaceState, 'layout' | 'minted'> {
   const reject: () => never = () => { throw new Error('Invalid saved sidebar layout shape'); };
   if (!record(value) || !Number.isSafeInteger(value.minted) || (value.minted as number) < 0 || !record(value.layout)) return reject();
@@ -126,5 +123,5 @@ export function writeSidebarLayout(sessionId: string, surface: SurfaceState): vo
 export function clearSidebarLayout(sessionId: string): void {
   if (typeof localStorage === 'undefined') return
   try { localStorage.removeItem(`${sidebarPersistence}.${sessionId}`) }
-  catch (_storageUnavailable) { /* The invalid layout is still excluded from this window. */ }
+  catch (_storageUnavailable) {  }
 }

@@ -100,8 +100,6 @@ test('Harness New Conversation, permission, model, native process and Models con
     await expect(page.getByText('Applying Workspace permission…', { exact: true })).toHaveCount(0);
     await shot('05-permission-write-pending');
     releaseWrite.resolve(); await observedWrite.promise;
-    // Native write and Host reread have completed, but their authoritative
-    // result has not reached the Settings actor. Admission must remain closed.
     await expect(send).toBeDisabled();
     await expect(page.getByText('Saved; awaiting authoritative observation.', { exact: true })).toHaveCount(0);
     await page.getByRole('textbox', { name: 'Message', exact: true }).press('Enter'); noAdmission();
@@ -115,8 +113,6 @@ test('Harness New Conversation, permission, model, native process and Models con
     await page.getByRole('menuitemradio', { name: 'fixture/second-model', exact: true }).click();
     expect(wire.requests.filter(r => r.method === 'thread/start')).toHaveLength(0);
     expect(wire.requests.filter(r => r.method === 'configuration/sourceWrite' && r.params.mutation?.unit === 'default_model')).toHaveLength(0);
-    // Hold the real creation acknowledgement until the fixture's native manual
-    // label commits. The browser still performs all creation/admission work.
     wire.holdNext('thread/start');
     const startupBanners = await page.evaluateHandle(() => {
       const labels = new Set<string>();
@@ -134,8 +130,6 @@ test('Harness New Conversation, permission, model, native process and Models con
     finally { await named.shutdown(); }
     wire.releaseHeld();
     const target = await wire.attachedTarget(created.id);
-    // Creation ACK is not execution settlement. Observe the real browser
-    // target's same Attempt before applying the unchanged rendering deadline.
     type Settled = Extract<RuntimeClientEvent, { type: 'attempt_settled' }>;
     const completed = new Promise<Settled>((resolve, reject) => {
       let attemptId: string | undefined;
@@ -153,8 +147,6 @@ test('Harness New Conversation, permission, model, native process and Models con
           if (fact.type === 'attempt_settled' && fact.attempt_id === attemptId) resolve(fact);
         }
       };
-      // Install live observation and inspect already forwarded native facts in
-      // the same synchronous turn, including an immediately completed Attempt.
       for (const notification of wire.notifications) observeNotification(notification as Notification);
     });
     try { expect((await completed).outcome).toMatchObject({ type: 'completed', finish_reason: { type: 'stop' } }); }
@@ -185,7 +177,6 @@ test('Harness New Conversation, permission, model, native process and Models con
     expect(await page.locator('[aria-label="Canonical conversation"]').evaluate(root => { const disclosure = root.querySelector('[data-turn-process]')!; return [...root.querySelectorAll('[role="note"]')].every(note => !!(disclosure.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING)); })).toBe(true);
     await shot('08-process-expanded');
     const bash = page.locator('[data-tool-call-id="bash-402"]');
-    // The settled Turn groups its tool steps, collapsed as in Harness.
     const steps = page.locator('[data-step-process]').filter({ has: bash }).locator(':scope > button');
     await expect(steps).toHaveAttribute('aria-expanded', 'false'); await steps.click();
     await bash.getByRole('button').first().click(); await shot('09-terminal');

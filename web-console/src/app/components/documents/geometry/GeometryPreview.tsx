@@ -46,8 +46,6 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     let progressive: ReturnType<typeof progressivePresentation> | undefined, provisional: ReturnType<typeof mountGeometry> | undefined;
     let selection: { selected?: string; hidden?: string[]; isolation?: string; projection: Projection; navigationMode: NavigationMode } = { projection: 'orthographic', navigationMode: 'orbit' };
     let lastSection: Section | undefined;
-    // Capture this copy's predicate, rather than adopting a later render's
-    // permission while an earlier import is still completing.
     const ownsCopy = current;
     const live = () => !controller.signal.aborted && !signal.aborted && ownsCopy();
     const stage = (stage: GeometryImportStage) => { if (live()) setState(value => value.stage === stage ? value : { ...value, stage }); };
@@ -95,7 +93,6 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
       }
       const loaded = await pending.catch(error => {
         if (!streaming || error instanceof GeometryError) throw error;
-        // The content owner publishes the source error or refreshes the copy.
         const publish = live(); retire();
         if (publish) setState({ sourceFailed: true });
       });
@@ -130,8 +127,6 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
       const ownerDocument = container.current!.ownerDocument;
       if (latest.current.visible && lodSeed?.focusedAxis && ownerDocument.activeElement === ownerDocument.body) mounted.focusAxis(lodSeed.focusedAxis);
       progressive?.dispose(); progressive = undefined;
-      // Keep only the latest measurement per supported format, rather than an
-      // unbounded browser-lifetime history of preview openings.
       const measure = `geometry:display-prepare:${format}`;
       performance.clearMeasures(measure); performance.measure(measure, { start: displayStart });
       active.current = mounted;
@@ -141,7 +136,6 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     })().catch(failed);
     return () => { signal.removeEventListener('abort', retire); retire(); };
   }, [bytes, source, format, previewFormat, copyId, signal]);
-  // Names/labels do not own the renderer lifetime.
   useEffect(() => { active.current?.relabel(t); }, [t]);
   const views: StandardView[] = ['isometric', 'front', 'back', 'left', 'right', 'top', 'bottom'];
   const number = useMemo(() => new Intl.NumberFormat(locale.active, { maximumSignificantDigits: 6 }), [locale.active]);
@@ -159,9 +153,6 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     void owner.setOutlines(enabled).catch((): OutlineStatus => 'failed').then(status => {
       if (active.current !== owner || outlineAction.current !== action) return;
       pendingOutlines.current = undefined;
-      // A visible request can suspend while waiting for surface preparation.
-      // Keep its demand until it finishes, and avoid restarting running work
-      // when the body is shown before that wait has settled.
       deferredOutlines.current = enabled && status === 'off' ? true : undefined;
       if (deferredOutlines.current) { if (latest.current.visible) requestOutlines(true); return; }
       setState(value => ({ ...value, outlineStatus: status }));

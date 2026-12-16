@@ -1,9 +1,5 @@
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-goal GoalBar: the strip, phase labels, icon
-// actions, single-flight controls and inline edit form. rustX GoalDomain owns
-// phase, revision, budget, CAS and every value/transition limit; this card owns
-// only its draft, action feedback and a lock pending authority.
 import { MoreHorizontalIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -19,18 +15,12 @@ import {
 import { Input as TextInput } from '@/presentation/primitives/Input';
 
 type Field = 'objective' | 'budget';
-/** A control outcome not yet followed by a successful authoritative snapshot read. */
 type Awaiting = { at: object | undefined; kind: 'applied' | 'rejected' | 'uncertain' };
 
 const BudgetGlyph = () => <svg width={14} height={14} viewBox="0 0 14 14" fill="none" aria-hidden>
   <path d="M2.5 4h9M2.5 7h6M2.5 10h3.5" stroke="currentColor" strokeWidth="1.2" />
 </svg>;
 
-/** `GoalMutation::Budget.rounds` is a wire `u32`. The draft is parsed exactly,
- * through `BigInt`, so a decimal the protocol integer cannot represent is refused
- * here rather than after a lossy conversion: `Number` would silently round a large
- * value, reach `Infinity`, and serialize as JSON `null`. This is representability
- * only — GoalDomain still owns the range, the consumption floor and legality. */
 const U32_MAX = 0xffff_ffffn;
 function parseBudget(draft: string): number | undefined {
   if (!/^[1-9]\d*$/.test(draft)) return undefined;
@@ -78,8 +68,6 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
   const objectiveButton = useRef<HTMLButtonElement>(null);
   const budgetButton = useRef<HTMLButtonElement>(null);
   useEffect(() => { latestObservation.current = observation; }, [observation]);
-  // A new identity invalidates the local form: a surviving draft must not
-  // write over a different Goal.
   const id = goal?.reference.id;
   const [formId, setFormId] = useState(id);
   if (formId !== id) {
@@ -99,14 +87,11 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
   });
 
   if (!state || !goal) return null;
-  // Only a newer authoritative observation releases the lock: never request
-  // completion, acknowledgement alone, a rerender or a timer.
   const locking = awaiting !== undefined && awaiting.at === observation ? awaiting : undefined;
   const locked = disabled || pending || !!locking;
   const run = async (mutation: GoalMutation, field?: Field) => {
     if (inFlight.current) return;
     inFlight.current = true; setPending(true); setError(undefined);
-    // The rendered authoritative GoalRef is the CAS token. Nothing is retried.
     const outcome = await mutate(goal.reference, mutation);
     inFlight.current = false; setPending(false);
     if (outcome.status === 'obsolete') return;
@@ -114,8 +99,6 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
     if (outcome.status === 'applied' && field) { returnFocus.current = field; setEditing(undefined); }
     if (outcome.status === 'uncertain' || !outcome.observed) setAwaiting({ at: latestObservation.current, kind: outcome.status });
   };
-  // Input grammar and wire representability only. GoalDomain owns the budget
-  // range, the consumption floor and transition legality.
   const budgetRounds = editing?.field === 'budget' ? parseBudget(editing.draft) : undefined;
   const draftValid = !!editing && (editing.field === 'objective' ? editing.draft.trim() !== '' : budgetRounds !== undefined);
   const save = () => {
@@ -125,7 +108,6 @@ export function GoalDock({ state, observation, disabled, mutate, loadObjective }
       if (objective) void run({ action: 'edit', objective }, 'objective');
       return;
     }
-    // A Budget mutation is constructed only from a losslessly representable value.
     if (budgetRounds !== undefined) void run({ action: 'budget', rounds: budgetRounds }, 'budget');
   };
   const cancel = () => { if (!editing || pending) return; returnFocus.current = editing.field; setEditing(undefined); };

@@ -12,8 +12,6 @@ import type { NodeKind, WorkflowDocument } from '../../src/app/workflows/documen
 const canvas = (page: Page) => page.getByRole('region', { name: 'Workflow canvas' });
 const inspector = (page: Page) => page.getByRole('complementary', { name: 'Inspector' });
 
-/** Every ordinary card grows and shrinks with its visible content, retaining
- * only its normal bottom padding. This also covers Start inside a Loop. */
 async function checkCardHeight(page: Page, card: Locator, evidence: string, info: TestInfo) {
   const description = inspector(page).getByRole('textbox', { name: 'Description', exact: true });
   const original = await description.inputValue();
@@ -63,10 +61,8 @@ test('shows each native node in the Dify-style card and grouped settings panel',
     const positions: [string, number, number][] = [['agent', 340, 80], ['model', 690, 80], ['tool', 1040, 80], ['review', 340, 400], ['loop', 690, 400], ['done', 1040, 400]];
     for (const [id, x, y] of positions) document = setNodePresentation(document, [], id, { title: id, description: id === 'model' ? 'Configure model here.\nWrite a concise response.' : `Configure ${id} here.`, position: { x, y } });
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
-    // The Agent picker lists the profiles discovered in this scope.
     mkdirSync(join(fixture.workspaceA, '.agents/agents'), { recursive: true });
     writeFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.toml'), 'description = "Reviewer"\ninstructions = "Review carefully."\n');
-    // The protocol carries u64 as a string; the file holds the integer.
     writeFileSync(join(directory, 'node_surfaces.yaml'), JSON.stringify(document).replace('"timeout_seconds":"3600"', '"timeout_seconds":3600'));
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
@@ -147,7 +143,6 @@ test('shows each native node in the Dify-style card and grouped settings panel',
         await expect.poll(height).toBe(baseline);
       }
     }
-    // As Dify's Loop: a container whose body shows on the canvas, set up in its panel.
     const loop = canvas(page).getByLabel('Loop node loop', { exact: true });
     await loop.focus(); await loop.press('Enter');
     await expect(inspector(page).getByRole('heading', { name: /^Loop Variables/ }).first()).toBeVisible();

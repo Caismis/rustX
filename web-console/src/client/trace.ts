@@ -197,10 +197,6 @@ function merge(older: TraceRecord[], newer: TraceRecord[]) {
   const merged: TraceRecord[] = [];
   let pending: TraceRecord[] = [];
   let offset = 0;
-  // Shared stable identities anchor the two server-ordered inputs. A fresh
-  // page can reveal a prefix before the already-loaded tail (byte limits can
-  // shrink a page), so appending every unfamiliar row would put that prefix
-  // out of order. No opaque cursor, Turn ID or Journal sequence is read here.
   for (const record of newer) {
     const anchor = oldPositions.get(record.id);
     if (anchor === undefined) { pending.push(record); continue; }
@@ -268,7 +264,6 @@ function appendInterest(batch: TraceInterests, value: string): TraceInterests {
   return [...batch, value];
 }
 
-/** Construct the schema-bounded tuple without widening the admission limit. */
 function interestBatch(values: readonly string[]): TraceInterests {
   return values.reduce<TraceInterests>(appendInterest, []);
 }
@@ -325,7 +320,6 @@ export function selectTrace(cache: TraceCache, id?: string): TraceCache {
     ?? cache.lineageRecords?.find(record => record.id === id)
     ?? (cache.selection?.id === id ? cache.selection : undefined);
   const details = { ...cache.details };
-  // An explicit selection is a fresh read opportunity after a failed inspection.
   if (id && details[id]?.error) details[id] = { ...details[id], error: undefined, errorKind: undefined, stale: true };
   return { ...cache, selection, readCuts:retainedCuts(cache.readCuts??{},cache.page.records,selection,cache.lineageRecords),details: boundDetails(details, id) };
 }
@@ -418,13 +412,9 @@ export function isImmutableTraceRecord(record: TraceRecord | undefined): boolean
   return true;
 }
 
-/** One continuous native interval can bridge or advance several retained gaps. */
 function mergeTraceGaps(gaps: readonly TraceGap[], page: TracePage, paging?: TraceGap): TraceGap[] {
   const incoming = new Set(page.records.map(record => record.id));
   return gaps.flatMap(gap => {
-    // A paging response connects to its requested right boundary even though
-    // that exclusive boundary is absent from the response itself. Other gaps
-    // move only when the interval actually crosses their right boundary.
     if (gap !== paging && !incoming.has(gap.before)) return [gap];
     if (incoming.has(gap.after)) return [];
     const first = page.records[0]?.id;
@@ -443,8 +433,6 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   const repair = (record: TraceRecord): TraceRecord => {
     const update = repairs.get(record.id);
     if (!update) return record;
-    // Adoption lifecycle facts can attach an answering attempt. The original
-    // summary still owns the input's immutable message and content coordinates.
     const adopted = record.kind === 'user' || record.kind === 'context';
     return retainRecord(record, {
       ...record,
@@ -469,8 +457,6 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
     ? repair(page.records.find(record => record.id === previous.selection!.id) ?? previous.selection)
     : undefined;
   if (previous.page.records.length === 0) return { ...previous, page, selection,readCuts:retainedCuts(readCuts,page.records,selection,previous.lineageRecords) };
-  // Latest pages advance independently of the reading position. Keep an
-  // explicit native paging boundary wherever they leave unloaded history.
   const gaps = retainPage ? [...previous.gaps ?? []] : mergeTraceGaps(previous.gaps ?? [], page);
   if (!retainPage && page.records.length && !page.records.some(record => overlap.has(record.id)) && page.next_cursor) {
     gaps.push({ after: previous.page.records.at(-1)!.id, before: page.records[0]!.id, cursor: page.next_cursor });
@@ -482,28 +468,18 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   if (selection) latest.set(selection.id, selection);
   const old = new Map(previous.page.records.map(record => [record.id, record]));
   if (previous.selection) old.set(previous.selection.id, previous.selection);
-  // Keep the original reader while the same native content remains represented.
-  // A changed body is refreshed in the background; it never blanks the inspector.
   const unchanged = (id: string) => old.get(id) === latest.get(id) || traceContentIdentity(old.get(id)) === traceContentIdentity(latest.get(id));
-  // Compaction inspection owns a growing Call/request collection even when
-  // its visible record and phase are unchanged. Renew only at a later J cut.
   const newerCompactionCut = (id: string) => {
     const before = previous.readCuts?.[id] ?? previous.details[id]?.page?.read_cut;
     const after = readCuts[id];
     return latest.get(id)?.kind === 'compaction' && before != null && after != null
       && before.conversation_id === after.conversation_id && BigInt(after.through) > BigInt(before.through);
   };
-  // Workflow collections are opened lazily through the live reader, rather
-  // than an independently retained detail page. A freshly advertised native
-  // head renews that row's cut even when its node extent is unchanged.
   for (const id of Object.keys(readCuts)) if (previous.readCuts?.[id] && unchanged(id) && latest.get(id)?.kind !== 'workflow' && !newerCompactionCut(id)) readCuts[id] = previous.readCuts[id];
   const details = Object.fromEntries(Object.entries(previous.details).map(([id, entry]) =>
     [id, unchanged(id) && !newerCompactionCut(id) && !(entry.error && old.get(id)?.state !== latest.get(id)?.state)
       ? entry : { ...entry, stale: true, error: undefined, errorKind: undefined }],
   ));
-  // A fuller native head may reveal an older prefix before the retained tail.
-  // Its oldest row owns that pagination boundary; the shorter checkpoint's
-  // null cursor cannot declare the newly revealed interval complete.
   const nextCursor = records[0]?.id === previous.page.records[0]?.id
     ? previous.page.next_cursor : page.next_cursor;
   return { ...previous, gaps, selection, details, readCuts:retainedCuts(readCuts,records,selection,previous.lineageRecords),page: { read_cut:null,records, next_cursor: nextCursor } };
@@ -516,8 +492,6 @@ export function fillTraceGap(previous: TraceCache, gap: TraceGap, page: TracePag
   const older = previous.page.records.slice(0, boundary);
   const newer = previous.page.records.slice(boundary);
   const oldRecords = new Map(older.map(record => [record.id, record]));
-  // A paging reply can predate live repairs. Retain each resident row together
-  // with its own immutable field cut; the subsequent interest read repairs it.
   const records = [...merge(older, page.records.map(record => oldRecords.get(record.id) ?? record)), ...newer];
   const gaps = mergeTraceGaps(previous.gaps, page, gap);
   return { ...previous, gaps, loading: false, error: undefined, errorKind: undefined,
@@ -527,8 +501,6 @@ export function fillTraceGap(previous: TraceCache, gap: TraceGap, page: TracePag
 
 export function prependTrace(previous: TraceCache, page: TracePage): TraceCache {
   const records = merge(page.records, previous.page.records);
-  // A freshly read page renews the cut of every record it carries, including
-  // ancestor rows that own their store's cut.
   return { ...previous, loading: false, error: undefined, errorKind: undefined,readCuts:retainedCuts({...previous.readCuts,...pageTraceCuts(page)},records,previous.selection,previous.lineageRecords),page: { read_cut:null,records, next_cursor: page.next_cursor } };
 }
 

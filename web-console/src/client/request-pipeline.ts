@@ -21,15 +21,9 @@ interface Pending {
   reject: (error: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
 }
-/** Shared method semantics; this transport keeps its own queue, backpressure
- * and lifetime implementation. Only a side-effecting request may have
- * committed when its response is lost. */
 const mayCommit = (operation: Request1) => requestEffect(operation) === 'side_effecting';
 const DOMAIN_CAPACITY = { control: 2, observation: 8, metadata: 2, attachment: ATTACHMENT_REQUEST_CAPACITY } as const;
 const RPC_CAPACITY = 6;
-/** Operation-admission validations reserve their own request lane so the final check
- * stays adjacent to send, but at most two at once: a stalled Product Host read
- * can never take the remaining slots needed to cancel or control native work. */
 const VALIDATION_CAPACITY = 2;
 
 const dispatchCurrent = ({ dispatchCurrent: proof }: Pending) => !proof || (typeof proof === 'function' ? proof() : proof.current());
@@ -89,8 +83,6 @@ export class RequestPipeline {
     ++this.admissionRevision;
     if (this.admissionNotification) return;
     this.admissionNotification = true;
-    // Notify after pending-map mutation/pumping has committed. A readiness cut
-    // also prevents a completion racing the refusal continuation from being lost.
     queueMicrotask(() => {
       this.admissionNotification = false;
       if (this.port.socket() && this.port.initialized() && this.pending.size < 64) this.port.admissionAvailable(this.admissionRevision);
@@ -102,9 +94,6 @@ export class RequestPipeline {
     if (!this.port.socket() || (!this.port.initialized() && operation.method !== 'initialize')) throw new RequestNotDispatched('Connect and initialize first.', 'offline');
     if (['thread/resume', 'session/detach', 'session/switchNode', 'session/delete', 'session/recoverDeletion'].includes(operation.method)
       && (typeof dispatchCurrent !== 'object' || !this.port.claimLifecycleAdmission(dispatchCurrent))) throw new RequestNotDispatched('Session lifecycle operations require actor admission.', 'stale_scope');
-    // The Session actor owns control admission. Retained targets authorize only
-    // lifecycle settlement; live reads and new effects require the exact committed
-    // attachment proof, captured once and checked again adjacent to socket send.
     let authority: (() => boolean) | undefined;
     if ('target' in operation.params && 'attachment_id' in operation.params.target
       && mayCommit(operation)
@@ -126,7 +115,6 @@ export class RequestPipeline {
       throw new RequestNotDispatched(`Client ${lane} capacity reached. Inspect current operations before issuing another.`, 'capacity');
     }
     if (this.pending.size >= 64) throw new RequestAdmissionDeferred(this.admissionRevision);
-    // Keep uncertain diagnostics finite without silently forgetting unresolved mutations.
     if (mayCommit(operation) && this.port.state().uncertain.length + this.pending.size >= 64) throw new RequestNotDispatched('Uncertain-operation capacity reached. Inspect and acknowledge diagnostics first.', 'capacity');
     const generation = this.port.state().generation;
     const id = `${generation}:${++this.nextId}`;
@@ -208,7 +196,6 @@ export class RequestPipeline {
       if (this.observeOccupied(pending)) continue;
       if (pending.request.method === 'session/detach' && !this.controlAvailable(pending.request.method)) continue;
       const proof = typeof pending.dispatchCurrent === 'object' ? pending.dispatchCurrent : undefined;
-      // A waiting validation holds nothing, so later requests are never blocked behind it.
       if (proof && validating >= VALIDATION_CAPACITY) continue;
       if (lane === 'rpc') occupied++;
       if (lane === 'observation') observing++;
@@ -216,15 +203,11 @@ export class RequestPipeline {
       if (lane === 'attachment') attaching++;
       if (proof) {
         validating++;
-        // Reserve the same bounded lane slot while the operation owner revalidates.
-        // No request is sent or marked uncertain during this read. The deadline
-        // starts here, not at send; retirement aborts the read without awaiting it.
         const validation = new AbortController();
         pending.validation = validation;
         pending.timer = setTimeout(() => {
           this.refuse(pending, new Error('Operation admission validation timed out. No operation was sent.')); this.pump();
         }, this.port.timeoutMs());
-        // Only the settlement that still owns the reservation may act on it.
         let checked: Promise<boolean>;
         try { checked = proof.validate(validation.signal); }
         catch (cause) {
@@ -262,8 +245,6 @@ export class RequestPipeline {
       || this.pending.get(String(pending.request.id)) !== pending || pending.sent) return;
     if (this.observeOccupied(pending)) return;
     if (socket.readyState !== 1) { this.port.lose(generation); return; }
-    // No external observer runs between this final proof and send invocation.
-    // sent means transmission attempted, never native acceptance.
     if (pending.request.method === 'turn/start' || pending.request.method === 'turn/steer' || pending.request.method === 'inbound/queue') {
       const attempt = this.port.state().views[pending.request.params.target.session_id]?.snapshot?.attempt;
       pending.submittedWhileRunning = !!attempt && ['admitted', 'running'].includes(attempt.phase.type);
@@ -282,8 +263,6 @@ export class RequestPipeline {
     if (!pending || !pending.sent) return;
     if (('result' in value) === ('error' in value) ||
         ('result' in value && (!value.result || !pending.expected.includes(value.result.type)))) {
-      // Leave the transmitted request registered while closing, so a malformed
-      // acknowledgement cannot erase its uncertain mutation diagnostic.
       this.port.lose(generation); return;
     }
     this.pending.delete(String(value.id)); clearTimeout(pending.timer);
@@ -297,8 +276,6 @@ export class RequestPipeline {
       this.port.uncertainCommit({ id: String(value.id), method: pending.request.method, sessionId: pending.sessionId, generation,
         committedNode: { sessionId: value.result.session.id, nodeId: value.result.session.active_node }, diagnostic: value.result.durability_diagnostic });
     }
-    // Evidence observers run at decode time, before continuation authority
-    // checks. Their failures are local diagnostics, never a native RPC result.
     try {
       if ('result' in value) pending.acknowledged?.(value.result);
     } catch (error) {
@@ -310,15 +287,11 @@ export class RequestPipeline {
         const target = operation.params.target;
         const accepted: Submission | undefined = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && sameTarget(this.port.state().views[target.session_id]?.target, target)
           ? { messageId: value.result.message_id, content: operation.params.content, placement: value.result.type === 'turn_input_accepted' ? (value.result.disposition === 'steered' ? 'steering' : 'transcript') : pending.submittedWhileRunning ? 'queued' : 'transcript' } : undefined;
-        // One publication hands request ownership to exact acknowledged identity.
-        // Never publish a zero count before publishing the accepted MessageId.
         this.port.inboundAnswered(target.session_id, accepted);
       }
     } catch (error) {
       console.error('App Server response presentation failed', error);
     } finally {
-      // The correlated wire outcome alone settles the RPC. Presentation
-      // subscribers cannot strand it or consume a request capacity slot.
       if ('error' in value) pending.reject(new RpcFailure(value.error));
       else if ('result' in value) pending.resolve(value.result);
       this.pump();

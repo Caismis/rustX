@@ -29,7 +29,6 @@ interface SessionEntry {
   holders: number;
 }
 
-/** One App Server authority lifetime: (endpoint, authority revision). */
 function authorityLifetime(transport: ClientView): string {
   return `${transport.endpoint ?? ''}|${transport.authorityRevision ?? 0}`;
 }
@@ -112,19 +111,9 @@ export class ConfigurationSystem {
       this.lifetime = lifetime;
       for (const actor of this.targets.values()) this.retireTarget(actor);
       this.targets.clear();
-      // A Session actor owns no durable browser intent, so a replaced authority
-      // ends it at once.
       for (const entry of this.sessions.values()) entry.actor.stop();
       this.sessions.clear();
     }
-    // A connection generation replacement inside one authority is not an
-    // authority replacement: it retires nothing here, and is the actors' own
-    // generation fencing to handle. Retired targets belong to a replaced
-    // authority and are told nothing of the live transport.
-    //
-    // Each delivery reads the client's current snapshot rather than the one
-    // this publication started from, so even a publication nested inside a
-    // delivery can never leave a later actor holding an older transport.
     for (const actor of this.targets.values()) this.deliverTarget(actor);
     for (const [sessionId, entry] of this.sessions) entry.actor.send({ type: 'TRANSPORT', ...sessionTransport(this.client.getSnapshot(), sessionId) });
   }
@@ -171,8 +160,6 @@ export class ConfigurationSystem {
   retainTarget(actor: SettingsTargetActor) {
     const count = this.presentations.get(actor) ?? 0;
     this.presentations.set(actor, count + 1);
-    // Each newly opened presentation owes a fresh source observation. The
-    // actor preserves an in-flight Workspace reread reservation itself.
     actor.send({ type: 'ATTACH' });
   }
   releaseTarget(actor: SettingsTargetActor) {
@@ -188,11 +175,6 @@ export class ConfigurationSystem {
     const key = settingsTargetKey(target);
     const existing = this.targets.get(key);
     if (existing) return existing;
-    // A Workspace port names its source scope asynchronously — from its first
-    // successful configuration operation, or from the Host resolution. Once
-    // it does, the publication level it now projects is delivered at once —
-    // to this actor only, and only while it is still a live target of this
-    // lifetime, before the operation's result reaches the actor.
     const identified = () => { if (this.targets.get(key) === actor) this.deliverTarget(actor); };
     const port = createConfigurationPort({
       client: this.client, endpoint: transport.endpoint ?? '', workspaceId: target.kind === 'workspace' ? target.id : undefined, host, identified,

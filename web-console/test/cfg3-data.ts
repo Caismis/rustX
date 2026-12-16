@@ -18,16 +18,12 @@ export function cfg3Effective(): EffectiveConfiguration {
   };
 }
 
-/** A real Session application: `scope` is the Session identity the App Server
- * reads it under, and `sources` names the authored owners separately. The two
- * are never the same fact. */
 export function cfg3Application(): ConfigurationApplication {
   const identity = { input_revision: 'input-2', attempt: '2' };
   return { scope: 'ses_00000000-0000-7000-8000-000000000001', version: '2', desired: identity,
     sources: [{ kind: 'user' }, { kind: 'workspace', directory: '/workspace/A' }],
     units: { execution_policy: { status: 'applied'}, instructions: { status: 'ready' } } };
 }
-/** A source application, exactly as native publishes one for a source scope. */
 export function cfg3SourceApplication(target: SourceTarget = { kind: 'user' }): ConfigurationApplication {
   return { scope: target.kind === 'user' ? 'source:user' : `source:workspace:${target.directory}`,
     version: '2', desired: { input_revision: 'input-2', attempt: '2' },

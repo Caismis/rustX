@@ -26,8 +26,6 @@ export function EffectiveTools({ inspection, mode, workflow, context = 'saved' }
   const routes = inspection?.routes;
   const declarations = context === 'instance' ? inspection?.declared_direct : undefined;
   const modeLabel = (key: ExecutionPermissionMode) => tx(key === 'full_access' ? 'settings:permission.full-access' : `settings:permission.${key}`);
-  // Only native route keys are declaration names. Registered routes use IDs,
-  // and raw MCP member names can differ from the model-visible alias.
   const rows = (tools: Record<string, Route>) => Object.entries(tools).map(([name, route]) => {
     const declaredName = tools === routes?.native ? name : tools === routes?.registered
       ? inspection?.tools.find(tool => tool.id === name)?.name : undefined;

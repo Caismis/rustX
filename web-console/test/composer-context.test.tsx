@@ -30,8 +30,6 @@ const running = (base = snapshot()): RuntimeClientSnapshot => ({ ...base, attemp
 const inbound = (sequence: string, text: string, message: { id?: string; source?: 'human' | 'runtime'; kind?: { goal_continuation: { id: string; revision: string } } } = {}) =>
   ({ revision: "0", sequence, message: { id: `message-${sequence}`, source: 'human' as const, kind: 'queued_message' as const, content: [{ type: 'text' as const, text }], ...message } });
 const withQueue = (rows: ReturnType<typeof inbound>[], base = snapshot()): RuntimeClientSnapshot => ({ ...base, inbound: { pending: rows } });
-/** One anchored historical Agent Status composition carrying Todo A, on a
- * conversation whose later turn must never receive it. */
 const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
   const history = withTodoHistory(base);
   const entries = [
@@ -47,7 +45,6 @@ const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
   }] };
 };
 
-/** Historical execution facts only: a `todo` call and its committed result. */
 const withTodoHistory = (base = snapshot()): RuntimeClientSnapshot => {
   const call = { role: 'assistant' as const, id: 'history-call', content: [{ type: 'tool_call' as const, id: 'call-todo', tool_id: 'tool-todo-write', name: 'todo_write', arguments: { todos: [{ content: 'Historical task', status: 'pending' }] } }] };
   const result = { role: 'tool' as const, occurrence: { assistant_message_id: 'history-call', block_index: 0 }, id: 'history-result', tool_call_id: 'call-todo', tool_id: 'tool-todo-write', result: { status: { type: 'success' as const }, duration_ms: '1' } };
@@ -71,11 +68,9 @@ const snapshotReads = () => methods().filter(method => method === 'session/check
 const goalButton = (name: string) => within(dock('Goal')).getByRole('button', { name });
 const CONFIGURATION_WRITES = ['settings/replace', 'configuration/sourceWrite', 'configuration/reconcile', 'session/setModel', 'thread/start'];
 const update = (next: RuntimeClientSnapshot) => act(() => server.update('A', next));
-/** Answer a held authoritative read with a transport-level failure. */
 const failRead = (request: { id: string | number }) => act(async () => {
   server.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Snapshot unavailable' } });
 });
-/** A later native event whose successful snapshot read is the next authoritative observation. */
 const recoverAuthority = async () => { server.held.delete('session/checkpoint'); await act(async () => server.client.refresh('A')); };
 const sendQueued = async (text: string) => {
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } });
@@ -94,7 +89,6 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     expect(todoDock(snapshot(), { domain: 'todos.todos', revision: '7', total: '1000', loaded: '0', next_offset: '0' })).toEqual({ kind: 'absent' });
   });
   it('R08/R09: absent and composed-empty render no dock; a mixed list is collapsed with non-zero counts', async () => {
-    // The two native facts stay distinct in the binding and share one visual result.
     expect(todoDock(snapshot())).toEqual({ kind: 'absent' });
     expect(todoDock(withTodos([]))).toEqual({ kind: 'current', tasks: [] });
     await mount(snapshot());
@@ -107,7 +101,6 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     await update(withTodos([task('1', 'completed'), task('2', 'in_progress', { content: 'Writing two' }), task('4', 'pending')]));
     const header = within(dock('To-dos')).getByRole('button', { expanded: false });
     expect(header.textContent).toContain(`1 completed · 1 in progress · 1 pending`);
-    // The collapsed header is a stable count summary, never an activity ticker.
     expect(header.textContent).not.toContain('Writing two');
     expect(header.getAttribute('aria-controls')).toBeNull();
     fireEvent.click(header);
@@ -149,29 +142,24 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     const header = within(dock('To-dos')).getByRole('button', { expanded: false });
     expect(header.textContent).toContain('2 completed');
     expect(header.textContent).not.toMatch(/in progress|pending/);
-    // Unchanged native Todo: neither a started nor a settled attempt clears it.
     await update(running(withTodos([task('1', 'completed'), task('2', 'completed')])));
     expect(dock('To-dos').textContent).toContain('2 completed');
     await update(withTodos([task('1', 'completed'), task('2', 'completed')]));
     expect(dock('To-dos').textContent).toContain('2 completed');
-    // Only the authoritative current list actually becoming empty removes it.
     await update(withTodos([]));
     expect(region('To-dos')).toBeNull();
   });
   it('R11: disclosure resets when the visible list disappears and never on ordinary non-empty updates', async () => {
     await mount(withTodos([task('1', 'pending'), task('2', 'pending')]));
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
-    // A task completing is an ordinary update; an open list stays open.
     await update(withTodos([task('1', 'completed'), task('2', 'pending')]));
     expect(within(dock('To-dos')).getByRole('button', { expanded: true })).toBeTruthy();
     await update(withTodos([task('1', 'completed'), task('2', 'in_progress'), task('3', 'pending')]));
     expect(within(dock('To-dos')).getByRole('button', { expanded: true })).toBeTruthy();
     await update(withTodos([]));
     expect(region('To-dos')).toBeNull();
-    // A later native list is a new presentation, not a restored one.
     await update(withTodos([task('9', 'pending')]));
     expect(within(dock('To-dos')).getByRole('button', { expanded: false })).toBeTruthy();
-    // Extension absence resets it too.
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     await update(snapshot());
     expect(region('To-dos')).toBeNull();
@@ -180,7 +168,6 @@ describe('Todo dock binds only the composed native Todo projection', () => {
   });
   it('follows native projection changes and never reconstructs from historical todo Tool facts', async () => {
     await mount(withTodoHistory(snapshot()));
-    // History is visible as execution fact, yet no Todo extension means no current dock.
     expect(document.querySelector('[data-tool-call-id="call-todo"]')).not.toBeNull();
     expect(region('To-dos')).toBeNull();
     await update(withTodoHistory(withTodos([])));
@@ -192,27 +179,21 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     expect(dock('To-dos').textContent).not.toContain('Historical task');
   });
   it('R07: clearing current Todo retires the dock while the historical Agent Status annotation stays at its anchor', async () => {
-    // Todo A is actionable and one composed Agent Status recorded it at its turn.
     const actionable = [task('1', 'in_progress', { content: 'Doing Todo A' })];
     await mount(withStatusHistory(withTodos(actionable)));
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     expect(dock('To-dos').textContent).toContain('Doing Todo A');
     expect(screen.getByRole('note', { name: 'Agent Status' }).closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key')).toBe('message:u1');
-    // Todo clear: the authoritative current list is empty and, being non-actionable,
-    // emits no new Todo Agent Status. The older composition remains a historical fact.
     await update(withStatusHistory(withTodos([])));
     expect(region('To-dos')).toBeNull();
     const notes = screen.getAllByRole('note', { name: 'Agent Status' });
     expect(notes).toHaveLength(1);
     expect(notes[0].getAttribute('data-agent-status')).toBe('status-1');
     expect(notes[0].closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key')).toBe('message:u1');
-    // The latest messages receive nothing, and the historical Tool evidence survives.
     for (const key of ['message:a1', 'message:u2']) {
       expect(within(document.querySelector(`[data-chat-anchor-key="${key}"]`) as HTMLElement).queryByRole('note')).toBeNull();
     }
     expect(document.querySelector('[data-tool-call-id="call-todo"]')).not.toBeNull();
-    // The historical annotation still carries the historical Todo section, and no
-    // current Todo selector ever reads an Agent Status section.
     fireEvent.click(within(notes[0]).getByRole('button', { expanded: false }));
     expect(notes[0].textContent).toContain('Doing Todo A');
     expect(todoDock(withStatusHistory(withTodos([])))).toEqual({ kind: 'current', tasks: [] });
@@ -281,7 +262,6 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     fireEvent.click(goalButton('Pause goal'));
     await failRead(await server.waitFor('session/checkpoint', reads + 1));
     expect((await within(dock('Goal')).findByRole('status')).textContent).toContain('applied');
-    // GoalDomain is at r4; the browser still renders its last authoritative observation.
     expect(dock('Goal').textContent).toContain('Active Goal');
     expect(server.client.getSnapshot().views.A.snapshot?.goal?.current?.reference.revision).toBe('3');
     for (const name of ['Pause goal', 'Edit goal objective', 'Edit round budget']) expect(goalButton(name)).toHaveProperty('disabled', true);
@@ -300,7 +280,6 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     const box = within(dock('Goal')).getByRole('textbox', { name: 'Goal objective' });
     expect(document.activeElement).toBe(box);
     fireEvent.change(box, { target: { value: 'Ship the docks today' } });
-    // Autonomous admission advances revision and consumption only.
     await update(withGoal(goal({ reference: { id: 'goal-1', revision: '5' }, autonomous_rounds_consumed: 2 })));
     expect(within(dock('Goal')).getByRole('textbox', { name: 'Goal objective' })).toHaveProperty('value', 'Ship the docks today');
     fireEvent.keyDown(within(dock('Goal')).getByRole('textbox', { name: 'Goal objective' }), { key: 'Enter' });
@@ -346,8 +325,6 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     fireEvent.click(goalButton('Edit round budget'));
     const box = () => within(dock('Goal')).getByRole('spinbutton', { name: 'Autonomous round budget' });
     const save = () => goalButton('Save round budget');
-    // Grammar failures, and positive integers beyond the wire `u32`, are refused
-    // locally. The huge decimal must not round, reach Infinity or become JSON null.
     for (const value of ['', '0', '2.5', '1e3', '+12', '04', '4294967296', '4294967300', '9'.repeat(40), '1'.repeat(400)]) {
       fireEvent.change(box(), { target: { value } });
       expect(save()).toHaveProperty('disabled', true);
@@ -360,13 +337,11 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     fireEvent.keyDown(box(), { key: 'Enter' });
     await waitFor(() => expect(dock('Goal').textContent).toContain('2/4294967295 rounds'));
     expect(goalControls()).toEqual([{ action: 'mutate', expected: { id: 'goal-1', revision: '3' }, mutation: { action: 'budget', rounds: 4294967295 } }]);
-    // Serialized as the exact integer, never a rounded value or null.
     const sent = server.requests.filter(item => item.request.method === 'goal/control').at(-1)!.request;
     expect(JSON.stringify(sent)).toContain('"rounds":4294967295');
   });
   it('a stale CAS refusal rereads authority, unlocks on the new observation and is never retried', async () => {
     await mount(withGoal(goal()));
-    // A committed native write this client has not observed yet.
     server.snapshots.set('A', withGoal(goal({ reference: { id: 'goal-1', revision: '4' }, objective: 'Changed elsewhere' })));
     const reads = snapshotReads();
     fireEvent.click(goalButton('Pause goal'));
@@ -549,7 +524,6 @@ describe('Queue dock binds the native inbound mailbox', () => {
     const rows = within(dock('Queue')).getAllByRole('listitem');
     expect(rows.map(row => row.getAttribute('data-inbound-sequence'))).toEqual(['7', '8']);
     expect(rows[1].textContent).toContain('Goal continuation');
-    // Only human authoritative rows expose native Edit/Remove/Steer (header + 3 row actions).
     expect(within(dock('Queue')).getAllByRole('button')).toHaveLength(4);
     expect(within(rows[0]).getByRole('button', { name: 'Edit' })).toBeTruthy();
     expect(within(rows[0]).getByRole('button', { name: 'Remove' })).toBeTruthy();
@@ -598,7 +572,6 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(screen.getByRole('button', { name: 'Sending…' })).toHaveProperty('disabled', true);
     expect(screen.queryByText('Awaiting acknowledgement…')).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message' }).closest('[data-composer-card]')?.getAttribute('aria-busy')).toBe('true');
-    // Collapsed header exposes the Sending status while a pre-ack row is in flight.
     const sendingHeader = within(dock('Queue')).getByRole('button', { expanded: false });
     expect(sendingHeader.textContent).toContain('2 queued');
     expect(within(sendingHeader).getByRole('status').textContent).toBe('Sending…');
@@ -612,7 +585,6 @@ describe('Queue dock binds the native inbound mailbox', () => {
     }
     expect(server.client.getSnapshot().views.A.submissions ?? []).toEqual([]);
     await act(async () => { server.reply(turn); });
-    // Acceptance names the server MessageId; the sending row hands off to the accepted provisional row.
     await waitFor(() => expect(dock('Queue').querySelector('[data-sending-input-id]')).toBeNull());
     const echo = dock('Queue').querySelector('[data-accepted-message-id="accepted-user"]')!;
     expect(echo).toBeTruthy();
@@ -692,7 +664,6 @@ describe('Queue dock binds the native inbound mailbox', () => {
     await mount(running());
     await sendQueued('Queued draft');
     await waitFor(() => expect(dock('Queue').querySelector('[data-accepted-message-id="accepted-user"]')).toBeTruthy());
-    // Identical text under another identity is not this submission.
     await update(running(withQueue([inbound('2', 'Queued draft', { id: 'someone-else' })])));
     fireEvent.click(within(dock('Queue')).getByRole('button', { expanded: false }));
     expect(dock('Queue').querySelectorAll('[data-submission-echo]')).toHaveLength(1);
@@ -711,7 +682,6 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(server.client.getSnapshot().uncertain.map(item => item.method)).toEqual(['inbound/queue']);
     expect(screen.getByLabelText('Session status').textContent).toContain('Needs verification');
     server.held.delete('inbound/queue');
-    // The runtime did commit it; only an authoritative read may say so.
     server.snapshots.set('A', running(withQueue([inbound('5', 'Lost acknowledgement', { id: 'accepted-user' })])));
     await act(() => server.connect());
     await waitFor(() => expect(dock('Queue').querySelector('[data-message-id="accepted-user"]')).toBeTruthy());
@@ -732,14 +702,12 @@ describe('Composer context stack lifecycle', () => {
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     fireEvent.click(goalButton('Edit goal objective'));
     fireEvent.change(within(dock('Goal')).getByRole('textbox'), { target: { value: 'Kept draft' } });
-    // Queue disappears: Todo disclosure and Goal draft are unaffected.
     await update(running(withGoal(goal(), withTodos([task('1', 'pending')]))));
     expect(order()).toEqual(['To-dos', 'Goal', 'Composer']);
     expect(screen.getByLabelText('Message')).toBe(message);
     expect(message).toHaveProperty('value', 'Independent composer draft');
     expect(within(dock('To-dos')).getByRole('button', { expanded: true })).toBeTruthy();
     expect(within(dock('Goal')).getByRole('textbox')).toHaveProperty('value', 'Kept draft');
-    // Todo disappears and Queue returns collapsed; Goal keeps its own draft.
     await update(running(withQueue([inbound('3', 'three'), inbound('4', 'four')], withGoal(goal()))));
     expect(order()).toEqual(['Goal', 'Queue', 'Composer']);
     expect(screen.getByLabelText('Message')).toBe(message);
@@ -757,8 +725,6 @@ describe('Composer context stack lifecycle', () => {
       queue={<QueueDock rows={[inbound('1', 'row')]} submissions={[]} running={false} />} composer={<div data-composer-card />} />);
     const seats = (ui: ReturnType<typeof stack>) => [...ui.container.firstElementChild!.children].map(node => (node.hasAttribute('data-context-seat') ? 'Context' : node.getAttribute('aria-label')) ?? 'Composer');
     expect(seats(stack({ kind: 'current', tasks: [task('1', 'pending')] }))).toEqual(['To-dos', 'Queue', 'Composer']);
-    // Composed-empty, deleted-only and absent all leave the composed layout with no
-    // Todo seat at all: no wrapper, separator or reserved stack height to lay out.
     for (const state of [todoDock(withTodos([])), todoDock(snapshot())]) {
       cleanup();
       const empty = stack(state);
@@ -772,7 +738,6 @@ describe('Composer context stack lifecycle', () => {
     const seats = () => [...ui.container.querySelector('[data-composer-context-stack]')!.children].map(node => (node.hasAttribute('data-context-seat') ? 'Context' : node.getAttribute('aria-label')) ?? 'Composer');
     expect(seats()).toEqual(['To-dos', 'Composer']);
     await update(withTodos([]));
-    // Only the Composer remains: an idle Context seat and an empty Todo reserve no space.
     expect(seats()).toEqual(['Composer']);
     expect(ui.container.querySelector('[data-todo-state]')).toBeNull();
   });
@@ -793,13 +758,11 @@ describe('Composer context stack lifecycle', () => {
     expect(dock('Queue').querySelectorAll('[data-submission-echo]')).toHaveLength(1);
     const before = methods().length;
     act(() => server.socket.close());
-    // Last observations stay visible but inert; nothing was cancelled or settled.
     expect(dock('Queue').querySelectorAll('[data-submission-echo]')).toHaveLength(0);
     expect(dock('Queue').textContent).toContain('Pending before loss');
     expect(dock('To-dos').textContent).toContain('1 in progress');
     expect(goalButton('Pause goal')).toHaveProperty('disabled', true);
     expect(methods().slice(before)).toEqual([]);
-    // Native state moved on while this browser was away.
     server.snapshots.set('A', withGoal(goal({ phase: 'paused', reference: { id: 'goal-1', revision: '9' } }), withTodos([task('1', 'completed')])));
     await act(() => server.connect());
     await waitFor(() => expect(dock('Goal').textContent).toContain('Paused Goal'));
@@ -873,7 +836,6 @@ describe('exact pending QueueDock mutations', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Use latest version' }));
       expect(edit).toHaveBeenCalledTimes(1);
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
-      // Native adoption removes the exact row as the last row: preserve the unsaved draft without auto-sending.
       ui.rerender(<QueueDock rows={[]} submissions={[]} running edit={edit} />);
       expect(ui.container.querySelector('[data-queue-dock]')).toBeTruthy();
       expect(ui.container.querySelector('[data-queue-draft="detached"]')).toBeTruthy();
@@ -883,22 +845,18 @@ describe('exact pending QueueDock mutations', () => {
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
       expect(screen.queryByRole('button', { name: 'Use latest version' })).toBeNull();
       expect(screen.getByText('This message is no longer queued. Your draft is preserved.')).toBeTruthy();
-      // Neither Enter nor Escape submits or clears the preserved detached draft.
       fireEvent.keyDown(editor, { key: 'Enter' });
       fireEvent.keyDown(editor, { key: 'Escape' });
       expect(edit).toHaveBeenCalledTimes(1);
       expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveProperty('value', 'my draft');
-      // Copy works without clearing the draft.
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy draft' })); });
       expect(writeText).toHaveBeenCalledExactlyOnceWith('my draft');
       expect(screen.getByText('Draft copied.')).toBeTruthy();
       expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveProperty('value', 'my draft');
-      // A refused clipboard write reports copy failure and keeps the draft intact.
       refuseClipboard = true;
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy draft' })); });
       expect(screen.getByText('Could not copy draft. Select the text and copy it manually.')).toBeTruthy();
       expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveProperty('value', 'my draft');
-      // Only explicit discard clears the detached draft and hides the empty dock.
       fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
       expect(screen.queryByRole('textbox')).toBeNull();
       expect(ui.container.querySelector('[data-queue-dock]')).toBeNull();
@@ -922,7 +880,6 @@ describe('exact pending QueueDock mutations', () => {
       const firstRow = ui.container.querySelector('[data-inbound-sequence="7"]') as HTMLElement;
       fireEvent.click(within(firstRow).getByRole('button', { name: 'Edit' }));
       fireEvent.change(screen.getByRole('textbox', { name: 'Edit queued message' }), { target: { value: 'edited first' } });
-      // Native adoption removes row 7 while row 8 remains pending.
       ui.rerender(<QueueDock rows={[second]} submissions={[]} running edit={edit} remove={remove} />);
       expect(ui.container.querySelector('[data-inbound-sequence="7"]')).toBeNull();
       const remainingRow = ui.container.querySelector('[data-inbound-sequence="8"]') as HTMLElement;
@@ -933,11 +890,9 @@ describe('exact pending QueueDock mutations', () => {
       expect(screen.getByText('This message is no longer queued. Your draft is preserved.')).toBeTruthy();
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy draft' })); });
       expect(writeText).toHaveBeenCalledExactlyOnceWith('edited first');
-      // Mutating another remaining row never clears the preserved detached draft.
       await act(async () => { fireEvent.click(within(remainingRow).getByRole('button', { name: 'Remove' })); });
       expect(remove).toHaveBeenCalledExactlyOnceWith({ sequence: '8', revision: '0' });
       expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveProperty('value', 'edited first');
-      // Explicit discard clears only the draft and re-enables editing remaining rows.
       fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
       expect(screen.queryByRole('textbox')).toBeNull();
       expect(within(remainingRow).getByRole('button', { name: 'Edit' })).toHaveProperty('disabled', false);
@@ -959,12 +914,10 @@ describe('exact pending QueueDock mutations', () => {
       fireEvent.change(screen.getByRole('textbox', { name: 'Edit queued message' }), { target: { value: 'pending edit draft' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       expect(edit).toHaveBeenCalledExactlyOnceWith({ sequence: '7', revision: '0' }, 'pending edit draft');
-      // Even when not_pending settles with observed: false, Save stays disabled and the draft stays preserved.
       await act(async () => finish({ status: 'known', outcome: { status: 'not_pending' }, observed: false }));
       expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveProperty('value', 'pending edit draft');
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
       expect(screen.getAllByText('This message is no longer queued. Your draft is preserved.')).toHaveLength(1);
-      // Authoritative readback removing the row still preserves the unsaved draft without auto-sending.
       ui.rerender(<QueueDock rows={[]} observation={snapshot()} submissions={[]} running edit={edit} />);
       expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveProperty('value', 'pending edit draft');
       expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
@@ -976,7 +929,6 @@ describe('exact pending QueueDock mutations', () => {
       expect(ui.container.querySelector('[data-queue-dock]')).toBeNull();
       expect(edit).toHaveBeenCalledTimes(1);
 
-      // Also verify not_pending with observed: true keeps the draft preserved when the row leaves immediately.
       const editObserved = vi.fn<() => Promise<InboundControlOutcome>>(async () => ({ status: 'known', outcome: { status: 'not_pending' }, observed: true }));
       ui.rerender(<QueueDock rows={[row()]} observation={snapshot()} submissions={[]} running edit={editObserved} />);
       fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -1061,7 +1013,6 @@ describe('exact pending QueueDock mutations', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     const editor = screen.getByRole('textbox', { name: 'Edit queued message' }) as HTMLTextAreaElement;
     expect(editor.value).toBe(text);
-    // Shift+Enter does not save.
     expect(fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })).toBe(true);
     expect(edit).not.toHaveBeenCalled();
     // IME composition Enter does not save.
@@ -1160,14 +1111,12 @@ describe('exact pending QueueDock mutations', () => {
           file: { batch_id: batchId, name: file.name },
         });
       }
-      // Wait for all draft attachment chips to settle so Queue button is enabled.
       await waitFor(() => {
         expect(screen.getByAltText('shot.png')).toBeTruthy();
         expect(screen.getByText('notes.txt')).toBeTruthy();
         expect(screen.getByAltText('icon.svg')).toBeTruthy();
       });
 
-      // Hold inbound/queue to observe Sending row with uploaded metadata before ACK.
       server.held.add('inbound/queue');
       fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Check files' } });
       await waitFor(() => {
@@ -1190,7 +1139,6 @@ describe('exact pending QueueDock mutations', () => {
       expect(within(queueRegion).queryByRole('img', { name: 'icon.svg' })).toBeNull();
       expect(within(queueRegion).getByText('Check files')).toBeTruthy();
 
-      // Native accepts and stores durable uploaded_file blocks; Sending row retires cleanly.
       server.held.delete('inbound/queue');
       const queuedReq = server.requests.filter(r => r.request.method === 'inbound/queue').at(-1)!;
       const durableRow = {
@@ -1220,7 +1168,6 @@ describe('exact pending QueueDock mutations', () => {
       const createdThumbUrls = createObjectUrl.mock.results.map(result => result.value as string);
       expect(createdThumbUrls.length).toBeGreaterThan(0);
 
-      // Draining the queue releases the upload metadata and revokes thumbnail URLs.
       await update(running(withQueue([])));
       await waitFor(() => {
         expect(region('Queue')).toBeNull();
@@ -1266,7 +1213,6 @@ describe('exact pending QueueDock mutations', () => {
     expect(dockUi.getByLabelText('Queued file delayed.pdf')).toBeTruthy();
     dockUi.unmount();
 
-    // Live upload followed by session release clears stored metadata immediately.
     await server.attached('A');
     const pngFile = new File([pngBytes], 'release.png', { type: 'image/png' });
     const [uploaded] = await server.client.upload('A', [pngFile]);
@@ -1287,14 +1233,12 @@ describe('exact pending QueueDock mutations', () => {
     expect(steerInbound).toHaveBeenCalledWith('A');
     expect(steerInbound.mock.calls[0]).toHaveLength(1);
 
-    // Non-empty draft shows ordinary guidance and steers only the draft.
     fireEvent.change(textarea, { target: { value: 'New steer' } });
     expect(textarea.getAttribute('placeholder')).toBe('Give this Session a task…');
     await act(async () => { fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true }); });
     await server.waitFor('turn/steer', 1);
     expect(steerInbound).toHaveBeenCalledTimes(1);
 
-    // Clicking per-row Steer in QueueDock calls client.steerInbound(sessionId, expected).
     fireEvent.click(within(dock('Queue')).getByRole('button', { expanded: false }));
     const steerButtons = within(dock('Queue')).getAllByRole('button', { name: 'Steer queued message' });
     await act(async () => { fireEvent.click(steerButtons[0]); });

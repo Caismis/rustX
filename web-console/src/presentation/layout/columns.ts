@@ -1,9 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-/**
- * Normal column geometry: the right column shrinks, then loses its track,
- * before the center drops below its minimum. The sidebar never concedes here;
- * AppFrame supplies its effective preference after responsive collapse.
- */
 
 /** Resolved widths for one frame. */
 export interface Columns { primary: number; sidebar: number; center: number; rightbar: number }

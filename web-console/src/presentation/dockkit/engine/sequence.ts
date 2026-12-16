@@ -1,20 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Linear operation history over `applyOp`. Recording is total — every operation
- * lands in the sequence, focus moves included — and grouped by intent: the
- * operations one gesture or command produced form one entry, so stepping lands
- * on a point the user actually stopped at. Stepping is coarser still across
- * focus: a run of consecutive focus-only entries undoes and redoes as one step.
- *
- * Redoing re-applies the recorded operations; undoing applies the inverses that
- * were captured when they ran, so both directions stay exact. A new entry after
- * an undo drops the redo branch.
- *
- * Two shapes, one implementation. `record`/`stepBack`/`stepForward` are pure
- * functions over a plain `History`, which is what an embedder holding its layout
- * in an external store needs; `Sequencer` is a thin mutable wrapper over exactly
- * those functions, for an embedder that would rather hold the state here.
- */
 import type { FocusOpType, LayoutOp, LayoutState } from '../contract/types.ts'
 import { applyOp } from './operations.ts'
 
@@ -41,7 +25,6 @@ export interface HistoryStep {
   readonly state: LayoutState
 }
 
-/** Operation kinds that only move focus. */
 const FOCUS_OP_TYPES: ReadonlySet<string> = new Set<FocusOpType>(['focusTab', 'focusPane', 'restoreFocus'])
 
 /**
@@ -53,7 +36,6 @@ export function isFocusOp(op: LayoutOp): boolean {
   return FOCUS_OP_TYPES.has(op.type)
 }
 
-/** Whether the entry at `index` only moves focus. */
 function isFocusEntry(history: History, index: number): boolean {
   const entry = history.entries[index]
   return entry !== undefined && entry.ops.every(isFocusOp)
@@ -103,7 +85,6 @@ export function record(history: History, state: LayoutState, ops: readonly Layou
   for (const op of ops) {
     const result = applyOp(next, op)
     next = result.state
-    // Undo runs the inverses in reverse operation order.
     inverse.unshift(...result.inverse)
   }
   const kept = history.cursor === history.entries.length

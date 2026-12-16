@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Interaction limits: the four-pane cap, the five dock regions, and divider
- * clamping. The model itself stays unbounded; these rules gate dispatch.
- */
 import { describe, expect, it } from 'vitest'
 import { applyOp } from '../../src/presentation/dockkit/engine/operations.ts'
 import {
@@ -13,7 +9,6 @@ import { seedTab } from './fixtures.client.ts'
 import { getPane } from '../../src/presentation/dockkit/engine/tree.ts'
 import type { LayoutState } from '../../src/presentation/dockkit/contract/types.ts'
 
-/** Split the root pane repeatedly until the docked grid holds `count` panes. */
 function grid(count: number): LayoutState {
   const minter = createIdMinter()
   let state = createInitialState(minter, seedTab)
@@ -117,7 +112,6 @@ describe('divider clamping', () => {
   })
 
   it('pins a share that drops under the minimum only after the first pass', () => {
-    // 0.13 clears the floor until the first pin takes its 0.11 from everyone.
     const sizes = clampSizes([0.01, 0.13, 0.86])
     expect(sizes[0]).toBeCloseTo(MIN_PANE_FRACTION)
     expect(sizes[1]).toBeCloseTo(MIN_PANE_FRACTION)

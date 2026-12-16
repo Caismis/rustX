@@ -29,8 +29,6 @@ it('Host capacity spans converter settlement and cleanup; cancellation cannot pu
     cleaned.release(); await rejected;
     expect((await host.previewDocument(scope, request)).preview).toEqual({ kind: 'pdf', data: new TextEncoder().encode('%PDF-next') });
     expect(boundary.sandbox).toHaveBeenCalledTimes(2);
-    // Exercise physical settlement with new content, rather than the now
-    // successfully cached first Artifact's conversion.
     boundary.read.mockResolvedValue({ data: Uint8Array.from(readFileSync(new URL('./fixtures/documents/linked.docx', import.meta.url))) });
     const next = { ...request, source: { kind: 'artifact' as const, artifact_id: 'artifact_2' } };
     boundary.sandbox.mockRejectedValueOnce(new OfficeSettlementError());

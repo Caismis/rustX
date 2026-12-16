@@ -5,7 +5,6 @@ import { supportsHighlighting } from './highlight.ts'
 
 const noop = (): void => {}
 
-/** One document-wide observer; activated elements leave it permanently. */
 class HighlightViewport {
   private observer: IntersectionObserver | undefined
   private readonly activators = new Map<Element, () => void>()

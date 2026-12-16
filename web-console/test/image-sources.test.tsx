@@ -9,8 +9,6 @@ import { domainRenderers } from '../src/presentation/markdown/vendor/playground/
 import { cossStandard } from '../src/presentation/markdown/vendor/playground/design-systems/coss';
 
 beforeEach(() => {
-  // Base UI avatar images stay unmounted until their loader reports success;
-  // this records only the src the renderer offered, without a network request.
   vi.stubGlobal('Image', class {
     complete = true;
     naturalWidth = 1;

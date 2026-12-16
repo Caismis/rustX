@@ -54,7 +54,6 @@ export function codeModeReader(source: Source, tool: ForegroundToolExecution) {
   const occurrence = async (open: boolean, current: () => boolean, view: CollectionView) => {
     const { tool: original, page } = await readToolOccurrence(fixed, tool.occurrence.locator, tool.block_index, current, frozen);
     if (!open || !original.committed_result_deferred || !original.committed_result) return original;
-    // The single-occurrence page names the committed result's own block collection.
     const blocks = await readTraceBlocks({ value, content,
       page: (_cut, domain, offset, owns) => readMessageObservation(fixed, domain, offset, 32, owns, frozen),
     }, page.read_cut, page.collections ?? [], current, undefined, undefined, view);

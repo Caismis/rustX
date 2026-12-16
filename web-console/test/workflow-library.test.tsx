@@ -9,8 +9,6 @@ import { workflowSurfaceMachine } from '../src/app/workflows/machines/surface';
 import { WorkflowOperationError, type WorkflowScope, type WorkflowScopePort } from '../src/app/workflows/port';
 import { WorkflowLibrary as Library } from '../src/app/workflows/ui/library/Library';
 
-/** Every ordering below is established by a deferred promise the test
- * releases itself: no sleeps, timers or scheduling assumptions. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -20,15 +18,12 @@ function deferred<T>() {
 }
 const flush = () => act(async () => { for (let turn = 0; turn < 16; turn++) await Promise.resolve(); });
 
-/** The Global scope served by one Product Host/App Server authority. Once
- * replaced, its ports refuse every operation, as the real port does. */
 interface Authority {
   readonly name: string;
   replaced: boolean;
   lists: ReturnType<typeof deferred<WorkflowLibrary>>[];
   writes: { id: string; expected: string; edit: WorkflowEdit; result: ReturnType<typeof deferred<WorkflowCommit>> }[];
   enables: { id: string; expected: string; enabled: boolean; result: ReturnType<typeof deferred<string>> }[];
-  /** What `read` returns; reads stay pending without it. */
   source?: Awaited<ReturnType<WorkflowScopePort['read']>>;
 }
 function authorityNamed(name: string): Authority {
@@ -237,7 +232,6 @@ function mount() {
   const surface = createActor(workflowSurfaceMachine, { input: { ports: scope => portOf(current, scope) } }).start();
   const library = () => surface.getSnapshot().context.library;
   const show = () => render(<Library surface={surface} authority={host} />);
-  /** Authority B replaces A behind the same address. */
   const replace = () => { a.replaced = true; current = b; };
   return { a, b, surface, library, show, replace };
 }
@@ -262,7 +256,6 @@ describe('new Workflow display', () => {
     fireEvent.change(dialog().getByLabelText(/^Name/), { target: { value: 'Weekly Report' } });
     expect((dialog().getByLabelText(/^Workflow ID/) as HTMLInputElement).value).toBe('weekly-report');
     fireEvent.change(dialog().getByLabelText(/^Description \(optional\)/), { target: { value: 'Collects the week into a report' } });
-    // The model description stays required and separate.
     expect(create.disabled).toBe(true);
     fireEvent.change(dialog().getByLabelText(/^Model description/), { target: { value: 'Summarize weekly notes' } });
     fireEvent.click(create);
@@ -318,7 +311,6 @@ describe('Workflow cards', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit info' }));
     await flush();
     const edit = within(screen.getByRole('dialog', { name: 'Edit Workflow info' }));
-    // The full description, not the listing's bounded one.
     expect((edit.getByLabelText(/^Model description/) as HTMLTextAreaElement).value).toBe(long);
     expect((edit.getByLabelText(/^Workflow ID/) as HTMLInputElement).readOnly).toBe(true);
     fireEvent.change(edit.getByLabelText(/^Name/), { target: { value: 'Weekly flow' } });
@@ -338,19 +330,16 @@ describe('accepted listing observations (F2)', () => {
     await flush();
     fireEvent.click(newButton());
     expect(dialog().getByText('/home/a/.agents/workflows')).toBeTruthy();
-    // A refresh starts after authority B replaced A, and completes.
     replace();
     act(() => library().send({ type: 'REFRESH' }));
     expect(newButton().disabled).toBe(true);
     b.lists[0].resolve(listing(b));
     await flush();
     expect(screen.getByText('b flow')).toBeTruthy();
-    // The open confirmation still shows and targets A.
     expect(dialog().getByText('/home/a/.agents/workflows')).toBeTruthy();
     fill('fresh', 'Fresh');
     fireEvent.click(dialog().getByRole('button', { name: 'Create' }));
     await flush();
-    // A's port refuses; nothing reaches B, and the dialog reports it.
     expect(b.writes).toHaveLength(0);
     expect(a.writes).toHaveLength(0);
     expect(screen.getByRole('dialog')).toBeTruthy();
@@ -363,8 +352,6 @@ describe('accepted listing observations (F2)', () => {
     const view = show();
     a.lists[0].resolve(listing(a));
     await flush();
-    // Leave the library, B replaces A, and return: B's listing is pending
-    // while A's is still shown.
     view.unmount();
     replace();
     show();
@@ -372,7 +359,6 @@ describe('accepted listing observations (F2)', () => {
     expect(screen.getByText('a flow')).toBeTruthy();
     expect(newButton().disabled).toBe(true);
     fireEvent.click(newButton());
-    // The machine enforces it too, for any sender.
     act(() => library().send({ type: 'CONFIRM', kind: 'create' }));
     act(() => library().send({ type: 'CONFIRM', kind: 'delete', file: 'flow.yaml' }));
     act(() => library().send({ type: 'OPEN', file: 'flow.yaml' }));
@@ -393,7 +379,6 @@ describe('accepted listing observations (F2)', () => {
     a.lists[0].resolve(listing(a));
     await flush();
     act(() => library().send({ type: 'CONFIRM', kind: 'delete', file: 'flow.yaml' }));
-    // A refresh lists a newer revision of the same file meanwhile.
     act(() => library().send({ type: 'REFRESH' }));
     a.lists[1].resolve({ ...listing(a), files: [{ ...listing(a).files[0], revision: 'sha256:newer' }] });
     await flush();
@@ -422,11 +407,9 @@ describe('accepted listing observations (F2)', () => {
     expect(a.writes).toHaveLength(1);
     a.writes[0].result.resolve({ acknowledgement: { revision: 'sha256:fresh', configuration_revision: null }, reread: { status: 'failed', error: 'x' } });
     await flush();
-    // The acknowledged create opens exactly the created file through its port.
     const editor = surface.getSnapshot().context.editor!;
     expect(editor.getSnapshot().context.target).toEqual({ endpoint: 'ws://a/', scope: { kind: 'user' }, id: 'fresh' });
     expect(editor.getSnapshot().context.port).toBe(port);
-    // The scope chosen meanwhile is selected after the outcome.
     expect(library().getSnapshot().context.scope).toEqual({ kind: 'workspace', workspaceId: 'w' });
     expect(a.writes).toHaveLength(1);
   });
@@ -444,7 +427,6 @@ describe('accepted listing observations (F2)', () => {
     expect(library().getSnapshot().context.operationFailure?.failure.kind).toBe('uncertain');
     expect(a.lists).toHaveLength(2);
     expect(a.writes).toHaveLength(1);
-    // The dialog stays open with the failure; it never reads as success.
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
@@ -472,8 +454,6 @@ describe('accepted listing observations (F2)', () => {
       act(() => library().send({ type: 'SUBMIT', seq: pending.confirmation, id: 'fresh', description: 'Fresh' }));
       expect(a.writes).toHaveLength(1);
     };
-    // The observation is held pending, then released with the write's apparent
-    // effect. Neither phase authorizes replay or proves who changed the file.
     expect(library().getSnapshot().matches('loading')).toBe(true);
     cannotReplay();
     const observed = listing(a);
@@ -484,8 +464,6 @@ describe('accepted listing observations (F2)', () => {
     cannotReplay();
     expect(library().getSnapshot().context.confirmation?.uncertain).toBe(pending);
     expect(surface.getSnapshot().context.editor).toBeUndefined();
-    // A failed read is no stronger evidence than a successful one. The same
-    // confirmation remains blocked through failure and another refresh.
     act(() => library().send({ type: 'REFRESH' }));
     a.lists[2].reject(new Error('observation unavailable'));
     await flush();

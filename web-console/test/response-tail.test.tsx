@@ -49,7 +49,6 @@ it('unfinalized output has no fabricated tail, usage or lineage', () => {
 it('direct Turn actions forward the exact native response and keeps switching conservative', () => {
   const onHistorical=vi.fn(); const ui=render(<AgentTranscript snapshot={conversation()} onHistorical={onHistorical} lineageSwitchSafe={false}/>);
   expect(ui.queryByRole('button',{name:'Lineage'})).toBeNull();
-  // Harness seats one branch action: a new Session. Retry is rustX's only other lineage action.
   expect(ui.queryByRole('button',{name:'Branch in this Session'})).toBeNull();
   expect(ui.getByRole('button',{name:'Regenerate'})).toHaveProperty('disabled',true);
   fireEvent.click(ui.getByRole('button',{name:'Branch into a new Session'}));
@@ -77,12 +76,10 @@ it('composer pills read native totals and the last measured request, never the l
   fireEvent.click(ui.getByRole('button',{name:'22.8K 词元 · 缓存命中 61%'}));
   const usage=within(await ui.findByRole('dialog',{name:'词元用量'}));
   expect(usage.getByText('22,840 词元')).toBeTruthy(); expect(usage.getByText('8,729 词元')).toBeTruthy(); expect(usage.getByText('13,568 词元')).toBeTruthy();
-  // Every request reported usage, so no coverage row is shown.
   expect(usage.queryByText('用量上报')).toBeNull();
   fireEvent.click(ui.getByRole('button',{name:'上下文已用 3%'}));
   const context=within(await ui.findByRole('dialog',{name:'上下文已用'}));
   expect(context.getByText('7.7K / 262K')).toBeTruthy(); expect(context.getByText('~6K')).toBeTruthy();
-  // A zero part draws no segment: the bar keeps only the system and tool parts.
   expect(document.querySelectorAll('[role="dialog"] [style*="width"]')).toHaveLength(2);
   ui.rerender(<ConversationStats statistics={{...statistics,timing:undefined,requests_with_usage:'33',reported_usage:{input_tokens:"100",output_tokens:"20",total_tokens:"120"}}}/>);
   expect(ui.getByText('12 轮 34 步').closest('button')).toBeNull();
@@ -115,7 +112,6 @@ it('the Turn usage dialog splits cached input and names the requests\' models', 
   expect(detail.getByText('7,887 token')).toBeTruthy();
   expect(detail.getByText('7,168 token')).toBeTruthy();
   expect(detail.getByText('(120 token reasoning)')).toBeTruthy();
-  // The process header owns the Turn duration; the actions carry no timing pill.
   expect(ui.queryByRole('button', { name: /Ran for/ })).toBeNull();
 });
 

@@ -84,8 +84,6 @@ export class AuxiliaryQuestions {
   private entry(id: string) {
     const state = this.client.getSnapshot();
     if (state.views[id]?.target) return this.entries.get(this.key(id));
-    // Transport loss removes the attachment, not the original correlation.
-    // Never choose between different Conversation identities or authorities.
     const candidates = [...this.entries.values()].filter(entry => entry.authority === state.authorityId && entry.target.session_id === id);
     return candidates.length === 1 ? candidates[0] : undefined;
   }
@@ -93,8 +91,6 @@ export class AuxiliaryQuestions {
   private set(entry: Entry, patch: Partial<BtwQuestion>) {
     if (!entry.question.receipt && patch.receipt) {
       const key = JSON.stringify([entry.authority, entry.target.session_id, entry.target.conversation_id]);
-      // Admission consumes only its exact draft, even while the panel is
-      // closed. A delayed receipt cannot erase a newer edit or consume twice.
       if (this.entries.get(key) === entry && this.drafts.get(key)?.text === entry.question.question) this.drafts.delete(key);
     }
     entry.question = { ...entry.question, ...patch }; this.emit();
@@ -130,8 +126,6 @@ export class AuxiliaryQuestions {
     this.entries.set(key, entry); this.emit();
     try {
       await this.client.request({ method: 'auxiliary/btw', params: { target: context.target, submission: { correlation: entry.question.correlation, question: text } } }, 'auxiliary_submitted', ({ receipt }) => {
-        // Decode-time identity survives a disconnect in response pumping, before
-        // the Promise continuation can lose its connection authority.
         if (this.entries.get(key) === entry && receipt.correlation === entry.question.correlation && !entry.question.settled) this.set(entry, { receipt, scope: receipt.scope, ...(['submitting', 'uncertain'].includes(entry.question.phase) ? { phase: 'preparing' as const } : {}) });
       }, context.current);
     } catch (error) {
@@ -162,8 +156,6 @@ export class AuxiliaryQuestions {
       if (!entry.question.receipt) {
         const { lookup } = await this.client.request({ method: 'auxiliary/submissionLookup', params: { target: context.target, correlation: entry.question.correlation, scope: entry.question.scope ?? null } }, 'auxiliary_submission_lookup', undefined, same, signal);
         if (!same()) return;
-        // Original submission evidence may have arrived while this read was
-        // pending. A weaker lookup cannot replace that receipt or a rejection.
         if (!entry.question.receipt) {
           if (lookup.state === 'known') this.set(entry, { receipt: lookup.receipt, scope: lookup.receipt.scope, phase: 'preparing' });
           else { if (lookup.state === 'pending') this.set(entry, { scope: lookup.scope, ...(lookup.call_id ? { pendingCall: lookup.call_id } : {}) }); this.set(entry, { phase: lookup.state === 'confirmed_not_admitted' ? 'notAdmitted' : lookup.state === 'pending' ? 'preparing' : 'uncertain', settled: lookup.state === 'confirmed_not_admitted' }); return; }

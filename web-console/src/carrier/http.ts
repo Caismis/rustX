@@ -11,6 +11,6 @@ export function carrierFetch(path: string, init: RequestInit = {}): Promise<Resp
   try {
     const proof = sessionStorage.getItem(BROWSER_SESSION_STORAGE);
     if (proof && BROWSER_SESSION_PATTERN.test(proof)) headers.set(BROWSER_SESSION_HEADER, proof);
-  } catch { /* Storage unavailable: API authentication fails closed. */ }
+  } catch {  }
   return fetch(url.href, { ...init, headers, credentials: 'omit', cache: 'no-store', redirect: 'error' });
 }

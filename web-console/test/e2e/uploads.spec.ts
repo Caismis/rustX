@@ -53,7 +53,6 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(readFileSync(sourcePaths[1])).toEqual(png);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await approveAndSettle('Source');
-    // A native receipt, not a browser-constructed ArtifactId, enters inbound/queue.
     const input = wire.requests.find(request => request.method === 'inbound/queue')!.params.content;
     expect(input.filter((block: any) => block.type === 'upload')).toHaveLength(2);
     expect(JSON.stringify(input)).not.toContain('artifact');
@@ -93,8 +92,6 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(destinationPaths).toEqual(sourcePaths);
     expect(readFileSync(destinationPaths[0], 'utf8')).toBe('UPLOAD_NATIVE_SENTINEL');
     expect(readFileSync(destinationPaths[1])).toEqual(png);
-    // Release the source controller without abandoning the destination editor.
-    // Another client can inspect the source; deletion owns its retirement.
     const detached = wire.responses.filter(row => row.method === 'session/detach').length;
     await closeSessionView(page, source);
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/detach').length).toBe(detached + 1);
@@ -112,8 +109,6 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(paths()).toEqual(sourcePaths);
     for (const path of destinationPaths) expect(existsSync(path)).toBe(true);
     await expect(message).toHaveValue('Use my uploaded files');
-    // Trusted startup enrolls one exact Session. Submit the Browser's native
-    // fork pages after switching to the destination's Client.
     await page.goto('about:blank');
     await fixture.bindExecution(destination, fixture.workspaceA);
     await page.goto('/'); await connect();
@@ -128,7 +123,6 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(requests).toHaveLength(4);
     const destinationRequest = JSON.stringify(requests[2].body);
     for (const path of destinationPaths) expect(destinationRequest).toContain(path);
-    // The real native Tool result contains the exact execution-world file path.
     expect(JSON.stringify(requests[3].body.messages.filter((entry: any) => entry.role === 'tool'))).toContain(destinationPaths[0]);
     await page.reload(); await connect();
     await expect(canonical.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
@@ -215,8 +209,6 @@ test('32 receipts survive restart, Retry and fork with a missing physical file',
     if (await collapse.isVisible()) await collapse.click();
     await page.setViewportSize({ width: 390, height: 844 });
     if (await collapse.isVisible()) await collapse.click();
-    // The collapsed rail and frame borders leave over 320px for the viewport.
-    // Measure the viewport rather than its intentionally padded message column.
     const viewport = page.locator('[data-conversation-scroll]').first();
     await expect.poll(async () => (await viewport.boundingBox())?.width ?? 0).toBeGreaterThan(320);
     await expect(chat.getByText('Use my uploaded files', { exact: true })).toBeVisible();

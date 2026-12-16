@@ -81,8 +81,6 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
   const { authorityRevision } = client.getSnapshot();
   let observedMcp: SourceSettings['user_mcp'] | undefined;
   const catalogCommitted = (expected: string, mutation: SourceMutation) => {
-    // A late receipt still settles its transaction. Catalog invalidation belongs
-    // to the native authority that committed the write.
     const current = client.getSnapshot();
     if ((current.endpoint ?? '') !== endpoint || current.authorityRevision !== authorityRevision) return;
     if (mutation.kind === 'mcp' && observedMcp?.revision === expected && mutation.authored) {
@@ -129,8 +127,6 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
     identified();
   };
   const changed = () => new WorkspaceHostError('Workspace directory changed', 'workspace_unavailable');
-  /** Pin the native directory before admitting any draft or mutation. A Host
-   * registration ID can outlive the directory it originally selected. */
   const observe = ({ target }: Pick<SourceSettings, 'target'>) => {
     if (target.kind !== 'workspace' || directory !== undefined && directory !== target.directory) throw changed();
     directory = target.directory;
@@ -141,10 +137,8 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
     if (scope !== undefined || !current) return;
     try {
       const { cwd } = await current.resolveWorkspace(workspaceId, endpoint);
-      // A successful operation that answered meanwhile already named it.
       if (scope === undefined) name(applicationScope({ kind: 'workspace', directory: cwd }));
     } catch {
-      // Unnamed until a later read or resolution names it: see above.
     }
   };
   return {
@@ -156,8 +150,6 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
       try {
         result = await workspace()(workspaceId, endpoint, { kind: 'read', expected_directory: directory });
       } catch (error) {
-        // A failed read settles only once the Host has answered whether it can
-        // name the scope, so it already knows which publication may retry it.
         await naming;
         throw error;
       }
@@ -172,8 +164,6 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
       if (result.kind !== 'write') throw new Error('Workspace Host returned a non-write result for a write');
       const { acknowledgement, reread } = result.commit;
       catalogCommitted(expected_revision, mutation);
-      // Preserve a definitive commit even if an inconsistent Host returns a
-      // reread for some other directory. That projection cannot be adopted.
       const observed = reread.status === 'observed' ? reread.projection : undefined;
       if (acknowledgement.target.kind !== 'workspace' || acknowledgement.target.directory !== directory ||
         observed && (observed.target.kind !== 'workspace' || observed.target.directory !== directory)) {

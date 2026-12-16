@@ -1,5 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/** File-extension preview registrations; component dispatch belongs to the keyed document slot. */
 import { documentFileName, matchedSuffixLength } from './suffix.ts'
 
 /** Shared text or byte reads, or content loading owned by the renderer. */

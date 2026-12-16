@@ -121,9 +121,6 @@ void verifyStepTransfer(STEPControl_Reader& reader) {
             requireShape(transfer->ShapeResult(root), surface);
         }
     }
-    // A metadata-only product has no shape declaration or assembly children.
-    // Explicit wire/point representations still require a transferred shape,
-    // and only declarations of surfaces require that shape to contain faces.
     std::unordered_set<const StepBasic_ProductDefinition*> visited;
     while (!pending.empty()) {
         const auto product = pending.back();

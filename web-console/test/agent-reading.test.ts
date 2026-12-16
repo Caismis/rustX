@@ -131,10 +131,6 @@ it('resident child conversations keep their historical location across hide and 
   await act(async () => { ui.rerender(createElement(SubagentChat, { ...props, visible: false })); });
   await act(async () => { ui.rerender(createElement(SubagentChat, { ...props, visible: true })); });
   expect(ui.getByText('Report 1')).toBeTruthy();
-  // Three reads: the bounded hydration pages below the live head (exclusive
-  // before continuation 130 → 98 makes real progress through the unfetched gap),
-  // then the explicit turn window. The remount refetches nothing — hydration
-  // retained its pages and the windowed turn stays installed across hide/show.
   expect(server.requests.filter(row => row.request.method === 'agent/transcript').map(row => (row.request.params as { at: unknown }).at))
     .toEqual([{ type: 'older', before: '130', cut: null }, { type: 'older', before: '98', cut }, { type: 'turn_ordinal', ordinal: 1, cut }]);
 });
@@ -159,8 +155,6 @@ it('recovers the canonical streamed reply after resync skips to a settled child 
   expect(ui.getAllByText(streamed, { exact: true })).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'agent/transcript')).toHaveLength(0);
 
-  // Resume from the settled eight-row head without following the intervening
-  // commit events. The transcript page can still read the streamed reply by cursor.
   server.handlers.set('agent/transcript', request => {
     expect(request).toMatchObject({ params: { at: { type: 'older', before: '3', cut: null } } });
     return { type: 'transcript_window', window: { cut: { ...cut, transcript: '10', transcript_total: '10' },
@@ -188,11 +182,9 @@ it('a not-bottomed cache still walks below the held minimum after a head slide',
   });
   const cursors = () => reader.getSnapshot().history?.page.entries?.map(row => Number(row.cursor));
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 72 }, (_, i) => entry(56 + i)), next_cursor: '56' } });
-  // The head slides past every held row: the deeper boundary must survive.
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(160 + i)), next_cursor: '160' } });
   expect(reader.getSnapshot().history?.page.next_cursor).toBe('56');
   await reader.loadInitial();
-  // Hydration fills the slide gap; the deeper boundary stays reachable.
   expect(reader.getSnapshot().history?.page.next_cursor).toBe('24');
   while (reader.getSnapshot().history?.page.next_cursor) await reader.loadEarlier();
   expect(cursors()).toEqual(Array.from({ length: 167 }, (_, i) => i + 1));
@@ -232,8 +224,6 @@ it('an initial read keeps walking after a page that adds only deferred positions
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 72 }, (_, i) => entry(56 + i)), next_cursor: '56' } });
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(160 + i)), next_cursor: '160' } });
   await reader.loadInitial();
-  // The deferred-only page cached position 159; the walk must continue past
-  // it instead of stopping on 'no progress'.
   const reads = server.requests.filter(row => row.request.method === 'agent/transcript').map(row => (row.request.params as { at: { before: string } }).at.before);
   expect(reads).toContain('159');
 });
@@ -260,12 +250,9 @@ it('re-arms deferred hydration after an in-flight read fails across a head slide
   server.held.add('agent/transcript');
   const first = reader.loadInitial();
   const stale = await server.waitFor('agent/transcript', 1);
-  // A slide bumps the generation; the hydration pass it triggers defers
-  // behind the in-flight read, whose settle must re-issue the read.
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(160 + i)), next_cursor: '160' } });
   void reader.loadInitial();
   server.socket.deliver({ jsonrpc: '2.0', id: stale.id, error: { code: -32000, message: 'Obsolete history read' } });
-  // The deferred hydration re-issues at the preserved deeper cursor.
   const retry = await server.waitFor('agent/transcript', 2);
   expect(retry.params).toMatchObject({ at: { type: 'older', before: '130' } });
   expect(reader.getSnapshot().history?.error).toBeUndefined();
@@ -289,8 +276,6 @@ it('retires an in-flight history page when a disjoint child head replaces its ca
   const replaced = reader.getSnapshot().history;
   server.socket.deliver({ jsonrpc: '2.0', id: older.id, error: { code: -32000, message: 'Obsolete history read' } });
   await loading;
-  // The stale read's error is suppressed, but its loading flags still clear
-  // so the slid head is not wedged on the dead read.
   expect(reader.getSnapshot().history).toEqual({ ...replaced, loading: false, initialLoading: false });
 });
 
@@ -337,7 +322,6 @@ it('an older page resolving late retains live rows admitted while it was in flig
   server.held.add('agent/transcript');
   const work = reader.loadEarlier();
   const held = await server.waitFor('agent/transcript', 1);
-  // Two live heads land mid-read: m12 ends up held only in the client cache.
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(12 + i)), next_cursor: '12' } });
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(13 + i)), next_cursor: '13' } });
   expect(cursors()).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
@@ -345,7 +329,6 @@ it('an older page resolving late retains live rows admitted while it was in flig
   await work;
   expect(cursors()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
   expect(reader.getSnapshot().history?.page.next_cursor).toBe('12');
-  // Walk the gap to the bottom: refetched held rows dedupe.
   server.held.delete('agent/transcript');
   server.handlers.set('agent/transcript', request => {
     if (request.method !== 'agent/transcript' || request.params.at.type !== 'older') throw Error('Expected bounded older read');

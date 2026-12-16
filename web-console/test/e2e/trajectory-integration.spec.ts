@@ -53,8 +53,6 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     const before = immutable(await detail(oldRecord.id));
     expect(before.tools.some(tool => tool.name === 'read')).toBe(true);
     expect(before.effective_system_prompt.text).not.toContain('TRACE_NEW_INSTRUCTIONS');
-    // Consumer B cannot prepare this source generation; it must retain its own
-    // independent failure and adopted binding while A prepares successfully.
     writeFileSync(join(f.workspaceB, 'rustx.toml'), '[invalid TOML');
     await routeWorkspaceHost(page, f); await page.goto('/'); await connectRemote(page, f.endpoint, f.token);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -70,22 +68,18 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     expect(readFileSync(source.global_guidance!.path, 'utf8')).toBe('TRACE_NEW_INSTRUCTIONS');
     expect(source.user.authored?.agent?.tools?.native).toHaveProperty('read', 'disabled');
     const application = (id: string) => readApplication(remote, id);
-    // A is busy: native keeps the prepared change waiting and never asks for consent.
     const waiting = async (id: string) => Object.values((await application(id)).units).some(unit => unit?.status === 'ready');
     await expect.poll(() => waiting(a)).toBe(true);
     expect(immutable(await detail(oldRecord.id))).toEqual(before);
     expect((await f.control('requests')).requests).toHaveLength(1);
     await f.release('trace-before');
-    // The safe boundary commits it automatically and records one change fact.
     await expect.poll(() => waiting(a)).toBe(false);
     await expect.poll(async () => (await trace()).records.filter(record => record.kind === 'configuration').length).toBe(1);
     const committed = (await trace()).records.find(record => record.kind === 'configuration')!;
     expect(committed.configuration).toMatchObject({ reason: 'source', domains: expect.arrayContaining(['instructions', 'tools']), tools: { removed: { names: ['read'], total: 1 } } });
-    // Before any request uses it, the fact retains the exact instructions it installed.
     const { chunk: instructions } = await remote.client.call('conversation/contentRead', { target: attachedA.target, agent_id: null, content_ref: committed.configuration_instructions!, offset: 0, max_bytes: 65_536 }, 'content_chunk');
     expect(instructions.complete).toBe(true);
     expect(Buffer.from(instructions.data_base64, 'base64').toString('utf8')).toContain('TRACE_NEW_INSTRUCTIONS');
-    // Its catalog is retained too: the removed Tool keeps its definition.
     const { chunk: catalog } = await remote.client.call('conversation/contentRead', { target: attachedA.target, agent_id: null, content_ref: committed.configuration_catalog!, offset: 0, max_bytes: 65_536 }, 'content_chunk');
     expect(catalog.complete).toBe(true);
     const affected = JSON.parse(Buffer.from(catalog.data_base64, 'base64').toString('utf8'));
@@ -120,8 +114,6 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     await remote.client.call('session/detach', { target: attachedA.target }, 'detached');
     await page.locator(`button[data-session-id="${a}"]`).click();
     await page.getByRole('tab', { name: 'Chat', exact: true }).click();
-    // Harness hidden rows: Chat shows no system-prompt row, only the committed
-    // Tool removal, as one compact DisclosureRow fact before the next input.
     const change = page.locator('[data-configuration-change]');
     await expect(change).toHaveCount(1);
     await expect(change).toContainText('Tool removed: read');

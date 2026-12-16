@@ -221,7 +221,6 @@ it('canceled open responses retire already opened descriptors immediately and pe
 
 it.each([true, false])('Host retains two page permits until native retirement and reports physical uncertainty (clean=%s)', async clean => {
   const { host, scope, call } = await workspace(), abort = new AbortController(); vi.stubGlobal('WebSocket', Socket);
-  // Supply native access through a separate Host configuration with the same real root.
   const root = roots.at(-1)!;
   const nativeHost = new LocalWorkspaceHost({ nativeFilesystem: 'shared', endpoint: scope.endpoint, productHostToken: 'private', metadataFile: join(root, 'native-registry.json'), registrations: [{ id: 'root', cwd: root, displayName: 'Root' }] });
   const nativeScope = await nativeHost.listWorkspaces(), workspaceCall = { ...call, target: { workspace_id: nativeScope.workspaces[0].id } };
@@ -288,9 +287,6 @@ it('late canceled successful opens retire their server identities before both so
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const response = await fetcher(input, init);
     if (!hold || !String(input).endsWith('/preview-open') || !response.ok) return response;
-    // The Host has sent a physical success and forgotten the per-call cancel
-    // id. Delay its terminal body at the browser carrier, retaining the opaque
-    // source identity that must survive an intervening caller cancellation.
     const body = await response.arrayBuffer();
     await new Promise<void>(release => { buffered.push(release); });
     return new Response(body, { status: response.status, headers: response.headers });

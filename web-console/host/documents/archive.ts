@@ -1,4 +1,3 @@
-/** OOXML admission only. No archive path is ever extracted to the filesystem. */
 import { crc32, inflateRawSync } from 'node:zlib';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 
@@ -62,7 +61,6 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
         p += 4 + len;
       }
     }
-    // Include local headers in overlap checks, not just compressed payloads.
     if (entries.some(e => local < e.end && finish > e.start)) return rejected();
     entries.push({ name, start: local, end: finish, size, crc, method });
     at += 46 + length + extra + comment;

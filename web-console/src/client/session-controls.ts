@@ -8,14 +8,12 @@ import type { ObservationPhase } from '../../../protocol/app-server/observation'
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { CancellationTarget, ClientView, CompactionRequestEvidence, ConnectionRequest, GoalControlOutcome, InboundControlOutcome, SessionView } from './contracts';
 
-/** GoalDomain serializes its bounded rejection into the error message. Only the
- * reason is displayed; its embedded `current` is never adopted as authority. */
 function goalRefusal(error: unknown) {
   if (!(error instanceof RpcFailure)) return error instanceof Error ? error.message : String(error);
   try {
     const rejection: unknown = JSON.parse(error.error.message);
     if (rejection && typeof rejection === 'object' && 'reason' in rejection && typeof rejection.reason === 'string') return rejection.reason;
-  } catch { /* Non-Goal refusal: show the transport message. */ }
+  } catch {  }
   return error.message;
 }
 
@@ -110,7 +108,6 @@ export class SessionControls {
     if (!expectedTurnId) return { status: 'obsolete' };
     const lastRow = snapshot?.inbound.pending?.at(-1)?.sequence ?? '0';
     const checkpointEnd = view.checkpoint?.read_cut.source_cut?.read.pending_through ?? '0';
-    // The checkpoint can cover more queued rows than its bounded inline page.
     const through = BigInt(checkpointEnd) > BigInt(lastRow) ? checkpointEnd : lastRow;
     const scope = expected ? { kind: 'row' as const, expected } : { kind: 'all' as const, through };
     return this.controlInbound(id, target => ({ method: 'inbound/steer', params: { target, expectedTurnId, scope } }));
@@ -160,7 +157,6 @@ export class SessionControls {
       .then(result => {
         release();
         if (!current()) return;
-        // The response follows native release. Read failure cannot erase this fact.
         this.port.setSession(id, { compactionRequest: result.type === 'context_compaction_skipped'
           ? { ...operation, status: 'skipped' }
           : { ...operation, status: 'succeeded', receipt: result.compaction } });
@@ -175,8 +171,6 @@ export class SessionControls {
 
   cancellationTarget(id: string): CancellationTarget | undefined {
     const view = this.port.state().views[id], attempt = view?.snapshot?.attempt;
-    // This proof owns the live attachment even when its observation source is
-    // unavailable. Dispatch keeps the retained exact Attempt precondition.
     if (!this.port.observesAttachment(id, view?.attachmentObservation) || !this.port.controlReady() || view?.attachmentIntent !== 'wanted'
       || !view.target || !attempt?.attempt_id || view.deleting || this.cancellationPending(id)) return;
     if (this.port.observationPhase(id) === 'following' && (!attempt || attempt.attempt_id == null || !['admitted','running'].includes(attempt.phase.type)
@@ -185,8 +179,6 @@ export class SessionControls {
   }
   private cancellationPending(id: string): boolean {
     const view = this.port.state().views[id], cancellation = view?.cancellation;
-    // An acknowledgement cannot establish that its Attempt is still current
-    // while observation is unavailable. A later gesture retains the exact observed ID.
     return !!cancellation && (cancellation.status !== 'acknowledged'
       || this.port.observationPhase(id) === 'following' && cancellation.attemptId === view.snapshot?.attempt?.attempt_id);
   }
@@ -204,8 +196,6 @@ export class SessionControls {
         this.port.setSession(id, { cancellation: { attemptId: accepted.attempt_id, status: 'acknowledged' } });
       }
     } catch (error) {
-      // The exact operation owns cleanup even if its unsent transport was retired.
-      // Acknowledgement or a successor operation replaces this marker.
       if (this.port.state().views[id]?.cancellation === operation) {
         this.port.setSession(id, { cancellation: isOutcomeUncertain(error) ? { attemptId, status: 'uncertain' } : undefined });
       }
@@ -226,7 +216,6 @@ export class SessionControls {
           && !['submitting', 'uncertain'].includes(request.status)) {
           this.port.setSession(id, { compactionRequest: undefined });
         } else if (evidence?.request_id === request.requestId && evidence.released) {
-          // Native release ends gesture ownership independently of the RPC reply.
           if (this.compactionRequests.get(id)?.requestId === request.requestId) this.compactionRequests.delete(id);
           if (!['succeeded', 'skipped', 'cancelled'].includes(request.status)) this.port.setSession(id, { compactionRequest: { ...request, status: evidence.error ? 'failed' : evidence.cancelled ? 'cancelled' : evidence.skipped ? 'skipped' : 'succeeded', diagnostic: evidence.error ?? undefined } });
           if (this.port.state().uncertain.some(item => item.compactionRequestId === request.requestId && item.sessionId === id)) {
@@ -239,8 +228,6 @@ export class SessionControls {
   reconcileCancellation(id: string) {
     const snapshot = this.port.state().views[id].snapshot!;
     const cancellation = this.port.state().views[id].cancellation;
-    // Until acknowledgement the retained display Attempt is not the operation's
-    // native target, so even its observed settlement cannot resolve this request.
     if (cancellation?.status === 'acknowledged' && cancellation.attemptId !== undefined
       && snapshot.attempt?.attempt_id === cancellation.attemptId && snapshot.attempt.phase.type === 'settled') {
       this.port.setSession(id, { cancellation: undefined });

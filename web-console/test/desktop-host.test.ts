@@ -192,15 +192,15 @@ it('macOS discovery retires Terminal when its verified bundle executable disappe
 it('explicit refresh discovers an installed application exactly once; cached reads never scan for it', async () => {
   const f = fixture(), scope = await f.host.listWorkspaces();
   expect(await f.host.desktopCatalog(scope)).toMatchObject({ applications: [{ id: 'files' }] });
-  expect(f.executable).toHaveBeenCalledTimes(4); // three candidates, one verification
+  expect(f.executable).toHaveBeenCalledTimes(4);
   f.executable.mockImplementation(path => ['/bin/xdg-open', '/bin/code'].includes(path) ? path : undefined);
   expect(await f.host.desktopCatalog(scope)).toMatchObject({ applications: [{ id: 'files' }] });
   expect(f.executable).toHaveBeenCalledTimes(5);
   expect(await f.host.desktopCatalog(scope, true)).toMatchObject({ applications: [{ id: 'files' }, { id: 'code' }] });
-  expect(f.executable).toHaveBeenCalledTimes(10); // one scan, two verifications
+  expect(f.executable).toHaveBeenCalledTimes(10);
   await f.host.desktopCatalog(scope);
   expect(f.executable).toHaveBeenCalledTimes(12);
-  expect(f.executable.mock.calls.filter(([path]) => path === '/bin/code')).toHaveLength(4); // two discovery + two verification
+  expect(f.executable.mock.calls.filter(([path]) => path === '/bin/code')).toHaveLength(4);
   expect(f.readSession).not.toHaveBeenCalled(); expect(f.launch).not.toHaveBeenCalled();
 });
 it('an executable removed from the cache returns only after one explicit rediscovery', () => {
@@ -260,14 +260,13 @@ it('real Node child preserves literal argv, canonical cwd and allowed environmen
     args: ['-e', 'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({cwd:process.cwd(),arg:process.argv[2],env:process.env}))', '--', output, literal],
     env: desktopEnvironment({ HOME: f.directory, ...forbidden }) };
   expect(await launchDesktop(spec, ((...args: Parameters<typeof spawn>) => {
-    // rustX owns the exact environment supplied at the spawn boundary.
     expect(args[2]?.env).toEqual({ HOME: f.directory });
     const child = spawn(...args); child.once('close', () => closed.resolve()); return child;
   }) as typeof spawn)).toEqual({ status: 'spawned' });
   await closed.promise;
   const result = JSON.parse(readFileSync(output, 'utf8'));
   expect(result.cwd).toBe(realpathSync(f.a));
-  expect(result.arg).toBe(literal); // Quotes, substitution syntax and newline remain uninterpreted.
+  expect(result.arg).toBe(literal);
   expect(result.env.HOME).toBe(f.directory);
   // The OS/runtime may add platform-owned variables; credentials and injection may not survive.
   for (const key of Object.keys(forbidden)) expect(result.env[key], key).toBeUndefined();

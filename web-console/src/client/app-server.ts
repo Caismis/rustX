@@ -42,8 +42,6 @@ import { interactionKey, type CancellationTarget, type ClientView, type Connecti
 
 
 type SessionAdmission = (id: string, current: () => boolean) => Promise<false | OperationAdmission>;
-/** One installation lifetime of an attachment-admission owner. Identity is the
- * object, never the callback: reinstalling the same callback is a new owner. */
 interface SessionAdmissionOwner { readonly admit: SessionAdmission }
 /** One native rustX connection. All retained snapshots are replaceable read caches.
  * Runtime events fold below React; snapshots initialize or repair exact attachments. */
@@ -55,8 +53,6 @@ export class AppServerClient {
       return { settled: true, metrics: result.metrics };
     } catch (error) {
       if (error instanceof RequestAdmissionDeferred) return { settled: true, deferred: error.revision };
-      // A correlated native rejection settles the read; an unsent refusal
-      // started none. Timeout/disconnect only retires the browser waiter.
       return { settled: acknowledged || error instanceof RpcFailure || error instanceof RequestNotDispatched,
         error: error instanceof Error ? error.message : String(error) };
     }
@@ -149,7 +145,6 @@ export class AppServerClient {
     connection: 'disconnected', generation: 0, sessions: [], views: {}, uncertain: [], interactionOperations: {},
   };
   constructor(private readonly socketFactory: SocketFactory = (url, protocols) => new WebSocket(url, protocols), private readonly timeoutMs = 30_000, private readonly uploadCarrier = transferUpload) {
-    // Navigation retires admission proofs; release their reservations outside the caller's stack.
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
@@ -194,8 +189,6 @@ export class AppServerClient {
     return { ...row, thread_status: status };
   }
   private publish(patch: Partial<ClientView>) {
-    // Preserve newer native status proofs when a catalog/snapshot response
-    // races a lightweight notification. Metadata has its own catalog fences.
     if(patch.sessions)patch.sessions=patch.sessions.map(row=>{
       const old=this.state.sessions.find(value=>value.id===row.id)?.thread_status;
       return this.mergeSummaryStatus(row, old);
@@ -232,8 +225,6 @@ export class AppServerClient {
     const retiredClaim = !!previous?.facts.target && !facts.target;
     const attached = context.attachmentResult && context.attachmentResult !== previous?.attachmentResult && facts.attachmentObservation;
     const result = context.attachmentResult;
-    // Hand released rows to the new observation only for its exact Conversation.
-    // Old read/navigation authority still retires; a frozen jump is not a live head.
     const readingHistory = attached && result && (view.snapshot?.conversation_id === result.target.conversation_id && view.history && !view.history.window ? view.history
       : view.preview?.conversationId === result.target.conversation_id ? view.preview.history : undefined);
     const projection: SessionView = { ...view, ...facts, lifecycle: lifecycleAvailability(context),
@@ -263,8 +254,6 @@ export class AppServerClient {
     const coldIdentityEstablished = !!facts.nodeId && !!facts.nodeConversationId
       && (opening || facts.nodeId !== previous?.facts.nodeId || facts.nodeConversationId !== previous?.facts.nodeConversationId);
     if (coldIdentityEstablished && isDurableColdRead(projection)) {
-      // Durable reads are pure observation. Start them when native identity is
-      // known; never behind attachment admission or a slow MCP/runtime resume.
       void this.cold.readHistoryPreview(id, () => true);
       void this.cold.readMetadata(id, () => true);
       void this.traces.readPreview(id, () => true);
@@ -302,8 +291,6 @@ export class AppServerClient {
         const generation = this.state.generation;
         try { return await native({ method: 'thread/resume', params: { threadId: conversation } }, 'attached', admission); }
         catch (error) {
-          // A bounded receipt can be lost after commitment. Reconcile the
-          // existing connection claim; never replay Attach to infer its outcome.
           if (!isOutcomeUncertain(error) || generation !== this.state.generation || this.state.connection !== 'connected') throw error;
           const status = await this.request({method:'session/attachmentStatus',params:{session_id:id}},'attachment_status',undefined,admission.current);
           if (!status.target || status.target.session_id !== id) throw error;
@@ -368,21 +355,15 @@ export class AppServerClient {
             this.resubscribe.add(id);await this.refresh(id);
           } else throw error;
         }
-        // Initial and recovered subscriptions share one completion boundary.
-        // Recovery may retire the claim or replace its observation chain.
         const following = this.observationChains.get(id);
         if (!current() || following?.phase !== 'following') return;
         this.setSession(id, { observationState: following.phase });
-        // Session replay does not include independent Trace repairs.
         const traceCut=observed.trace.read_cut;
         if(resumable&&(traceCut?.through!==checkpoint.read_cut.through
           ||JSON.stringify(traceCut?.source_cut)!==JSON.stringify(checkpoint.read_cut.source_cut))) {
           this.traces.repairDomain(id);
         }
         this.reconcile(id); this.settleSubmissions(id);
-        // A checkpoint and acknowledged subscription complete attachment. Settings
-        // remain scoped to that claim but cannot hold its lifecycle operation open:
-        // the now-ready reader can immediately switch lineage or retry.
         ready();
         for (const record of offlineDetails) void this.traces.loadTraceDetail(id, record, { force: true });
         void this.reads.readSettings(id,current).then(settings=>{
@@ -398,20 +379,14 @@ export class AppServerClient {
         : error instanceof RpcFailure ? error.error.data?.kind === 'stale_attachment' ? 'stale-route' : 'refused' : 'local',
     };
   }
-  // Product policy is injected by the Web owner, not interpreted by this transport.
-  // Fail closed when there is no admission owner (including after its disposal).
   private sessionAdmission?: SessionAdmissionOwner;
   setSessionAdmission(admit: SessionAdmission) {
-    // Every installation is a new incarnation, so retired proofs stay retired
-    // even when the same callback is installed again.
     const owner: SessionAdmissionOwner = { admit };
     this.replaceSessionAdmission(owner);
-    // Cleanup removes only its own incarnation; a stale one never disturbs a newer owner or its proofs.
     return () => { if (this.sessionAdmission === owner) this.replaceSessionAdmission(undefined); };
   }
   private replaceSessionAdmission(owner?: SessionAdmissionOwner) {
     this.sessionAdmission = owner;
-    // Owner change retires its proofs; release their reservations outside the caller's stack, as navigation does.
     queueMicrotask(() => this.pipeline.pump());
   }
   async admitSessionOperation(id: string, current: () => boolean = () => true): Promise<false | OperationAdmission> {
@@ -424,8 +399,6 @@ export class AppServerClient {
     return allowed && valid() && { current: () => allowed.current() && valid(), validate: allowed.validate };
   }
   async recordSubmissionIntent(id: string, node: string, current: () => boolean): Promise<void> {
-    // The receipt can start native loading, so authorize the fixed workspace
-    // before arming the MCP budget for an actual Send.
     const admitted = await this.admitSessionOperation(id, current);
     if (!admitted) throw new RequestNotDispatched('Workspace admission changed before submission intent. No operation was sent.');
     await this.request({ method: 'session/submissionIntent', params: { session_id: id, node_id: node } }, 'submission_intent_accepted', undefined, admitted);
@@ -440,9 +413,6 @@ export class AppServerClient {
     const sessions = Object.values(this.state.views).filter(view => view.deleting || view.error || view.modelMutation || view.cancellation)
       .map(({ id, error, modelMutation, cancellation, deleting, deletionCommitted }) => ({ id, error, modelMutation, cancellation,
         ...(deleting ? { deletion: deletionCommitted ?? 'uncertain' as const } : {}) }));
-    // Admission reserved capacity for close-time evidence before synchronous fencing.
-    // Generation-guarded continuations cannot create new Session diagnostics;
-    // model/cancellation continuations only update already-reserved Session rows.
     const detached = [...(this.state.detached ?? [])];
     if (this.state.uncertain.length || sessions.length) detached.push({ authority: this.state.endpoint!, authorityId: this.state.authorityId, operations: this.state.uncertain, sessions });
     this.lifecycles.replaceAuthority(); this.reading.retireAuthority(); this.catalog.retireAuthority(); this.traces.retireAuthority();
@@ -451,8 +421,6 @@ export class AppServerClient {
     this.publish({ threadStatusSynchronized:false, authorityId: undefined, views: {}, sessions: [], nextOffset: undefined, uncertain: [], interactionOperations: {}, detached,
       authorityRevision: (this.state.authorityRevision ?? 0) + 1 });
   }
-  // Browser transport authority, not a durable server identity. Reconnect alone
-  // can restore wanted Session intent; replacement must retire it after fencing.
   isSameAuthority(endpoint: string) { return !this.state.endpoint || new URL(endpoint).href === this.state.endpoint; }
   async connect(endpoint: string, token: string, transition: 'reconnect' | 'replace-authority' = 'reconnect', committed?: () => void, dial?: string) {
     const url = new URL(endpoint);
@@ -474,7 +442,6 @@ export class AppServerClient {
     this.configurations.connect();
     this.sourceRepairs.connect();
     this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, dialOrigin: new URL(dial ?? url.href).origin, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
-    // Ownership commits after close/retirement, before attempting the new transport.
     committed?.();
     try {
       const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v96', credentialSubprotocol(token)]);
@@ -505,9 +472,6 @@ export class AppServerClient {
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
         catch (error) {
-          // Keep unresolved operation diagnostics under their old authority, but
-          // retire presentation now. No summaries or attachments from the new
-          // process may be read until replacement can safely commit.
           this.publish({ sessions: [], authorityRevision: (this.state.authorityRevision ?? 0) + 1 });
           throw error;
         }
@@ -521,9 +485,6 @@ export class AppServerClient {
       const statusEpoch = this.statusRepairEpoch;
       await this.catalog.list();
       if (!this.current(generation)) return;
-      // Transport readiness precedes runtime restoration. A cold attachment
-      // may wait for MCP; an actual Send must already be able to arm Native's
-      // submission deadline while that Session keeps its own connecting state.
       this.publish({ connection: 'connected', threadStatusSynchronized: statusEpoch === this.statusRepairEpoch && !this.statusRepair });
       this.lifecycles.reconnect();
     } catch (error) {
@@ -610,8 +571,6 @@ export class AppServerClient {
     try {
       parsed = JSON.parse(data);
       const result = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { result?: { type?: string } }).result : undefined;
-      // Only schedule bodies can enter the Workflow argument editor. Preserve
-      // source-number evidence before the decoded response reaches that editor.
       if (result?.type === 'schedule_catalog' || result?.type === 'schedule' || result?.type === 'schedule_command') parsed = parseTransportJson(data);
     } catch {
       this.lose(generation); return;
@@ -629,8 +588,6 @@ export class AppServerClient {
     if (value.method === 'configuration/changed') { this.configurations.changed(value.params.application, generation); return; }
     if (value.method === 'configuration/sourceRepairChanged') {
       this.toolCatalog.invalidate();
-      // Source-scoped (Issue #464): it addresses a configuration source, never
-      // a Session, and never changes runtime application or conversation state.
       const { target } = value.params;
       if (target?.kind !== 'user' && (target?.kind !== 'workspace' || typeof target.directory !== 'string')) { this.lose(generation); return; }
       const receipt = value.params.receipt ?? undefined;
@@ -640,11 +597,8 @@ export class AppServerClient {
       return;
     }
     if (value.method === 'schedule/changed') { for (const listener of this.scheduleListeners) listener(); return; }
-    if (value.method === 'session/ownershipRetired') return; // Product Host owns execution retirement.
+    if (value.method === 'session/ownershipRetired') return;
     if (value.method === 'session/summaryInvalidated') {
-      // Addressed by Session identity alone: no attachment target, so a branch
-      // view — or a row this client only lists — converges without attaching a
-      // runtime, and Session A can never update Session B.
       const sessionId = value.params?.session_id;
       if (typeof sessionId !== 'string' || typeof value.params.catalog_changed !== 'boolean') { this.lose(generation); return; }
       this.catalog.invalidateSummary(sessionId, generation);
@@ -662,7 +616,6 @@ export class AppServerClient {
     }
     const target = value.params.target;
     const view = this.state.views[target.session_id];
-    // An attach response may be interleaved after its first notification.
     if (view?.attachment === 'attaching' && !view?.target) { this.dirty.add(target.session_id); if (value.method === 'session/resyncRequired') this.resubscribe.add(target.session_id); return; }
     if (!sameTarget(view?.target, target)) return;
     if (value.method === 'session/closed') {
@@ -695,8 +648,6 @@ export class AppServerClient {
         this.lifecycles.event(target.session_id, { type: 'OBSERVATION', proof, status: 'resynchronizing' });
         this.setSession(target.session_id, { observationState: 'resyncRequired' });
         this.resubscribe.add(target.session_id);
-        // The active checkpoint already has a fresh subscription handoff.
-        // If its cut is too old, Subscribe returns typed replay unavailability.
         if(!this.acquiring.has(target.session_id))void this.refresh(target.session_id).catch(() => {});
       }
     }
@@ -716,7 +667,6 @@ export class AppServerClient {
       this.setSession(id, { turnOutline: { paging: view.turnOutline?.paging ?? { type: 'latest' }, error: readingInterrupted ? error : undefined },
         ...(view.history?.window ? { history: { ...replaceTranscript(view.snapshot.transcript, view.history), error } } : {}) });
     }
-    // Presentation subscribers may retire this exact observation synchronously.
     if(!observation.current()||!sameTarget(this.state.views[id]?.target,target))throw new Error('Observation view was replaced during publication.');
     const snapshot = foldRuntimeEvent(view.snapshot, event);
     observeRetrySchedules(view.snapshot.transcript, snapshot.transcript, receivedAt, journalThrough);
@@ -905,8 +855,6 @@ export class AppServerClient {
       if(thread.id!==threadId)throw new Error('Mismatched Thread status identity.');
       if(this.current(generation)&&epoch===this.statusRepairEpoch)this.observeThreadStatus({threadId:thread.id,status:thread.status,revision:thread.statusRevision,runtimeIncarnation:thread.runtimeIncarnation});
     } catch(error) {
-      // A failed read revokes only its starting evidence. A newer recovery
-      // notification can overtake that response on the same connection.
       const recovery=this.threadStatusSince(threadId,cut);
       if(this.current(generation)&&epoch===this.statusRepairEpoch&&!recovery)this.forgetThreadStatus(threadId);
       throw error;
@@ -945,7 +893,7 @@ export class AppServerClient {
         for(const id of knownIds())ids.add(id);
         for(const id of ids) {
           try {await this.readThreadStatus(id,generation);}
-          catch { /* The exact read owns proof revocation at its notification cut. */ }
+          catch {  }
         }
       } while(this.current(generation) && repaired !== this.statusRepairEpoch);
       if(this.current(generation))this.publish({threadStatusSynchronized:true});
@@ -1002,8 +950,6 @@ export class AppServerClient {
     if (!observation) return Promise.resolve();
     this.dirty.add(id);
     const existing = this.refreshes.get(id);
-    // Acquire another checkpoint after the existing handoff. Discarding its
-    // pending registration would also prevent the queued refresh from running.
     if (existing) return existing;
     this.observationChains.get(id)?.requireRecovery();
     this.lifecycles.event(id, { type: 'OBSERVATION', proof: observation.proof, status: 'resynchronizing' });
@@ -1112,8 +1058,6 @@ export class AppServerClient {
             }
             if(!this.current(generation)||!sameTarget(this.state.views[id]?.target,target))return;
             const view=this.state.views[id],submissions=view.submissions??[];
-            // Acceptance proof takes over lost transport ownership atomically;
-            // only a native observation of the exact MessageId can release it.
             this.publish({uncertain:this.state.uncertain.filter(value=>value.id!==operation.id),views:{...this.state.views,[id]:{...view,submissions:submissions.some(value=>value.messageId===acceptance.message_id)?submissions:[...submissions,{messageId:acceptance.message_id,placement:'transcript'}]}}});
             this.settleSubmissions(id);
           }
@@ -1145,10 +1089,6 @@ export class AppServerClient {
     if (this.state.views[id]?.modelIntent) throw new Error(this.state.views[id].modelIntent?.error ?? 'Model selection is not ready.');
     if (this.state.views[id].modelMutation) throw new Error('Reread native model state before sending.');
     const target = this.target(id);
-    // `turn/start` and `turn/steer` share one native inbound owner: an idle runtime
-    // admits a fresh attempt, a running one drains the mailbox at a safe boundary.
-    // The request pipeline owns unresolved transport and its acknowledgement
-    // handoff. No MessageId or queue identity is invented before acceptance.
     const inputId=randomUuid();
     if(acknowledged)this.inputAcknowledgements.set(inputId,{authorityId:this.state.authorityId,conversationId:target.conversation_id,acknowledge:acknowledged});
     const acknowledge: typeof acknowledged = result => { this.inputAcknowledgements.delete(inputId); acknowledged?.(result); };
@@ -1167,7 +1107,6 @@ export class AppServerClient {
       }
       return await this.request({ method:'inbound/queue', params:{target,content,inputId} }, 'inbound_accepted', acknowledge, dispatchCurrent);
     } finally {
-      // The pipeline publishes uncertainty before rejecting the request.
       if(!this.state.uncertain.some(operation=>operation.inputId===inputId))this.inputAcknowledgements.delete(inputId);
     }
   }
@@ -1264,8 +1203,6 @@ export class AppServerClient {
   recheckAdmissions() { queueMicrotask(() => this.pipeline.pump()); }
   clearError() { this.publish({ error: undefined }); }
   acknowledgeDiagnostic(id: string) {
-    // This acknowledges only the notice. Uncertain interaction controls remain
-    // disabled until native state resolves them; no RPC is emitted.
     const inputId=this.state.uncertain.find(item=>item.id===id)?.inputId;
     if(inputId)this.inputAcknowledgements.delete(inputId);
     this.publish({ uncertain: this.state.uncertain.filter(item => item.id !== id) });

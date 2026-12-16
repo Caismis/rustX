@@ -10,8 +10,6 @@ import type { McpFieldBuffers } from '../types';
 import { formatArguments, parseArguments, formatReferences, parseReferences } from './form-values';
 import { mcpCss } from './mcpCss';
 
-/** Intermediate text stays in the field; every valid value goes straight to
- * the native-source transaction draft. Invalid text blocks Save and JSON. */
 function DraftText<T>({ value, format, parse, change, validity, field, invalidText, label, error, placeholder, json = false }: {
   value: T; format: (value: T) => string; parse: (text: string) => T; change: (value: T) => void;
   validity: (field: keyof McpFieldBuffers, invalidText?: string) => void; field: keyof McpFieldBuffers;

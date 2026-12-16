@@ -29,7 +29,6 @@ const reference: Value = { type: 'reference', path: ['args', 'records'] };
 const objectItem = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false };
 const objects = { type: 'array', items: objectItem };
 
-/** Open the real inspector and capture the document sent by its Save action. */
 async function open(condition: Predicate, schema: Record<string, unknown>, properties: Record<string, Record<string, unknown>> = { records: schema }) {
   const document: WorkflowDocument = { description: 'Condition values', block: rootBlock() };
   document.block.input = { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };

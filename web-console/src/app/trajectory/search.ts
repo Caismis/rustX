@@ -3,8 +3,6 @@ import { contextKindLabel, recordLabel, systemPresentation, isBetweenTurnsItem, 
 import { translator } from '../../locale/translation';
 import { modelToolArgumentPreview } from './tool-arguments';
 
-// Search accepts both built-in vocabularies regardless of the active locale.
-// Display labels and fallback previews must never change result membership.
 const vocabulary = [translator('en'), translator('zh')];
 
 /** Cell keys are the only search results. Structural context comes from the

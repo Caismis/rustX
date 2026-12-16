@@ -43,8 +43,6 @@ export function ReferencePicker({ address, path, edit, initiallyOpen = false, on
     : choice.path[0] === 'args' ? startTitle() : choice.path[0];
   const query = useMemo<WorkflowAnalysisQuery | undefined>(() => {
     const original = document && consumerAddress(document, address);
-    // A condition's token lists every comparable variable, whatever the
-    // other side holds now.
     const variableSide = original?.path?.at(-1)?.kind==='left'||original?.path?.at(-1)?.kind==='value';
     const consumer = original && token && variableSide && original.field.kind === 'condition' ? { ...original, field: { ...original.field, kind: 'condition_variable' as const } }
       : original && token && variableSide && original.field.kind === 'break_condition' ? { ...original, field: { kind: 'break_condition_variable' as const } } : original;
@@ -53,15 +51,12 @@ export function ReferencePicker({ address, path, edit, initiallyOpen = false, on
   const result = useCandidateAnalysis(query, open && !!query), report = result?.report?.analysis;
   const groups = new Map<string, WorkflowReferenceChoice[]>();
   for (const choice of report?.references ?? []) {
-    // The native entry scope excludes this node, later nodes and sibling
-    // branches. Keep the picker limited to sources that may exist here.
     if (choice.availability === 'unavailable') continue;
     if (token && choice.compatibility === 'incompatible') continue;
     const key = choice.path[0], group = groups.get(key) ?? [];
     group.push(choice); groups.set(key, group);
   }
   const close = () => { returnFocus.current = true; setOpen(false); trigger.current?.focus(); };
-  // The workflow input belongs to the root Start, also inside a body.
   const startTitle = () => { const start = document && startOf(document.block); return (start && document && nodePresentation(document, [], start)?.title) || tx('workflows:canvas.start-title'); };
   // A producer is in this block, a block around it, or the body this
   // node's round fields read.

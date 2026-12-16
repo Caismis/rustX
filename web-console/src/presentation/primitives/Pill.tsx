@@ -1,6 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-// Pill: compact coss ui chip/control, selectable when given `onClick` and a
-// static badge otherwise.
 
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'

@@ -1,6 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. See PROVENANCE.md. */
-// Input: coss ui text input atom. Composer textareas are NOT this atom — they
-// live with the conversation package.
 
 import { forwardRef, type InputHTMLAttributes, type ReactNode } from 'react'
 import { Input as CossInput } from '@/components/ui/input'

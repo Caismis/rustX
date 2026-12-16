@@ -1,9 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Adapted from DeepSeek Harness ui-chat stat-dialog.ts and the DialogPill /
-// TurnUsagePanel / ContextMeter panels: one trigger-anchored stat dialog above
-// its pill, kept 12px inside the viewport and closed by Escape or an outside
-// press. Base UI Popover owns the placement and dismissal that Harness
-// hand-rolls with useAnchoredPosition and useDismissOnOutsidePointer.
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 import type { ReactNode } from 'react';
 

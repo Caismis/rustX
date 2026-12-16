@@ -19,13 +19,13 @@ export class NewSessionModelPreference {
           this.values[authority] = { model: selection.model, ...(selection.profile === undefined ? {} : { profile: selection.profile }) };
         }
       }
-    } catch { /* Unavailable browser storage means this preference is memory-only. */ }
+    } catch {  }
   }
   read = (authority: string) => this.values[authority];
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   select(authority: string, selection: SessionModelConfig) {
     this.values = { ...this.values, [authority]: { model: selection.model, ...(selection.profile == null ? {} : { profile: selection.profile }) } };
-    try { this.storage?.setItem(KEY, JSON.stringify(this.values)); } catch { /* Still usable for this product lifetime. */ }
+    try { this.storage?.setItem(KEY, JSON.stringify(this.values)); } catch {  }
     for (const listener of this.listeners) listener();
   }
 }
@@ -33,7 +33,7 @@ let owner: NewSessionModelPreference | undefined;
 export function modelPreferences() {
   if (!owner) {
     let storage: Storage | undefined;
-    try { storage = globalThis.localStorage; } catch { /* Storage disabled. */ }
+    try { storage = globalThis.localStorage; } catch {  }
     owner = new NewSessionModelPreference(storage);
   }
   return owner;

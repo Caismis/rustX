@@ -29,9 +29,6 @@ export function serveGeometry(importer: (bytes: Uint8Array<ArrayBuffer>, format:
       let model = await importer(bytes!, format, stage, module, onLod, onNativeProfile);
       const importedAt = performance.now();
       stage('preparing');
-      // Cooperative 200 ms preparation budget. Start no optional work within
-      // the final second of the original transfer/receiver deadline. Individual
-      // JS allocations cannot be hard-preempted, so the reserve remains separate.
       const budget = Math.min(performance.now() + 200, deadline - performance.timeOrigin - 1000);
       model = optimizeModel(model, budget);
       const jobs = preparePreview ? previewJobs(model, format, bytes!) : []; bytes = undefined;

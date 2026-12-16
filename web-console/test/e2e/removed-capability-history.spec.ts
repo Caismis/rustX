@@ -23,8 +23,6 @@ async function inspect(page: Page, row: Locator, fields: { tab: string; contains
       const schema = body.getByRole('tree');
       await expect(schema).toBeVisible();
       const expand = schema.getByRole('button', { name: 'Expand', exact: true });
-      // Read the complete retained schema through its normal disclosure
-      // controls, independent of the compiler's resource graph layout.
       for (let count = 0; count < 256 && await expand.count(); count++) {
         await expand.first().click();
       }
@@ -119,8 +117,6 @@ for (const width of [1440, 390]) {
             const current = await materializeEffective(projection, (reference, offset) => wire.effectiveValueRead(target, reference, offset), () => true);
             return { tools: current.root_agent.tools?.native, workflows: current.root_agent.workflows };
           } catch (error) {
-            // Native configuration can retire a cut between its header and fields.
-            // Request a fresh cut and propagate every other refusal.
             if (error instanceof RpcFailure && error.error.data?.kind === 'read_cut_expired') return 'read_cut_expired';
             throw error;
           }
@@ -129,24 +125,16 @@ for (const width of [1440, 390]) {
       await expectCapabilities({ read: 'direct' }, ['history_flow']);
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Execute capabilities before removal');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
-      // This crosses three provider requests plus native Tool/renderer
-      // execution and reaping; the UI assertion's default 5s is not a deadline.
       await expect(page.getByText('Original capabilities executed.', { exact: true })).toBeVisible({ timeout: 15_000 });
       const before = await historicalTrace(page);
 
-      // Remove the actual enabled capabilities and physically delete the YAML.
-      // Change the read source too, so an accidental re-execution cannot pass.
       writeFileSync(source, 'approval_mode = "full_access"\n[agent]\nworkflows = []\n[agent.tools]\nmode = "direct"\nnative = {}\n');
       unlinkSync(workflowFile);
       writeFileSync(join(fixture.workspaceA, 'history-evidence.txt'), 'CHANGED_AFTER_EXECUTION');
       expect(existsSync(workflowFile)).toBe(false);
-      // External file edits enter the native configuration system through its
-      // explicit reconcile operation, just as a Settings source reload does.
       const workspace = (await fixture.workspaceHost.host.listWorkspaces()).workspaces.find(workspace => workspace.displayName === 'Workspace A')!;
       await fixture.workspaceHost.host.configureWorkspace(workspace.id, fixture.endpoint, { kind: 'reconcile' });
       await page.getByRole('tab', { name: 'Chat', exact: true }).click();
-      // Native commits the prepared configuration itself at the idle
-      // Session's safe boundary; nothing in the browser adopts it.
       await expectCapabilities({}, []);
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Continue after capability removal');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -155,8 +143,6 @@ for (const width of [1440, 390]) {
       expect(requests).toHaveLength(4);
       expect(requests.at(-1).body.tools ?? []).toEqual([]);
 
-      // A full document reload discards all React/Trace caches. Historical
-      // detail bodies have to be fetched again from their original owners.
       await page.reload();
       await expect(page).toHaveTitle(/rustX$/);
       // Remote credentials are deliberately memory-only. Reconnect and open

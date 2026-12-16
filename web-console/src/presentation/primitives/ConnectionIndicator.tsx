@@ -9,7 +9,6 @@ export type ConnectionIndicatorState =
   | 'connecting'
   | 'recovered'
 
-/** Exit-transition length; keep equal to the `.leaving` transition duration in the stylesheet. */
 const EXIT_MS = 150
 
 /**

@@ -7,7 +7,6 @@ import { OfficeSettlementError } from './office-cgroup.ts';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 
 const maximumOutput = FILE_PREVIEW_LIMITS.convertedPdfBytes;
-/** Seatbelt paths are literals, never interpolated predicates. */
 const literal = (path: string) => JSON.stringify(path);
 export function macOfficeProfile(directory: string, runtimeRoots: string[]): string {
   return `(version 1)

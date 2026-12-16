@@ -40,8 +40,6 @@ export function outlineData(input: OutlineInput, remainingSegments: number, dead
   for (const edge of edges.values()) {
     if ((visited++ & 1023) === 0) time();
     const a = edge.first, b = edge.second, dot = normals[a] * normals[b] + normals[a + 1] * normals[b + 1] + normals[a + 2] * normals[b + 2];
-    // Coplanar tessellation edges cannot form a silhouette. Other paired edges
-    // stay available for view-dependent silhouettes, even below the crease angle.
     if (edge.count === 2 && dot >= 1 - 1e-12) continue;
     check(at + 2 * OUTLINE_STRIDE <= data.length, 'limit');
     const kind = edge.count !== 2 ? 2 : dot <= Math.cos(Math.PI / 6) ? 1 : 0;

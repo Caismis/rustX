@@ -15,7 +15,6 @@ test('real immutable Artifact crosses private binary derivation and rejects late
   const fixture = await startDogfood('web_artifact_document');
   const nativeSocket = globalThis.WebSocket;
   const carrier: { protocol: string; payload: any }[] = [];
-  // Observe, never synthesize, the Host's private socket traffic.
   globalThis.WebSocket = class extends nativeSocket {
     private readonly carrierProtocol: string;
     constructor(url: string | URL, protocols?: string | string[]) {
@@ -56,8 +55,6 @@ test('real immutable Artifact crosses private binary derivation and rejects late
     const derivation = page.waitForResponse(response => response.request().method() === 'POST'
       && response.url().endsWith('/product-host/document-preview') && response.request().postDataJSON()?.request?.source?.artifact_id === id);
     await page.getByRole('button', { name: 'Open Artifact', exact: true }).click();
-    // Physical Office conversion settles before the PDF's DOM render budget.
-    // Admission headers alone do not prove a complete, successful derivation.
     const response = await derivation, request = response.request().postDataJSON();
     expect(request.operationId).toMatch(/^[a-f0-9-]{36}$/);
     expect(response.headers()['x-rustx-document-operation']).toBe(request.operationId);
@@ -82,7 +79,7 @@ test('real immutable Artifact crosses private binary derivation and rejects late
     expect(requests[0].source).toEqual({ kind: 'artifact', artifact_id: id });
     expect(requests[0]).not.toHaveProperty('digest');
     expect(JSON.stringify(requests)).not.toContain(JSON.parse(readFileSync(fixture.hostConfigFile, 'utf8')).productHostToken);
-    expect(carrier).toHaveLength(3); // Host reads the original and reauthorizes before and after conversion.
+    expect(carrier).toHaveLength(3);
     for (const entry of carrier) {
       expect(entry.payload.source).toEqual({ kind: 'artifact', artifact_id: id });
       expect(entry.payload.roots).toEqual([]);
@@ -90,7 +87,6 @@ test('real immutable Artifact crosses private binary derivation and rejects late
       expect(JSON.stringify(entry.payload)).not.toContain(fixture.directory);
     }
     const target = await page.evaluate(() => (window as any).artifactDocument.target());
-    // Same-spelled missing id remains native owner rejection, not path access.
     const scope = await fixture.workspaceHost.host.listWorkspaces();
     await expect(fixture.workspaceHost.host.previewDocument(scope, { ...requests[0], digest: '0'.repeat(64) })).rejects.toThrow('Invalid document coordinates');
     await expect(fixture.workspaceHost.host.previewDocument(scope, { ...requests[0], source: { kind: 'artifact', artifact_id: 'artifact_999' } })).rejects.toThrow();

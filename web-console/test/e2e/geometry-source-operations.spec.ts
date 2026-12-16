@@ -99,8 +99,6 @@ for (const entry of ['delivery', 'workspace']) test(`real ${entry} STL validates
   const records: Record[] = [], read = gate(), close = gate(); let holdRead = false, heldReads = 0, holdClose = true;
   const native = await fixture(page, async (request, response) => {
     if (holdRead && method(request) === 'preview-read') {
-      // Actual controlled response latency lets the production adaptive window
-      // observe transport wait before the two late-response settlement gates.
       if (request.postDataJSON().range.offset < 4 * FILE_PREVIEW_LIMITS.pageBytes) await new Promise(resolve => setTimeout(resolve, 500));
       else { if (++heldReads === 2) { holdRead = false; read.entered(); } await read.pending; }
     }
@@ -148,8 +146,6 @@ for (const entry of ['delivery', 'workspace']) test(`real ${entry} STL validates
       await expect.poll(() => page.evaluate(() => (window as any).sourceContextRetirement[0]?.lost)).toBe(true);
     }
     const view = entry === 'delivery' ? page.getByRole('complementary', { name: 'Previews', exact: true }) : workbench.locator('[data-workbench-file="cube.stl"]');
-    // Source-change handling may start a new authorized generation itself.
-    // Explicit Refresh remains an independent intent and must also reauthorize.
     const beforeRefresh = records.filter(record => record.method === 'preview-open').length;
     await view.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect.poll(() => records.filter(record => record.method === 'preview-open').length).toBeGreaterThan(beforeRefresh);

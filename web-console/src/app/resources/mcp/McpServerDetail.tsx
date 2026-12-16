@@ -47,7 +47,6 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
   const tools = result?.state === 'listed' ? result.tools : undefined;
   const mcp = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
   const authored = mcp.state === 'structured' && Object.hasOwn(mcp.document, focus.name) ? mcp.document[focus.name] : undefined;
-  // Saved raw names remain editable even if discovery is pending or a tool disappeared.
   const policies = source.resolved?.agent?.tools?.sources ?? (scope === 'user' ? source.user : source.workspace)?.authored?.agent?.tools?.sources;
   const policy = policies && Object.hasOwn(policies, focus.name) ? policies[focus.name] : undefined;
   const configured = new Set([...Object.keys(authored?.definition.tools ?? {}), ...Object.keys(policy?.tool_exposure ?? {}),

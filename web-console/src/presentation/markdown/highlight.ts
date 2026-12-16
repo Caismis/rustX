@@ -26,7 +26,6 @@ type LangModule = { default: typeof langTs }
  */
 const LANGS = [langTs, langBash, langJson]
 
-/** Explicit optional grammars; each stays out of the initial browser chunk. */
 const LAZY_GRAMMARS = new Map<string, () => Promise<LangModule>>([
   ['rust', () => import('@shikijs/langs/rust')],
   ['python', () => import('@shikijs/langs/python')],
@@ -95,14 +94,12 @@ const regexEngine = createJavaScriptRegexEngine({
 
 let singleton: HighlighterCore | undefined
 
-/** Representative paths through every boot grammar, compiled before user content is timed. */
 const BOOT_GRAMMAR_WARMUPS = [
   { lang: 'typescript', code: 'const answer: number = 42' },
   { lang: 'shellscript', code: 'printf \'%s\\n\' "$HOME"' },
   { lang: 'json', code: '{"ready":true}' },
 ] as const
 
-/** Construct and pre-tokenize the boot grammars outside the user-content scan budget. */
 function createHighlighter(): HighlighterCore {
   const instance = createHighlighterCoreSync({
     themes: [cssVariablesTheme],
@@ -119,17 +116,13 @@ function createHighlighter(): HighlighterCore {
   return instance
 }
 
-/** The synchronous highlighter (one instance per document); pre-warmed below, lazy as the fallback. */
 function highlighter(): HighlighterCore {
   singleton ??= createHighlighter()
   return singleton
 }
 
-/** Grammar ids whose lazy import is in flight or done, so it is requested once. */
 const requested = new Set<string>()
-/** Subscribers re-rendered after a lazy grammar registers (React callers). */
 const listeners = new Set<() => void>()
-/** Bumped on each lazy-grammar load; the `useSyncExternalStore` snapshot. */
 let loadCount = 0
 
 /**
@@ -167,7 +160,6 @@ export function grammarLoadCount(): number {
  */
 function ensureGrammar(resolved: string): boolean {
   const load = LAZY_GRAMMARS.get(resolved)
-  // A boot grammar (already registered) has no lazy loader; it is always ready.
   if (load === undefined) return true
   if (highlighter().getLoadedLanguages().includes(resolved)) return true
   if (!requested.has(resolved)) {

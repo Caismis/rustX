@@ -1,12 +1,5 @@
 import { useTranslation, useNotice } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-// Extracted from DeepSeek Harness QuestionComposer QuestionFlow: recommendation
-// labels and implicit first-choice draft, mirror-growing answer field, option
-// rows with an always-visible custom row, single-select advance, skip/next/submit
-// footer, minimize and dismiss header actions, local drafts.
-// All Remote, plan-intent, slot-store, countdown, answer-lifetime and
-// label-identity semantics replaced by rustX's generated question shapes and
-// index-based submissions; dismissing the set is the native decline.
 import { useId, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import type { ChangeEvent, KeyboardEvent } from 'react';
 import clsx from 'clsx';
@@ -39,8 +32,6 @@ function AnswerField({ variant, value, disabled, autoFocus, onChange, onKeyDown,
   variant: 'inline' | 'block'; value: string; disabled: boolean; autoFocus?: boolean; placeholder: string;
   onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void; onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
 }) {
-  // The mirror is an invisible layout ruler, not copy: the trailing newline
-  // sizes an empty final line, so it never passes through the locale.
   return <div className={clsx(questionCss.field, variant === 'inline' ? questionCss.customInline : questionCss.customBlock)}>
     <div aria-hidden className={questionCss.fieldMirror}>{`${value}\n`}</div>
     <Textarea unstyled className={questionCss.fieldInput} value={value} disabled={disabled} rows={1} autoFocus={autoFocus} aria-label={placeholder} placeholder={placeholder} onChange={onChange} onKeyDown={onKeyDown} />
@@ -85,7 +76,6 @@ export function Questionnaire(props: QuestionnaireProps) {
       })}>{expanded ? <IconChevronUpOutline14/> : <IconChevronDownOutline14/>}</button>;
   };
   const [drafts, setDrafts] = useState<QuestionDraft[]>(() => record === undefined ? questions.map(initialDraft) : recordedDrafts(questions, record));
-  // Collapsed to the header strip so the conversation above stays readable while the user decides.
   const [minimized, setMinimized] = useState(false);
   useImperativeHandle(props.ref, () => ({ reveal: () => { setMinimized(false); surface.current?.scrollIntoView({ block: 'nearest' }); } }), []);
   const [error, setError] = useNotice();
@@ -117,7 +107,6 @@ export function Questionnaire(props: QuestionnaireProps) {
       } else setError(String(cause));
     }
   };
-  // The native custom answer replaces any selection, so choosing and typing are exclusive.
   const choose = (optionIndex: number) => updateDraft(current => ({
     selected: multi ? current.selected.includes(optionIndex) ? current.selected.filter(item => item !== optionIndex) : [...current.selected, optionIndex] : [optionIndex],
     text: '',
@@ -128,7 +117,6 @@ export function Questionnaire(props: QuestionnaireProps) {
     if (!last) { move(index + 1); return; }
     submitDrafts(drafts);
   };
-  // Enter continues the flow, Shift+Enter breaks a line.
   const continueFromText = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter' || event.shiftKey || isComposing(event)) return;
     event.preventDefault(); continueFlow();

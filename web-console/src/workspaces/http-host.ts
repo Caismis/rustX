@@ -1,4 +1,3 @@
-/** Browser HTTP adapter. Never imported by the Node Product Host. */
 import { carrierFetch } from '../carrier/http.ts';
 import { writeWorkspaceSettings } from '../../shared/workspaces/settings-upload.ts';
 import { randomUuid } from '../../../protocol/app-server/random';
@@ -37,8 +36,6 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       if (!response.ok) { dispatched = false; throw await responseFailure(response); }
       if (response.headers.get('X-Rustx-Observation-Operation') !== operationId) throw new WorkspaceHostError('File observation settlement unavailable', 'file_settlement_unknown');
       signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
-      // The independent initial response joins the actual Host probe. Abort
-      // never releases that read slot before this settled acknowledgement.
       const result = await response.json().catch(() => { throw new WorkspaceHostError('File observation settlement unavailable', 'file_settlement_unknown'); });
       if (!result.ok) throw hostFailure(result);
       if (typeof result.version !== 'string' || !result.version) throw new Error('Invalid observation version');
@@ -84,8 +81,6 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     if (response.headers.get(`X-Rustx-${kind}-Operation`) !== operationId) throw new WorkspaceHostError('File operation settlement unavailable', unknown);
     let cancellation: Promise<void> | undefined;
     const cancel = () => {
-      // Cancellation acknowledgement alone does not release admission. Keep
-      // observing the original response even if the cancel carrier fails.
       cancellation ??= this.call<void>(`${kind}-cancel`, { scope, operationId });
       void cancellation.catch(() => {});
     };
@@ -98,12 +93,8 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       if (!result || typeof result.ok !== 'boolean' || (result.ok && result.value === undefined)) {
         throw new WorkspaceHostError('File operation settlement unavailable', unknown);
       }
-      // Physical uncertainty outranks canceled publication, regardless of which
-      // nested owner reported it. A valid terminal envelope preserves that fact.
       const failure = hostFailure(result);
       if (settlementFailureKind(failure)) throw failure;
-      // A successful open owns a server identity even if cancellation arrived
-      // while its terminal body was in flight. Its caller must retire that id.
       if (previewMethod !== 'preview-open' || !result.ok) signal?.throwIfAborted();
       if (!result.ok || result.value === undefined) throw hostFailure(result);
       return result.value;
@@ -170,7 +161,6 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   workflowWorkspace = async (scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal) => {
     try { return await this.call<WorkflowHostResult>('workflow', { scope, native, id, operation }, operation.kind === 'tool_catalog' ? signal : undefined); }
     catch (cause) {
-      // A lost write carrier conceals whether native committed it.
       if (cause instanceof WorkspaceHostError || operation.kind !== 'write') throw cause;
       throw new WorkspaceHostError('Workflow write acknowledgement lost; reread the file before editing.', undefined, true);
     }
@@ -203,7 +193,6 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   };
 }
 
-/** A proof from an earlier launch on this origin is a 401 text page, not a Host failure. */
 async function responseFailure(response: Response) {
   if (response.status === 401) return new WorkspaceHostError('rustX browser authentication required. Reopen the startup URL printed by the launcher.', 'browser_authentication_required');
   return hostFailure(await response.json());

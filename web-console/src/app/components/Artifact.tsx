@@ -45,8 +45,6 @@ export function Artifact({ id, name = id, image = false, mimeType, messageAttach
 
 export function DeliveryCards({conversationId,deliveries,owned}:{conversationId:string;deliveries:PresentedDelivery[];owned?:()=>boolean}) {
   const tx=useTranslation(),preview=useContext(PreviewContext);
-  // Message-view ownership admits the gesture. Retained preview ownership is
-  // supplied by PreviewWorkspace (and the child PreviewContext when applicable).
   const intent = (delivery: PresentedDelivery) => ({ source: { kind: 'session_file' as const, conversationId,locator: delivery.locator, index: delivery.index, file: delivery.file },
     name: delivery.file.name, image: delivery.file.mime_type.startsWith('image/'), mimeType: delivery.file.mime_type });
   return <PresentedFiles files={deliveries.map(delivery => ({ key: delivery.key, name: delivery.file.name, path: delivery.file.path, description: delivery.file.description }))}

@@ -25,7 +25,6 @@ export function TurnChanges({attemptId,conversationId,turn}: {attemptId:string;c
   },[identity,source?.client,source?.owned,active]);
   if(!source||!('target' in source)||source.agentId||!active||!summary?.files.length)return null;
 
-  // Never use a current runtime's records for a different historical lineage.
   const cut=source.cut();
   if(cut && cut.conversation_id!==conversationId)return null;
   const request:ChangesReviewRequest={client:source.client,target:source.target,attemptId,summary,index:0,turn:outlineTurn ?? turn,owned:reviewOwned};

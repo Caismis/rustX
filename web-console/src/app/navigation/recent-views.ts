@@ -119,7 +119,6 @@ export class RecentInactiveViews {
     const keep = new Set(eligible.filter(id => !evicted.has(id)));
     const dropped = this.order.filter(id => !keep.has(id) && id !== snapshot.protectedId);
 
-    // Commit the order before detaching. A synchronous lifecycle publication can re-enter sync.
     this.order = this.order.filter(id => keep.has(id) || id === snapshot.protectedId);
     if (!dropped.length) return;
     for (const id of dropped) {

@@ -152,7 +152,6 @@ export class FirstSubmissions {
     const previous = this.drafts.get(`${this.authority}:${binding}`);
     if (this.disposed || previous && !['rejected', 'discarded', ...(existingId ? ['admitted'] : [])].includes(previous.phase) || !(existingId && port.viable ? port.viable() : port.current())
       || !existingId && !draft.workspaceId || !draft.text.trim() && !draft.files.length) return false;
-    // The accepted gesture transfers File ownership from intake to this owner.
     const authority = this.authority;
     const attachmentIds = draft.attachmentIds ?? draft.files.map(() => uploadOperationId());
     let value: FirstSubmission = { authority, binding, existingSessionId: existingId, draft: { ...draft, files: [...draft.files] }, receipts: [], operations: draft.files.map(() => uploadOperationId()), attachmentIds, attachments: draft.files.map((file, index) => ({ id: attachmentIds[index], name: file.name, type: file.type, size: file.size })), phase: existingId ? 'attaching' : 'creating' };
@@ -165,8 +164,6 @@ export class FirstSubmissions {
       let handoffError: unknown;
       const committed = (session: CreatedSession) => {
         if (handedOff) return;
-        // Capture and transfer synchronously at the decoded ACK, before another
-        // socket/navigation event can retire the draft component.
         update({ session, phase: 'attaching' });
         handedOff = true;
         try { if (this.disposed) throw new Error('Client disposed'); if (!existingId) port.handoff(session); }
@@ -191,7 +188,6 @@ export class FirstSubmissions {
       update({ phase: 'admitting' }); current();
       const admitted = (acceptance: InputAcceptance) => update({ phase: 'admitted', acceptedMessageId: acceptance.message_id, receipts: [], draft: { ...value.draft, text: '', files: [] } });
       await port.send(session, value.draft, value.receipts, admitted);
-      // Successful admission remains success even if navigation retired meanwhile.
       update({ phase: 'admitted', receipts: [], draft: { ...value.draft, text: '', files: [] } });
       return true;
     } catch (error) {

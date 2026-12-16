@@ -78,8 +78,6 @@ get_diff = "direct"
   return { surface, read, open, removeRootGrant, file, github };
 }
 
-// Read through the Product Host independently of the editor. Compare both routes for every
-// row, including hidden native tools, exact names and per-source resource dependencies.
 async function checkEffective(surface: Locator, { routes }: AgentInspection) {
   const details = surface.locator('details').filter({ has: surface.page().locator('summary', {
     hasText: 'Effective Tools · Saved settings for the next admission',
@@ -325,7 +323,6 @@ selection = ["search"]
     await button(surface, 'Save').click();
     const cleared = { mode: 'code_only', native: {}, sources: {} } as const;
     await verify(cleared);
-    // Populate all three dimensions again so the preset must remove them independently of Clear.
     await choose(surface, 'reviewer exposure for github', 'Code Mode');
     await choose(surface, 'Exposure for bash', 'Direct');
     await button(surface, 'Read-only builtins').click();

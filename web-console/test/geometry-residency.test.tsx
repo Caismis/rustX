@@ -217,7 +217,6 @@ it('Workbench defers inactive geometry admission and parks the same Navigator vi
   ui.rerender(<Workbench {...props} active/>);
   await waitFor(() => expect(models.imports).toBe(1));
   const canvas = ui.container.querySelector('[data-model="parked.stl"]')!, copy = models.copies[0];
-  // Exercise the main file navigator surrounding the geometry body.
   fireEvent.click(ui.getByRole('button', { name: 'Show workspace files' }));
   expect(ui.container.querySelector('[data-files-navigator]')).not.toBeNull();
   expect(canvas.getAttribute('data-shown')).toBe('true');

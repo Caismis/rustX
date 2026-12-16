@@ -113,8 +113,6 @@ test('production startup defers geometry and the STL envelope remains responsive
   const admitted = imports[0][0];
   expect(Number.isSafeInteger(admitted.triangles)).toBe(true); expect(admitted.triangles).toBeGreaterThan(0); expect(admitted.triangles).toBeLessThanOrEqual(245000);
   expect(Number.isSafeInteger(admitted.vertices)).toBe(true); expect(admitted.vertices).toBeGreaterThan(0); expect(admitted.vertices).toBeLessThanOrEqual(735000);
-  // Positions plus a Uint32 index for every triangle corner bounds either
-  // indexed or non-indexed output, independently of the optional preparation.
   const outlineInputBytesUpperBound = admitted.vertices * 12 + admitted.triangles * 12;
   expect(outlineInputBytesUpperBound).toBeLessThanOrEqual(16 * 1024 * 1024);
   const measurement = { triangles: 245000, vertices: 735000, sourceBytes: 12250084, admitted, outlineInputBytesUpperBound, displayMs,
@@ -138,7 +136,6 @@ test('production startup defers geometry and the STL envelope remains responsive
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   measurement.idleDrawCalls = await page.evaluate(async () => {
     const counter = (window as any).geometryDrawCalls, start = counter.calls;
-    // A defined one-second sampling window after preparation measures demand rendering.
     await new Promise(resolve => setTimeout(resolve, 1000)); return counter.calls - start;
   });
   expect(measurement.idleDrawCalls).toBe(0);

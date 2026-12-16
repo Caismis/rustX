@@ -1,16 +1,10 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * DOM side of the room rule: read each docked pane's rectangles after a commit
- * and ask `halvesFit` whether a split would leave two working halves. Pixels
- * live here and in `geometry.ts`; the engine's planners never see them.
- */
 import type { PaneId } from '../contract/types.ts'
 import { halvesFit, SPLIT_MINIMUMS } from '../engine/geometry.ts'
 import type { HalvesFit, Rect, SplitMinimums } from '../engine/geometry.ts'
 
 const NO_RECT: Rect = { x: 0, y: 0, width: 0, height: 0 }
 
-/** What an unmeasured pane is taken to be: fitting, until a reading says otherwise. */
 const UNMEASURED: HalvesFit = { row: true, column: true }
 
 function rectOf(element: Element | null): Rect {
@@ -31,8 +25,6 @@ function px(value: string): number {
 export function paneElements(root: HTMLElement): readonly (readonly [PaneId, HTMLElement])[] {
   const panes: (readonly [PaneId, HTMLElement])[] = []
   for (const pane of root.querySelectorAll<HTMLElement>('[data-dockkit-pane]')) {
-    // The attribute is the kit's own PaneId written on render; the DOM hands it
-    // back as a bare string, so the brand is restored here and nowhere else.
     const paneId = pane.dataset.dockkitPane as PaneId | undefined
     /* v8 ignore next -- the selector admits only elements carrying the attribute. */
     if (paneId === undefined) continue
@@ -41,10 +33,6 @@ export function paneElements(root: HTMLElement): readonly (readonly [PaneId, HTM
   return panes
 }
 
-/**
- * One chip's minimum footprint from a rendered chip's computed style; the
- * stylesheet fallback where none is rendered or styles are not applied.
- */
 function chipMinimum(root: HTMLElement): number {
   const chip = root.querySelector('[data-dockkit-tab]')
   if (chip === null) return SPLIT_MINIMUMS.chip
@@ -55,7 +43,6 @@ function chipMinimum(root: HTMLElement): number {
   return min + px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth)
 }
 
-/** A rendered divider's thickness, or the stylesheet fallback before the first split. */
 function dividerSize(root: HTMLElement): number {
   const divider = root.querySelector('[data-dockkit-divider]')
   if (divider === null) return SPLIT_MINIMUMS.divider
@@ -64,11 +51,6 @@ function dividerSize(root: HTMLElement): number {
   return thickness > 0 ? thickness : SPLIT_MINIMUMS.divider
 }
 
-/**
- * The rendered split control's footprint in the strip's fixed part: its box
- * plus the strip's own gap, both of which the strip sheds when the control
- * hides. 0 while the control is hidden or unmeasured.
- */
 function splitControlFootprint(pane: HTMLElement): number {
   const control = pane.querySelector('[data-dockkit-split-button]')
   if (control === null) return 0

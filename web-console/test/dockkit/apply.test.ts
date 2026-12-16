@@ -1,8 +1,4 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source port; see PROVENANCE.md. */
-/**
- * Model and operation-engine behavior: what each operation does to the tree, and
- * that applying its inverse returns the exact state it started from.
- */
 import { describe, expect, it } from 'vitest'
 import { applyOp, replay } from '../../src/presentation/dockkit/engine/operations.ts'
 import { createIdMinter, createInitialState } from '../../src/presentation/dockkit/engine/initial.ts'
@@ -30,7 +26,6 @@ function fixture(): Fixture {
   return { state, minter, paneId, guideTabId }
 }
 
-/** Apply `op`, then its inverse, and require the original state back. */
 function expectRoundTrip(state: LayoutState, op: LayoutOp): LayoutState {
   const result = applyOp(state, op)
   const back = result.inverse.reduce((current, inverse) => applyOp(current, inverse).state, result.state)
@@ -38,7 +33,6 @@ function expectRoundTrip(state: LayoutState, op: LayoutOp): LayoutState {
   return result.state
 }
 
-/** Split `paneId` to the right, returning the state and the new pane id. */
 function split(
   state: LayoutState,
   minter: IdMinter,
@@ -377,7 +371,6 @@ describe('floating panes', () => {
     expect(current.floats).toEqual([floatId, topId])
     expect(current.activePaneId).toBe(paneId)
 
-    // The lower, unfocused panel is dragged: it ends on top and focused; undo puts both facts back.
     const moved = expectRoundTrip(current, { type: 'moveFloat', paneId: floatId, x: 25, y: 35 })
     expect(getPane(moved, floatId).rect).toEqual({ x: 25, y: 35, width: 100, height: 100 })
     expect(moved.floats).toEqual([topId, floatId])
@@ -419,7 +412,6 @@ describe('presentation flags', () => {
     expect(state.mode).toBe('push')
     const after = expectRoundTrip(state, { type: 'setMode', mode: 'fullscreen' })
     expect(after.mode).toBe('fullscreen')
-    // The two flags are independent: switching one leaves the other alone.
     expect(after.expanded).toBe(state.expanded)
   })
 
@@ -430,7 +422,6 @@ describe('presentation flags', () => {
 })
 
 describe('tree readers', () => {
-  /** The seeded pane floated out, leaving the root pane empty. */
   function floated(): { state: LayoutState; paneId: PaneId; floatId: PaneId; guideTabId: TabId } {
     const { state, minter, paneId, guideTabId } = fixture()
     const floatId = minter.next('float')
@@ -491,7 +482,6 @@ describe('tree readers', () => {
 })
 
 describe('operations refuse', () => {
-  /** A second docked pane plus a floating one holding a content tab. */
   function mixed(): {
     state: LayoutState
     minter: IdMinter

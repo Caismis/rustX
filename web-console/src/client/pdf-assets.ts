@@ -6,7 +6,6 @@ export type PdfAssetKind = 'cMapUrl' | 'standardFontDataUrl' | 'wasmUrl'
 export type PdfAssetMap = Readonly<Record<PdfAssetKind, Readonly<Record<string, string>>>>
 
 declare global {
-  /** Inline artifact data supplied by the package-local build configuration. */
   const __RUSTX_PDFJS_ASSETS__: PdfAssetMap
 }
 

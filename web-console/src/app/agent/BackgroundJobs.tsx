@@ -49,7 +49,6 @@ export function BackgroundJobs({ client, sessionId }: { client: AppServerClient;
     preview={jobs} total={total} records={records}/>;
 }
 
-/** Keep one page in memory. Live preview updates never move the membership boundary. */
 function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
   client: AppServerClient; sessionId: string; storeKey: string;
   preview: readonly RuntimeClientJob[]; total?: number; records?: readonly TraceRecord[];
@@ -199,7 +198,6 @@ export function BackgroundJobsSection({ jobs, paged = false, records, client, se
     />
   );
 
-  // Explicit pages preserve registry order and include rows cleared from the live preview.
   if (paged) return <HoverCardGroup>
     <ul className={backgroundJobsCss.list} data-jobs-section="" aria-label={tx('common:activity.background-jobs')}>
       {jobs.map(item)}

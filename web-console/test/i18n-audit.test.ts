@@ -25,8 +25,6 @@ it('permits opaque expressions and one reasoned literal without exempting nearby
 it('the built-in dictionary contract is exact and public keys stay bounded', () => {
   expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort());
   expect(Object.values(zh).every(value => value.length > 0)).toBe(true);
-  // This function is intentionally never called. tsc verifies that each
-  // negative type contract remains an error, rather than a runtime fallback.
   function typeContract() {
     // @ts-expect-error Missing keys cannot satisfy a namespace.
     const incomplete: Record<SettingsKey, string> = {};

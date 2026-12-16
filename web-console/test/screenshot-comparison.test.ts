@@ -31,9 +31,6 @@ const e2e = new URL('./e2e/', import.meta.url);
 const snapshotDirectories = readdirSync(e2e)
   .filter(entry => entry.endsWith('.spec.ts-snapshots'))
   .map(entry => new URL(`${entry}/`, e2e));
-/** The comparator's own contract is proven against frozen fixtures: earlier
- * Settings and Composer references and their measured rasterizer noise. They are copies, not live references, so a product change to a live
- * screenshot never silently rewrites the comparator's evidence. */
 const comparatorPolicy = frozenManifest as unknown as NoisePolicy;
 const frozen = new URL('./fixtures/screenshot-comparator/', import.meta.url);
 const fixture = (name: string): RgbaImage => decodePng(readFileSync(new URL(name, frozen)));
@@ -45,7 +42,6 @@ const reference = (name: string): RgbaImage => {
     try {
       return decodePng(readFileSync(new URL(name, directory)));
     } catch {
-      // The manifest references several specs' snapshot directories.
     }
   }
   throw new Error(`No checked-in reference ${name} in any spec snapshots directory`);
@@ -54,8 +50,6 @@ const copy = (image: RgbaImage): RgbaImage => ({ width: image.width, height: ima
 const offset = (image: RgbaImage, x: number, y: number) => (y * image.width + x) * 4;
 const pixel = (image: RgbaImage, x: number, y: number): Rgba => [...image.data.slice(offset(image, x, y), offset(image, x, y) + 4)] as Rgba;
 const paint = (image: RgbaImage, x: number, y: number, rgba: Rgba) => image.data.set(rgba, offset(image, x, y));
-/** Shift a pixel's RGB channels by exactly `±delta` (direction chosen so the
- * value stays in 0..255), leaving alpha alone: an exact, auditable change. */
 const nudge = (image: RgbaImage, x: number, y: number, delta: number) => {
   const before = pixel(image, x, y);
   paint(image, x, y, [
@@ -108,17 +102,12 @@ it.each([
       expect(region.maxChangedPixels).toBeGreaterThan(0);
       expect(region.maxChannelDelta).toBeGreaterThan(0);
     }
-    // Index each approved pixel once. The row-span evidence contains hundreds
-    // of tiny regions; pairwise assertions are quadratic in the region count.
-    // A duplicate cell proves overlap, and every measurement must have an owner.
     const owners = new Map<string, NoiseRegion>();
     for (const region of entry.regions) for (const [x, y] of cells(region)) {
       const key = `${x},${y}`;
       expect(owners.has(key)).toBe(false);
       owners.set(key, region);
     }
-    // Every recorded measurement binds to exactly one region, inside both
-    // bounds, and the region's budget covers its own evidence.
     const measured = entry.pixels as MeasuredNoisePixel[];
     expect(measured.length).toBeGreaterThan(0);
     const perRegion = new Map<NoiseRegion, number>();
@@ -270,8 +259,6 @@ it.each([
     const name = entry.reference;
     const actual = copy(expected);
     for (const [x, y, before, after] of entry.pixels as MeasuredNoisePixel[]) {
-      // The manifest describes exactly this reference; a changed reference must
-      // be re-measured rather than silently accepted.
       expect(pixel(expected, x, y)).toEqual(before);
       paint(actual, x, y, after);
     }
@@ -288,7 +275,7 @@ it.each([
 it('C: noise may move to unrecorded coordinates inside its approved region, within both bounds', () => {
   const expected = fixture(NARROW);
   const recorded = new Set((entryOf(NARROW).pixels as MeasuredNoisePixel[]).map(([x, y]) => `${x},${y}`));
-  const region = entryOf(NARROW).regions[0]; // 9x3 corner cell, budget 9, delta bound 3
+  const region = entryOf(NARROW).regions[0];
   const candidates = cells(region).filter(([x, y]) => !recorded.has(`${x},${y}`));
   expect(candidates.length).toBeGreaterThanOrEqual(8);
   const actual = copy(expected);
@@ -297,10 +284,9 @@ it('C: noise may move to unrecorded coordinates inside its approved region, with
   expect(result.ok).toBe(true);
   expect(result.changedOutsideRegions).toBe(0);
   expect(result.regions[0].changedPixels).toBe(8);
-  // The same freedom inside the light Settings evidence regions.
   const light = fixture(INVENTORY);
   const lightRecorded = new Set((entryOf(INVENTORY).pixels as MeasuredNoisePixel[]).map(([x, y]) => `${x},${y}`));
-  const cog = entryOf(INVENTORY).regions[0]; // budget 17, delta bound 7
+  const cog = entryOf(INVENTORY).regions[0];
   const cogCandidates = cells(cog).filter(([x, y]) => !lightRecorded.has(`${x},${y}`));
   const lightActual = copy(light);
   for (const [x, y] of cogCandidates.slice(0, 17)) nudge(lightActual, x, y, 5);
@@ -320,13 +306,11 @@ it('composer corner evidence grants tolerance to exactly its 16 measured sites a
   const observed = copy(expected);
   for (const [x, y, , after] of measured) paint(observed, x, y, after);
   expect(compare(observed, name, expected, comparatorPolicy).ok).toBe(true);
-  // The same capture has no allowance under another reference's name.
   expect(compare(observed, 'composer-idle-draft-dark-390-linux.png', expected, comparatorPolicy).ok).toBe(false);
   for (const region of entry.regions) {
     const excessive = copy(expected);
     nudge(excessive, region.x, region.y, region.maxChannelDelta + 1);
     expect(compare(excessive, name, expected, comparatorPolicy).ok).toBe(false);
-    // Neither neighboring pixels nor an extra row inherit the corner's bound.
     for (const [x, y] of [[region.x - 1, region.y], [region.x + region.width, region.y], [region.x, 75]]) {
       const adjacent = copy(observed);
       nudge(adjacent, x, y, 1);
@@ -399,7 +383,7 @@ it('composer corner noise cannot conceal text, focus contrast, theme or layout c
 
 it('D: the same low-amplitude change outside every approved region fails', () => {
   const expected = fixture(NARROW);
-  expect(pixel(expected, 200, 700)).toEqual([53, 54, 56, 255]); // flat panel, far from any edge
+  expect(pixel(expected, 200, 700)).toEqual([53, 54, 56, 255]);
   for (const delta of [1, 2, 3, 7]) {
     const actual = copy(expected);
     nudge(actual, 200, 700, delta);
@@ -418,7 +402,6 @@ it('D: the same low-amplitude change outside every approved region fails', () =>
   expect(lightResult.ok).toBe(false);
   expect(lightResult.changedOutsideRegions).toBe(1);
   expect(lightResult.maxObservedDelta).toBe(7);
-  // A reference with no manifest entry is strict: one changed pixel fails.
   const strict = copy(fixture(GENERAL));
   nudge(strict, 400, 400, 1);
   const strictResult = compare(strict, GENERAL);
@@ -437,7 +420,6 @@ it('D: the same low-amplitude change outside every approved region fails', () =>
 
 it('E: a large-area RGB +7 regression fails (the defect the old global threshold accepted)', () => {
   const expected = fixture(NARROW);
-  // A 228x252 flat panel rectangle, far from every approved noise region.
   const actual = copy(expected);
   let flat = 0;
   for (let y = 564; y <= 815; y++)
@@ -448,13 +430,10 @@ it('E: a large-area RGB +7 regression fails (the defect the old global threshold
     }
   expect(flat).toBe(228 * 252);
   const result = compare(actual, NARROW, expected, comparatorPolicy);
-  // The removed contract (per-pixel threshold 0.027, maxDiffPixels 0)
-  // classified every one of these 7-level shifts as identical and passed.
   expect(result.totalChanged).toBeGreaterThanOrEqual(50_000);
   expect(result.changedOutsideRegions).toBe(result.totalChanged);
   expect(result.ok).toBe(false);
   expect(result.firstUnexpected.length).toBeLessThanOrEqual(10);
-  // Failure artifacts stay bounded and mark the unexpected area red.
   const diffed = compareScreenshot({ referenceName: NARROW, expected, actual, noisePolicy: comparatorPolicy, renderDiff: true });
   expect(diffed.ok).toBe(false);
   expect(diffed.diff).toBeDefined();
@@ -485,16 +464,14 @@ it('F: a whole-image low-amplitude shift fails (the defect the old global thresh
 
 it('G: a changed-pixel count beyond an approved region budget fails', () => {
   const expected = fixture(NARROW);
-  const region = entryOf(NARROW).regions[0]; // budget 9, delta bound 3
+  const region = entryOf(NARROW).regions[0];
   const recorded = new Set((entryOf(NARROW).pixels as MeasuredNoisePixel[]).map(([x, y]) => `${x},${y}`));
   const candidates = cells(region).filter(([x, y]) => !recorded.has(`${x},${y}`));
-  // Exactly the budget passes …
   const atBudget = copy(expected);
   for (const [x, y] of candidates.slice(0, region.maxChangedPixels)) nudge(atBudget, x, y, 1);
   const accepted = compare(atBudget, NARROW);
   expect(accepted.ok).toBe(true);
   expect(accepted.regions[0].changedPixels).toBe(region.maxChangedPixels);
-  // … one qualifying low-delta pixel more fails.
   const overBudget = copy(expected);
   for (const [x, y] of candidates.slice(0, region.maxChangedPixels + 1)) nudge(overBudget, x, y, 1);
   const rejected = compare(overBudget, NARROW);
@@ -505,17 +482,15 @@ it('G: a changed-pixel count beyond an approved region budget fails', () => {
 
 it('H: a channel delta beyond an approved region bound fails', () => {
   const narrow = fixture(NARROW);
-  const corner = entryOf(NARROW).regions[0]; // delta bound 3
+  const corner = entryOf(NARROW).regions[0];
   const overDelta = copy(narrow);
   nudge(overDelta, corner.x, corner.y, corner.maxChannelDelta + 1);
   const narrowResult = compare(overDelta, NARROW);
   expect(narrowResult.ok).toBe(false);
   expect(narrowResult.regions[0].overDeltaPixels).toBe(1);
   expect(narrowResult.report).toContain(`exceeds the approved bound ${corner.maxChannelDelta}`);
-  // Even with an in-budget pixel count, an arbitrary colour change inside the
-  // coordinate box is not rasterizer noise.
   const light = fixture(INVENTORY);
-  const cog = entryOf(INVENTORY).regions[0]; // delta bound 7
+  const cog = entryOf(INVENTORY).regions[0];
   const lightOver = copy(light);
   nudge(lightOver, cog.x, cog.y, cog.maxChannelDelta + 1);
   const lightResult = compare(lightOver, INVENTORY);
@@ -534,7 +509,6 @@ it('I: a one-pixel layout shift fails', () => {
 it('J: a missing element fails', () => {
   const expected = fixture(GENERAL);
   const actual = copy(expected);
-  // Paint the "Runtime · General" heading out with the surface behind it.
   const surface = pixel(expected, 205, 415);
   let glyphs = 0;
   for (let y = 418; y < 440; y++)
@@ -568,8 +542,6 @@ it('K: a dimension change fails, for strict and noise-policy references alike', 
   expect(heightResult.report).toContain(`dimensions: expected 390x844, actual 390x843`);
 });
 
-// Composer references without measured rasterizer evidence remain strict.
-// The previous context captures used different glyphs and positions.
 it.each([
   ...['idle-empty', 'idle-draft', 'running-empty', 'running-draft', 'attachment', 'context']
     .flatMap(state => ['light', 'dark'].map(theme => `composer-${state}-${theme}-390-linux.png`)),
@@ -585,8 +557,6 @@ it.each([
   }
 });
 
-// The former dark-context glyph allowance hid a deterministic sticky-paint
-// displacement. Typography must now be exact in both themes.
 it.each(['light', 'dark'])('Composer context %s rejects a one-pixel model label displacement', theme => {
   const name = `composer-context-${theme}-390-linux.png`, expected = reference(name);
   const actual = copy(expected);

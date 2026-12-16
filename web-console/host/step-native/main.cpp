@@ -88,7 +88,6 @@ int main(int argc, char** argv) {
         const double parseMs = milliseconds(start);
 
         start = Clock::now();
-        // Transfer otherwise follows STEP external file references with OS file access.
         STEPConstruct_ExternRefs references(reader.WS());
         references.LoadExternRefs();
         if (references.NbExternRefs() != 0) return 3;

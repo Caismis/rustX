@@ -15,7 +15,6 @@ function displayDuration(start: number) {
 }
 const painted = (page: Page) => page.locator('[data-geometry-format]:visible canvas').evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
-/** Observe creation as well as live counts without changing admission or timing. */
 async function observeResidency(page: Page) {
   await page.addInitScript(() => {
     const seen = new WeakSet<object>(), state = { createdContexts: 0, liveContexts: 0, peakContexts: 0, workersStarted: 0 };
@@ -152,7 +151,6 @@ test('delivery CAD occupies the existing document sidebar without clipping on a 
     })).toBeLessThanOrEqual(0);
     await page.keyboard.press('Escape'); await expect(parts).toHaveAttribute('aria-expanded', 'false'); await expect(sidebar).toBeVisible();
     await page.setViewportSize({ width: 1440, height: 1000 });
-    // Preserve an intentionally open tree, expanded branch and selection too.
     await parts.click(); await expect(parts).toHaveAttribute('aria-expanded', 'true');
     await expect(expand).toHaveAttribute('aria-expanded', 'true');
     const step = sidebar.locator('[data-geometry-format="step"]'), stepCanvas = step.locator('canvas');
@@ -248,7 +246,6 @@ test('Workbench CAD uses the shared document body and defaults to revealing the 
     expect(sourceReads).toBe(readsAfterNotes); expect(await residency(page)).toEqual(beforeSwitch);
     await expect(parts).toHaveAttribute('aria-expanded', 'true'); await expect(branch).toHaveAttribute('aria-expanded', 'true');
     await file.getByRole('button', { name: 'Close parts', exact: true }).click();
-    // The existing later mobile check starts from the original collapsed tree.
     await parts.click();
     await file.getByRole('button', { name: 'Collapse: Mounting bracket', exact: true }).click();
     await expect(branch).toHaveAttribute('aria-expanded', 'false');
@@ -309,7 +306,6 @@ test('Workbench keypad navigation stays with the selected copy in split and floa
     const firstIsolate = first.getByRole('button', { name: 'Isolate', exact: true });
     await expect(firstIsolate).toHaveAttribute('aria-pressed', 'true');
 
-    // The same key in chat neither changes projection nor steals focus.
     const chat = page.getByRole('textbox', { name: 'Message', exact: true });
     await chat.focus(); await page.keyboard.type('1 / 5'); await page.keyboard.press('Numpad5');
     await expect(chat).toBeFocused(); await expect(chat).toContainText('1 / 5');

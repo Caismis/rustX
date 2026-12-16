@@ -151,34 +151,26 @@ const richRequest = (n = 0) => {
   return record;
 };
 function row(type: string, id = 'trace:0') { return document.querySelector<HTMLElement>(type === 'RequestBoundary' ? `[data-request-owner="${id}"]` : `[data-display-type="${type}"][data-owner="${id}"]`)!; }
-/** The current Timeline canvas, measured as a fixed 100px so clientX is a percent. */
 function timelineCanvas() {
   const canvas = screen.getByLabelText('Timeline overview; drag horizontally to focus events');
   canvas.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 40, width: 100, height: 40, toJSON: () => ({}) });
   canvas.setPointerCapture = () => {};
   return canvas;
 }
-/** Drag a Timeline interval in percent of the canvas. */
 function dragTimeline(from: number, to: number) {
   const canvas = timelineCanvas();
   fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: from });
   fireEvent.pointerMove(canvas, { pointerId: 1, clientX: to });
   fireEvent.pointerUp(canvas, { pointerId: 1, clientX: to });
 }
-/** Every rendered inspectable row's Timeline focus membership, by native owner. */
 const timelineFocusOf = () => Object.fromEntries([...document.querySelectorAll<HTMLElement>('[data-owner]')].map(el => [el.dataset.owner, el.dataset.timelineFocus]));
 const focusOverlay = () => document.querySelector<HTMLElement>('[data-focus-range]');
 const overlayLeft = () => focusOverlay()!.style.getPropertyValue('--trajectory-selection-left');
 const overlayWidth = () => focusOverlay()!.style.getPropertyValue('--trajectory-selection-width');
-/** Wheel over the overview, as Harness zooms its domain. */
 const zoomTimeline = () => { timelineCanvas(); fireEvent.wheel(screen.getByRole('region', { name: 'Trajectory timeline' }), { deltaY: -500, clientX: 50 }); };
-/** The ledger row that opens one Turn, by its label. */
 const turnRow = (label: string) => screen.getByLabelText(label, { selector: 'span' }).closest<HTMLElement>('[role="row"]')!;
-/** Fold a Turn the Harness way: double-click its opening row. */
 const foldTurn = (label: string) => fireEvent.doubleClick(turnRow(label));
-/** A folded Turn's summary row, which expands it on click. */
 const turnSummary = (attempt: string) => document.querySelector<HTMLElement>(`[data-display-type="TurnSummary"][data-attempt="${attempt}"]`);
-/** Press and release one overview block, as a pointer click selects it. */
 function pressSpan(id: string) {
   timelineCanvas();
   const span = [...document.querySelectorAll<HTMLElement>('[data-record-id]')].find(node => node.dataset.recordId === id)!;
@@ -186,8 +178,6 @@ function pressSpan(id: string) {
   fireEvent.pointerUp(span, { pointerId: 7, clientX: 10 });
 }
 
-// v26 exposes two independent enums: cover their full Cartesian product,
-// including combinations today's all-or-nothing snapshot producer cannot emit.
 const inputMatrix = [
   ['initial', 'initial', 'Initial System Prompt', 'System Prompt'],
   ['initial', 'changed', 'Initial System Prompt · Tools Updated', 'Diff'],
@@ -227,7 +217,7 @@ it.each(inputMatrix)('T1-01 preserves native %s + %s without classification read
   expect(screen.getByRole('tab', { name: facet }).getAttribute('aria-selected')).toBe('true');
   expect(screen.queryByRole('tab', { name: 'Diff' }) !== null).toBe(prompt === 'changed' || tools === 'changed');
   expect(Boolean(screen.queryByRole('tab', { name: 'Tools' }))).toBe(Boolean(label));
-  expect(load.mock.calls).toEqual([[record.id]]); // only the selected immutable owner
+  expect(load.mock.calls).toEqual([[record.id]]);
   fireEvent.click(row('RequestBoundary'));
   expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Request input', 'Options', 'Usage', 'Timing']);
 });
@@ -453,7 +443,6 @@ it.each(['en', 'zh'] as const)('T1-08 Calls summary localizes in %s without surf
   const records = [assistant, ...executions, ...domains, traceRecord(20, { kind: 'compaction', request: null, state: 'running' })];
   const visible = visibleItems(tx, flattenTrajectory(tx, projectTrajectory(tx, records)), records, new Set([assistant.id]), null);
   const summary = visible.find(item => item.type === 'CallsSummary')!;
-  // Harness names the folded calls by count and Tool name, never by lifecycle.
   expect(summary.summary).toBe(locale === 'en' ? '5 tool calls · same name' : '5 个工具调用 · same name');
   expect(executions.map(record => record.state)).toEqual(states);
   for (const domain of domains) expect(visible.some(item => item.type === 'RecordRow' && item.record.id === domain.id)).toBe(false);
@@ -560,7 +549,6 @@ it('T1-12 sequence keeps equal glyph widths even when native duration is missing
   show(cacheOf(records));
   const width = () => document.querySelector<HTMLElement>('[data-record-id="trace:0"]')!.style.getPropertyValue('--trajectory-span-width');
   expect(width()).toBe('50%');
-  // A record with one endpoint is drawn at the 2px minimum, never a duration.
   fireEvent.click(screen.getByRole('button', { name: 'Use actual duration' }));
   expect(width()).toBe('0%');
 });
@@ -588,7 +576,6 @@ it.each(['result', 'definition', 'arguments', 'tool'] as const)('Tool facets exp
   show(completeTraceDetail(cacheOf([record]), record.id, 1, detail));
   fireEvent.click(row('RecordRow', record.id));
   expect(screen.queryByRole('tab', { name: 'Code' })).toBeNull();
-  // Harness's own absence copy; a running call has no result yet.
   const expected = { Payload: 'No payload captured', Result: missing === 'result' ? 'Running…' : 'No result captured', Schema: 'Schema unavailable' };
   for (const facet of ['Payload', 'Result', 'Schema'] as const) {
     fireEvent.click(screen.getByRole('tab', { name: facet }));
@@ -608,7 +595,6 @@ it('T1-09 structural search and Attempt collapse never borrow child facts or ano
   const structural = items.find((item): item is TurnStructure => item.type === 'TurnHeader')!;
   expect(searchItems(projectTrajectory(translator('en'), [child, other]), 'Step 1')).toEqual(new Set(items.filter(isInspectable).map(item => item.display_key)));
   expect(structural.record_ids).toEqual([child.id]);
-  // A Turn with a single content row has nothing to fold, as in Harness.
   const visible = visibleItems(translator('en'), items, [child, other], new Set(), null);
   const ledger = ledgerRows(translator('en'), projectTrajectory(translator('en'), [child, other]), visible, new Set(['attempt-a', 'attempt-b'].map(attempt_id=>traceAttemptKey({attempt_id,attempt_id_source:null})!)), false);
   expect(ledger.some(row => row.kind === 'summary')).toBe(false);
@@ -623,7 +609,6 @@ it('T1-04 timeline navigation explicitly selects its native Request', () => {
   expect(row('RequestBoundary', child.id).getAttribute('data-selected')).toBe('true');
 });
 
-/** All reads are explicitly completed or rejected by the test, never a timer. */
 function controlledDetails(records: TraceRecord[]) {
   const reads: string[] = []; const selections: (string | undefined)[] = [];
   const pending = new Map<string, { resolve: (detail: TraceDetail) => void; reject: (error: Error) => void }>();
@@ -698,7 +683,6 @@ it('407: exact Attempt and Step identity own one Turn/group across interleaved r
   expect(items.filter(item => item.type === 'TurnHeader').map(item => item.label)).toEqual(['Turn 1', 'Turn 2']);
   expect(items.filter(item => item.type === 'GroupHeader').map(item => item.label)).toEqual(['Message', 'Step 1', 'Step 2', 'Step 1']);
   const folded = visibleItems(translator('en'), items, records, new Set(), null);
-  // A Turn with one content row has nothing to fold, as in Harness.
   expect(ledgerRows(translator('en'), projection, folded, new Set(['attempt-a', 'attempt-b'].map(attempt_id=>traceAttemptKey({attempt_id,attempt_id_source:null})!)), false).flatMap(row => row.item ? [row.item.owner_record_id] : [])).toEqual(['trace:0', 'trace:1', 'trace:2', 'trace:4', 'trace:5', 'trace:3']);
   expect(trajectoryTimeline(translator('en'), projection, 'sequence')!.boundaries.map(boundary => boundary.nativeAttemptId)).toEqual(
     items.filter(item => item.type === 'TurnHeader').map(item => item.attempt_id),
@@ -891,11 +875,9 @@ it('407: Timeline focus keeps native identity across prepend and lifecycle refre
   const prepended = prependTrace(initial, { records: epochRecords(9), next_cursor: null });
   expect(prepended.epoch).toBe(initial.epoch);
   view.rerender(<Trajectory cache={prepended} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
-  // Same native identities; the Turn ordinal and projected range both moved.
   expect(timelineFocusOf()).toEqual({ 'trace:9': 'outside', 'trace:0': 'outside', 'trace:1': 'inside', 'trace:2': 'inside', 'trace:3': 'outside' });
   expect(screen.getByLabelText('Turn 3', { selector: 'span' }).closest('[data-attempt]')?.getAttribute('data-attempt')).toBe('attempt-1');
   expect(overlayLeft()).not.toBe(before);
-  // Projection changes retire coordinates while committed native focus survives.
   expect(timelineCanvas()).not.toBe(canvas);
   const prependedCanvas = timelineCanvas();
   const refreshed = refreshTrace(prepended, { records: [{ ...prepended.page.records[4]!, state: 'failed' }], next_cursor: null });
@@ -916,12 +898,10 @@ it('407: a Trace epoch rebase retires Timeline focus even when record identities
   view.rerender(<Trajectory cache={replaced} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
   expect(focusOverlay()).toBeNull();
   expect(document.querySelectorAll('[data-timeline-focus]')).toHaveLength(0);
-  // The epoch, not identity absence, owns the lifetime: recurring IDs stay unfocused.
   const recurring = replaceTrace({ records: epochRecords(0, 1, 2, 3), next_cursor: null }, replaced);
   view.rerender(<Trajectory cache={recurring} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
   expect(focusOverlay()).toBeNull();
   expect(document.querySelectorAll('[data-timeline-focus]')).toHaveLength(0);
-  // A focus created in the new domain belongs to it.
   dragTimeline(55, 95);
   expect(timelineFocusOf()).toEqual({ 'trace:0': 'outside', 'trace:1': 'outside', 'trace:2': 'inside', 'trace:3': 'inside' });
 });
@@ -941,16 +921,13 @@ it.each([
   const stale = timelineCanvas();
   fireEvent.pointerDown(stale, { button: 0, pointerId: 1, clientX: 30 });
   fireEvent.pointerMove(stale, { pointerId: 1, clientX: 45 });
-  // The uncommitted draft is visible, but no focus exists yet.
   expect(focusOverlay()).not.toBeNull();
   expect(document.querySelectorAll('[data-timeline-focus]')).toHaveLength(0);
   const replaced = replaceTrace({ records: [...next], next_cursor: null }, initial);
   expect(replaced.epoch).toBe(initial.epoch + 1);
   view.rerender(render(replaced));
-  // Identical projected coordinates: a coordinate-derived reset key cannot tell E1 from E2.
   expect(domainOf()).toEqual(domain);
   expect(focusOverlay()).toBeNull();
-  // The old gesture's release reaches both the detached E1 canvas and the E2 canvas under the pointer.
   fireEvent.pointerUp(stale, { pointerId: 1, clientX: 45 });
   fireEvent.pointerUp(timelineCanvas(), { pointerId: 1, clientX: 45 });
   expect(focusOverlay()).toBeNull();
@@ -958,7 +935,6 @@ it.each([
   expect(document.querySelectorAll('[aria-selected="true"]')).toHaveLength(0);
   expect(screen.queryByRole('complementary')).toBeNull();
   expect(select).not.toHaveBeenCalled();
-  // Only a gesture begun in E2 can focus E2.
   dragTimeline(30, 70);
   const ids = next.map(record => record.id);
   expect(timelineFocusOf()).toEqual({ [ids[0]!]: 'outside', [ids[1]!]: 'inside', [ids[2]!]: 'inside', [ids[3]!]: 'outside' });
@@ -979,7 +955,6 @@ it('407: a pressed E1 span cannot select a recurring E2 record after a rebase', 
 });
 
 it('407: Timeline zoom, pan and hover belong to the Trace epoch even across an identical numeric domain', () => {
-  // Eight sequence spans: large enough to zoom above the minimum viewport span.
   const initial = cacheOf(epochRecords(0, 1, 2, 3, 4, 5, 6, 7));
   const view = show(initial);
   const hoverLine = () => document.querySelector('[data-timeline-hover-line]');
@@ -993,7 +968,6 @@ it('407: Timeline zoom, pan and hover belong to the Trace epoch even across an i
   expect(zoomed).not.toEqual(full);
   fireEvent.pointerMove(canvas, { pointerId: 4, clientX: 60 });
   expect(hoverLine()).not.toBeNull();
-  // E2 reuses the IDs and the numeric domain; only the epoch differs.
   const replaced = replaceTrace({ records: epochRecords(0, 1, 2, 3, 4, 5, 6, 7), next_cursor: null }, initial);
   view.rerender(<Trajectory cache={replaced} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
   expect(domainOf()).toEqual(full);
@@ -1001,7 +975,6 @@ it('407: Timeline zoom, pan and hover belong to the Trace epoch even across an i
   expect(focusOverlay()).toBeNull();
 });
 
-/** Native timing refresh grows an inner span without moving the outer domain. */
 function timingRevision() {
   const records = [0, 1, 2].map(n => traceTool(n, {
     timing: { started_at: `2026-09-15T00:00:0${n * 2}Z`, ended_at: `2026-09-15T00:00:0${n * 2 + 1}Z`, duration_ms: '1000' },
@@ -1041,8 +1014,6 @@ it.each(['sequence', 'duration'] as const)('407: in-flight %s drag cannot cross 
   expect(document.querySelectorAll('[aria-selected="true"]')).toHaveLength(0);
   expect(screen.queryByRole('complementary')).toBeNull();
   expect(select).not.toHaveBeenCalled(); expect(load).not.toHaveBeenCalled();
-  // As in Harness, a drag narrower than one block widens to one centred
-  // block, so its inclusive edges also reach the touching neighbours.
   dragTimeline(mode === 'sequence' ? 45 : 30, mode === 'sequence' ? 55 : 60);
   expect(Object.entries(timelineFocusOf()).filter(([, focus]) => focus === 'inside').map(([id]) => id)).toEqual(mode === 'sequence' ? ['trace:0', 'trace:1', 'trace:2'] : ['trace:1']);
   expect(select).not.toHaveBeenCalled();
@@ -1251,7 +1222,6 @@ it('Harness ledger: each Turn opens on its own input, with the Request marker ab
   // As in Harness, Steps carry no chrome of their own.
   expect(document.querySelector('[data-structural="step"]')).toBeNull();
   fireEvent.click(row('RecordRow', 'trace:3'));
-  // The promoted initial prompt sits outside the active Turn's rail.
   expect(row('SystemPromptCell', 'trace:2').querySelector('[class*="tj-turnrail"]')).toBeNull();
   expect(row('RecordRow', 'trace:1').querySelector('[class*="tj-turnrail"]')).not.toBeNull();
   expect(row('SystemPromptCell', 'trace:2').textContent).toContain('Initial System Prompt');
@@ -1272,15 +1242,12 @@ it('421: ledger seats carry exact native actions and System precedes Turn chrome
   expect(rows[0]!.item?.record.location).toEqual(request.location);
   expect(rows[0]!.turnStart).toBe(false);
   expect(rows[1]!.turnStart).toBe(true);
-  // As in Harness, a Request's marker sits above the first output of its own
-  // Step; a Request followed by another Request keeps its own marker seat.
   expect(rows[0]!.request).toBeUndefined();
   for (const owner of [request, retry]) {
     const seat = rows.find(row => row.request?.owner_record_id === owner.id)!;
     expect(seat.kind).toBe('marker'); expect(seat.height).toBe(10);
     expect(seat.item?.record.request?.request_id).toBe(owner.request!.request_id);
   }
-  // As in Harness, consecutive Request dots step right instead of stacking.
   expect([request, retry].map(owner => rows.find(row => row.request?.owner_record_id === owner.id)!.requestRun)).toEqual([0, 1]);
   const outputSeat = rows.find(row => row.request?.owner_record_id === contextRequest.id)!;
   expect(outputSeat.requestRun).toBe(0);
@@ -1339,7 +1306,6 @@ it('424: logical arrows visit exact Request and semantic targets without structu
     traceRecord(2, { kind: 'step', request: null }), traceRecord(3), traceRecord(4),
   ];
   const rows = ledgerRows(translator('en'), projectTrajectory(translator('en'), records), trajectoryItems(records), new Set(), false);
-  // As in Harness, neither a Turn nor a Step is a navigation target.
   expect(ledgerFocusTargets(rows).map(target => target.item.type)).toEqual(['RecordRow', 'RequestBoundary', 'RequestBoundary']);
   const load = vi.fn(); show(cacheOf(records), load);
   expect(row('RequestBoundary', 'trace:3').closest('[role=row]')!.textContent).not.toContain('historical-model');
@@ -1366,7 +1332,6 @@ it.each(['only-system', 'native-step', 'context', 'search'] as const)('424: prom
   const rows = ledgerRows(translator('en'), projectTrajectory(translator('en'), records), visibleItems(translator('en'), items, records, new Set(), matches), new Set(), !!matches);
   const system = rows.find(row => row.item?.type === 'SystemPromptCell')!;
   expect(system.item?.record.location).toEqual(request.location);
-  // With no output yet, the Request keeps its own marker seat in its Step.
   expect(system.request).toBeUndefined();
   if (scenario !== 'search') expect(rows.find(row => row.request?.owner_record_id === request.id)!.item?.type).toBe('RequestBoundary');
   const turnIndex = rows.findIndex(row => row.turnStart);
@@ -1469,8 +1434,6 @@ it.each(['many', 'initial', 'middle'] as const)('424 compact: bounded fold and e
   const project = (folded: boolean) => ledgerRows(tx, projection, items, new Set(folded ? [traceAttemptKey({attempt_id:'ordered-turn',attempt_id_source:null})!] : []), false);
   const expanded = project(false);
   expect(nativeSteps).toHaveLength(scenario === 'many' ? 50 : 4);
-  // Fifty native Steps cost no rows: only visible content and the Turn's
-  // own opening seat exist.
   expect(expanded.map(row => row.item?.owner_record_id)).toEqual(scenario === 'middle' ? ['trace:702', 'trace:706'] : ['trace:702', 'trace:702', 'trace:706']);
   expect(expanded.filter(row => row.kind === 'structure' && !row.turnStart)).toEqual([]);
   const collapsed = project(true);
@@ -1480,7 +1443,6 @@ it.each(['many', 'initial', 'middle'] as const)('424 compact: bounded fold and e
     expect(collapsed.at(-1)!.summary).toBe('4 steps · 0 tool calls');
     expect(collapsed[0]!.item?.owner_record_id).toBe('trace:702');
   } else {
-    // As in Harness, a Turn with one content row (the prompt is not content) has nothing to fold.
     expect(collapsed).toEqual(expanded);
   }
   expect(project(false)).toEqual(expanded);
@@ -1529,7 +1491,6 @@ it.each(['structure-only', 'initial-only', 'updated-system'] as const)('424 comp
   }
   const tx = translator('en');
   const rows = ledgerRows(tx, projectTrajectory(tx, records), trajectoryItems(records), new Set([traceAttemptKey({attempt_id:'ordered-turn',attempt_id_source:null})!]), false);
-  // Without content rows there is nothing to fold; the Turn keeps one seat for its label.
   expect(rows.some(row => row.kind === 'summary')).toBe(false);
   expect(rows.filter(row => row.turnStart)).toHaveLength(1);
   expect(rows.filter(row => row.kind === 'semantic').map(row => row.item?.type)).toEqual(scenario === 'structure-only' ? [] : scenario === 'initial-only' ? ['SystemPromptCell'] : ['SystemPromptCell', 'SystemPromptCell']);
@@ -1722,7 +1683,6 @@ it('Harness message details show semantic preview and raw text, never message JS
   expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Preview', 'Raw']);
   fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
   expect(screen.getByRole('heading', { name: 'Answer' })).toBeTruthy();
-  // As in Harness, recorded thinking opens expanded above the answer.
   expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByText('Private reasoning text')).toBeTruthy();
   fireEvent.click(screen.getByRole('tab', { name: 'Raw' }));
@@ -1796,7 +1756,6 @@ it('keeps question Tool records but excludes interaction audits from every traje
     const timeline = trajectoryTimeline(tx, projection, mode);
     expect(timeline?.spans.some(span => audits.some(audit => audit.id === span.id || audit.id === span.ownerId))).toBe(false);
   }
-  // A paged window containing only audits must not invent empty Turns/Steps.
   expect(projectTrajectory(tx, audits).sections).toEqual([]);
   expect(cache.page.records).toEqual(records);
   show(cache);
@@ -1941,14 +1900,12 @@ it('a proactive waiting link is a live relation: commit settles it and a reload 
   show(cacheOf([...turns, compaction(3, 'foreground_waiting', 'turn-b')]));
   expect(row('RecordRow', 'trace:3').textContent).toContain('Blocking now Turn 2');
   cleanup();
-  // The runtime clears waiting_attempt_id when it settles the operation.
   show(cacheOf([...turns, compaction(3, 'committed', null)]));
   expect(row('RecordRow', 'trace:3')).toBeNull();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'trace:3' } });
   const settled = row('RecordRow', 'trace:3');
   expect(settled.textContent).toContain('Triggered by Turn 1');
   expect(settled.textContent).not.toContain('Blocking now');
-  // A stale waiter on a settled status is not a relation either.
   cleanup();
   show(cacheOf([...turns, compaction(3, 'committed', 'turn-b')]));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'trace:3' } });

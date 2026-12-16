@@ -16,7 +16,6 @@ it.each(['history', 'trace'] as const)('%s pagination failure has one local erro
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   if (kind === 'trace') await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' })));
   server.handlers.set(kind === 'history' ? 'session/transcript' : 'session/trace', () => { throw new RpcFailure({ code: -32000, message: `${kind} read failed` }); });
-  // Initial history pagination now starts automatically when the view opens.
   expect(screen.getAllByRole('alert')).toHaveLength(1);
   expect(screen.getByRole('alert').textContent).toContain(`${kind} read failed`);
   expect(screen.getByRole('alert').closest('#conversation-view')).toBeTruthy();

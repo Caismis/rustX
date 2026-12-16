@@ -28,8 +28,6 @@ it('retains review requests through duplicate and floating tabs, then releases e
   const ui = render(<Workbench fileRef={ref} host={server.workspaceHost} previews={previews} scope={authority.getCatalog()!}
     target={{ session_id: 'A', active_node: 'node-A' }} visible floatingVisible fullscreen={false} toggleFullscreen={() => {}} closePanel={() => {}}/>);
 
-  // Capture the actual request cache rather than relying on nondeterministic
-  // garbage collection: an invisible closed tab alone does not prove release.
   const first = request('attempt-1');
   let reviews!: Map<string, ChangesReviewRequest>, dock!: DockController;
   const set = Map.prototype.set, openContent = DockController.prototype.openContent;

@@ -1,4 +1,3 @@
-/** Host-owned workspace browsing and PTYs. Never imported into the browser. */
 import { constants, openSync, closeSync, fstatSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -121,8 +120,6 @@ export class WorkspaceTerminals {
   private closed = false;
   private closing?: Promise<void>;
   private readonly removed = new Map<string, TerminalOwner>();
-  // Register before native reads. Retirements cover both retained processes and
-  // reads that have not returned their generation yet; no unbounded tombstone map.
   private readonly admissions = new Set<{ target: WorkbenchTarget; retiredThrough: bigint; retired: boolean }>();
   private readonly supervisor?: string;
   private readonly spawnTerminal: typeof terminalProcess;
@@ -161,7 +158,6 @@ export class WorkspaceTerminals {
   }
   async request(target: WorkbenchTarget, read: TerminalRead, request: TerminalRequest, signal?: AbortSignal): Promise<WorkbenchResult> {
     if (this.closed) throw new Error('Terminal Host is closed');
-    // Close cannot admit execution and remains valid after native deletion.
     if (request.kind === 'close') {
       const terminal = this.terminals.get(request.id);
       const owner = terminal?.owner ?? this.removed.get(request.id);
@@ -194,7 +190,6 @@ export class WorkspaceTerminals {
       if (!this.supervisor) throw new Error('Native terminal supervisor unavailable');
       if (this.removed.has(request.id)) throw new Error('Terminal identity has settled');
       if (!this.shells.includes(request.shell)) throw new Error('Unsupported shell');
-      // Retain at most eight output buffers, evicting only proven settled units.
       if (!this.terminals.has(request.id) && this.terminals.size >= 8) { for (const [id, terminal] of this.terminals) if (terminal.exited) { await this.stop(id, terminal); break; } }
       check();
       const previous = this.terminals.get(request.id);
@@ -224,7 +219,6 @@ export class WorkspaceTerminals {
       const timeout = setTimeout(done, 25000);
       terminal.listeners.add(done); signal?.addEventListener('abort', done, { once: true }); if (signal?.aborted) done();
     });
-    // Poll publication is still owned by the admission retained across its wait.
     check();
     if (terminal.failure) throw new Error(terminal.failure);
     return { output: terminal.output.slice(Math.max(0, request.cursor - terminal.offset)), cursor: terminal.offset + terminal.output.length, reset: request.cursor < terminal.offset, exited: terminal.exited };

@@ -6,5 +6,5 @@ export function readShellLayout(): Partial<SidebarPreference> {
   try { return JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}; } catch { return {}; }
 }
 export function saveShellLayout(value: SidebarPreference): void {
-  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* Optional preference. */ }
+  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch {  }
 }

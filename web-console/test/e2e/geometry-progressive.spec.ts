@@ -71,14 +71,10 @@ for(const sample of naturalCases)test(sample.title,async({page},info)=>{
   try {
     const full=page.locator('[data-geometry-completeness="complete"][data-geometry-lod="full"]');
     const failure=page.locator('[data-geometry-format="step"]').getByRole('alert');
-    // Wait for the product's terminal outcome, including cold native meshing on CI.
     await expect(full.or(failure)).toBeVisible({timeout:GEOMETRY_LIMITS.cadTimeoutMs});
     if(await failure.isVisible())throw new Error(`STEP preview failed with "${await failure.textContent()}"`);
     await expect(full).toHaveAttribute('data-geometry-quality','complete');
     await expect.poll(()=>page.evaluate(()=>(window as any).geometryLatency.first)).toBeGreaterThan(0);await expect.poll(async()=>(await resources(page)).workers).toBe(0);
-    // Settle test telemetry for tiers that really submitted triangles. A final
-    // frame does not guarantee an earlier fence observer's rAF has run yet.
-    // This wait occurs after final readiness and never delays product adoption.
     await expect.poll(()=>page.evaluate(()=>Object.values((window as any).geometryLatency.lodStages).every((stage:any)=>stage.gpu>0&&stage.opportunity>0))).toBe(true);
     const evidence=await capture();
     await info.attach(sample.attachment,{body:JSON.stringify({fixture:sample.fixture,expectedOccurrences:sample.occurrences,policy:sample.policy,...evidence,method:'Natural unheld import with normal observation only: no Worker-message interception, delayed delivery, synthetic stages or triangle sampling. Native arrival, actual submitted LOD frames, GPU fences and frame opportunities are recorded independently. Observer settlement after final readiness does not hold back the final model. Original-tessellation triangle-count proof uses the first full frame and complete-quality frames; interactive frames are not authoritative final-quality proof.'},null,2),contentType:'application/json'});
@@ -88,8 +84,6 @@ for(const sample of naturalCases)test(sample.title,async({page},info)=>{
     const triangles=imported.reduce((sum:number,mesh:any)=>sum+mesh.triangles,0);expect(triangles).toBe(sample.fullTriangles);
     const occurrences=(node:any):number=>node.meshes.length+node.children.reduce((sum:number,child:any)=>sum+occurrences(child),0);
     expect(occurrences(root)).toBe(sample.occurrences);
-    // The one native tier is independently required to contain the entire
-    // assembly even when the final result supersedes it before presentation.
     expect(evidence.nativeTiers).toHaveLength(1);
     const tier=evidence.nativeTiers[0];expect(tier.level).toBe(0);expect(tier.meshNames).toEqual(sample.names);expect(tier.root).toEqual(root);expect(occurrences(tier.root)).toBe(sample.occurrences);expect(tier.triangles).toBe(sample.coarseTriangles);expect(tier.triangles).toBeLessThan(triangles);
     expect(evidence.frames.length).toBeGreaterThan(0);
@@ -111,9 +105,6 @@ for(const sample of naturalCases)test(sample.title,async({page},info)=>{
       expect(evidence.frames.some((frame:any)=>frame.completeness==='preview'&&frame.lod===lod&&frame.triangles===tier.triangles&&frame.ms-evidence.latency.start<=stage.gpu)).toBe(true);
     }
     const displayed=Object.entries(evidence.latency.lodStages).filter(([,stage]:[string,any])=>stage.submission>0&&stage.gpu>=stage.submission&&stage.opportunity>=stage.gpu&&stage.opportunity<fullFirst);
-    // Small imports may finish before an unpainted tier is chosen. A tied or
-    // later observer opportunity is never counted as coarse-before-full proof.
-    // The high-output workload retains the original strict natural requirement.
     if(sample.policy==='display-before-full')expect(displayed.length).toBeGreaterThan(0);
     expect(evidence.createdContexts).toBe(1);expect(evidence.resources.contexts).toBe(1);
   } finally {

@@ -74,8 +74,6 @@ test('two actual split CAD owners share code and allocate fresh import Workers a
   await expect(page.locator('[data-geometry-format] canvas')).toHaveCount(2); await settledOutlines(page);
   const reopenedMs = performance.now() - start, after = await counts(page);
   expect(after.workers - before.workers).toBe(2); expect(after.modules - before.modules).toBe(2); expect(fetches).toBe(1);
-  // Each small source fits one bounded content read. Reveals reauthorize the
-  // retained complete copy through probes without rereading its content.
   for (const name of ['cube.step', 'cube-inch.step']) {
     const reads = await page.evaluate(name => (window as any).geometryContract.reads.filter((read: any) => read.name === name), name);
     expect(reads.filter((read: { probe: boolean }) => !read.probe)).toHaveLength(1);

@@ -22,7 +22,6 @@ for (const locale of ['en', 'zh'] as const) test(`UX-04 retains grouped and sele
     await expect(session).toBeVisible(); await session.click();
     await expect(group.locator('[aria-current="page"]:not([data-session-id])')).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
-    // Real reconnect goes through bootstrap/initialization and fresh admission.
     await connectionAction(page, 'Disconnect');
     await expect(session).toBeVisible(); await expect(group.locator('[aria-current="page"]:not([data-session-id])')).toBeVisible();
     await connectionAction(page, 'Reconnect');
@@ -42,7 +41,6 @@ for (const locale of ['en', 'zh'] as const) test(`UX-04 retains grouped and sele
     await page.getByRole('button', { name: tx.options, exact: true }).click();
     await page.getByRole('menuitem', { name: tx.refresh, exact: true }).click();
     await reached.promise;
-    // These assertions execute before releasing the Host reply.
     await expect(session).toBeVisible(); await expect(group.locator('[aria-current="page"]:not([data-session-id])')).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: tx.pending })).toHaveCount(0);
     await session.focus(); await expect(session).toBeFocused();

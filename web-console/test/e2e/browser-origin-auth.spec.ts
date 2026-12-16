@@ -26,8 +26,6 @@ test('another loopback port cannot capture and replay browser authentication to 
     const originA = await listen(a), originB = await listen(b);
     await page.goto(`${originA}/?token=${launch}`); await expect(page).toHaveURL(`${originA}/`);
     await expect(page).toHaveTitle('rustX auth boundary'); await expect(page.getByRole('heading', { name: 'Carrier shell' })).toBeVisible();
-    // Cookie implementation would also pass this initial request; the attack
-    // assertion below must reject what the OTHER server actually observes.
     const admitted = await page.evaluate(async ({ key, header }) => {
       const proof = sessionStorage.getItem(key);
       return (await fetch('/__rustx/bootstrap', { headers: proof ? { [header]: proof } : {} })).status;
@@ -37,8 +35,6 @@ test('another loopback port cannot capture and replay browser authentication to 
     const rawHeaders = await observed;
     const stolen: Record<string, string> = {};
     for (let index = 0; index < rawHeaders.length; index += 2) stolen[rawHeaders[index].toLowerCase()] = rawHeaders[index + 1];
-    // Attacker knows A's address and may choose Host or omit Origin; no secret
-    // is injected. All credential-bearing inputs come only from B's capture.
     stolen.host = new URL(originA).host; delete stolen.origin;
     const attack = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
       const req = request(`${originA}/__rustx/bootstrap`, { headers: stolen }, res => {
@@ -57,7 +53,7 @@ test('another loopback port cannot capture and replay browser authentication to 
     expect(JSON.stringify(storage)).not.toContain(launch); expect(JSON.stringify(storage)).not.toContain(token);
     expect(JSON.stringify(rawHeaders)).not.toContain(proof); expect(storage.cookie).toBe(''); expect(storage.url).toBe(`${originA}/`);
     expect(await page.context().cookies()).toEqual([]); expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
-    auth = browserAuth(config); // Same authority, fresh carrier activation; old tab storage survives.
+    auth = browserAuth(config);
     expect(await page.evaluate(async ({ key, header }) => (await fetch('/__rustx/bootstrap', { headers: { [header]: sessionStorage.getItem(key)! } })).status,
       { key: BROWSER_SESSION_STORAGE, header: BROWSER_SESSION_HEADER })).toBe(401);
     await page.goto(`${originA}/?token=${launch}`); await expect(page).toHaveURL(`${originA}/`);

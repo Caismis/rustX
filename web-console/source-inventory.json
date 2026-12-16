@@ -302,7 +302,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "26319242dc1ff1d69fd8eff6fb6217d4f5506f1e76dc889babe7a09785aca343",
+      "local_sha256": "18ad6b700ee02728b144d969933470252d65d6e42101e063fb80c262baf21230",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -400,7 +400,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "e30ebd49d919a97ff7290353b39f02493c9fa871d8d654a78a97d3af8f692fe1"
+      "local_sha256": "49ae70565f1e03511d61093acd8322be987e874eba83d7944037c689edceda46"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
@@ -455,7 +455,7 @@
         "./backgroundJobsCss"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "16b9b924ffd02ba62232f36718253278c3fe8989c6f5f9111a8198e5cd6719a8"
+      "local_sha256": "df11de1625ca70aeb7d1f887c56972aae6007daf54e328d8e95fe4347f09c532"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
@@ -540,7 +540,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "ae41e339097b40d0b20fe08e03a6e91cf5265e79e3f41ec293d13b5a9961003e",
+      "local_sha256": "4837b187881c59fccd12caf88006588c7077b1a3d7b0a670755867c820097333",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-user-questions/src/client/QuestionComposer.tsx",
@@ -619,7 +619,7 @@
       ],
       "excluded_dependencies": [],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "local_sha256": "b0235e46fc1f385375669abc635d3889ac06df805aedeb18d010a4bd23725ca3",
+      "local_sha256": "17065c7d96a80e4308e7b952d2f17e733bddc7edfb1a45266c91190565583355",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-subagent/src/client/SubagentHeaderLineage.tsx",
@@ -673,7 +673,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "d2a001da7cdb3ca645d57a210bf101eb2f00066343a382facdd2800f97ae78ad"
+      "local_sha256": "d64d8857d5a4ae6654ccd5bff3dcb9b3c4d4585f6bd1fd9f513dd828d0f73918"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -698,7 +698,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "68977a03bccac32dd6be11c4583b35247221a93413d49f30a0ec939a69e4ad69"
+      "local_sha256": "516db321f168204b76f1f9175098acf33565fbb8e3321ac34137747e12270f0e"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",
@@ -771,7 +771,7 @@
         "./token-format"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "55e9f45b4ab2897eaea1b558bc0a1731b02d2ec0cd88ce646627869f0324f97a"
+      "local_sha256": "78bdc0a1549413e90b2473c210b17ea26cec32a70ee41bb2853c4fa644f4d917"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -799,7 +799,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "5ab8ed0c8b76e4b2563f4d238f1265e5d1f78845428b4a3724fd7fc19ba0d2ae",
+      "local_sha256": "8457036660cfb595ac7a5c50ebe85477b0c5f16c319cb32b8cc87cee8eddde07",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",
@@ -821,7 +821,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "e32b3c615862490269497b6b44750dc33fe0a69f7eee2a87c84faf6bb2838178"
+      "local_sha256": "e57fe0bba1e9c42c80ac05f73ed3258fb0e1ee4cdc878574e0cdb4e325e1c777"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/token-format.ts",
@@ -835,7 +835,7 @@
         "../../locale/translation"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "734bb54bc69bbab36790c44c4aa26dbf86d2985d90d7f8327827569916261ec6"
+      "local_sha256": "e83e7858ecd869cd252ea02e41c9021bb583d59bd7a7d1ce21d02d2019006108"
     },
     {
       "upstream": "packages/client/ui-input-trigger/src/client/MenuView.tsx",
@@ -857,7 +857,7 @@
         "Harness queue and retry authority"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "496db5683263053ebc0f898a54fc9909419284744b0b62f485566e4c0dc2b436"
+      "local_sha256": "5057568524e2fcde8c9603ddbea9ce2059beb1088b64de7e5888a9507968a0e5"
     },
     {
       "upstream": "packages/client/ui-commands/src/client/PopupSelectView.tsx",
@@ -908,7 +908,7 @@
         "Harness Session manager and Host RPC",
         "Cordis runtime and projection stores"
       ],
-      "local_sha256": "9d06761014b48808f748551a4998263aeae528058d0cb624c8a715dd5c71361f"
+      "local_sha256": "4c8ca70d84ba3d5b6fd1a4d9bb0df2e58de2a72bc0e226f7f19a7348302c8bb2"
     },
     {
       "upstream": "packages/client/ui-primitives/src/rank-by-name.ts",
@@ -969,7 +969,7 @@
         "Harness Cordis slots, stores and plugin runtime",
         "Harness Agent execution and session observation authority"
       ],
-      "local_sha256": "14ae62007d51eb49fe93e867eccbba7d86a309e3cf72c4c4b86615ac1feb0a31",
+      "local_sha256": "95a8abfaaf2c5f97630e67b7181986d9ed7a78bbaa97b340c4e27c14a2a864af",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -1028,7 +1028,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "094a28a6644d7766120ef93730bb3b9a49ac232f6d6a03b463520ac49531dede",
+      "local_sha256": "a6bad04b781ab928faa20aa63cbec0aa42486a8acf61c1417555dfe8ab83e22e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -1134,7 +1134,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "c857236722a6ad2076f61b36b9e6b48d3c97cf968323a6f549395ee3fd3cd10b"
+      "local_sha256": "2bfa91ad370a0bda8862fb6b03fdcf20de1bff782dc0ce5be70759461cf62511"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -1174,7 +1174,7 @@
           "treatment": "Retained Harness presentation geometry, artwork or terminal theme; rustX native ownership remains separate."
         }
       ],
-      "local_sha256": "b76fde1925ba2faedb1f93f7e32e550a6fde569d0de021184ca6cbaa35d4c162"
+      "local_sha256": "2e6232e79a1491df935243b9a792f3e320899e69000a25d0c5b666362b8cfc04"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -1257,7 +1257,7 @@
         "Harness resource controller and plugin hooks"
       ],
       "additional_sources": [],
-      "local_sha256": "37a0244f37bab9ab2688da7a6c729b788221b42270190aed467255078e49f319"
+      "local_sha256": "690db756bf304c8a6ec3737a472531b7e6f5f2225399dd7ff17b8f14f6b891cd"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -1305,7 +1305,7 @@
       "excluded_dependencies": [
         "Harness tab/store/slots and PDF runtime authority; rustX keeps its native preview resource owner"
       ],
-      "local_sha256": "332a9b437824f2c18835b185b5850793744741973f85a0f8fe6a7f4a22308d38",
+      "local_sha256": "f241c6aa04ca87166884915f319a8e4870dc0f1e3956297b8ab972e2f99c8670",
       "additional_sources": [
         {
           "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -1327,7 +1327,7 @@
       "excluded_dependencies": [
         "Cordis, Remote, plugin slots/store and resource-address authority"
       ],
-      "local_sha256": "ba0a17f93daa747a7cf9e5c1b3d1eb037e6fce776b143b051d6a11d120ce7c17"
+      "local_sha256": "2e04ff10c4033dd286a2a33feef11114d9e5bcf074378cf015e467275fbcaa35"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/markdown/MarkdownBody.tsx",
@@ -1376,7 +1376,7 @@
         "./bytes.ts",
         "dompurify"
       ],
-      "local_sha256": "ac0a016d8679c3b37d5e73ce4c394c024b59f90108b30cc09a22bcc97d95b117"
+      "local_sha256": "e1ffd3e988d86258c5fd14e33d1b9e3e770912b654b60238609c8844cc2d5555"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/bytes.ts",
@@ -1409,7 +1409,7 @@
         "./model.ts",
         "./xlsx.ts"
       ],
-      "local_sha256": "942805540b220b12523c70346165e4e8b1effc5b7895805bc66d11080e8d60db"
+      "local_sha256": "a5dc1c6a3a597394571b785672d4835136ab9dd8e560de1cf44fe1d3ea16811d"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/delimited.ts",
@@ -1427,7 +1427,7 @@
         "@fortune-sheet/core",
         "papaparse"
       ],
-      "local_sha256": "fe0423ed9322ab71db6c405563c0ef545c90ec31e659e1fef4aa712bec3e5720"
+      "local_sha256": "9db0968ad22275f99c21a2a9cd41d6a86d2385dce3699a3916264be091cc447f"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/error.ts",
@@ -1463,7 +1463,7 @@
         "@fortune-sheet/react/dist/index.css?inline",
         "react"
       ],
-      "local_sha256": "263007ec170ebe98211de69b73b83e21cb3d035d7928f6d448767b96a8b3f709"
+      "local_sha256": "09fb03c4b32d9b0104da3d6b7a40187d1cbd783d8b68e6885a96b372cec768d5"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/format.ts",
@@ -1478,7 +1478,7 @@
       "retained_dependencies": [
         "./error.ts"
       ],
-      "local_sha256": "82f203aa1569e9dd0cd1cc0d3e0412b49a529c607cedcb31a200be58e42f7a70"
+      "local_sha256": "f0e74ff05ab5461ae792c05e66339b5621cb50335a4e61a9ed0f89b96fb878a2"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/model.ts",
@@ -1493,7 +1493,7 @@
       "retained_dependencies": [
         "@fortune-sheet/core"
       ],
-      "local_sha256": "e34d55d54e836643ddee34542be4d8c659833b72a097dcdc3779ede8f6f86a5e"
+      "local_sha256": "57ac5e1dd48a5d8d345d9aa058325316e38f8bcc339465abfe055874b4fe64fe"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/parse.ts",
@@ -1509,7 +1509,7 @@
         "./format.ts",
         "./model.ts"
       ],
-      "local_sha256": "52dc22322407ee56c010f01c810ef2b88c7c09fbe503170acff09876ad4b9ac0"
+      "local_sha256": "f4e7901ab1304d6a7d2dc216ac6e5a43b9f4f83f75a5a9ec0446d0000e1ce603"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/worker.ts",
@@ -1527,7 +1527,7 @@
         "./format.ts",
         "./model.ts"
       ],
-      "local_sha256": "7a9c73af727a574387e7d062cb8c7b01a2a0c808d05df50f4d8f24fd9dec5b3d"
+      "local_sha256": "3b046531cef7eb820bbfa2e0c7f09cdd04c7cfb83d5e504c1bb30d338b97c4be"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/xlsx-archive.ts",
@@ -1546,7 +1546,7 @@
         "fast-xml-parser",
         "fflate"
       ],
-      "local_sha256": "ac5e1e98315ae172c9a063f72d634d9c0f994a35abe92a9fd65244e5a794e792"
+      "local_sha256": "b3661ee37ffbfd3911b63ebc6b814a3d51e6a5039d79c59b82235eea86b9cf6b"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/xlsx.ts",
@@ -1566,7 +1566,7 @@
         "exceljs",
         "fast-xml-parser"
       ],
-      "local_sha256": "9809567019ffef16361bea76ee75a1a905218de7bd86263486baedde7daee400"
+      "local_sha256": "d20576e79d9651e258804b9f1949db9b0b90c271e203a37eb5e078595535e476"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/markdown/frontmatter-fields.tsx",
@@ -1582,7 +1582,7 @@
         "react",
         "yaml"
       ],
-      "local_sha256": "31d6aeabf919cc38e930a5d24b69d59a4e715131b83565891d13620e9f333bd3"
+      "local_sha256": "f35bf6f8f0252a6b3a68b2a7be21fa6d3d5602666cc1698bfd5b6fdbaf67c89e"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/markdown/frontmatter.ts",
@@ -1595,7 +1595,7 @@
         "Harness Cordis runtime, slots and resource transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "30bca21b66a2a5cc88bc5bf3b2badbd56dd34c0bd5154c11d742822f0b67f5b4"
+      "local_sha256": "0677cd41e49d0ebb6b1c6587280d8bf6fe5bce7b842bde4638fba33fa3f237ef"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/HtmlBody.tsx",
@@ -1635,7 +1635,7 @@
       "retained_dependencies": [
         "../bytes.ts"
       ],
-      "local_sha256": "da251636e1ca55cd2d142f9a4664d962c86ffa67e997dad9ad43e2ee1e5fa384"
+      "local_sha256": "f6c181fb568e33a510f7d0e3743b6d4a43f87af6a53cbf54322137996e65bb1e"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/pack.ts",
@@ -1651,7 +1651,7 @@
         "../bytes.ts",
         "./bootstrap.ts"
       ],
-      "local_sha256": "34fca3b8441e7368ffb04305fd19482aecff8c5226c13af9b45dab899eeff737"
+      "local_sha256": "28c7c9f849c2ba73d64acc39db77e9f072f76f29a5823503818b2ddc4143459e"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/document/registry.ts",
@@ -1666,7 +1666,7 @@
       "retained_dependencies": [
         "./suffix.ts"
       ],
-      "local_sha256": "94ab8528a29daa1ace49097266c92eba770e0fe27541104f5024493ed604b0f3"
+      "local_sha256": "5c054bdeca54fb943f8e0054eadd0bc644fbc9030b6b3c9d14c7fd7b1fed850f"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/document/suffix.ts",
@@ -1679,7 +1679,7 @@
         "Harness Cordis runtime, slots and resource transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "c287ff51f7e9396b7e0d39775ad013c7f4afdfeca6147be71c39b7d327b2c205"
+      "local_sha256": "72924fcddb27246eb3510b9af60aac8b8bff6e11c4dee5e2f3d9154f02228b09"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/zoom/ZoomControls.tsx",
@@ -1696,7 +1696,7 @@
         "./types.ts",
         "react"
       ],
-      "local_sha256": "f530b4f787be6edc6108e227c31cc87a2ab043bbe217ff691815c9549bce8dc4"
+      "local_sha256": "bd78ca574a36ffd54b7cf7772cc82835a375ba1e6ec4f2f36967f336b384e5f4"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/zoom/ZoomViewport.tsx",
@@ -1713,7 +1713,7 @@
         "./types.ts",
         "react"
       ],
-      "local_sha256": "b30ed625cd7d3958d41fcb9734ac3e90fc6b12540945018ebdddb9b2c9447ee6"
+      "local_sha256": "a9206e99250d8bf01c852cb65eb5a4117a8cdf7ff5373a3f34f95d5267c843bc"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/zoom/types.ts",
@@ -1743,7 +1743,7 @@
         "../../presentation/dockkit/engine/operations",
         "../../presentation/dockkit/engine/sequence"
       ],
-      "local_sha256": "fc2f094b3ffe3185f56532a5252ae5b66a5d98b6b7d822e5101251d751294f4f"
+      "local_sha256": "51ba1a10ea599aa6ec16da77aed5e006217a51113b24716c8fd98dc2e73dd07e"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -1784,7 +1784,7 @@
         "hero, workspace and settling chrome"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "c3ef82e570b04efb01f1d2d9bddf77d923619e824ade25036687a4335fc408d7"
+      "local_sha256": "11181a9a4db190fc682ea25f332396096aaa985b9f578f7cd568f2a6ba393934"
     },
     {
       "upstream": "packages/client/ui-goal/src/client/GoalBar.tsx",
@@ -1815,7 +1815,7 @@
         "clear/tombstone control"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "bdb2f1de283bf5ff069f2f71c2f0c76fae29c7784cc7527f000ba27774de0099"
+      "local_sha256": "9fb9d32c8752aef9737527c8fb94eac9ce2067b58f69b68911844022a8fdfd4e"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/queue/QueueDock.tsx",
@@ -1847,7 +1847,7 @@
         "Harness per-row steer/reclassification and queue storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "e1a12b734c2d1634693f68e72dc6a6ebd8c3e47c4db59d32ff498d715bd3e9b2"
+      "local_sha256": "170d2a959a899bf536bf678a2c1b3104c89ea06f01940bcf6e1a324621a7ae60"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/skeleton/TodoPanel.tsx",
@@ -1871,7 +1871,7 @@
         "Harness locale runtime"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "28580928fa2084b52f840741b5f285bed9a5d76078fce134ed0b6179a8ac68db"
+      "local_sha256": "084b9690d69119672ddd6af6ced82d439b9d2e3197c78762e0009774a10476d2"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -1887,7 +1887,7 @@
       "excluded_dependencies": [
         "DSH Cordis runtime, Remote upload/receipt authority and provider image-message submission"
       ],
-      "local_sha256": "83e272592b7c0643d56cfd56253ca3df595649f74e822f9d45bd324ffaabbcbe"
+      "local_sha256": "c3cd4733413171b66811c600825c7c4c37c3a9dd2096f743ef79eb0eb5362590"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/stop-sequence.ts",
@@ -1898,7 +1898,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [],
       "excluded_dependencies": [],
-      "local_sha256": "842e307b418941ca6605aeba1d6ad586290bbf0d9c99b1152a754b4bf2562b22",
+      "local_sha256": "5d85e2dac301352f3f6773bbd57947b7664616c8770e12209da0c1f8a9ae2106",
       "classification": "B"
     },
     {
@@ -1953,7 +1953,7 @@
         "../../client/contracts"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "b90aefdef45a49d9e00bbf8a66f8d4b1b7924d11bdde895f12c2aa2b7859d0f5"
+      "local_sha256": "4849c8c2fc2571fe716c7a7b90ea89893743ce4c1a404621079fd4cca7a9530e"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -1994,7 +1994,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "b6d13b714b27b0cfa04ca379d26ad585837b4e062684a4f04556f4d67c21c570",
+      "local_sha256": "62cfa27b2e47e82a39070e138e6bc6870ba976c37f96e12bb18574e083c65486",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -2177,7 +2177,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "06ba8a5c838ab0dd00154e21cd2b9146576d218ef7e946842ac7ff5bf51feabb"
+      "local_sha256": "2279cfe292874ac3ca5c6d0afac2a423532632a0183787d105b5ef4374f4fa21"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2300,7 +2300,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "cd0fd3304ca176ad6d2cd706795caa4f492aa47b0e34140cb7e8229d61f70ca9"
+      "local_sha256": "56a78757b3c8e8b62a960574cf1a20c79a87fe36ab132ff8cf1655524ff1e337"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2414,7 +2414,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "4bea51d9b9236208cca23579329a248f4b70cbaf7becb59cefad24910dc2c4c2"
+      "local_sha256": "81da0ea45841a59524cef6a6506e77e79ba2372596428fabce719710b61211a3"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2519,7 +2519,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "fd04dd5aa3671ba97f1d7dd6fd03350597a7669632b5e0eb853791fac9141827"
+      "local_sha256": "e9b5aae60b9bf6034f0e4beb8ed0a896ca7e07ead14af297b07ee75992dbee2e"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -2586,7 +2586,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "f5483795ca31d02f0e34c308aa17345cd3aa6b630de043eaef78ad1df8614974"
+      "local_sha256": "8ddb39d08de71aa4c4cb7ab5099858e878a6cd93c3c919e8bdcca90d8f9798eb"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2675,7 +2675,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "64b261b81308b8c0315b7264c454f31c5b9e597542b262087256f4a5ec1d97d3"
+      "local_sha256": "b2d705abbd5e8afa92aa1fe66c3a7730718ab857596b90f48c5860e50f861666"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2721,7 +2721,7 @@
           "treatment": "Summarize successful image results from recorded attachments."
         }
       ],
-      "local_sha256": "d52149b32ffb592006e0917bdadc7d4bf0de6d260a5867376896d14a93383581"
+      "local_sha256": "4d1a5d9b26bff40c24bb8ff3eb922177beefd4bc5d58a72ba5a8c9152219e41e"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2820,7 +2820,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "76ccc77297b319317dd7568d520c46608209c77bc323e3c9ff76ac25c96defcc"
+      "local_sha256": "e13e6f2f05fe3bcc8a53ce5cdc0c56f9722e451efc557810799c03244ee81c08"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2850,7 +2850,7 @@
           "treatment": "Issue #421 semantic ledger adaptation; exact rustX native ownership replaces Harness runtime relationships."
         }
       ],
-      "local_sha256": "3a76d30dce39f229bee9dbc853a70195b41bd4e60e8e2fc41ccde6863be8854f"
+      "local_sha256": "4851f2a6f2663ab284f02511d11158686372ee4401d5556aaf0f766e139f2a94"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2889,7 +2889,7 @@
           "treatment": "Event-cell turn label (full/compact) and active-turn rail adapted onto native Turn/Step/Request controls."
         }
       ],
-      "local_sha256": "f9fc923a8e991f10c3ac37f3a7237034edb9212ab678f6d3f38d1b95e5850302"
+      "local_sha256": "d2943d6939ceebdb324bd71100c6fd045c8947b656424ba23933a7d4f76d6269"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTimeline.tsx",
@@ -2914,7 +2914,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "469ad891059ab1aa03a65360b13c937c824fc7754c2a52c81576fae876095dc4",
+      "local_sha256": "33c0df0e2af911563f6be6a1ffb2fbd245e622c47cc00e4397501e291ea10426",
       "additional_sources": [
         {
           "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2953,7 +2953,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "aa1c9124d70abe2cc54b68dd71ddb629209e34575ca0de572130a5b9985bc28f",
+      "local_sha256": "1fe068436504f76b77b5926e9343c43e539a5a4b93ae68ec67844c6a9bf92fd5",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -3013,7 +3013,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "8a3259924f5c9e0abb19154a34a1c0fa5fb49b7144080878d0492e24bef1d2b6",
+      "local_sha256": "f5f2dcb21199f7af9289c857e6ab38f900f763c69601eb88f18c756b09bb08dd",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/trajectory-search-index.ts",
@@ -3049,7 +3049,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "95bca6a2bfe4a4180fa83b081cb0d936ebeebc0c74270a44f2e7c8954d336e87",
+      "local_sha256": "1a4f0b13b7dedf3e3279f14e538473a78516eb4aca9b1160e896300a5abb0d1e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/timeline.ts",
@@ -3126,7 +3126,7 @@
       "excluded_dependencies": [
         "Harness Session controller, event stream and projection assembly"
       ],
-      "local_sha256": "b6db3ca6dc970b63998f2d9f38136ff32300dd601755a6b5fdad30a0dfb5f61d",
+      "local_sha256": "ee436ae8c5992e95e8cabcc2e86de6beed78577fc873ae58b73eba0d541e2231",
       "additional_sources": [
         {
           "upstream": "packages/api/session-controller/src/history.ts",
@@ -3147,7 +3147,7 @@
       "excluded_dependencies": [
         "Harness build configuration and worker-source loading"
       ],
-      "local_sha256": "d958aead3259fded30c601e23cbf121dabe98ab49f4e6e4f7a13e3d039845272"
+      "local_sha256": "e494032109cc2ddd932e76381b27e2cac0fd9856be969e1918d91320873472cd"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/pdf/document.ts",
@@ -3167,7 +3167,7 @@
       "excluded_dependencies": [
         "Harness tab/store/slots and PDF runtime authority; rustX keeps its native preview resource owner"
       ],
-      "local_sha256": "e2f78edac10388e2299cd664b43f836fadc402afdee61f366adf8b4fabb899b2"
+      "local_sha256": "1c024c15fd47a7dff6973972177d9c3a5160c1a265b25dab1c9329ef8bce63c8"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3470,7 +3470,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "befa80a47f5e64c2e0f6154ddc314ec650bc7a14d3694324206733286097bda2",
+      "local_sha256": "16402c00431b3ae2a2eb7c9bf0ef104105d1dfd117529f268880eb3c0a132c72",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-approval/src/client/ApprovalCard.tsx",
@@ -3569,7 +3569,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "cccdaec883c70636140fd2607a75a46f7babc48c4201f4203924aaf97fda939c",
+      "local_sha256": "b050044c8a448e7f4c18a2c9978c84cb44ab1d7ba54490f658e217c598c1e2f8",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-model-selection/src/client/ModelSelect.tsx",
@@ -3603,7 +3603,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "e4e2c791d283a6f996ce2e529e52409bac525a9e91ede2132ed75642081017f0",
+      "local_sha256": "fa897b44a86e2069ce7a9d132df947b3f754a2f2adbf41f88a9cc585ad02ab79",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/RiskConfirmation.tsx",
@@ -3634,7 +3634,7 @@
         "Cordis slots and PropsLocale",
         "Harness Inspect navigation"
       ],
-      "local_sha256": "ec85ce53f833184c7d7b6222288ae23ea90faebd0c7f97e96385729095d174c9"
+      "local_sha256": "65f5b32c73da86deb7e7aaf5594a88208efb38ea5ebf5afe8d1173f562df683d"
     },
     {
       "upstream": "packages/client/ui-tool/src/client/tool/toolviews/ask-question-row.tsx",
@@ -3653,7 +3653,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "f8938ada1786d0d7272e16f816d531ac78be4d5bd47bbec46082100cb266a5d3",
+      "local_sha256": "4f93f49bbca9b0780da5f706a197058c28109bb1f7d121bf853bad6a816bd45a",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-tool/src/client/tool/components/QuestionToolRow.tsx",
@@ -3691,7 +3691,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "e6615758c169dada1e18a6b2f6650a23495237aca27e8c20d3e7d2ea937f31ec",
+      "local_sha256": "0229bd99c83256fda90f9798d4638d71ba6109fc20a82d70445c8c8513fcaee1",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ReasoningRow.tsx",
@@ -3743,7 +3743,7 @@
       "excluded_dependencies": [
         "Harness Session store and slot contracts"
       ],
-      "local_sha256": "16a02f91c4721b6ed1eb26ddd03e1e3a2932d181b7f74eee416c4cc4c3ac67a8"
+      "local_sha256": "3ef98e6bdd7314eb511b0041eed67d242cf8f2b5ac393329f5cda709b03e963b"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ChatGroupSeat.tsx",
@@ -3763,7 +3763,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "ef04f086c4f01c87a1bfca9500d4faf0cf1e06dbb762a243c8a6db090836d2cd"
+      "local_sha256": "edf18d70cf8b206e33627f7dd9ec0673b8ffbd3589545805607adff05018397b"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3871,7 +3871,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "1f76ae5ffc46d1d5bfbb6e6ab3b9e9a06137a58ca3ad7210282c79aede1e8570",
+      "local_sha256": "3cd18e2a6cdb00816af503050c19943dc473afdae129bf6c137bf9acb5002acf",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
@@ -3897,7 +3897,7 @@
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [],
       "excluded_dependencies": [],
-      "local_sha256": "f570eb30314bdf78fafb64e8fe2931f1fa9840e80ff2a29d4932f860002b505d"
+      "local_sha256": "d774fabf83a1948d5b19ff4cabdfb35c43045d47ef3c46255d8362a0b8208704"
     },
     {
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
@@ -3964,7 +3964,7 @@
       "excluded_dependencies": [
         "DSH Cordis runtime, Remote upload/receipt authority and provider image-message submission"
       ],
-      "local_sha256": "9d18461aa0cace0d1d29dc1c4bde0ecfd7983ccbf4a4ebc2a0b0baffbad4a534"
+      "local_sha256": "8a0750c886844c04a843a0f32ceffcda64022f525a23e3de2ef8b69d781a4f89"
     },
     {
       "upstream": "packages/client/ui-deliverables/src/client/ChangedFiles.tsx",
@@ -4022,7 +4022,7 @@
       "excluded_dependencies": [
         "DSH Cordis runtime, Remote upload/receipt authority and provider image-message submission"
       ],
-      "local_sha256": "ed6e38bf9ffab2aaa8c763456dbf78d653a636d259c4e24bd463d7a2bda1443c"
+      "local_sha256": "2ad8d2eec7abbaa8ed0ae276fab4a0d6d1642a3aa235bef3ef37df30fa9551cb"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -4096,7 +4096,7 @@
         "./render.ts",
         "react"
       ],
-      "local_sha256": "8018cff6d164168b27d83fbf1e23df6a0e00dd1d6909417842bdfbeba1c05d15"
+      "local_sha256": "4ca48a0bc8713bbe1808e377674cd7bcb35c5714c7d79986dae8ffbc89a06991"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/FloatLayer.tsx",
@@ -4121,7 +4121,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "b3acd1600d050fd59e6100e9a31bc7580f1ef8b24971b5c34c0d3350686c55be",
+      "local_sha256": "2d5cd681ccacf6dd4f579cee5bf554e6a1deac4eeb0ca5b150e55ea82b5e932e",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-dockkit/src/components/FloatLayer.tsx",
@@ -4150,7 +4150,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "8d305dffc3adbb4d3d767c476be632d47d837a547902e231f7a994c1c235c54c"
+      "local_sha256": "30078790d255f1266cfb21caec6c1b35dba85ba5bdaaeb62bc90ec49a16c5117"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/TabLayout.tsx",
@@ -4174,7 +4174,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "63f05031e150f7105bd18783f862068ab5394c595a0c2b0b5f5ec2ad4b85f5f8",
+      "local_sha256": "6d25fe72e0c1398282922db6c8d67de95b437e5197a76bd002f3ce23b630af30",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-dockkit/src/components/TabLayout.tsx",
@@ -4201,7 +4201,7 @@
         "@/components/ui/popover",
         "react"
       ],
-      "local_sha256": "0c10d63c6f862732acfa4978dbf5d524ac2ac3583e73d1f07d1ad86f8b00348d"
+      "local_sha256": "515c78105c7f09fd67c7b46020ff3ed5cd14b5a6fd2f90aeedaa89f2259fe629"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/TabPanel.tsx",
@@ -4224,7 +4224,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "9eba9d9eed22ec8da47554d02b15a4b137bd8ae816a7208e295a69a5d5a9a317",
+      "local_sha256": "eec0b84f9ad91f75072e824e357c51276da0e09598d91ab54c69afa35e5f1749",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-dockkit/src/components/TabPanel.tsx",
@@ -4248,7 +4248,7 @@
         "./dockkitCss",
         "react"
       ],
-      "local_sha256": "f20753839dbf64dc7b110e9d1b140e108f873ac078a5527fa23b64798a89fbed"
+      "local_sha256": "1717577df7c18ca6ba68324238fe62265fe5cb7a81498baefd5c047da22c4309"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/measure.ts",
@@ -4264,7 +4264,7 @@
         "../contract/types.ts",
         "../engine/geometry.ts"
       ],
-      "local_sha256": "777e0f75e661fd727ffefc03e3a99ddbfbd9bdf05cf466c7ad961372e204c409"
+      "local_sha256": "0d10ac9a0c9c1aa3554aa1661685431c2d10a0b790e939067bc306809746d2ee"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/components/pointer.ts",
@@ -4297,7 +4297,7 @@
         "../engine/geometry.ts",
         "react"
       ],
-      "local_sha256": "e2113bc409a9aafa4e7a064a871ddce2be8a090f19b1fa3a8f21576410e392c0"
+      "local_sha256": "319ebdc84283aa54d2d3d69281e88efe0129c0707ab9ea39b30808580ab9cb5d"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/contract/adapter.ts",
@@ -4313,7 +4313,7 @@
         "./types.ts",
         "react"
       ],
-      "local_sha256": "93d1694938bf7923e84c1216cf86f4afbcf0424666e0045caa83b5089a7b82c9"
+      "local_sha256": "9173172b73d72684f4b26543a42712843926ee3a61de41eafbe71175a00b52c7"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/contract/types.ts",
@@ -4326,7 +4326,7 @@
         "Harness Cordis runtime, slots and resource transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "68be0927b1debf61a7ce76ee9ffc201dbf92a328a4b2aaec96ae40e776f30ba2"
+      "local_sha256": "6cbfa7638e171eb0e814453bc78d9c48e084283d1226f28608aede1ca4223359"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/constraints.ts",
@@ -4342,7 +4342,7 @@
         "../contract/types.ts",
         "./tree.ts"
       ],
-      "local_sha256": "ec5db1f448aed3bc7f40b17fe9b1a3b716beee280f3693a211a3dba2415f1a4f"
+      "local_sha256": "34face112611a15831046f2ef9fc55bc45af851ec999a2456f8f6376faaff163"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/controller.ts",
@@ -4362,7 +4362,7 @@
         "./planner.ts",
         "./sequence.ts"
       ],
-      "local_sha256": "4d259cc51256b2963a6ec1e85b17061f73aeffd5a7d1226dfc0c80c7b5a302f7",
+      "local_sha256": "27ead3b964a781699d1a4318eadaac09b004caf58ae1d9c5dfd02a81c0588da3",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-right/src/client/stores.ts",
@@ -4386,7 +4386,7 @@
         "../contract/types.ts",
         "./constraints.ts"
       ],
-      "local_sha256": "ab4b13ddd6fd00b158d96c0b851a013cad89945f0babee01331a7195a0ab25da"
+      "local_sha256": "22c16a49844ae4d1ad852cffa5db0cc426e581a6ac31b7fbc7899fe46f876b4a"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/initial.ts",
@@ -4402,7 +4402,7 @@
         "../contract/types.ts",
         "./planner.ts"
       ],
-      "local_sha256": "5c6d53ef94f7dc534e8492d8b0dbedceaec29b217cff1759de1bf7ce652c1ad4"
+      "local_sha256": "7c93db2c449125fc506b1edbb87a5b0db98ec55864f977d825fd8169edc94706"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/operations.ts",
@@ -4418,7 +4418,7 @@
         "../contract/types.ts",
         "./tree.ts"
       ],
-      "local_sha256": "6b76e3962400b0545f1cf7325b4c6fb3c2a20028fa1d33365e9573e7fa4f91b2"
+      "local_sha256": "ed6f52cf29285e27e953ff8231e9d1efd68ba49363f99317355e982dfbb7fce4"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/planner.ts",
@@ -4437,7 +4437,7 @@
         "./operations.ts",
         "./tree.ts"
       ],
-      "local_sha256": "a0bb7a69e6f7a09eb04ae9fe815fcd45bfbc285273ec447c5c7ec79cf37958a2"
+      "local_sha256": "a0deb0c7b9754309a9b6b957267a02fe115270ced717c7d1477e514fe064e195"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/sequence.ts",
@@ -4453,7 +4453,7 @@
         "../contract/types.ts",
         "./operations.ts"
       ],
-      "local_sha256": "a33cd629e3f00b5906305ecb9ee99385a36841ad5d58d0a7acc57406c44284e3"
+      "local_sha256": "4d62d3626fd6c147c808de43ba233c5154c0e245ee9f6730fa5cf287a3d485d0"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/engine/tree.ts",
@@ -4468,7 +4468,7 @@
       "retained_dependencies": [
         "../contract/types.ts"
       ],
-      "local_sha256": "96684b08d3539dbccc273d5b0ccc583fa83b2976a425b5a7dbaf1203ad57565b"
+      "local_sha256": "f552d2ea6ccbc8a00a7df2573eefe4fb01411b248e2591d4659ade5b62f4b769"
     },
     {
       "upstream": "packages/client/ui-dockkit/src/index.ts",
@@ -4494,7 +4494,7 @@
         "./engine/sequence.ts",
         "./engine/tree.ts"
       ],
-      "local_sha256": "28592703d3b9a4f9eefa30ca137208281b7c6fe42e6ab800c240cbc370c0dd68"
+      "local_sha256": "22aecedef34a32b08fd27d267e8cb228132d74b0437405cda0272b43fea64233"
     },
     {
       "upstream": "packages/client/ui-layout/src/client/AppFrame.tsx",
@@ -4513,7 +4513,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "d19149c839fd79fc8d7b1cbcf10b80b0eb3d48d12a4d7005ac1837fbd0308265",
+      "local_sha256": "dfc03abfea943b38b3404ceafb9090c6691548827277fa48594cf38fd2662f29",
       "classification": "A"
     },
     {
@@ -4533,7 +4533,7 @@
         "Harness attachment identity and storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "384854a763227a8bbe2f3f4cf918b22f6370087cd26ced8c35c96659b2cc344b",
+      "local_sha256": "93ff8e63752ed3ac72b5ff7619ee99923a5784ee0f3cc020f3c87f465ffe00d8",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/ChatView.tsx",
@@ -4599,7 +4599,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "f0c131e0ff3e891f5955df7e1376b96cd8ba0e35f6bce17e209139c4b5eec7d9",
+      "local_sha256": "2f7a00e83b696aab44c12c78fe7784cd16faa2a11829918ab6f464285fb8d49c",
       "classification": "A"
     },
     {
@@ -4621,7 +4621,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "85ba5c3dbdbe2d21cd006a464069392f47d0f1cc073bce75c30900a29abe8de0"
+      "local_sha256": "e529942bfa98f1f7b91cf964858f3f56cea55c56a6be1540f1ec76d2d10b75e7"
     },
     {
       "upstream": "packages/client/ui-primitives/src/CodeToolbar.tsx",
@@ -4679,7 +4679,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "3a871d5a87a1389f06ec81c4ff047cc1f46265577df3d3aeb09c30173a923cce"
+      "local_sha256": "7928e3a096a9d5b21a2bd0177b768bc6b4fa11963ddce62d5044de9de6d694bc"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -4699,7 +4699,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "0554ff517961954ad09b8648adaa8f3c0f2625d9e6ec447269cb61f0e3778235"
+      "local_sha256": "66ee8d8d67825af00b57104844cbc260719f85fa70f50613a82e30e8c33d1c8a"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/file-link.ts",
@@ -4712,7 +4712,7 @@
         "Harness Cordis runtime, slots and resource transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "1fb38d05fd2faa422a5c1b14575294ca247e29b19b51dfdc697a30cd4c2dc061"
+      "local_sha256": "85dcda08cfd5d2d56a4de127635c38aa2f69f0e2bda9f7a536dfa2765914a927"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/highlight.ts",
@@ -4735,7 +4735,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "64fabb758edfca63a0ff988f66822d371320350fc7f03fca1faad93003eb8460"
+      "local_sha256": "6cefe4c6d3d7dd4251a1f29a9c1b7e1f7c03836e40e9a071c6b3b04ec984279a"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/incremental.ts",
@@ -4751,7 +4751,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d0d01e519f6f1c3610762da2f4edc8e46e9e6f16d68f1772286245a42e241b6b"
+      "local_sha256": "595796b0980b57d06a0c6be34eb3f3ceef744465de66063384ae546a699ec14a"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/katex.tsx",
@@ -4768,7 +4768,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "547a5e04b24f3033a32675b57ed1c9c601801f890fa906a06503509e9c987664"
+      "local_sha256": "46c8b2b40f439c394153a8ba0e11103652733c1c91427f4b43bb291306763b02"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/mathCompatibility.ts",
@@ -4788,7 +4788,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "b14aae19f5764a809836e7a779a1da20f1387aa3f20c982ce752df958df08151"
+      "local_sha256": "d6d3d8e3596a492da7295140d6af175ec725c048e7b663544b7a837c42f3bfba"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/parse.ts",
@@ -4811,7 +4811,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "349e25843402e7e82c7c4be0759c5b37939b2ffdc63c6f2b8542548ad104d20c"
+      "local_sha256": "d6c3d27b876ef9a980837becf3090d65f836deaf3d4fdb7ebcf8788ef16e5ffe"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/trajectory-preview.ts",
@@ -4861,7 +4861,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "1ab5e1b86fb83108e579fea9bc482ae5f073927c11809a52427fa3bea1f0bc39"
+      "local_sha256": "a42dbb5264afa301da20baafa9e99c25ceb2e49a738ed73a4472827cb32f0ba9"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/useViewportHighlighting.ts",
@@ -4878,7 +4878,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "ee70704ebd5786784efd06ee0179ce77843ad8f567f6b49013cc6fe3bf01f9ff"
+      "local_sha256": "0a3f726f8075c4b9cbccc7c2ffbc96b09dd506a054c141414fb3acb00ac11a36"
     },
     {
       "upstream": "packages/client/ui-primitives/src/CodeFileIcon.tsx",
@@ -4896,7 +4896,7 @@
         "./icons/props.ts",
         "react"
       ],
-      "local_sha256": "37b20340397d5199b529056d75a5be1e8d719687132e55ea7de1730ffb4dff7e"
+      "local_sha256": "b76800022254e4c56d645a3bcd06ccea7f99b02c8548cc142481a45ce66e4b65"
     },
     {
       "upstream": "packages/client/ui-primitives/src/icons/artwork.ts",
@@ -4930,7 +4930,7 @@
         "Harness request assembly, event history and runtime authority"
       ],
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
-      "local_sha256": "2ae42d2ad8edf04604fe8b103adaea7a67db6ed4c5f5c48c20ec3968280e1539"
+      "local_sha256": "ce09f20fd701293e795a1ead1b8dccaf73f1c472110f676781cb87667dfacdf2"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -4952,7 +4952,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "dc51982f56d2cb518d9c255b3fc29e46a72a3e1b48b6654a0c7490ff9e2a6b5f"
+      "local_sha256": "cf84255a82b808ab100fdb2d32b394d80584870dec4c82eab678e77167b1fa8a"
     },
     {
       "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",
@@ -5001,7 +5001,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "bda88ce9077379cefe3274fc09e1c6f0f409e3a6dd6a2581f80f14f44944ccb0"
+      "local_sha256": "490d4043bc387a3bd5fad42e68e19eb24a6ffc0ba2833e8107318116c71890cd"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -5040,7 +5040,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "f6ecc9e38106efd88e0d2d914362dfa36f431743fc0024ae40dc9bd6334ced46",
+      "local_sha256": "239091f84e3ae460f57a69a1ec87d5926b2212ac91d146d3fb8b94dbce3bed2b",
       "classification": "A",
       "additional_sources": [
         {
@@ -5087,7 +5087,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "4002bf54cec8996065ffa5597b713748f10f332b269c4227a7651e878bf4ff97",
+      "local_sha256": "066cd0ef4cca3eda8595011d564bde0a5916be24f9504e381d88fe8bd0a1f467",
       "classification": "A"
     },
     {
@@ -5113,7 +5113,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "af9c2f94cd1d4f25390a10cb758d5f6d64142269709082493ccbffbb6631391f"
+      "local_sha256": "28debaf007b171b447a6979ff85dee34d3ac092f42ac577b2f3478346109603a"
     },
     {
       "upstream": "packages/client/ui-primitives/src/LinkIcon.tsx",
@@ -5131,7 +5131,7 @@
         "./icons/props.ts",
         "react"
       ],
-      "local_sha256": "478d996aee93ba8de29fa48c22b8c13c9e0c79b901d21c449fa24f9a5a828ac9",
+      "local_sha256": "cbd242c1f350557e66801b93a09996ee10be2caa1db3fd017776d6a8bdd809de",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/icons/shared-artwork.tsx",
@@ -5157,7 +5157,7 @@
       "excluded_dependencies": [
         "Cordis, Remote, plugin slots/store and resource-address authority"
       ],
-      "local_sha256": "f0cc9fe90516158679100f06b68b9898a288dfb1d1daa6ac3877218ca8316f54"
+      "local_sha256": "f4fa02650a7b73c6f1eb06836a5926ed447d4f905c5e193aa2fabf809baedbff"
     },
     {
       "upstream": "packages/client/ui-primitives/src/Menu.tsx",
@@ -5182,7 +5182,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "f327db462542e21ac790edbbaa1adf36c3dbf952ced3134a64cf4889747e139a",
+      "local_sha256": "e03b9a728dfca5c5a045a84f795fd6a91e66062806e85c0df98670ac39e157fa",
       "classification": "B",
       "additional_sources": [
         {
@@ -5207,7 +5207,7 @@
       "excluded_dependencies": [
         "DSH model directory and Remote selection authority"
       ],
-      "local_sha256": "b242f812896858727fb0a3d30a6ad0953f60a94d7be26f6397b2f78329d4e358"
+      "local_sha256": "20abc204ef7a530255d1a5c17a3237883334e058e1a3a81205c0c61475451f02"
     },
     {
       "destination": "web-console/src/presentation/primitives/Modal.tsx",
@@ -5229,7 +5229,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "e64b78874be909c336e06459e0eb6442bcf38e2b66c2cd3497998c8229ac121c",
+      "local_sha256": "a92fac444d3fbb0bdf791bf32fc2a966070d8a626303cd1bd12b87293c04aa13",
       "classification": "A"
     },
     {
@@ -5246,7 +5246,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "8da5999f5b9c93b5691800f41d76a1767a3aeae4cb52b17523e605df0e31dcad"
+      "local_sha256": "ac7793fbce57d0d3713afd56135713f9c7214395ae17a449d864d56270f5f34b"
     },
     {
       "upstream": "packages/client/ui-primitives/src/Pill.tsx",
@@ -5266,7 +5266,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "bf48d68afdf50da0354ccc5e1321db935d24691d3b5c56a6387c6a54120782d6",
+      "local_sha256": "a09097fec159c0488c5b5b76855d8ca002e0182fba0bcdca6cc7a2da8e2e3e40",
       "classification": "A"
     },
     {
@@ -5290,7 +5290,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "2319fe49ca2daf88ecb864d55fe8734995f22edce94f723f2f7505db211c9ebb"
+      "local_sha256": "fdccf788c9f8751795881e21521aa2be2699a491140ee50e9fd7c01ee8b23096"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -5312,7 +5312,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "8f7daa4c1f9bfa0d67eb5caa468e912d3cd9b33aab50e8244278de149831a9a9"
+      "local_sha256": "892b6af51998f86faea8d3a326c98787ae2c873ed35ea86eff4da599ce0d7e30"
     },
     {
       "upstream": "packages/client/ui-primitives/src/ShortcutKeys.tsx",
@@ -5327,7 +5327,7 @@
         "clsx"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "a2253539a84847a7c2ea30aace419c2fce859d92ebab863b52e9df8e3eae29e2"
+      "local_sha256": "b78f0122e39788490171aab875bd85f74ff0b63421f59ca916ad8c3f5e5c92f8"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/stat-dialog.ts",
@@ -5342,7 +5342,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "e0a67dcadd1c155bfe63f1e20761d58a5034d45758c4150e176543812eed5aae"
+      "local_sha256": "5271edfe0684195718259448e30b0064784c29a1a916c876d4da2b3c7b6ed6f1"
     },
     {
       "upstream": "packages/client/ui-primitives/src/StateDot.tsx",
@@ -5361,7 +5361,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "768ef3284c6419193a21b56ff71d4eb69eabd73169e1944ed742e304055aa7f9",
+      "local_sha256": "826107d5660632812a653257c3c0d2434f797088595fd53634939ce62e3cc1f2",
       "classification": "A"
     },
     {
@@ -5370,7 +5370,7 @@
       "treatment": "Direct controlled accessible Switch; caller owns only a local native CFG3 draft.",
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
       "upstream_sha256": "9f0f6db0de338793711b4333e87dcd2b82d06d8ad43aa362eb67efc63573ccb1",
-      "local_sha256": "3630b0de9703931f7b0d30e46d680e98fad1c95a0eba37510874f25e17bf83b8",
+      "local_sha256": "a43fb0358e14ead49f941e76882cfa419cd94fe659e93bdcaa0a919e295c2e21",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "@/components/ui/switch"
@@ -5404,7 +5404,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "12b3c3924a9a675ee89090e236762807a2b225a5000a2b39bbd2f369551eae97",
+      "local_sha256": "162c7da121e9f9665aae41f6673ac6a8f133b1dbd0b53ea21a11ed70bb93a27c",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/TerminalBlock.tsx",
@@ -5428,7 +5428,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "0ebf129d8b572858f220700218382e1114671008ac92a2139dcf7b112e3ae0af",
+      "local_sha256": "dca3f1e5aa350e3f8a3919fd58b222ec438fe77e9b321b055e69cfb48b7a03a5",
       "classification": "A"
     },
     {
@@ -5438,7 +5438,7 @@
       "classification": "B",
       "treatment": "Harness transient warning announcement adapted to rustX: body portal, composer-centered top placement, three-second hold and one-second fade. Floating UI owns viewport clamping and layout tracking; only the required warning/text surface is retained. Existing rustX theme tokens replace upstream-only aliases.",
       "upstream_sha256": "85ed92693c910decadb38f095764bbdb3a1c6992b60bf63dedabdbebccd309b6",
-      "local_sha256": "2458b46f10d0476dfb15584d35ae92890b1fe998c012f52039b8d328600d88d1",
+      "local_sha256": "96d73614c6cf02ccc8ef034e9cbbf295be9cfec0929ef6e37f1405423556a30d",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
         "@/components/ui/toast",
@@ -5467,7 +5467,7 @@
         "@/components/ui/tooltip",
         "react"
       ],
-      "local_sha256": "7dab292cc1b10c9534ee9619436056b66a9fb5c7bb1d4f7adedc8376a005ce13",
+      "local_sha256": "c82091475337d4670753ebf102b69320a6069de6fd613c53da5bb2484de24c51",
       "classification": "A",
       "additional_sources": [
         {
@@ -5491,7 +5491,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "0f59c22b4ba5e910e79d91c8a8aed1d76930bda50a98887e762b3ff1de8af101"
+      "local_sha256": "72078f98d96047a9be4bd6adf4af26eda974f61ecc94fe6f776968df7f34e550"
     },
     {
       "destination": "web-console/src/presentation/primitives/clipboard.ts",
@@ -5523,7 +5523,7 @@
       "retained_dependencies": [
         "./code-file-types.ts"
       ],
-      "local_sha256": "eeb78e7abfe6a8f2d5df89b0abebc5a6d880e5d94130c80dbc0646130c0d8200"
+      "local_sha256": "9cbb97848338ef39c8f1d53cf5a0156b16c33dc88accb70bdf3b1ef6a901ab85"
     },
     {
       "upstream": "packages/client/ui-primitives/src/code-file-types.ts",
@@ -5549,7 +5549,7 @@
         "Harness runtime, slot/store authority and remote transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "19743c91847814fe2cc15fbeda2be99f498e9e6537e42615a7769f0794926ef4"
+      "local_sha256": "c99966b0fae1832db80422831e6ecc1efbcb0eb2541d053566a8ec9ce70e1eec"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -5576,7 +5576,7 @@
         "Harness Cordis runtime, slots and resource transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "47d92c5fbc1f5995b374f6e65473db492907888c6acc36ee16bc0678ee9776aa"
+      "local_sha256": "aafc2a2154a0e2a72b026fa12d0ea4d39f5cb8482c00f3a56be27d4df7a66ab3"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -5610,7 +5610,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "56d5eb718224612b30169c1a9bee5c4591ca693fca428e4020e293583a97593c",
+      "local_sha256": "1c3366cceb0a9d4107c1cf69de8da9b8fdff1f6a59bc37f71e8ee28663b2b63b",
       "classification": "A",
       "additional_sources": [
         {
@@ -5649,7 +5649,7 @@
         "Harness Cordis runtime, slots and resource transport"
       ],
       "retained_dependencies": [],
-      "local_sha256": "8adcd444447ef38060c79b4f0961ffb324c620eea180553e4946ffc50baa011f"
+      "local_sha256": "d415cf1cbc4bebf7fc66b546ed1d49895f116b66a3f6c9a3e3657ed5c41e5b25"
     },
     {
       "destination": "web-console/src/presentation/primitives/pointer-grace.ts",
@@ -5682,7 +5682,7 @@
       "excluded_dependencies": [
         "DSH model directory and Remote selection authority"
       ],
-      "local_sha256": "ee3846e27db8d2ed7f82ebc3bf68a0cb820b012921f19110ec9f4e7befa9b4ce"
+      "local_sha256": "2405bd0a07cef9b7cc69c18fce810c9288ee5cc7a012a8524ff1cd94a75c5ce7"
     },
     {
       "destination": "web-console/src/presentation/primitives/relative-time.ts",
@@ -5718,7 +5718,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "3dd59d9c5187e62b4e88ef2eede56be4a2079694cbdfaf5de6065e133f27f24e"
+      "local_sha256": "0002eeea2412fb8838f4873a4c7304b5cd38aef84f58926c5d1bec412bc76c32"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -5808,7 +5808,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "8860971cd119ec284980f1792e51baa24829bfb05cdc7f1284f01c4a864a80ed",
+      "local_sha256": "945743923611527487041c7de01711d1e9904f2a435b47f4cea1e5e6a0d5ac48",
       "classification": "B"
     },
     {
@@ -5914,7 +5914,7 @@
         "desktop/titlebar/update authority",
         "provisional Session identity, archive, durable browser membership"
       ],
-      "local_sha256": "9575f35b59ca5ff3f67a89396699777caf006914f9302e03cac6477b6427e6d1",
+      "local_sha256": "3a004175841ce57e2426523d047a990b1f8976fcc2c0f6f19383e7f17a8c0436",
       "retained_dependencies": [],
       "classification": "A"
     },
@@ -5965,7 +5965,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "e15a984d42267d0a871a4b98897409c1ad3c116e00559e284584a98030314269",
+      "local_sha256": "ed31d3fdac8b39a2f2a454e3e3e3d7d816686620a0e26e08a97e10e870f3521f",
       "classification": "B",
       "additional_sources": [
         {
@@ -6019,7 +6019,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "6eff32202a0a3b22d6cdf67133a1f7bc84808d37d03207bfbf7b33cbac4d0b40",
+      "local_sha256": "c2e98277dae700b2038f95cebb4683f3af6470deb21684a2d0902d48390be1e7",
       "classification": "B",
       "additional_sources": [
         {
@@ -6124,7 +6124,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "3b1d92ff891a9ffd1a9d390917ece9f21261a16b9d128f2677c10a82d8565cc0"
+      "local_sha256": "dea6c4d92b1b5c868829c40c5d4dbb6628eb21fae9deebe12b476fa4cd00a61a"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -6162,7 +6162,7 @@
         "./fixtures.client.ts",
         "vitest"
       ],
-      "local_sha256": "fca3c3d6fef600d97bcbeca0e12d4be7edec1936ff9b6bd3e1341303e31f1c88"
+      "local_sha256": "0eb60a47048e3d29344d2d22f166460a407b7fa446d0683f4240bd9a2d1ca896"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/constraints.client.spec.ts",
@@ -6183,7 +6183,7 @@
         "./fixtures.client.ts",
         "vitest"
       ],
-      "local_sha256": "ffd66c8106f9a89a88c75d187f1958e11f0e6479fffa80ed361d53c06ae24cb1"
+      "local_sha256": "6a8b21ad3191905b3914e5742b588b2e6e885ddbe312ed7eb4c32db97531e696"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/controller.client.spec.ts",
@@ -6203,7 +6203,7 @@
         "./fixtures.client.ts",
         "vitest"
       ],
-      "local_sha256": "b5b6d3f2ecec2966f04ad874eba4917f15b3067e83e8ac997b978d3900e7cb05"
+      "local_sha256": "5f757702378b01827c3643b998591390992c31703db70d7091259f46786a3b87"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/fixtures.client.ts",
@@ -6237,7 +6237,7 @@
         "../../src/presentation/dockkit/index.ts",
         "vitest"
       ],
-      "local_sha256": "7fb37c6cbc193c9259c2efdcf0b97aa52fc71ff886bc449a0da464768d10a319"
+      "local_sha256": "f978b22da7d61ebd6fe6f908347ae9c4445374748ba730d086dfcb9bfb18b36f"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/planner.client.spec.ts",
@@ -6260,7 +6260,7 @@
         "./fixtures.client.ts",
         "vitest"
       ],
-      "local_sha256": "1b7faa56e731508bdf427a99682bd0e0ffd5fa22a3668453ebe45eac389241c2"
+      "local_sha256": "7730076f5aa33bf3fd9d1f5481ab8e3100ff78acc391e2a2e35c12132a282a23"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/sequence.client.spec.ts",
@@ -6281,7 +6281,7 @@
         "./fixtures.client.ts",
         "vitest"
       ],
-      "local_sha256": "6c34fafad4e6e41c61d13446491bb51568e8485ee7d01ef6d1710870a40c4565"
+      "local_sha256": "97fb3e0d4f9cbaef4c21c61452ea31cb54285fcc9ed120316a73f60a923f5209"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/tests/html-bootstrap.client.spec.ts",
@@ -6299,7 +6299,7 @@
         "node:vm",
         "vitest"
       ],
-      "local_sha256": "ac2a445363f47e3cdab3081b16049323a289a9ee3a09a2c4296b1f958076d84f"
+      "local_sha256": "c7a4ebc00d91508dc75a1982590ba3e33af07ad26cd6f200d6ad4fe80692d078"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/tests/html-pack.client.spec.ts",
@@ -6333,7 +6333,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "f0fc59700dcad8c7f21cf94ba758306743145a447dfc6c83676c8f2203f4bb48"
+      "local_sha256": "ebfafed952005a8cb0022689ee9f1bfa8ced2620bc6041fbb449f04e10d5d390"
     },
     {
       "upstream": "packages/client/ui-primitives/tests/streaming-code-block.client.spec.tsx",
@@ -6350,7 +6350,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "c3225a8abcac3a4601354dd57e4be78b8cabae15d483ce662a2636760e0507a9"
+      "local_sha256": "f3e36951d418aaa87c291fe4a8a9bf7c7c4ecb2a777e4b9244316550239c1944"
     },
     {
       "upstream": "packages/client/ui-trajectory/tests/table.client.spec.tsx",
@@ -6393,7 +6393,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "19d08e5ba3b5937fc6061f7d2217a797193b942ebcdb295a22303c5f096d9612"
+      "local_sha256": "84f4e3e893f33953a0700d4d85b161b27c4723da0260597ac5bbdd76f219f37b"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",
@@ -6442,7 +6442,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [],
       "excluded_dependencies": [],
-      "local_sha256": "2df2b10b673a1ca9e7d80a72f2bf9316145793289d96642ec58a397a3b5c6b20"
+      "local_sha256": "504636b2292e1494c563e49d5b9ea45b68748974eab1e5412a87e650da0967b7"
     },
     {
       "destination": "web-console/src/presentation/right-panel/sidebarRightFlash.module.css",

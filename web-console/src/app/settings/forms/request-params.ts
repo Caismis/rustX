@@ -24,8 +24,6 @@ export type RequestParamsParse =
 
 export function parseRequestParams(text: string): RequestParamsParse {
   let value: unknown;
-  // The parsed value escapes only once the text is proven exact, so nothing
-  // `JSON.parse` rounded or overwrote can reach a draft.
   try { value = JSON.parse(text); } catch { return { ok: false, error: { kind: 'syntax' } }; }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return { ok: false, error: { kind: 'not_object' } };
   const problem = scan(text);
@@ -62,8 +60,6 @@ export function exactJsonNumber(literal: string): boolean {
   return value !== undefined && value === decimalValue(String(binary));
 }
 
-/** The exact value of a decimal literal as one comparable key, with zero
- * normalized to one value. */
 function decimalValue(literal: string): string | undefined {
   const match = /^(-?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(literal);
   if (!match) return undefined;
@@ -76,14 +72,11 @@ function decimalValue(literal: string): string | undefined {
   return `${sign}${significant}e${scale}`;
 }
 
-/** The first repeated object key or inexact number literal of already
- * syntactically valid JSON text, located by line and column. */
 function scan(text: string): ({ kind: 'duplicate_key' | 'inexact_number' } & TextLocation) | undefined {
   type Frame = { kind: 'object'; keys: Set<string>; expectKey: boolean } | { kind: 'array' };
   const stack: Frame[] = [];
   const at = (offset: number, kind: 'duplicate_key' | 'inexact_number') => {
     const lines = text.slice(0, offset).split('\n');
-    // Columns count characters (code points), as an editor shows them.
     return { kind, line: lines.length, column: [...lines.at(-1)!].length + 1 };
   };
   for (let index = 0; index < text.length; index++) {

@@ -1,4 +1,3 @@
-/** The extracted Web bundle, with neither test routes nor a substitute Host. */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -125,7 +124,6 @@ try {
     const start = join(clientHome, 'client-only');
     const realHome = remote ? physical! : clientHome;
     mkdirSync(join(realHome, 'client-only'));
-    // The remote pair can still be authenticating when the Web carrier is ready.
     await expect(async () => {
       if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Close dialog' }).click();
       await add.click();
@@ -211,7 +209,6 @@ try {
     await toolTurn('web-root', workspace);
     const first = await selectedSessionId(page);
 
-    // The Home catalog has a Workspace and a draft, with no Session identity.
     await chooseWorkspace(page, rootLabel);
     await expect(page.locator('button[data-session-id][aria-current="page"]')).toHaveCount(0);
     const earlierQueries = skillQueries.length;

@@ -31,8 +31,6 @@ it('unsent queued prepare is known failed, with no read or carrier; explicit int
   };
   const work = owner.upload(initial.id, port);
   expect(count(server, 'session/uploadPrepare')).toBe(0);
-  // Eight owned reads (six sent, two queued), the unsent prepare and 55 more
-  // queued reads fill all 64 registrations. This proves prepare actually owns a pending slot.
   const queued = reads(server, 55);
   await expect(server.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary')).rejects.toBeInstanceOf(RequestNotDispatched);
   server.socket.close();
@@ -48,10 +46,10 @@ it('unsent queued prepare is known failed, with no read or carrier; explicit int
 
   server.held.delete('session/summary');
   await server.connect();
-  await server.client.waitForAttachment('A', () => true); // Initialize is ready before restored attachment settles.
+  await server.client.waitForAttachment('A', () => true);
   server.held.add('session/uploadPrepare');
   const retry = owner.upload(initial.id, port);
-  await owner.upload(initial.id, port); // duplicate Retry owns no second action
+  await owner.upload(initial.id, port);
   const request = await server.waitFor('session/uploadPrepare', 1);
   expect(request.params).toMatchObject({ operation_id: owner.snapshot()[0].operation });
   expect(owner.snapshot()[0].operation).not.toBe(initial.operation);
@@ -120,7 +118,6 @@ it.each(['current false', 'current throws', 'validation false', 'validation reje
       await rejected;
       expect(count(server, 'session/uploadPrepare')).toBe(0);
       expect(server.client.getSnapshot().uncertain).toEqual([]);
-      // No leaked reservation prevents subsequent ordinary requests.
       await server.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary');
     } finally { vi.useRealTimers(); }
   },

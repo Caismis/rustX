@@ -14,7 +14,6 @@ export function traceUserVersion(
   for (const { domain } of record.collections) {
     const match = messageBlocks.exec(domain);
     if (!match) continue;
-    // Multiple adopted messages have individual controls in the inspector.
     if (position !== undefined) return;
     position = Number(match[1]);
     if (!Number.isSafeInteger(position)) return;

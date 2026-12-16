@@ -49,8 +49,6 @@ test('six concurrent reference conditions retain numeric operators during edits 
       const title = inspector(page).getByRole('textbox', { name: 'Node title', exact: true });
       await title.fill('Overlapping candidate one'); await title.press('Enter');
       await title.fill('Overlapping candidate two'); await title.press('Enter');
-      // A reference right operand cannot infer the numeric type locally. Each
-      // row must receive its native schema, including the fifth and sixth.
       await expect(inspector(page).getByRole('button', { name: 'Operator', exact: true })).toHaveText(Array(6).fill('='));
       await page.getByRole('button', { name: 'Save File', exact: true }).click();
       await page.getByRole('button', { name: 'Save File', exact: true }).waitFor({ state: 'visible' });
@@ -95,8 +93,6 @@ for (const width of [1440, 390]) test(`single integer token retains string templ
     const value = () => inspector(page).getByRole('textbox', { name: 'Value', exact: true });
     await expect(value()).toContainText('n=');
     await expect(value().getByRole('button', { name: 'Choose a variable', exact: true })).toHaveText(/count/);
-    // Delete only the fixed prefix through real keyboard input. The variable
-    // token remains untouched, so its string coercion must remain explicit.
     await value().focus(); await value().press('Control+Home');
     await value().press('Delete'); await value().press('Delete');
     await expect(value()).not.toContainText('n=');
