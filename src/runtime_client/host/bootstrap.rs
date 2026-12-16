@@ -4,6 +4,7 @@ use super::{
     Arc, ConversationRuntime, ConversationStore, HostConstructionError, PendingObservations,
     RuntimeBootstrapError, RuntimeClientProjection, durable_bootstrap,
 };
+use crate::runtime::conversation_runtime::ClientBootstrapError;
 use crate::runtime_client::types::RuntimeClientError;
 
 pub(super) fn durable_projection(
@@ -211,9 +212,13 @@ pub(super) fn install_bootstrap_bridge(
 ) -> Result<crate::runtime::conversation_runtime::RuntimeBootstrapSnapshot, HostConstructionError> {
     runtime
         .install_client_observation_bridge(Arc::clone(pending))
-        .map_err(|error| {
-            runtime.release_client_binding();
-            match error {
+        .map_err(|error| match error {
+            ClientBootstrapError::AlreadyBound => {
+                HostConstructionError::RuntimeClientAlreadyBound {
+                    conversation_id: runtime.conversation_id().clone(),
+                }
+            }
+            ClientBootstrapError::Bridge(error) => match error {
                 RuntimeBootstrapError::BridgeAlreadyInstalled { conversation_id } => {
                     HostConstructionError::ObservationBridgeAlreadyInstalled { conversation_id }
                 }
@@ -221,6 +226,6 @@ pub(super) fn install_bootstrap_bridge(
                     HostConstructionError::RuntimeAlreadyActivated { conversation_id }
                 }
                 RuntimeBootstrapError::Durable(message) => HostConstructionError::Durable(message),
-            }
+            },
         })
 }

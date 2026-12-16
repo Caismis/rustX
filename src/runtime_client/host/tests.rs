@@ -8175,6 +8175,39 @@ async fn post_activation_model_transition_is_delivered_exactly_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_binding_rollback_preserves_a_competing_claim_and_allows_retry() {
+    let (_adapter, fixture) = runtime_only_fixture(Vec::new(), ToolRegistry::new(), None).await;
+    let runtime = &fixture.runtime;
+    let bind = || {
+        RuntimeClientHost::new(RuntimeClientHostConfig {
+            runtime: runtime.clone(),
+            replay_limit: None,
+        })
+    };
+
+    let competing = runtime
+        .capability()
+        .claim_runtime_client()
+        .expect("first claim");
+    assert!(matches!(
+        bind(),
+        Err(HostConstructionError::RuntimeClientAlreadyBound { .. })
+    ));
+    assert!(!runtime.tool_runtime().is_runtime_client_bound());
+    assert!(runtime.capability().is_runtime_client_bound());
+    assert!(runtime.installed_observation_bridge().is_none());
+    drop(competing);
+
+    drop(bind().expect("retry binds both resources"));
+    assert!(matches!(
+        bind(),
+        Err(HostConstructionError::RuntimeClientAlreadyBound { .. })
+    ));
+    assert!(runtime.tool_runtime().is_runtime_client_bound());
+    assert!(runtime.capability().is_runtime_client_bound());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_host_construction_releases_the_client_binding() {
     let (_adapter, fixture) = runtime_only_fixture(Vec::new(), ToolRegistry::new(), None).await;
     let queue = Arc::new(crate::runtime::observation::PendingObservations::new());

@@ -61,7 +61,7 @@ export class ConversationView {
 
   constructor(tui: TUI) {
     this.#tui = tui;
-    this.#loader = new Loader(tui, style.cyan, style.dim, "");
+    this.#loader = new Loader(tui, role.working, style.dim, "");
   }
 
   /** Nothing is shown and nothing is working. */

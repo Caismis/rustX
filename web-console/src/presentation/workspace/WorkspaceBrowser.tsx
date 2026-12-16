@@ -101,6 +101,6 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
       {!flat && !query && groups.length > 0 && unclassified.length > 0 && <section aria-label={tx('workspace:association.unclassified')}><p>{tx('workspace:association.unclassified')}</p>{sessions.filter(session => unclassified.includes(session.id)).map(row)}</section>}
       {!sessions.length && (!draft || !!query) && <p className={workspaceBrowserCss.empty}>{query ? tx('workspace:workspace-browser.no-matching-sessions') : tx('workspace:workspace-browser.no-sessions-yet')}</p>}
     </div><div className={workspaceBrowserCss.fade} /></div>}</div>
-    {(previous || next) && <div><button className={workspaceBrowserCss.sessionOverflowButton} disabled={!previous} onClick={previous}>{tx('workspace:workspace-browser.previous')}</button><button className={workspaceBrowserCss.sessionOverflowButton} disabled={!next} onClick={next}>{tx('workspace:workspace-browser.next')}</button></div>}
+    {(previous || next) && <div><button type="button" className={workspaceBrowserCss.sessionOverflowButton} disabled={!previous} onClick={previous}>{tx('workspace:workspace-browser.previous')}</button><button type="button" className={workspaceBrowserCss.sessionOverflowButton} disabled={!next} onClick={next}>{tx('workspace:workspace-browser.next')}</button></div>}
   </section>;
 }

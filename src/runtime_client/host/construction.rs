@@ -44,10 +44,8 @@ impl RuntimeClientHost {
     ///
     /// # Bootstrap linearization
     ///
-    /// After the binding claim the host performs exactly one fallible
-    /// step: the runtime's observation bridge handshake
-    /// (`ConversationRuntime::install_observation_bridge`), which
-    /// installs the observation queue and every subsystem seam and
+    /// The runtime's `install_client_observation_bridge` claims both
+    /// bindings, installs the observation queue and every subsystem seam and
     /// captures the bootstrap snapshot at one global cut, under the one
     /// coordinator lock and over an inert runtime. The projection then
     /// mirrors that snapshot as pure seed state — publishing nothing and
@@ -160,12 +158,6 @@ impl RuntimeClientHost {
         config: RuntimeClientHostConfig,
         activation: Option<crate::runtime::identity::SubagentId>,
     ) -> Result<Self, HostConstructionError> {
-        if !config.runtime.claim_client_binding() {
-            return Err(HostConstructionError::RuntimeClientAlreadyBound {
-                conversation_id: config.runtime.conversation_id().clone(),
-            });
-        }
-
         let replay_limit = config
             .replay_limit
             .unwrap_or(super::super::projection::RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT);

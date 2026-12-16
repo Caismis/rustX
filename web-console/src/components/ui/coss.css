@@ -355,6 +355,10 @@ body {
   }
 }
 
+@utility shimmer-primary {
+  --shimmer: var(--primary);
+}
+
 @utility session-line-areas-narrow {
   grid-template-areas: "dot text" ". actions";
 }

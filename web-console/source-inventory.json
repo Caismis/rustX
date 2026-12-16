@@ -673,7 +673,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "d64d8857d5a4ae6654ccd5bff3dcb9b3c4d4585f6bd1fd9f513dd828d0f73918"
+      "local_sha256": "ef3959bc1fd613ed7c5c84bf34282a43954d7724d2b241ddb5ae1a8da7abf39b"
     },
     {
       "commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
@@ -1305,7 +1305,7 @@
       "excluded_dependencies": [
         "Harness tab/store/slots and PDF runtime authority; rustX keeps its native preview resource owner"
       ],
-      "local_sha256": "f241c6aa04ca87166884915f319a8e4870dc0f1e3956297b8ab972e2f99c8670",
+      "local_sha256": "7b2a5ea269a3b429442edb733dca136250a6b07256724e733e7270d2ac8f6277",
       "additional_sources": [
         {
           "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -2414,7 +2414,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "81da0ea45841a59524cef6a6506e77e79ba2372596428fabce719710b61211a3"
+      "local_sha256": "43ed44c37438630c66f824a03668aff8990eeaa242e612c87a856a7139d42766"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -3328,7 +3328,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "cd06f51ddc8b343f3238e78812b0d4dcc58f22364fee26b49c07504251aeb676"
+      "local_sha256": "b451ede0ab716879566cc2646baa58bb45297f9f4a245cd7dd7416556015b6e7"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -5093,7 +5093,7 @@
     {
       "upstream": "packages/client/ui-primitives/src/JsonTree.tsx",
       "destination": "web-console/src/presentation/primitives/JsonTree.tsx",
-      "treatment": "imported read-only JSON inspector; rustX adapts its import paths and gives React 19 refs explicit initial values. No Harness runtime is introduced. #393: no longer passes the removed Menu portal prop. #393 repair: copy menus take the render site's scrolling container as their focus owner. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts.",
+      "treatment": "imported read-only JSON inspector; rustX adapts its import paths and gives React 19 refs explicit initial values and uses native buttons for keyboard expansion. No Harness runtime is introduced. #393: no longer passes the removed Menu portal prop. #393 repair: copy menus take the render site's scrolling container as their focus owner. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts.",
       "upstream_sha256": "dbae1610448f4fe0e52f02357776ee78e1cc86497d4dc4a48e71d2216b8a943c",
       "retained_dependencies": [
         "./Menu",
@@ -5113,7 +5113,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "28debaf007b171b447a6979ff85dee34d3ac092f42ac577b2f3478346109603a"
+      "local_sha256": "bc4c9f7957a2afb572daa13540d5967ac8c2700c702a95e3ea75c7a7c5579d94"
     },
     {
       "upstream": "packages/client/ui-primitives/src/LinkIcon.tsx",
@@ -5182,7 +5182,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "e03b9a728dfca5c5a045a84f795fd6a91e66062806e85c0df98670ac39e157fa",
+      "local_sha256": "c7cd4c0f1cd6e2cf739842d5714365615182b27dadb981859763a7486d900fc6",
       "classification": "B",
       "additional_sources": [
         {
@@ -5361,7 +5361,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "826107d5660632812a653257c3c0d2434f797088595fd53634939ce62e3cc1f2",
+      "local_sha256": "f0d628d99ac1105ed0df996aa89960c077ad5c437ac7636b2e5247f3a3118828",
       "classification": "A"
     },
     {
@@ -6019,7 +6019,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "c2e98277dae700b2038f95cebb4683f3af6470deb21684a2d0902d48390be1e7",
+      "local_sha256": "138d10175a639210f18eaa9996a6d1dcf4eea13ba7f3b42efb113e73a31e1bcb",
       "classification": "B",
       "additional_sources": [
         {

@@ -4,9 +4,9 @@ use rustx_types::runtime::identity::{ConversationId, RequestId};
 use serde_json::Value;
 
 use super::{
-    Connection, ConversationStoreError, FrozenMessages, HEADER_PAGE_MAX, ObservationValueChunk,
-    OptionalExtension, RequestObservationField, RequestObservationHeader, RequestObservationPage,
-    field_path, params, sqlite_error, storage, validate_start,
+    Connection, ConversationStoreError, FrozenMessages, ObservationValueChunk, OptionalExtension,
+    RequestObservationField, RequestObservationHeader, RequestObservationPage, field_path, params,
+    sqlite_error, storage, validate_start,
 };
 use crate::observation::{RequestObservationKey, cut::CollectionFrontier};
 use crate::read_layout::{ObservationReadError, SeekableObservationSource};
@@ -198,9 +198,6 @@ impl RequestRead {
         limit: usize,
     ) -> Result<RequestObservationPage, ConversationStoreError> {
         field_path(path)?;
-        if limit == 0 || limit > HEADER_PAGE_MAX {
-            return Err(ConversationStoreError::InvalidContentRange);
-        }
         let (total, children) = self
             .source
             .inspection_children(path, offset, limit)

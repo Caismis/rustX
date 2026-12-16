@@ -1,24 +1,5 @@
-/**
- * The rustX terminal palette, organized by *semantic role*.
- *
- * Three layers, deliberately:
- *
- * ```text
- * palette raw colour values          (which colour)
- * style   SGR wrappers               (what a colour is)
- * role    presentation vocabulary    (what a colour means)
- * ```
- *
- * Components reference roles, never raw colours, so "denied" and "cancelled"
- * look the same everywhere and a specialized tool renderer cannot invent its
- * own colour language. There is no per-tool palette: a tool may choose a
- * *renderer*, it may not choose a colour system.
- *
- * Tool lifecycle uses bounded foreground accents. Tool content has one neutral
- * surface, independent of settlement. The shell fills surfaces; specialized
- * renderers only format content and cannot select lifecycle palettes.
- */
-
+/** The shell owns background bands. Tool renderers share one neutral
+ * surface across lifecycle states and use foreground roles for status. */
 import { visibleWidth } from "@earendil-works/pi-tui";
 
 const wrap = (open: string) => (text: string) => `[${open}m${text}[0m`;
@@ -27,9 +8,8 @@ const wrap = (open: string) => (text: string) => `[${open}m${text}[0m`;
  * The raw palette, derived from Pi's dark theme with a neutral Tool surface
  * and readable supporting text. Every role below references this one table.
  */
-export const palette = {
+const palette = {
   cyan: "#00d7ff",
-  blue: "#5f87ff",
   green: "#b5bd68",
   red: "#d78787",
   yellow: "#ffff00",
@@ -160,16 +140,16 @@ export const style = {
   dim: fg(palette.dimGray),
   bold: wrap("1"),
   italic: wrap("3"),
+  heading: fg(palette.heading),
+};
+
+const ink = {
   red: fg(palette.red),
   green: fg(palette.green),
   yellow: fg(palette.yellow),
-  blue: fg(palette.blue),
-  magenta: fg(palette.accent),
-  cyan: fg(palette.cyan),
   grey: fg(palette.gray),
   text: fg(palette.text),
   accent: fg(palette.accent),
-  heading: fg(palette.heading),
   link: fg(palette.link),
   plain: (text: string) => text,
 };
@@ -182,23 +162,24 @@ export const style = {
  * to something the runtime already distinguishes.
  */
 export const role = {
-  assistant: style.plain,
-  reasoning: style.grey,
-  user: style.text,
-  accent: style.accent,
-  pending: style.yellow,
-  success: style.green,
-  warning: style.yellow,
-  error: style.red,
-  toolTitle: style.text,
-  toolSubject: style.yellow,
-  diffAdded: style.green,
-  diffRemoved: style.red,
-  toolOutput: style.text,
+  assistant: ink.plain,
+  reasoning: ink.grey,
+  user: ink.text,
+  accent: ink.accent,
+  working: fg(palette.cyan),
+  pending: ink.yellow,
+  success: ink.green,
+  warning: ink.yellow,
+  error: ink.red,
+  toolTitle: ink.text,
+  toolSubject: ink.yellow,
+  diffAdded: ink.green,
+  diffRemoved: ink.red,
+  toolOutput: ink.text,
   meta: fg(palette.secondaryText),
   compactionLabel: fg(palette.compactionLabel),
   compactionText: fg(palette.compactionText),
-  chrome: style.grey,
+  chrome: ink.grey,
   strong: style.bold,
 };
 
@@ -237,15 +218,15 @@ export function fillBand(band: BackgroundBand, line: string, width: number): str
 /** The markdown theme handed to Pi's renderer. */
 export const markdownTheme = {
   heading: (text: string) => style.bold(style.heading(text)),
-  link: style.link,
+  link: ink.link,
   linkUrl: style.dim,
-  code: style.accent,
-  codeBlock: style.green,
-  codeBlockBorder: style.grey,
-  quote: style.grey,
-  quoteBorder: style.grey,
-  hr: style.grey,
-  listBullet: style.accent,
+  code: ink.accent,
+  codeBlock: ink.green,
+  codeBlockBorder: ink.grey,
+  quote: ink.grey,
+  quoteBorder: ink.grey,
+  hr: ink.grey,
+  listBullet: ink.accent,
   bold: style.bold,
   italic: style.italic,
   strikethrough: style.dim,
@@ -254,15 +235,15 @@ export const markdownTheme = {
 
 /** The select-list theme handed to Pi's overlay lists and the editor. */
 export const selectListTheme = {
-  selectedPrefix: style.accent,
+  selectedPrefix: ink.accent,
   selectedText: style.bold,
   description: style.dim,
-  scrollInfo: style.grey,
+  scrollInfo: ink.grey,
   noMatch: style.dim,
 };
 
 export const editorTheme = {
-  borderColor: style.grey,
+  borderColor: ink.grey,
   selectList: selectListTheme,
 };
 

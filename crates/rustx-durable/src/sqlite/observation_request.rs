@@ -1,7 +1,7 @@
 //! Structural inspection of frozen requests and segmented state sources.
 use super::{Connection, ConversationStoreError, OptionalExtension, params, sqlite_error, storage};
 use crate::observation::{
-    HEADER_PAGE_MAX, ObservationValueChunk, RequestObservationField, RequestObservationHeader,
+    ObservationValueChunk, RequestObservationField, RequestObservationHeader,
     RequestObservationPage,
 };
 use crate::sqlite::statements::FixedStatements;
