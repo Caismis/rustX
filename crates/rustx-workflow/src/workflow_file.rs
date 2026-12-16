@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod editor;
 mod expansion;
+mod seconds;
 pub use editor::*;
 
 /// Complete authored source, with the executable fields at their native YAML
@@ -169,7 +170,15 @@ fn omit_ordinary_ports(block: &mut serde_yaml_ng::Value) {
 }
 
 /// # Errors
-/// Reports excessive alias expansion or a duration rounded by YAML decoding.
-pub fn check_yaml(bytes: &[u8]) -> Result<(), &'static str> {
+/// Rejects incomplete YAML traversals and excessive alias expansion.
+pub fn check_yaml(bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
     expansion::check(bytes)
+}
+
+impl WorkflowFileDocument {
+    /// # Errors
+    /// Rejects duration literals rounded by the numeric YAML decoder.
+    pub fn check_seconds(&self, bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
+        seconds::check(&self.definition.block, bytes)
+    }
 }

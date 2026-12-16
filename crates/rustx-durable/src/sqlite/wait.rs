@@ -23,7 +23,7 @@ use rustx_types::{
 };
 use serde::{Deserialize, Serialize};
 
-const KIND: &str = "native_wait";
+const KIND: &str = "native_wait_seconds";
 const CLAIMS: &str = "agent_observation_claims";
 
 #[derive(Deserialize, Serialize)]
@@ -58,8 +58,8 @@ pub(super) fn pending_wait(
     let key = encode(&(attempt, id), KIND)?;
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=rustx_conversation_row()
-         AND kind='native_wait' AND task_key=?1 AND status='waiting')",
-        [key],
+         AND kind=?2 AND task_key=?1 AND status='waiting')",
+        [key.as_str(), KIND],
         |row| row.get(0),
     )
     .map_err(|e| crate::records::sql_error("verify wait dependency", &e))
@@ -154,8 +154,8 @@ impl NativeWaitStore for SqliteConversationStore {
         self.read_transaction(|tx| {
             tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=rustx_conversation_row()
-                 AND kind='native_wait' AND task_key=?1)",
-                [key],
+                 AND kind=?2 AND task_key=?1)",
+                [key.as_str(), KIND],
                 |row| row.get(0),
             )
             .map_err(|e| crate::records::sql_error("find native wait", &e))

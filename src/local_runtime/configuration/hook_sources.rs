@@ -444,7 +444,11 @@ mod tests {
                 .id,
             ".tmp-check"
         );
-        std::fs::write(&file, hook().replace("1000", "2000")).unwrap();
+        std::fs::write(
+            &file,
+            hook().replace("deadline_seconds = 1", "deadline_seconds = 2"),
+        )
+        .unwrap();
         let edited = revision();
         std::fs::remove_file(file).unwrap();
         let removed = revision();
@@ -524,7 +528,11 @@ mod tests {
         assert!(empty.verify().is_err());
         let before = HookSources::capture(&user, None, None).unwrap();
         assert_ne!(empty.revisions(), before.revisions());
-        std::fs::write(&path, hook().replace("1000", "1001")).unwrap();
+        std::fs::write(
+            &path,
+            hook().replace("deadline_seconds = 1", "deadline_seconds = 1.001"),
+        )
+        .unwrap();
         assert!(before.verify().is_err());
         let edited = HookSources::capture(&user, None, None).unwrap();
         assert_ne!(before.revisions(), edited.revisions());

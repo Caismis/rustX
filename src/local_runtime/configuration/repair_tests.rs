@@ -5339,7 +5339,11 @@ fn standalone_hooks_cfg3_capture_rejects_discovery_changes_after_policy_snapshot
                 .capture_application_at_boundary(&session_input(&fixture), None, move || {
                     match mutation {
                         "add" => std::fs::write(root_changed.join("new.toml"), command).unwrap(),
-                        "edit" => std::fs::write(changed, command.replace("1000", "1001")).unwrap(),
+                        "edit" => std::fs::write(
+                            changed,
+                            command.replace("deadline_seconds=1", "deadline_seconds=1.001"),
+                        )
+                        .unwrap(),
                         "delete" => std::fs::remove_file(changed).unwrap(),
                         _ => unreachable!(),
                     }

@@ -20,8 +20,8 @@ use budget::Budget;
 pub(super) use budget::HookClock;
 pub(super) use journal::{HookJournal, before_attempt_terminal};
 
-pub(in crate::sqlite) const OCCURRENCE_KIND: &str = "hook_occurrence";
-pub(in crate::sqlite) const RUN_KIND: &str = "hook_run";
+pub(in crate::sqlite) const OCCURRENCE_KIND: &str = "hook_occurrence_seconds";
+pub(in crate::sqlite) const RUN_KIND: &str = "hook_run_seconds";
 const CHANNEL: &str = "hook";
 const ORDINAL_WIDTH: usize = 20;
 

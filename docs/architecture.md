@@ -406,7 +406,9 @@ direct evidence.
 
 The store carries no on-disk format version. Opening an existing database creates
 any missing schema objects idempotently, so there is no schema version gate, no
-migration, and no shape fingerprint. The schema stores plugin provenance in MCP tool
+migration, and no shape fingerprint. Before recovery, the store rejects Conversations
+with prior-format native wait or Hook tasks. Start a new Session if you encounter
+this error. The schema stores plugin provenance in MCP tool
 origins, lifecycle hook obligations, input-gate decisions, phase budgets, and
 foreground compaction event indexes for bounded reads after restart. Durable
 Admission binds Workflow run snapshots in `documents` and `document_revisions` together with the

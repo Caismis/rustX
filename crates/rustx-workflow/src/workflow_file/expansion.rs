@@ -9,12 +9,12 @@ const ERROR: &str = "Workflow YAML expansion exceeds the 32 MiB decoder bound";
 
 struct Budget {
     remaining: std::cell::Cell<usize>,
-    invalid: std::cell::Cell<Option<&'static str>>,
+    exceeded: std::cell::Cell<bool>,
 }
 impl Budget {
     fn charge<E: serde::de::Error>(&self, bytes: usize) -> Result<(), E> {
         let Some(remaining) = self.remaining.get().checked_sub(bytes) else {
-            self.invalid.set(Some(ERROR));
+            self.exceeded.set(true);
             return Err(E::custom(ERROR));
         };
         self.remaining.set(remaining);
@@ -31,132 +31,97 @@ impl std::io::Write for &Budget {
         Ok(())
     }
 }
-#[derive(Clone, Copy)]
-enum Position {
-    Document,
-    Block,
-    Nodes,
-    Node,
-    Retry,
-    Duration(&'static str),
-    Other,
-}
-impl Position {
-    fn child(self, key: &str) -> Self {
-        match (self, key) {
-            (Self::Document, "block") | (Self::Node, "body") => Self::Block,
-            (Self::Block, "nodes") => Self::Nodes,
-            (Self::Nodes, _) => Self::Node,
-            (Self::Node, "retry") => Self::Retry,
-            (Self::Document | Self::Node, "timeout_seconds") => Self::Duration("timeout_seconds"),
-            (Self::Retry, "interval_seconds") => Self::Duration("interval_seconds"),
-            _ => Self::Other,
-        }
-    }
-}
-#[derive(Clone, Copy)]
-struct Count<'a>(&'a Budget, Position);
+struct Count<'a>(&'a Budget);
 impl Count<'_> {
-    fn scalar<E: serde::de::Error>(self, value: &impl serde::Serialize) -> Result<Position, E> {
-        serde_json::to_writer(self.0, value).map_err(E::custom)?;
-        Ok(Position::Other)
+    fn scalar<E: serde::de::Error>(self, value: &impl serde::Serialize) -> Result<(), E> {
+        serde_json::to_writer(self.0, value).map_err(E::custom)
     }
 }
 impl<'de> DeserializeSeed<'de> for Count<'_> {
-    type Value = Position;
-    fn deserialize<D: serde::Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> Result<Position, D::Error> {
-        if matches!(self.1, Position::Duration(_)) {
-            deserializer.deserialize_str(self)
-        } else {
-            deserializer.deserialize_any(self)
-        }
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
     }
 }
 impl<'de> Visitor<'de> for Count<'_> {
-    type Value = Position;
+    type Value = ();
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a bounded Workflow YAML expansion")
     }
-    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Position, E> {
-        self.scalar(&value)?;
-        if let Position::Duration(field) = self.1
-            && let Ok(number) = value.parse::<f64>()
-            && !rustx_bounded_json::decimal_round_trips(value, number)
-        {
-            self.0.invalid.set(Some(field));
-            return Err(E::custom(field));
-        }
-        Ok(self.1.child(value))
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<(), E> {
+        self.scalar(&value)
     }
-    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Position, E> {
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<(), E> {
         self.visit_str(&value)
     }
-    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Position, E> {
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<(), E> {
         self.scalar(&value)
     }
-    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Position, E> {
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<(), E> {
         self.scalar(&value)
     }
-    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Position, E> {
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<(), E> {
         self.scalar(&value)
     }
-    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Position, E> {
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<(), E> {
         self.scalar(&value)
     }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Position, E> {
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
         self.scalar(&())
     }
-    fn visit_none<E: serde::de::Error>(self) -> Result<Position, E> {
+    fn visit_none<E: serde::de::Error>(self) -> Result<(), E> {
         self.visit_unit()
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Position, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<(), A::Error> {
         self.0.charge(2)?;
-        while sequence
-            .next_element_seed(Count(self.0, Position::Other))?
-            .is_some()
-        {
+        while sequence.next_element_seed(Count(self.0))?.is_some() {
             self.0.charge(1)?;
         }
-        Ok(Position::Other)
+        Ok(())
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Position, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         self.0.charge(2)?;
-        while let Some(child) = map.next_key_seed(self)? {
+        while map.next_key_seed(Count(self.0))?.is_some() {
             self.0.charge(2)?;
-            map.next_value_seed(Count(self.0, child))?;
+            map.next_value_seed(Count(self.0))?;
         }
-        Ok(Position::Other)
+        Ok(())
     }
-    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<Position, A::Error> {
+    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<(), A::Error> {
         use serde::de::VariantAccess;
         let (_, variant) = data.variant::<IgnoredAny>()?;
-        variant.newtype_variant_seed(Count(self.0, Position::Other))
+        variant.newtype_variant_seed(Count(self.0))
     }
 }
 
-pub(super) fn check(bytes: &[u8]) -> Result<(), &'static str> {
+pub(super) fn check(bytes: &[u8]) -> Result<(), serde_yaml_ng::Error> {
     let budget = Budget {
         remaining: std::cell::Cell::new(EXPANDED_BYTES),
-        invalid: std::cell::Cell::new(None),
+        exceeded: std::cell::Cell::new(false),
     };
-    let _ = Count(&budget, Position::Document)
-        .deserialize(serde_yaml_ng::Deserializer::from_slice(bytes));
-    budget.invalid.get().map_or(Ok(()), Err)
+    let result = Count(&budget).deserialize(serde_yaml_ng::Deserializer::from_slice(bytes));
+    if budget.exceeded.get() {
+        return Err(serde::de::Error::custom(ERROR));
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::check;
     #[test]
-    fn check_authored_seconds_before_yaml_rounding() {
-        assert_eq!(
-            check(b"timeout_seconds: 0.50000000000000000001"),
-            Err("timeout_seconds")
+    fn malformed_duration_cannot_hide_excessive_alias_expansion() {
+        let yaml = format!(
+            "timeout_seconds: []\noriginal: &x '{}'\ncopies: [{}*x]",
+            "x".repeat(512 * 1024),
+            "*x,".repeat(65)
         );
-        assert_eq!(check(b"block: {nodes: {x: {body: {nodes: {y: {retry: {interval_seconds: 1.00100000000000001}}}}}}}"), Err("interval_seconds"));
-        check(b"timeout_seconds: .5\nblock: {nodes: {x: {arguments: {timeout_seconds: 0.50000000000000000001}}}}").unwrap();
+        assert!(
+            check(yaml.as_bytes())
+                .unwrap_err()
+                .to_string()
+                .contains("32 MiB")
+        );
+        assert!(check(b"timeout_seconds: [").is_err());
     }
 }

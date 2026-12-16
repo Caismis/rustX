@@ -456,3 +456,44 @@ fn rejected_identity_does_not_checkpoint_on_close() {
         assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }
 }
+
+#[test]
+fn reopen_rejects_prior_wait_and_hook_records_before_recovery() {
+    for (kind, record) in [
+        ("native_wait", r#"{"timeout_ms":500}"#),
+        ("hook_occurrence", r#"{"plan":{"phase_budget_ms":1000}}"#),
+        ("hook_run", r#"{"rule":{"deadline_ms":1000}}"#),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("conversation.sqlite");
+        let id = ConversationId::generate();
+        drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO tasks(conversation_id,kind,status,task_key,record)
+            SELECT id,?1,'waiting','prior',?2 FROM conversations",
+                [kind, record],
+            )
+            .unwrap();
+        drop(connection);
+        for result in [
+            SqliteConversationStore::open_existing(id.clone(), &path),
+            SqliteConversationStore::open_bound_existing(
+                id.clone(),
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            ),
+            SqliteConversationStore::open(id.clone(), &path),
+        ] {
+            assert!(
+                result
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("Unsupported millisecond"),
+                "{kind}"
+            );
+        }
+    }
+}

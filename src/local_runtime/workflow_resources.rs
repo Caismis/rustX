@@ -277,19 +277,20 @@ pub(super) fn parse_source(
         ))
         .at(path, format!("workflows.{id}")));
     }
-    if let Err(reason) = rustx_workflow::workflow_file::check_yaml(bytes) {
-        if matches!(reason, "timeout_seconds" | "interval_seconds") {
-            return Err(RuntimeResourceLoadError::new(format!(
-                "{reason} must be exactly representable with millisecond precision"
-            ))
-            .at(path, reason));
+    let yaml_error = |error: serde_yaml_ng::Error| {
+        let mut failure = RuntimeResourceLoadError::new(format!(
+            "cannot deserialize discovered workflow {id} at {}: {error}",
+            path.display()
+        ))
+        .at(path, "$");
+        if let Some(location) = error.location() {
+            failure.inspection.line = Some(location.line());
+            failure.inspection.column = Some(location.column());
         }
-        let mut failure = RuntimeResourceLoadError::new(reason).at(path, "$").because(
-            "reduce YAML alias expansion; source and normalized document limits are independent",
-        );
         failure.inspection.category = Some("workflow_file");
-        return Err(failure);
-    }
+        failure
+    };
+    rustx_workflow::workflow_file::check_yaml(bytes).map_err(yaml_error)?;
     let document: WorkflowFileDocument = serde_path_to_error::deserialize(serde_yaml_ng::Deserializer::from_slice(bytes)).map_err(
         |error| {
             let mut failure = RuntimeResourceLoadError::new(format!(
@@ -309,6 +310,7 @@ pub(super) fn parse_source(
             failure
         },
     )?;
+    document.check_seconds(bytes).map_err(yaml_error)?;
     document.validate().map_err(|error| {
         let mut failure = RuntimeResourceLoadError::new(error.reason.clone())
             .at(path, error.path)
