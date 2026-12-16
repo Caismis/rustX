@@ -1,3 +1,4 @@
+import { blockCss } from './blockCss';
 import { ToolInspectionButton } from './ToolCard';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
@@ -23,14 +24,14 @@ export function PresentRow({ row, inspect }: { row: PresentRowView; inspect?: ()
   return <div className="rounded-sm" data-tool-call-id={row.id} data-tool-name="present">
     <div className={toolCss.root} data-tool="present" data-state={row.phase === 'preparing' ? 'running' : row.phase} data-present-phase={row.phase}
       aria-label={row.phase === 'preparing' ? tx('tools:present.preparing') : undefined}>
-      <DisclosureRow rowClassName={toolCss.row} leadingClassName={toolCss.leading} titleClassName={toolCss.titleCls} chevronClassName={toolCss.chevron}
+      <DisclosureRow
         icon={<IconDeliverDocOutline14/>} title={tx('tools:present.title')} open={expanded && expandable} expandable={expandable}
         expandOnRowClick keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
-        collapsedContent={<><span className={toolCss.sep} aria-hidden/><span className={toolCss.summary}>
+        collapsedContent={<><span className={blockCss.separator} aria-hidden/><span className={toolCss.summary}>
           <span className="shrink-0">{tx(`tools:present.${row.phase}`)}</span>
           {row.phase !== 'preparing' && <span className="overflow-hidden text-ellipsis whitespace-nowrap ml-[8px]">{row.paths}</span>}
         </span></>}>
-        {expanded && expandable && <div className={toolCss.bodyWrap}><pre className="my-[8px] mx-0 p-[12px] rounded-[16px] bg-card text-muted-foreground whitespace-pre-wrap wrap-anywhere text-[12px]">{row.details}</pre>{inspect && <ToolInspectionButton inspect={inspect}/>}</div>}
+        {expanded && expandable && <div className={toolCss.bodyWrap}><pre className={`${blockCss.panel} ${blockCss.code} text-muted-foreground whitespace-pre-wrap wrap-anywhere`}>{row.details}</pre>{inspect && <ToolInspectionButton inspect={inspect}/>}</div>}
       </DisclosureRow>
     </div>
   </div>;

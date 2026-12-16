@@ -1,3 +1,5 @@
+import { blockCss } from '../agent/blockCss'
+import { Button } from '../../components/ui/button'
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness; see PROVENANCE.md. */
 import { useCallback, useState, type ReactNode } from 'react'
@@ -270,10 +272,10 @@ export function SearchTextBlock({ text, label, truncated, className }: { text: s
  const { copied, onCopy } = useCopyFeedback(text);
  const lines = text.split('\n');
  const { hidden, capped, headLines, tailLines } = headTailCap(lines.length, 8, expanded);
- return <div className={clsx('relative mx-0 my-[16px] text-foreground bg-muted rounded-[12px] [--dsl-search-radius:12px] [--dsl-search-line-height:22px]', className)} data-search="opaque">
- <div className="flex items-center gap-[12px] px-[14px] py-[9px] bg-muted rounded-t-[12px]"><span className="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap [font:var(--type-xs-13)] text-muted-foreground">{label}{truncated ? tx('common:search-block.bounded-output') : ''}</span><button type="button" className="flex-none bg-transparent border-none p-0 m-0 text-muted-foreground cursor-pointer [font:var(--type-xs-13)]" onClick={onCopy}>{copied ? tx('common:search-block.copied') : tx('common:search-block.copy')}</button></div>
- <div className="pt-[8px] pr-[14px] pb-[12px] pl-0 [font:var(--type-markdown-code-block)] overflow-x-auto overflow-y-hidden">{(capped ? lines.slice(0, headLines) : lines).map((line, index) => <div key={index}>{line}</div>)}
- {hidden > 0 && <button type="button" className="block w-full px-[14px] py-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-muted-foreground" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? tx('common:search-block.collapse') : tx('common:search-block.show-value-more-lines', { p0: hidden })}</button>}
+ return <div className={clsx('relative text-foreground', className)} data-search="opaque">
+ <div className="flex items-center gap-[12px] px-[14px] py-[9px] border-b"><span className="flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap [font:var(--type-xs-13)] text-muted-foreground">{label}{truncated ? tx('common:search-block.bounded-output') : ''}</span><Button variant="ghost" size="xs" onClick={onCopy}>{copied ? tx('common:search-block.copied') : tx('common:search-block.copy')}</Button></div>
+ <div data-tool-output className={clsx(blockCss.output, '[&>div]:whitespace-pre [&>div]:min-h-[1lh]')}>{(capped ? lines.slice(0, headLines) : lines).map((line, index) => <div key={index}>{line}</div>)}
+ {hidden > 0 && <button type="button" className="block w-full py-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? tx('common:search-block.collapse') : tx('common:search-block.show-value-more-lines', { p0: hidden })}</button>}
  {capped && lines.slice(-tailLines).map((line, index) => <div key={`tail:${index}`}>{line}</div>)}
  </div>
  </div>;

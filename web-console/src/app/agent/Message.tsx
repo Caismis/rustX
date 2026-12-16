@@ -1,5 +1,6 @@
 import {isPlainMessageKind} from '../../../../protocol/app-server/message-kind';
 import { isContextInjection } from '../../bindings/agent-status';
+import { blockCss } from '../../presentation/agent/blockCss';
 import { InboundMessage, isUserBubble } from './InboundMessage';
 import { AgentConversationContext } from './subagent-context';
 import { useConversationPreferences } from '../conversation-preferences';
@@ -26,9 +27,9 @@ export function Content({ blocks, messageId, markdown = false, streaming = false
     if (block.type === 'uploaded_file') return <MessageFile key={`${block.batch_id}/${block.name}/${index}`} name={block.name}/>;
     if (block.type === 'image' || block.type === 'file') return <Artifact key={block.artifact_id} id={block.artifact_id} image={block.type === 'image'} mimeType={block.type === 'file' ? block.mime_type ?? undefined : undefined} name={(block.type === 'image' ? block.alt : block.name) ?? undefined} messageAttachment={messageAttachments}/>;
     if (block.type === 'reasoning') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text ?? ''} markdown={markdown} streaming={streaming} aborted={aborted} renderText={text => <Reasoning text={text} running={streaming} hidden={reasoningHidden} preview={streaming || preferences.transcriptMode !== 'compact'}/>}/>;
-    if (block.type === 'refusal') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} aborted={aborted} renderText={text => <p>{text}</p>}/>;
+    if (block.type === 'refusal') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} aborted={aborted} renderText={text => <p className={`${blockCss.prose} m-0 wrap-anywhere whitespace-pre-wrap`}>{text}</p>}/>;
     if (block.type === 'tool_call') {
-      if (aborted) return <p key={blockIndex}>{tx('agent:message.tool-proposed', { name: block.name })}</p>;
+      if (aborted) return <p className={`${blockCss.detail} m-0 wrap-anywhere text-muted-foreground`} key={blockIndex}>{tx('agent:message.tool-proposed', { name: block.name })}</p>;
       const indexInMessage='block_index' in block?block.block_index:index;
       const id = 'block_index' in block ? block.call_id : block.id;
       const tool = tools.find(tool => tool.block_index === indexInMessage && (id==null||tool.call_id==null||tool.call_id===id) && (block.tool_id==null||tool.tool_id==null||tool.tool_id===block.tool_id));
@@ -60,7 +61,7 @@ export function Message({ message, tools = [], actions, editor, streaming = fals
   // Results belong to the native call projection; Context injections are
   // Harness hidden rows, whose content Trace keeps.
   if (message.role === 'tool' || isContextInjection(message)) return null;
-  if (message.role === 'user' && !isPlainMessageKind(message.kind)) return <details><summary>{tx('agent:message.context')}{' '}{Object.keys(message.kind)[0]}</summary><Content messageId={message.id} blocks={message.content} markdown/></details>;
+  if (message.role === 'user' && !isPlainMessageKind(message.kind)) return <details className={blockCss.detail}><summary className={`${blockCss.rowText} text-muted-foreground cursor-pointer`}>{tx('agent:message.context')}{' '}{Object.keys(message.kind)[0]}</summary><Content messageId={message.id} blocks={message.content} markdown/></details>;
   if (message.role === 'user' && !isUserBubble(message, receiver?.parent_agent_id)) return <InboundMessage message={message}/>;
   return message.role === 'user' ? <UserMessageContent message={message} label={tx(message.source === 'human' ? 'agent:message.your-message' : 'common:subagents.parent-message')} actions={actions} editor={editor}/>
     : <AssistantMessage label={tx(stopped ? 'agent:message.incomplete-response' : streaming ? 'agent:agent-transcript.streaming-response' : 'agent:message.assistant-response')} stopped={stopped ? tx('agent:turn-process.stopped') : undefined} actions={actions}><Content messageId={message.id} blocks={blocks ?? message.content} markdown tools={tools} streaming={streaming} aborted={message.aborted} reasoningHidden={reasoningHidden} include={include}/></AssistantMessage>;

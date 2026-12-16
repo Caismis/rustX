@@ -8,6 +8,7 @@ import { useTranslation } from '../../locale/react';
 import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { AgentTranscript } from './AgentTranscript';
 import { JournalSourceProvider, useObservationSource } from './ObservationSource';
+import { blockCss } from '../../presentation/agent/blockCss';
 import { chatCss } from '../../presentation/agent/chatCss';
 import { currentTurnLocation } from './turn-rail-items';
 import { TurnNavigation } from './TurnNavigator';
@@ -54,6 +55,8 @@ export function SubagentChat({ client, sessionId, admission, agent, snapshot, wo
       }}/>}
   >
     {snapshot && <JournalSourceProvider historical={!!reading.history?.window} source={source} content={transcriptContent(reading.history, source?.content ?? [])} messages={snapshot.messages} transcript={snapshot.transcript} history={reading.history?.page}><AgentTranscript snapshot={snapshot} workflows={!reading.history?.window ? workflows ?? snapshot.workflows : undefined} history={reading.history} loadEarlier={() => { viewport.current?.beginNavigation(); void reader?.loadEarlier(); }} loadLater={() => reader?.loadLater()} historicalDisabled/></JournalSourceProvider>}
-    <div className={chatCss.column}>{children}</div>
+    <div className={`${chatCss.column} ${blockCss.detail} text-muted-foreground wrap-anywhere [&>[role=alert]]:text-destructive-foreground [&>small]:text-[length:inherit]`}>
+      {children}
+    </div>
   </ChatViewport>;
 }

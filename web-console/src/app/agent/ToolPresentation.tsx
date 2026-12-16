@@ -1,9 +1,11 @@
+import { McpTools, McpCall } from './McpCall';
+import { McpIcon } from '../resources/mcp/McpIcon';
 import { useContext, type ReactNode } from 'react';
 import { useTranslation } from '../../locale/react';
 import { jobStateLabel } from '../../bindings/status-labels';
 import { GoalActivity, goalActivityLabel } from './GoalActivity';
 import { LinkedJob } from './LinkedJob';
-import { readImageName, toolCard, type CardTool } from '../../bindings/tools';
+import { readImageName, toolCard, toolState, type CardTool } from '../../bindings/tools';
 import { askUserRecord, askUserRow } from '../../bindings/ask-user';
 import { questionPanelKey, useQuestionPanels } from './QuestionPanels';
 import { AgentConversationContext } from './subagent-context';
@@ -18,12 +20,13 @@ import { ToolArtifacts } from '../components/Artifact';
 import { DomainActivity, domainActivity } from './DomainActivity';
 
 /** Shared presentation receives only the native facts needed by a card. */
-export function ToolPresentation({ tool, inspect, disclosure, onExpand, placeholder, panelId, titleOverride, icon }: {
+export function ToolPresentation({ tool, inspect, disclosure, onExpand, placeholder, panelId, titleOverride, sourceName, icon }: {
   tool: CardTool; inspect?: () => Promise<void>; disclosure?: { open: boolean; toggle: () => void };
-  onExpand?: () => void; placeholder?: ReactNode; panelId: string; titleOverride?: string; icon?: ReactNode;
+  onExpand?: () => void; placeholder?: ReactNode; panelId: string; titleOverride?: string; sourceName?: string; icon?: ReactNode;
 }) {
   const tx = useTranslation(), openFile = useContext(FileLinks);
   const panels = useQuestionPanels(), agent = useContext(AgentConversationContext);
+  const catalog = useContext(McpTools);
   const goal = goalActivityLabel(tx, tool);
   if (goal !== undefined) return <GoalActivity inspect={inspect} tool={tool} label={goal}/>;
   if (domainActivity(tool)) return <DomainActivity tool={tool} inspect={inspect}/>;
@@ -38,6 +41,19 @@ export function ToolPresentation({ tool, inspect, disclosure, onExpand, placehol
   }
   if (tool.tool_id === 'tool-present') return <PresentRow inspect={inspect} row={presentRow(tool)}/>;
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
+  const identity = tool.tool_id ? catalog.get(tool.tool_id) : undefined;
+  const server = identity?.server ?? (tool.tool_id?.startsWith('mcp:sha256:') && !sourceName?.startsWith('python:') ? sourceName : undefined);
+  if (server) {
+    const name = identity?.name ?? tool.name;
+    const state = toolState(tool, body?.status.type);
+    const status = body?.status.type === 'timed_out' ? tx('tools:code-mode.timed-out')
+      : body?.status.type === 'denied' ? tx('tools:code-mode.denied') : tx(`common:state.${state}`);
+    return <ToolCard disclosure={disclosure} onExpand={onExpand} inspect={inspect}
+      tool={{ id: tool.call_id ?? undefined, state, nativeName: tool.name, variant: 'generic', icon: icon ?? <McpIcon size={14}/>, title: name,
+        summary: sourceName ? server : `${server} · ${status}`, artifacts: body && <ToolArtifacts result={body}/> }}
+      body={<McpCall argumentView={placeholder} server={server} name={name} raw={tool.state.arguments} result={body}
+        status={status} progress={!body && tool.state.type === 'running' ? tool.state.progress : undefined}/>}/>;
+  }
   const view = toolCard(tool);
   const snapshot = tool.tool_id === 'tool-todo-write' ? body?.todo_effects?.[0]?.snapshot : undefined;
   const details = view.state === 'success' && body?.status.type === 'success'

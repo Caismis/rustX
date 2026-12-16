@@ -4,7 +4,13 @@ import { useState } from 'react';
 import { codeModeDomain, codeModeSource } from '../../../../protocol/app-server/code-mode';
 import { toolCard } from '../../bindings/tools';
 import { useTranslation } from '../../locale/react';
-import { ToolCard } from '../../presentation/agent/ToolCard';
+import { Button } from '../../components/ui/button';
+import { blockCss } from '../../presentation/agent/blockCss';
+import { toolCss } from '../../presentation/agent/toolCss';
+import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
+import { IconCodeOutline16 } from '../../presentation/primitives/icons';
+import { CodeModeStatus } from './CodeModeStatus';
+import { ToolInspectionButton } from '../../presentation/agent/ToolCard';
 import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { ToolArtifacts } from '../components/Artifact';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
@@ -47,7 +53,7 @@ export function CodeModeTool({ tool: projected, disclosure }: {
   const tool = (shouldRead ? resolved?.tool : undefined) ?? projected;
   const collection = shouldRead && open ? resolved?.view : undefined;
   const result = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
-  const view = toolCard(tool);
+  const view = toolCard(result ? { ...tool, state: { type: 'settled', arguments: tool.state.arguments, result } } : tool);
   const run = useCodeModeRun({ identity, revision: revision == null ? undefined : String(revision), children: open,
     inline: tool.code_mode, read: reader });
   const control = run.value?.control ?? tool.code_mode?.control_failure;
@@ -62,31 +68,48 @@ export function CodeModeTool({ tool: projected, disclosure }: {
     setLocalChoice(undefined);
   } : undefined;
   const code = codeModeSource(input.tool.state.arguments || tool.state.arguments);
-  const progress = tool.state.type === 'running' ? tool.state.progress?.message : undefined;
-  const status = control ? tx('tools:code-mode.control-failed')
+  const progress = !result && tool.state.type === 'running' ? tool.state.progress?.message : undefined;
+  const status = control != null ? tx('tools:code-mode.control-failed')
     : progress === 'Waiting for a tool' ? tx('tools:code-mode.waiting')
     : progress === 'Resuming script' ? tx('tools:code-mode.resuming')
+    : result?.status.type === 'denied' ? tx('tools:code-mode.denied')
+    : result?.status.type === 'timed_out' ? tx('tools:code-mode.timed-out')
     : tx(`common:state.${view.state}`);
-  const summary = [status, total == null ? undefined : tx('tools:code-mode.count', { count: total }),
-    result?.duration_ms == null ? undefined : tx('tools:code-mode.duration', { duration: result.duration_ms })].filter(Boolean).join(' · ');
-  return <ToolCard inspect={inspect} disclosure={{ open, toggle: () => {
+  const toggle = () => {
     if (!open || choice === 'automatic') input.expand();
     if (disclosure) disclosure.toggle();
     else setLocalChoice(open ? 'closed' : 'open');
-  } }} tool={{ ...view, variant: 'code', title: tx('tools:code-mode.title'), summary, state: control ? 'failure' : view.state,
-    artifacts: result ? <ToolArtifacts result={result}/> : undefined }} body={<div ref={commitAutomatic} className="flex flex-col gap-3">
-      {input.original ? <OriginalViewer source={input.original} owned={input.owned}/> : input.pending ? <p role="status">{tx('common:activity.loading')}</p> : input.error ? <p role="alert">{input.error} <button type="button" onClick={input.retry}>{tx('agent:message.retry-tool')}</button></p>
-        : typeof code === 'string' ? <CodeBlock code={code} lang="javascript" copyLabel={tx('tools:tool-card.copy')} copiedLabel={tx('tools:tool-card.copied')}/>
+  };
+  const copy = { copyLabel: tx('tools:tool-card.copy'), copiedLabel: tx('tools:tool-card.copied') };
+  return <div data-tool-call-id={view.id} data-tool-renderer="code" data-tool-name={tool.name}>
+    <DisclosureRow icon={<IconCodeOutline16 size={14}/>} title={tx('tools:code-mode.title')}
+      open={open} expandable expandOnRowClick keepContentWhenOpen onToggle={toggle}
+      running={control == null && view.state === 'running' && progress !== 'Waiting for a tool'}
+      collapsedContent={<>
+        {total != null && <><span className={blockCss.separator} data-shimmer-decoration aria-hidden/>
+          <span className={blockCss.summary}>{tx('tools:code-mode.count', { count: total })}</span></>}
+        <span className={blockCss.separator} data-shimmer-decoration aria-hidden/>
+        <CodeModeStatus state={control != null ? 'failure' : view.state} label={status} duration={result?.duration_ms}/>
+      </>}>
+      <div ref={commitAutomatic} className={toolCss.bodyWrap}>
+        {input.original ? <OriginalViewer source={input.original} owned={input.owned}/>
+          : input.pending ? <p role="status">{tx('common:activity.loading')}</p>
+          : input.error ? <p role="alert">{input.error} <Button size="xs" variant="ghost" onClick={input.retry}>{tx('agent:message.retry-tool')}</Button></p>
+          : typeof code === 'string' ? <div className={toolCss.bodyScroll}><CodeBlock code={code} lang="javascript" {...copy}/></div>
           : <p>{tx('tools:code-mode.source-unavailable')}</p>}
-      {(ready || tool.code_mode) && <CodeModeChildren run={run} parent={tool.occurrence} messageId={tool.message_id}/>}
-      {!progress && view.output && <pre className="whitespace-pre-wrap break-words">{view.output}</pre>}
-      {collection?.originals.map((original, index) => <OriginalViewer key={index} source={original} owned={input.owned}/>)}
-      {collection?.pages.map(({domain, total, offset, next}) => <div key={domain}>
-        {offset > 0 && <button type="button" onClick={() => move({identity, position: {domain, total, offset: 0}})}>↤</button>}
-        {offset} / {total}
-        {next !== undefined && <button type="button" onClick={() => move({identity, position: {domain, total, offset: next}})}>→</button>}
-      </div>)}
-      {tool.committed_result_deferred && !view.output && <p>{tx('tools:code-mode.details-unavailable')}</p>}
-      {control && <p role="alert" className="whitespace-pre-wrap break-words">{control}</p>}
-    </div>}/>;
+        {(ready || tool.code_mode) && <CodeModeChildren run={run} parent={tool.occurrence} messageId={tool.message_id}/>}
+        {result && view.output && <div className={toolCss.bodyScroll}><CodeBlock code={view.output} toolbarLabel={tx('tools:tool-card.out')} {...copy}/></div>}
+        {collection?.originals.map((original, index) => <OriginalViewer key={index} source={original} owned={input.owned}/>)}
+        {collection?.pages.map(({domain, total, offset, next}) => <div key={domain} className={`${blockCss.caption} flex items-center gap-2`}>
+          {offset > 0 && <Button size="xs" variant="ghost" aria-label={tx('workspace:folder-browser.first')} onClick={() => move({identity, position: {domain, total, offset: 0}})}>↤</Button>}
+          {offset} / {total}
+          {next !== undefined && <Button size="xs" variant="ghost" aria-label={tx('common:activity.next-page')} onClick={() => move({identity, position: {domain, total, offset: next}})}>→</Button>}
+        </div>)}
+        {tool.committed_result_deferred && !view.output && <p>{tx('tools:code-mode.details-unavailable')}</p>}
+        {control && <p role="alert" className={`${blockCss.result} whitespace-pre-wrap wrap-anywhere text-destructive-foreground`}>{control}</p>}
+        {result && <ToolArtifacts result={result}/>}
+        {inspect && <ToolInspectionButton inspect={inspect}/>}
+      </div>
+    </DisclosureRow>
+  </div>;
 }

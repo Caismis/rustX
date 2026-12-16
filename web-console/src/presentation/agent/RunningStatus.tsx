@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from Harness; see PROVENANCE.md. */
+import { blockCss } from './blockCss';
 import { memo, useEffect, useState } from 'react';
 import { useTranslation } from '../../locale/react';
 import { TextShimmer } from '../primitives/TextShimmer';
@@ -21,9 +22,9 @@ export const RunningStatus = memo(function RunningStatus({ startTime, holding = 
     : tx('agent:duration.minutes-seconds', { m: Math.floor(seconds / 60), s: seconds % 60 });
   const label = duration === undefined ? tx('agent:turn-process.deep-diving') : tx('agent:copy.deep-diving-for-value', { p0: duration });
   return <div className={chatCss.runningCls} data-chat-running data-holding={holding ? '' : undefined} aria-hidden={holding || undefined}>
-    {holding ? null : <span className={chatCss.runningAnnouncement} role="status" aria-live="polite" aria-atomic="true">{tx('agent:turn-process.deep-diving')}</span>}
+    {holding ? null : <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{tx('agent:turn-process.deep-diving')}</span>}
     <span className={chatCss.runningDivider} aria-hidden="true" />
-    <span className={chatCss.runningContent}><RunningWhaleTail /><TextShimmer active={!holding} className={chatCss.runningText}>{label}</TextShimmer></span>
+    <span className={chatCss.runningContent}><span className={blockCss.leading}><RunningWhaleTail /></span><TextShimmer active={!holding} className="min-w-0">{label}</TextShimmer></span>
   </div>;
 });
 
@@ -31,8 +32,8 @@ export const RunningStatus = memo(function RunningStatus({ startTime, holding = 
  * animation or work label. */
 export function PausedStatus({ label }: { label: string }) {
   return <div className={chatCss.runningCls} data-chat-running="paused">
-    <span className={chatCss.runningAnnouncement} role="status" aria-live="polite" aria-atomic="true">{label}</span>
+    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{label}</span>
     <span className={chatCss.runningDivider} aria-hidden="true" />
-    <span className={chatCss.runningContent} aria-hidden="true"><span className={chatCss.runningText}>{label}</span></span>
+    <span className={chatCss.runningContent} aria-hidden="true"><span className="min-w-0">{label}</span></span>
   </div>;
 }

@@ -5816,3 +5816,19 @@ summary. [The archived reference map, hashes, visual evidence and validation](ht
 describe the adapters and necessary native differences, including separate
 primary occupancy and Auxiliary usage. Web notices retain the DeepSeek MIT
 notice; the terminal adaptation carries Pi's separate notice in `tui`.
+
+## Conversation message metrics
+
+Read-only design reference at DeepSeek Harness
+`d87fa15ef2c744cab21b4684eb7bd3d882c36a39` (MIT, copyright 2026 DeepSeek).
+Under `packages/client`, the references are `ui-theme/src/styles/gradient-shadow-text.css`,
+`ui-chat/src/client/chat/{MessageItem,ReasoningRow,TurnProcessNodeView}.module.css`,
+`ui-primitives`' DisclosureRow and `ui-tool/src/client/tool/components/ToolRow.module.css`.
+The rustX roles retain the reading column proportions and icon alignment, with
+minimum text and target sizes, coss surfaces and independent result controls.
+Existing derived files retain their per-file source pins in `source-inventory.json`.
+
+For specialized results we also studied the same revision's
+`ui-tool/src/client/tool/components/ProgramCallRow`, `ui-agent-team`,
+`ui-subagent` and `ui-workflow-run` under `packages/client`. The RustX views
+use native tool identities, child activation receipts and workflow visits.

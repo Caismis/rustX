@@ -8,7 +8,7 @@ export const terminalBlockCss = {
  cwd: 'flex-none text-muted-foreground',
  command: 'min-w-0 text-foreground overflow-hidden text-ellipsis whitespace-(--dsl-terminal-command-whitespace,pre) wrap-anywhere',
  status: 'flex-none sticky top-0 h-(--dsl-terminal-line-height) text-destructive-foreground',
- copyButton: 'flex-none sticky top-0 bg-muted border-none p-0 m-0 text-muted-foreground cursor-pointer [font:var(--type-xs-13)] [line-height:var(--dsl-terminal-line-height)]',
+ copyButton: 'sticky top-0 text-muted-foreground',
  output: 'max-h-(--dsl-terminal-output-max-height,none) pt-[12px] pr-[14px] pb-[12px] pl-0 [font:var(--dsl-terminal-font)] overflow-auto [&::-webkit-scrollbar-thumb]:border-2 [&::-webkit-scrollbar-thumb]:border-transparent [&::-webkit-scrollbar-thumb]:bg-clip-padding [&::-webkit-scrollbar-thumb]:rounded-[6px] [&::-webkit-scrollbar-track]:m-[6px]',
  line: 'min-h-(--dsl-terminal-line-height) whitespace-(--dsl-terminal-line-whitespace,pre) wrap-anywhere',
  expand: '[font:inherit] block w-full p-0 border-none bg-transparent text-muted-foreground cursor-pointer text-left hover:text-muted-foreground',

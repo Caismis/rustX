@@ -1,3 +1,4 @@
+import { blockCss } from '../../presentation/agent/blockCss';
 import { statusIdentity } from '../../../../protocol/app-server/projection';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ContextInjectionRow chrome; native status semantics. See PROVENANCE.md. */
@@ -21,11 +22,11 @@ export function AgentStatusAnnotation({ status }: { status: AgentStatusView }) {
   const facets = agentStatusFacets(tx, status);
   const summary = agentStatusSummary(tx, status);
   return <div className="self-start max-w-full min-w-0 text-muted-foreground" role="note" aria-label={tx('agent:agent-status.agent-status')} data-agent-status={statusIdentity(status)}>
-    <DisclosureRow rowClassName="min-h-[24px] [font-size:var(--dsh-content-font-size-secondary,13px)] leading-[calc(24px+var(--dsh-content-font-delta,0px))]" leadingClassName="text-muted-foreground" titleClassName="flex-none font-medium text-muted-foreground" chevronClassName="text-muted-foreground"
+    <DisclosureRow
       icon={<IconContextInjectionOutline16 size={14} />} title={tx('agent:agent-status.agent-status')} open={expanded} expandable={facets.length > 0} expandOnRowClick
       keepContentWhenOpen onToggle={() => setExpanded(value => !value)}
-      collapsedContent={summary ? <><span className="flex-none w-[2px] h-[2px] mx-[8px] my-0 rounded-sm bg-[var(--muted-foreground)]" aria-hidden/><span className="flex-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{summary}</span></> : undefined}>
-      <dl className="flex flex-col gap-[2px] mt-[4px] mr-0 mb-0 ml-[calc(22px+var(--dsh-content-font-delta,0px))] p-0 [font-size:var(--dsh-content-font-size-secondary,13px)] leading-[calc(24px+var(--dsh-content-font-delta,0px))]">{facets.map(facet => <div key={facet.kind} className="flex gap-[8px] min-w-0" data-status-section={facet.kind}>
+      collapsedContent={summary ? <><span className={blockCss.separator} aria-hidden/><span className={blockCss.summary}>{summary}</span></> : undefined}>
+      <dl className={`${blockCss.inset} ${blockCss.detail} flex flex-col gap-1 m-0`}>{facets.map(facet => <div key={facet.kind} className="flex gap-[8px] min-w-0" data-status-section={facet.kind}>
         <dt className="flex-none min-w-[72px] text-muted-foreground">{facet.label}</dt>
         <dd className="flex flex-col min-w-0 m-0 wrap-anywhere">{facet.values.map((value, index) => <span key={index}>{value}</span>)}</dd>
       </div>)}</dl>

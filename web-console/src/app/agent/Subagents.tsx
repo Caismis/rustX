@@ -8,6 +8,9 @@ import { useAgentCatalog } from './useAgentCatalog';
 import { SubagentMenu } from './SubagentCatalog';
 import { SubagentObservationNotice } from './SubagentObservationNotice';
 import { AgentCard } from '../components/ActivityCards';
+import { agentDot, agentStatus } from './subagent-state';
+import { StateDot } from '../../presentation/primitives/StateDot';
+import { blockCss } from '../../presentation/agent/blockCss';
 import { conversationCss } from '../../presentation/agent/conversationCss';
 
 import { SubagentContext as Context, useSubagents } from './subagent-context';
@@ -160,7 +163,7 @@ export function SubagentHeader({ title }: { title: string }) {
   const count = (scope.catalog?.total ?? siblings.length) + workflowEntries.length;
   const countLabel = limited && count === 0 ? tx('common:subagents.records') : tx(limited ? 'common:subagents.count-at-least' : 'common:subagents.count', { count });
   return <div className="flex flex-1 items-center gap-[10px] min-w-0">
-    {selected ? <><button type="button" className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[min(360px,40%)] max-[640px]:max-w-[35%] inline-flex items-center min-w-0 min-h-[28px] px-[2px] py-[3px] border-0 bg-transparent text-muted-foreground cursor-pointer text-[14px] hover:text-foreground" onClick={() => open()}>{title}</button><span className="text-muted-foreground">/</span>
+    {selected ? <><button type="button" className="overflow-hidden text-ellipsis whitespace-nowrap max-w-[min(360px,40%)] max-[640px]:max-w-[35%] inline-flex items-center min-w-0 min-h-[28px] px-[2px] py-[3px] border-0 bg-transparent text-muted-foreground cursor-pointer hover:text-foreground" onClick={() => open()}>{title}</button><span className="text-muted-foreground">/</span>
       {ancestors.map(agent => <span key={agent.agent_id} className="inline-flex items-center gap-[10px] min-w-0"><SubagentMenu agents={agents.filter(sibling => sibling.parent_agent_id === agent.parent_agent_id)} selected={agent.agent_id} label={agent.title} openTitle={() => open(agent.agent_id)} openChild={open}/><span className="text-muted-foreground">/</span></span>)}
       <SubagentMenu agents={scope.oneShot?.has(selected.agent_id) ? [] : siblings} workflowChildren={workflowSiblings} selected={selected.agent_id} label={selected.title} openChild={open}/>
       {!!children.length && <SubagentMenu agents={children} label={tx('common:subagents.count', { count: children.length })} openChild={open}/>}</>
@@ -168,11 +171,24 @@ export function SubagentHeader({ title }: { title: string }) {
         {(count > 0 || limited) && <SubagentMenu catalog={scope.catalog} agents={siblings} workflowChildren={workflowEntries} limited={limited} label={countLabel} openChild={open}/>}</>}
   </div>;
 }
+function ChildProgress({ agent, embedded = false }: { agent: RuntimeClientAgent; embedded?: boolean }) {
+  const tx = useTranslation();
+  const calls = agent.observation.counters.tool_executions;
+  return <div className={`${blockCss.row} ${blockCss.rowText} shrink-0 px-3 ${embedded ? '' : 'min-[601px]:hidden'}`}>
+    <span className={blockCss.leading}><StateDot state={agentDot(agent)} size={14}/></span>
+    <span role="status">{agentStatus(agent, tx)}</span>
+    {calls > 0 && <><span className={blockCss.separator}/><span className={`${blockCss.summary} tabular-nums`}>
+      {tx(calls === 1 ? 'trajectory:summary.tool-calls.one' : 'trajectory:summary.tool-calls.other', { count: calls })}
+    </span></>}
+  </div>;
+}
+
 /** Eight resident Child views retain drafts until explicitly closed. */
 export function SubagentSurface({ children, mode = 'chat' }: { children: ReactNode; mode?: 'chat' | 'trajectory' }) {
   const scope = useSubagents(), tx = useTranslation();
   return <>{scope?.full && <p role="status">{tx('common:subagents.view-capacity')}</p>}{scope?.headerError && <p role="alert">{scope.headerError}</p>}<div className="contents [&[hidden]]:hidden" hidden={!!scope?.selected}>{children}</div>
     {scope?.opened.map(agent => <div key={`${scope.sessionId}:${agent.agent_id}`} hidden={scope.selected?.agent_id !== agent.agent_id} className={`${conversationCss.scrollBody} [&[hidden]]:hidden`} data-conversation-scroll>
+      <ChildProgress agent={agent}/>
       <AgentCard oneShot={scope.oneShot?.has(agent.agent_id)} close={() => scope.close(agent.agent_id)} onMode={scope.onMode} mode={mode} visible={scope.selected?.agent_id === agent.agent_id} agent={agent} metrics={scope.metrics[agent.agent_id]} metricsError={scope.metricErrors[agent.agent_id]} client={scope.client} sessionId={scope.sessionId}/>
     </div>)}</>;
 }
@@ -228,6 +244,7 @@ function SubagentAsideView({ agent, visible, oneShot }: { agent: RuntimeClientAg
   }, [scope.observeWorkflow, visible, agent]);
   return <section className={`conversation-panel ${conversationCss.body} ${conversationCss.embeddedBody}`} data-content-phase="active">
     <div className={conversationCss.tabs} role="tablist" aria-label={tx('agent:conversation-header.conversation-view')}>{(['chat', 'trajectory'] as const).map(value => <button type="button" key={value} role="tab" aria-selected={value === mode} className={`${conversationCss.tab} ${value === mode ? conversationCss.tabActive : ''}`} onClick={() => setMode(value)}>{tx(value === 'chat' ? 'agent:conversation-header.chat' : 'agent:conversation-header.trajectory')}</button>)}</div>
+    <ChildProgress agent={agent} embedded/>
     <div className={`${conversationCss.scrollBody} relative h-full min-h-0`} data-conversation-scroll><AgentCard oneShot={oneShot} onMode={setMode} mode={mode} embedded visible={visible} agent={agent} metrics={scope.metrics[agent.agent_id]} metricsError={scope.metricErrors[agent.agent_id]} client={scope.client} sessionId={scope.sessionId}/></div>
   </section>;
 }

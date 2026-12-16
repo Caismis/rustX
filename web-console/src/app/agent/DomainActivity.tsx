@@ -1,6 +1,8 @@
 import { parseModelToolCall } from '../../../../protocol/app-server/model-tool-call';
 import { IconAgentPresetOutline16, IconChecklistOutline14 } from '../../presentation/primitives/icons';
-import { subagentToolDetails } from '../../bindings/subagent-tool-details';
+import { blockCss } from '../../presentation/agent/blockCss';
+import { StateDot } from '../../presentation/primitives/StateDot';
+import { subagentToolDetails, type AgentToolDetails } from '../../bindings/subagent-tool-details';
 import { useSubagents } from './subagent-context';
 import { useTranslation } from '../../locale/react';
 import type { TranslationKey } from '../../locale/translation';
@@ -27,23 +29,47 @@ export function DomainActivity({ tool, inspect }: { tool: CardTool; inspect?: ()
   const tx = useTranslation(), scope = useSubagents();
   const domain = domainActivity(tool)!, view = toolCard(tool);
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
-  let details = view.state === 'success' && body?.status.type === 'success' ? recordedToolDetails(tool.tool_id, body.content, tx) : undefined;
-  const result = subagentToolDetails(tool);
-  const jobId = parseModelToolCall(tool.state.arguments)?.arguments.job_id;
-  const target = typeof jobId === 'string' ? jobId : undefined;
-  if (domain.domain === 'agent' && view.state === 'success' && body?.status.type === 'success') {
-    if (result.items.length || result.count === 0) details = {
-      items: result.items.map(item => ({ title: item.name ?? item.agentId ?? item.text ?? '',
-        agentId: item.agentId && scope?.agents.some(agent => agent.agent_id === item.agentId) ? item.agentId : undefined,
-        subtitle: item.name ? item.agentId : undefined, description: item.name || item.agentId ? item.text : undefined,
-        badge: item.status ? { label: tx(item.status), tone: item.tone === 'done' ? 'success' : item.tone === 'error' ? 'error' : item.tone === 'warning' ? 'warning' : item.tone === 'ongoing' ? 'info' : 'neutral' } : undefined,
-      })),
-      summary: result.count !== undefined ? tx('common:subagents.count', { count: result.count }) : result.task ?? result.target,
-      empty: tx('common:subagents.empty'),
-    };
+  if (domain.domain === 'agent') {
+    const receipt = subagentToolDetails(tool);
+    const { count, items, task, target } = receipt;
+    const running = receipt.running ?? 0;
+    const status = items[0]?.status;
+    const summary = count !== undefined
+      ? [tx('common:subagents.count', { count }), running > 0 && tx('tools:agents.running', { count: running })].filter(Boolean).join(' · ')
+      : tool.tool_id === 'tool-wait_agent' && status ? [target, tx(status)].filter(Boolean).join(' · ')
+      : task ?? target ?? '';
+    return <div data-activity-domain="agent"><ToolCard inspect={inspect}
+      tool={{ ...view, icon: <IconAgentPresetOutline16 size={14}/>, title: tx(domain.title),
+        summary: view.state === 'success' || view.state === 'running' ? summary : view.summary }}
+      body={items.length || count === 0 ? <AgentReceipt receipt={receipt}/> : undefined}/></div>;
   }
-  return <div data-activity-domain={domain.domain}><ToolCard inspect={inspect} onOpenAgent={id => scope?.open(id)} tool={{ ...view,
-    icon: domain.domain === 'job' ? <IconChecklistOutline14/> : <IconAgentPresetOutline16 size={14}/>,
-    title: tx(domain.title), details, summary: details?.summary ?? details?.empty ?? (view.state === 'failure' || view.state === 'uncertain' || view.state === 'cancelled' ? view.summary : result.task ?? result.target ?? target ?? ''),
-  }}/></div>;
+  const details = view.state === 'success' && body?.status.type === 'success'
+    ? recordedToolDetails(tool.tool_id, body.content, tx) : undefined;
+  const job = parseModelToolCall(tool.state.arguments)?.arguments.job_id;
+  return <div data-activity-domain="job"><ToolCard inspect={inspect} onOpenAgent={id => scope?.open(id)}
+    tool={{ ...view, icon: <IconChecklistOutline14/>, title: tx(domain.title), details,
+      summary: details?.summary ?? details?.empty ?? (typeof job === 'string' && !view.summary ? job : view.summary) }}/></div>;
+}
+
+function AgentReceipt({ receipt }: { receipt: AgentToolDetails }) {
+  const tx = useTranslation(), scope = useSubagents();
+  if (!receipt.items.length) return <p className={blockCss.inset}>{tx('common:subagents.empty')}</p>;
+  return <ul data-agent-receipt className={`${blockCss.result} ${blockCss.detail} max-h-[min(360px,45vh)] list-none divide-y overflow-auto rounded-lg border bg-card p-0`}>
+    {receipt.items.map(({ name, agentId, text, status, tone }, index) => {
+      const title = name ?? agentId;
+      const link = agentId && scope?.agents.some(agent => agent.agent_id === agentId);
+      return <li key={index} className="min-w-0 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {title && (link
+            ? <button type="button" className="min-h-(--message-row-height) min-w-0 flex-[1_1_8rem] cursor-pointer text-left font-medium wrap-anywhere hover:underline" onClick={() => scope?.open(agentId)}>{title}</button>
+            : <span className="min-w-0 flex-[1_1_8rem] font-medium wrap-anywhere">{title}</span>)}
+          {status && <span className={`${blockCss.caption} inline-flex min-w-0 items-center gap-1 text-muted-foreground wrap-anywhere`}>
+            <StateDot state={tone === 'ongoing' ? 'idle' : tone ?? 'idle'}/>{tx(status)}
+          </span>}
+        </div>
+        {name && agentId && <code className="block wrap-anywhere text-muted-foreground">{agentId}</code>}
+        {text && <p className="m-0 mt-1 whitespace-pre-wrap wrap-anywhere">{text}</p>}
+      </li>;
+    })}
+  </ul>;
 }

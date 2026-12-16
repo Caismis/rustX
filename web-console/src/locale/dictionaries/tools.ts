@@ -1,5 +1,10 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Selected wording adapted; see PROVENANCE.md. */
 export const en = {
+  "agents.running": "{count} running",
+  "mcp.server": "Server",
+  "mcp.tool": "Tool",
+  "mcp.arguments": "Arguments",
+  "mcp.result": "Result",
   "detail.type": "Type",
   "detail.state": "State",
   "detail.rounds": "Rounds",
@@ -17,7 +22,8 @@ export const en = {
   "job.already-finished": "Job had already finished",
   "job.stopped": "Job stopped",
   "wait.user_input": "User input received",
-  "wait.timed_out": "Wait timed out. The Agent continues.",
+  "wait.timed_out": "Wait timed out.",
+  "wait.still-running": "Wait timed out. The Agent continues.",
   "wait.job-timed-out": "Wait timed out. The Job continues.",
   "wait.no_activation": "No activation to wait for",
   "detail.todo-empty": "No tasks",
@@ -79,6 +85,11 @@ export const en = {
 } as const;
 export type ToolsKey = keyof typeof en;
 export const zh = {
+  "agents.running": "{count} 个运行中",
+  "mcp.server": "服务器",
+  "mcp.tool": "工具",
+  "mcp.arguments": "参数",
+  "mcp.result": "返回结果",
   "detail.type": "类型",
   "detail.state": "状态",
   "detail.rounds": "轮次",
@@ -96,7 +107,8 @@ export const zh = {
   "job.already-finished": "作业此前已结束",
   "job.stopped": "作业已停止",
   "wait.user_input": "已收到用户输入",
-  "wait.timed_out": "等待超时，智能体继续运行。",
+  "wait.timed_out": "等待超时。",
+  "wait.still-running": "等待超时，智能体继续运行。",
   "wait.job-timed-out": "等待超时，任务继续运行。",
   "wait.no_activation": "没有可等待的激活记录",
   "detail.todo-empty": "暂无任务",

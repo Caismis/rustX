@@ -6,15 +6,21 @@ import { Tooltip } from '../../presentation/primitives/Tooltip';
 import { IconChevronDownOutline14, IconChevronRightOutline14, IconChevronUpOutline14 } from '../../presentation/primitives/icons';
 import { useSubagents } from './subagent-context';
 import { agentDot, agentRunning, agentStatus } from './subagent-state';
+import { blockCss } from '../../presentation/agent/blockCss';
 import css from './SessionPanelSubagents.module.css';
 
 const FOLD_LIMIT = 5;
+
+function priority(agent: RuntimeClientAgent) {
+  if (agent.state === 'active' && agent.observation.activity.type === 'waiting') return 2;
+  return Number(agentRunning(agent));
+}
 
 function sessionRootAgents(agents: readonly RuntimeClientAgent[], oneShot?: ReadonlySet<string>) {
   const visible = agents.filter(agent => !oneShot?.has(agent.agent_id));
   const ids = new Set(visible.map(agent => agent.agent_id));
   const roots = visible.filter(agent => !agent.parent_agent_id || !ids.has(agent.parent_agent_id));
-  return [...roots].sort((left, right) => Number(agentRunning(right)) - Number(agentRunning(left)));
+  return roots.sort((left, right) => priority(right) - priority(left));
 }
 
 export function useHasSessionSubagents(sessionId: string): boolean {
@@ -37,12 +43,13 @@ export function SubagentsRunningIndicator({ sessionId, panelShown }: { sessionId
 }
 
 export function SubagentsProgress({ sessionId }: { sessionId: string }) {
+  const tx = useTranslation();
   const scope = useSubagents();
   if (!scope || scope.sessionId !== sessionId) return null;
   const roots = sessionRootAgents(scope.agents, scope.oneShot);
   if (roots.length === 0) return null;
-  const done = roots.filter(agent => !agentRunning(agent)).length;
-  return <span className={css.progress}>{`${done}/${roots.length}`}</span>;
+  const done = roots.filter(agent => agent.state === 'inactive' && agent.activation_state === 'succeeded').length;
+  return <span className={`${blockCss.caption} whitespace-nowrap tabular-nums text-muted-foreground`}>{tx('common:subagents.completed')} {done}/{roots.length}</span>;
 }
 
 export function SubagentsSection({ sessionId, onOpened }: { sessionId: string; onOpened?: () => void }) {
@@ -64,6 +71,7 @@ export function SubagentsSection({ sessionId, onOpened }: { sessionId: string; o
           <button
             type="button"
             data-row-part="body"
+            aria-current={scope.selected?.agent_id === agent.agent_id || undefined}
             aria-label={`${agent.title} ${agentStatus(agent, tx)}`}
             onClick={() => {
               scope.open(agent.agent_id);
@@ -71,10 +79,10 @@ export function SubagentsSection({ sessionId, onOpened }: { sessionId: string; o
             }}
           >
             <span data-row-part="icon">
-              <StateDot state={agentDot(agent)} size={7} />
+              <StateDot state={agentDot(agent)} size={14} />
             </span>
-            <span data-row-part="content" className={css.rowTitle}>{agent.title}</span>
-            <span className={css.rowStatus}>{agentStatus(agent, tx)}</span>
+            <span data-row-part="content" className={blockCss.summary} title={agent.title}>{agent.title}</span>
+            <span className={`${blockCss.caption} ${css.rowStatus}`}>{agentStatus(agent, tx)}</span>
           </button>
           {scope.openAside && (
             <Tooltip label={tx('common:subagents.open-aside', { name: agent.title })} side="bottom" delayMs={500}>
@@ -88,7 +96,7 @@ export function SubagentsSection({ sessionId, onOpened }: { sessionId: string; o
                   onOpened?.();
                 }}
               >
-                <IconChevronRightOutline14 size={12} />
+                <IconChevronRightOutline14 size={14} />
               </button>
             </Tooltip>
           )}

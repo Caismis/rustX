@@ -1,3 +1,5 @@
+import { blockCss } from './blockCss';
+
 export const chatCss = {
   root: 'relative flex flex-col min-h-0 flex-1 [[data-conversation-scroll]_&]:flex-none [[data-conversation-scroll]_&]:min-h-auto [[data-conversation-scroll]_&]:h-auto',
   scroll: 'flex-1 min-h-0 overflow-x-clip overflow-y-auto p-[16px] px-[calc(var(--dsh-composer-side-clearance)+16px)] [container-type:inline-size] [[data-conversation-scroll]_&]:overflow-x-clip [[data-conversation-scroll]_&]:overflow-y-visible [[data-conversation-scroll]_&]:flex-none [[data-conversation-scroll]_&]:min-h-auto',
@@ -5,16 +7,14 @@ export const chatCss = {
   flowItem: 'chat-flow-item min-w-0',
   flow: 'chat-flow flex flex-col min-w-0 [&[hidden]]:hidden [&>:where(:not([hidden]):not(:empty):not([role=status]))~:where(:not([hidden]):not(:empty):not([role=status]))]:mt-[4px] [&>[data-chat-group-part=response]:not([hidden])]:mt-[12px] [&>[data-chat-group-part=response]:not([hidden])+:not([hidden]):not(:empty)]:mt-[12px] [&>[data-assistant-message]:not([hidden])]:mt-[12px] [&>[data-assistant-message]:not([hidden])+:not([hidden]):not(:empty)]:mt-[12px] [&>[data-turn-process][data-turn-process]+:not([hidden]):not(:empty):not([role=status])]:mt-[16px] [&>.chat-flow.chat-flow:has(>[data-turn-process]:not([data-open]))+:not([hidden]):not(:empty)]:mt-[16px] [&>:is([data-assistant-message],[data-chat-group-part=response]):nth-child(1_of_:not([hidden]):not(:empty))]:mt-0',
   callRow: 'rounded-[6px]',
-  runningCls: 'chat-running motion-safe:[:where(.chat-column>.chat-flow-item[data-chat-flow-kind=steering])+&]:animate-running-enters-slot relative flex flex-col data-[holding]:invisible data-[holding]:opacity-0 items-start [--dsh-chat-flow-gap:12px] shimmer-primary text-link [font-size:calc(var(--dsh-content-font-size,14px)-2px)] [line-height:calc(22px+var(--dsh-content-font-delta,0px))] tabular-nums min-w-0',
-  runningDivider: 'motion-safe:[transition:opacity_160ms_ease] absolute top-[-4px] inset-x-0 h-[0.5px] bg-[color-mix(in_srgb,var(--border)_75%,var(--border))] opacity-0 pointer-events-none [.chat-column>:nth-last-child(2_of_:not([hidden]):not(:empty)):is(.chat-flow-item:not([data-chat-flow-kind=user],[data-chat-flow-kind=steering]))~.chat-running_&]:opacity-100',
-  runningContent: 'inline-flex items-center min-w-0 gap-[6px] mt-[4px] h-[calc(28px+var(--dsh-content-font-delta,0px))]',
-  runningText: 'min-w-0 tabular-nums',
-  runningIcon: 'relative inline-flex flex-none w-[calc(14px+var(--dsh-content-font-delta,0px))] h-[calc(14px+var(--dsh-content-font-delta,0px))] contain-strict overflow-hidden',
+  runningCls: 'chat-running motion-safe:[:where(.chat-column>.chat-flow-item[data-chat-flow-kind=steering])+&]:animate-running-enters-slot relative flex flex-col data-[holding]:invisible data-[holding]:opacity-0 items-start [--dsh-chat-flow-gap:12px] shimmer-primary text-link min-w-0',
+  runningDivider: 'motion-safe:[transition:opacity_160ms_ease] absolute top-[-4px] inset-x-0 h-px bg-border opacity-0 pointer-events-none [.chat-column>:nth-last-child(2_of_:not([hidden]):not(:empty)):is(.chat-flow-item:not([data-chat-flow-kind=user],[data-chat-flow-kind=steering]))~.chat-running_&]:opacity-100',
+  runningContent: `${blockCss.rowText} tabular-nums inline-flex items-center min-w-0 mt-1 h-[calc(28px+var(--dsh-content-font-delta))]`,
+  runningIcon: 'relative inline-flex flex-none size-(--message-glyph) contain-strict overflow-hidden',
   runningWhaleAnimated: 'hidden absolute inset-0 motion-safe:supports-[mask-mode:alpha]:[display:block] motion-safe:supports-[mask-mode:alpha]:bg-current motion-safe:supports-[mask-mode:alpha]:[mask:var(--chat-whale-mask)] motion-safe:supports-[mask-mode:alpha]:[mask-mode:alpha] motion-safe:supports-[mask-mode:alpha]:will-change-transform',
   runningWhaleStill: '[display:initial] motion-safe:supports-[mask-mode:alpha]:hidden',
-  runningAnnouncement: 'absolute w-[1px] h-[1px] p-0 -m-[1px] overflow-hidden [clip-path:inset(50%)] whitespace-nowrap',
-  hintCls: 'text-muted-foreground [font-size:var(--dsh-content-font-size-secondary,13px)] [line-height:calc(18px+var(--dsh-content-font-delta-secondary,0px))]',
-  openError: 'text-destructive-foreground [font-size:var(--dsh-content-font-size-secondary,13px)] [line-height:calc(18px+var(--dsh-content-font-delta-secondary,0px))]',
+  hintCls: `text-muted-foreground ${blockCss.caption}`,
+  openError: `text-destructive-foreground ${blockCss.caption}`,
   older: '[overflow-anchor:none] flex justify-center [&_button]:grid [&_button]:leading-[18px] [&_button]:whitespace-nowrap [&_button]:border-none [&_button]:rounded-sm [&_button]:px-[12px] [&_button]:py-[4px] [&_button]:text-[12px] [&_button]:text-muted-foreground [&_button]:bg-[var(--hover-surface)] [&_button]:cursor-pointer [&_button:disabled]:cursor-default [&_button:disabled]:opacity-60 [&_button>span]:[grid-area:1/1]',
   historyHidden: 'invisible',
   turnSpacer: 'h-0',

@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution } from '../../../protocol/app-server/v97';
+import type { ForegroundToolExecution, ToolExecutionStatus } from '../../../protocol/app-server/v97';
 import type { ToolCardView } from '../presentation/agent/ToolCard';
 import { json } from './projection';
 import { bashOutput, launchResult, type BackgroundLaunch } from './jobs';
@@ -33,6 +33,10 @@ export function readImageName(path?: string) {
 }
 /** Finite formatting of one native lifecycle. Never joins call/result messages. */
 export type CardTool = Pick<ForegroundToolExecution, 'tool_id' | 'name' | 'call_id' | 'state' | 'committed_result'>;
+export function toolState(tool: CardTool, status: ToolExecutionStatus['type'] | undefined) {
+  return status === 'outcome_unknown' ? 'uncertain' : status === 'success' ? 'success' : status === 'cancelled' ? 'cancelled' : status ? 'failure' : tool.state.type === 'running' ? 'running' : 'assembled';
+}
+
 export function toolCard(tool: CardTool): ToolCardView & { launch?: BackgroundLaunch } {
   const baseVariant = variants[tool.tool_id ?? ''] ?? (tool.name === 'web_search' || tool.name === 'web_fetch' ? 'web' : 'generic');
   const envelope = parseModelToolCall(tool.state.arguments);
@@ -44,7 +48,7 @@ export function toolCard(tool: CardTool): ToolCardView & { launch?: BackgroundLa
   const launch = baseVariant === 'bash' ? launchResult(body, 'bash') : undefined;
   const status = result?.status.type;
   const background = (status === undefined || status === 'success') && (launch !== undefined || tool.state.type !== 'settled' && baseVariant === 'bash' && args.run_in_background === true);
-  const state = status === 'outcome_unknown' ? 'uncertain' : status === 'success' ? 'success' : status === 'cancelled' ? 'cancelled' : status ? 'failure' : tool.state.type === 'running' ? 'running' : 'assembled';
+  const state = toolState(tool, status);
   const diagnostic = result?.status ?? body?.status;
   const detail = diagnostic && 'detail' in diagnostic ? diagnostic.detail : diagnostic && 'error' in diagnostic ? diagnostic.error : diagnostic && 'reason' in diagnostic ? diagnostic.reason : undefined;
   const string = (key: string) => typeof args[key] === 'string' ? args[key] as string : undefined;

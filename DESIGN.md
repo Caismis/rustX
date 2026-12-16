@@ -40,6 +40,32 @@ Use **MiSans** for headings, labels, prose, and rendered Markdown. Set ordinary 
 
 Serve unmodified font assets locally with swap rendering. Use MiSans for Chinese glyphs missing in code, then platform script and emoji fallback. Do not subset dynamic content or fetch fonts from another origin. Preserve text size, appearance, and accessibility preferences. The native TUI uses the user's external terminal font and supported colors.
 
+## Conversation message blocks
+
+Use `presentation/agent/blockCss.ts` for message roles and `presentation/theme/typography.css` for their metrics. The table gives defaults at the 14px reading preference. Keep the same structure during streaming, settlement, replay, and theme changes.
+
+| Content | Type and layout |
+| --- | --- |
+| User text and answers | Right-align one selection-colored bubble per message. Use 14/22px with at least 1.5 line spacing, 16px horizontal and 10px vertical padding. Cap the stack at the smaller of 70.2% of the reading column and 82% of available width. Wrap attachment tiles above it and keep actions below. |
+| Assistant answer and refusal | Use the reading column without an outer card. Use 14/24px prose and the Markdown heading hierarchy. Leave 4px between visible process blocks and 12px where prose meets a block. Hidden reasoning consumes no space. |
+| Reasoning, tools, questions, reviews, context, jobs, workflow and agent status | Use one quiet 13/24px row. Center a 14px glyph in a 16px slot, then leave 6px before the title. Separate the optional single-line preview with a 2px dot and 8px on either side. Truncate the preview before the title and keep status and actions reachable. |
+| Expanded reasoning and annotations | Align compact 13/20px text with the title, with 4px above and below. Keep the active reasoning heading visible during scrolling. Use 13/18px captions for metadata and receipts. |
+| Tool results and records | Start a single result surface 4px in from the column with 4px vertical margins. Keep commands, paths, diffs and structured output in 13/20px mono. Contain wide or long output locally. Place copy in the header and inspection after the result so neither covers evidence. |
+| Progress and outcomes | Align live work with the process rows. Keep a stable timer area. Use a separate turn summary with a divider on settlement. Show stops, retries and errors in text, with a visible path to any details. |
+
+The glyph, slot and title inset move by the reading size delta. Keep interactive rows at least 24px tall. Secondary type follows the reading preference one step below through 14px, stays at 13px for 15px, then tracks two steps below, with a 12px floor. Code has a 13px floor.
+
+Use `DisclosureRow` for inline expansion. A plain row toggles with click, Enter or Space. Give links and accessory actions independent focus and keep them out of the toggle's button semantics. Preserve focus on collapse, expose expansion state and retain readable status with reduced motion. Step and turn groups own scroll restoration and reveal. Compaction owns its sticky checkpoint and retry history uses native details.
+
+### Specialized results and inspectors
+
+- **MCP** — Lead with the tool name and show the server in the preview. Resolve identity from the native catalog or recorded child source. Keep unidentified calls generic. In one expanded surface, label server and tool separately, then show arguments and results in their own scroll regions. Keep incomplete input readable, use collapsible trees for objects and arrays, and preserve text alongside returned data. A committed result replaces progress.
+- **Parallel agents** — Put waiting tasks first in the live list, then running tasks. Count successful inactive root agents against all visible roots. Keep the task, current activity and tool count together in the child panel. Give each recorded agent its own receipt row and link to an available conversation. A wait timeout describes the wait. Only a recorded child outcome establishes completion.
+- **Code Mode** — Keep the script status, elapsed time and child count on its disclosure. Give each child its own status, duration and expansion. On narrow screens, move child metadata below the row to preserve the width of the evidence. Keep source and output independently copyable.
+- **Workflow runs** — Give the run name priority over counts. Keep status and the graph action available. In the read-only canvas, separate the graph, visit selection and inspection. Arrow keys move between visits. Activating an input or output tab loads that field. Moving focus across tabs alone must not fetch values.
+
+Run `pnpm lint` in `web-console` for token, typography and disclosure ownership. The passing and failing examples live in `test/design-ownership.test.ts`. Use `test/e2e/chat-flow.spec.ts` for computed sizes, alignment and keyboard behavior, `chat-spacing.spec.ts` for ordering and spacing, and the Agent references for visual review.
+
 ## Components and layouts
 
 - Use `components/ui/button` for commands. Give each action group one primary action. Use outline or ghost for secondary actions and destructive styling for a confirmed removal. Preserve a visible label for consequential actions.

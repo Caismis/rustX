@@ -21,7 +21,9 @@ for (const theme of ['dark', 'light'] as const) for (const width of [1440, 390])
   await expect(body).toHaveText('研究一下这个');
   await expect(body.locator('[data-message-file]')).toHaveCount(0);
   const tile = (await card.boundingBox())!, text = (await body.boundingBox())!;
-  expect(tile.width).toBe(240); expect(tile.height).toBe(64);
+  const columnWidth = await compose.evaluate(element => element.closest('.chat-column')!.getBoundingClientRect().width);
+  expect(tile.width).toBeCloseTo(Math.min(240, columnWidth * 0.702), 1);
+  expect(tile.height).toBe(64);
   expect(Math.abs(tile.x + tile.width - text.x - text.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(tile.y + tile.height + 8 - text.y)).toBeLessThanOrEqual(1);
   expect(await card.locator('svg').evaluate(el => el.getBoundingClientRect().width)).toBe(28);
