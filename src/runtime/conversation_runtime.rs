@@ -390,7 +390,7 @@ pub use admission::{InboundAdmission, InboundAdmissionError};
 pub use attempt::CancelAttemptError;
 pub(crate) use attempt::{NativeAttemptOutcome, NativeAttemptSettlement};
 pub use bootstrap::RuntimeBootstrapError;
-pub(crate) use bootstrap::RuntimeBootstrapSnapshot;
+pub(crate) use bootstrap::{ClientBootstrapError, PendingClientClaim, RuntimeBootstrapSnapshot};
 pub(crate) use child::ParentGuidanceSeal;
 pub use compaction::{ManualCompactionError, ManualCompactionOutcome};
 pub use drain::ShutdownError;

@@ -23,6 +23,36 @@ impl core::fmt::Display for RuntimeObservationSubscriptionError {
 
 impl std::error::Error for RuntimeObservationSubscriptionError {}
 
+#[derive(Debug)]
+pub(crate) enum ClientBootstrapError {
+    AlreadyBound,
+    Bridge(RuntimeBootstrapError),
+}
+
+#[must_use]
+pub(crate) struct PendingClientClaim<'a>(Option<&'a AtomicBool>);
+
+impl<'a> PendingClientClaim<'a> {
+    pub(crate) fn acquire(bound: &'a AtomicBool) -> Option<Self> {
+        bound
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(Self(Some(bound)))
+    }
+
+    fn commit(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PendingClientClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(bound) = self.0 {
+            bound.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// The one runtime observation-bridge failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeBootstrapError {
@@ -144,7 +174,7 @@ pub(crate) struct RuntimeBootstrapSnapshot {
 
 impl RuntimeInner {
     #[allow(clippy::too_many_lines)]
-    pub(super) fn install_observation_bridge(
+    fn install_observation_bridge(
         self: &Arc<Self>,
         queue: Arc<PendingObservations>,
         client_projection: bool,
@@ -1079,8 +1109,24 @@ impl ConversationRuntime {
     pub(crate) fn install_client_observation_bridge(
         &self,
         queue: Arc<PendingObservations>,
-    ) -> Result<RuntimeBootstrapSnapshot, RuntimeBootstrapError> {
-        self.inner.install_observation_bridge(queue, true)
+    ) -> Result<RuntimeBootstrapSnapshot, ClientBootstrapError> {
+        let tools = self
+            .inner
+            .tool_runtime
+            .claim_runtime_client()
+            .ok_or(ClientBootstrapError::AlreadyBound)?;
+        let capability = self
+            .inner
+            .capability
+            .claim_runtime_client()
+            .ok_or(ClientBootstrapError::AlreadyBound)?;
+        let seed = self
+            .inner
+            .install_observation_bridge(queue, true)
+            .map_err(ClientBootstrapError::Bridge)?;
+        tools.commit();
+        capability.commit();
+        Ok(seed)
     }
 
     /// Reads the native maximum Human activity and first User boundary slot
@@ -1097,22 +1143,6 @@ impl ConversationRuntime {
     #[cfg(test)]
     pub(crate) fn installed_observation_bridge(&self) -> Option<Arc<PendingObservations>> {
         self.inner.pending.get().map(|fanout| fanout.primary())
-    }
-
-    pub(crate) fn claim_client_binding(&self) -> bool {
-        if !self.inner.tool_runtime.claim_runtime_client() {
-            return false;
-        }
-        if !self.inner.capability.claim_runtime_client() {
-            self.inner.tool_runtime.release_runtime_client_claim();
-            return false;
-        }
-        true
-    }
-
-    pub(crate) fn release_client_binding(&self) {
-        self.inner.tool_runtime.release_runtime_client_claim();
-        self.inner.capability.release_runtime_client_claim();
     }
 
     pub(crate) fn retain_execution_lease(

@@ -526,15 +526,12 @@ impl ConversationToolRuntime {
         self.durable_binding.full_store()
     }
 
-    pub(crate) fn claim_runtime_client(&self) -> bool {
-        self.runtime_client
-            .bound
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub(crate) fn release_runtime_client_claim(&self) {
-        self.runtime_client.bound.store(false, Ordering::Release);
+    pub(crate) fn claim_runtime_client(
+        &self,
+    ) -> Option<crate::runtime::conversation_runtime::PendingClientClaim<'_>> {
+        crate::runtime::conversation_runtime::PendingClientClaim::acquire(
+            &self.runtime_client.bound,
+        )
     }
 
     /// Whether this runtime identity is already bound to a Runtime Client
