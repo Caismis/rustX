@@ -77,7 +77,7 @@ DropAcquire ==
   /\ state' = [state EXCEPT !.phase = "suspended", !.owner = 0]
 ResumeCleanup(r) ==
   /\ InScenario("connection")
-  /\ state.phase = "suspended"
+  /\ state.phase = "suspended" /\ ~state.closing
   /\ state' = [state EXCEPT !.phase = "predecessorCleanup", !.owner = r]
 FinishPredecessorCleanup(proven) ==
   /\ InScenario("connection")
@@ -88,6 +88,16 @@ RequestConnectionClose ==
   /\ InScenario("connection")
   /\ ~state.closing
   /\ state' = [state EXCEPT !.closing = TRUE]
+DrainTakeover ==
+  /\ InScenario("connection")
+  /\ state.closing /\ state.phase = "suspended"
+  /\ state' = [state EXCEPT !.phase = "drainCleanup"]
+FinishDrain(proven) ==
+  /\ InScenario("connection")
+  /\ state.phase = "drainCleanup"
+  /\ state' = [state EXCEPT !.phase = "closed", !.pendingClose = FALSE,
+                             !.unproven = ~proven, !.failure = ~proven]
+DrainProgress == DrainTakeover \/ (\E proven \in BOOLEAN: FinishDrain(proven))
 BeginConnectionClose ==
   /\ InScenario("connection")
   /\ state.closing /\ state.owner = 0
@@ -103,7 +113,7 @@ FinishConnectionClose(proven) ==
 ConnectionNext ==
   \/ \E r \in Readers: BeginConnect(r) \/ Reuse(r) \/ RetireLost(r) \/ ResumeCleanup(r)
   \/ Handshake \/ Install \/ FailConnect \/ TransportLoss
-  \/ DropAcquire \/ RequestConnectionClose \/ BeginConnectionClose
+  \/ DropAcquire \/ DrainProgress \/ RequestConnectionClose \/ BeginConnectionClose
   \/ \E proven \in BOOLEAN:
        FinishStartupCleanup(proven) \/ FinishPredecessorCleanup(proven)
        \/ FinishConnectionClose(proven)
@@ -221,7 +231,10 @@ Next ==
   \/ CatalogNext
   \/ RetirementNext
 
-Spec == Init /\ [][Next]_vars
+Spec == Init /\ [][Next]_vars /\ WF_vars(DrainProgress)
+DrainSettles ==
+  (IF scenario = "connection" THEN state.closing /\ state.phase = "suspended" ELSE FALSE)
+    ~> (IF scenario = "connection" THEN state.phase = "closed" ELSE FALSE)
 
 NegotiatedBeforeUse ==
   IF scenario = "connection" THEN state.held # {} => state.negotiated ELSE TRUE
@@ -232,7 +245,7 @@ ConnectOwnsCleanup ==
   ELSE TRUE
 SuspendedCloseRetained ==
   IF scenario = "connection" THEN
-    state.pendingClose <=> state.phase \in {"suspended", "predecessorCleanup"}
+    state.pendingClose <=> state.phase \in {"suspended", "predecessorCleanup", "drainCleanup"}
   ELSE TRUE
 FreshCatalogReuse ==
   IF scenario = "catalog" THEN state.accepted = state.observed ELSE TRUE
@@ -261,6 +274,6 @@ PredecessorFailureBlocksReplacement ==
 
 NoForgottenSettlement ==
   IF scenario = "connection" THEN
-    state.phase = "closed" /\ ~state.failure => ~state.unproven
+    state.phase = "closed" /\ ~state.failure => ~state.unproven /\ ~state.pendingClose
   ELSE TRUE
 =============================================================================

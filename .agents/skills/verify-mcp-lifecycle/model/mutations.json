@@ -1,4 +1,7 @@
 [
+  ["DrainSettles", "/\\ state.closing /\\ state.phase = \"suspended\"", "/\\ FALSE"],
+  ["NoForgottenSettlement", "!.phase = \"drainCleanup\"", "!.phase = \"closed\""],
+  ["NoForgottenSettlement", "!.unproven = ~proven, !.failure = ~proven", "!.unproven = ~proven, !.failure = FALSE"],
   ["lean:failure_survives_retries", ".pending, .failure => .failed", ".pending, .failure => .proven"],
   ["lean:replacement_requires_proof", ".pending, .interrupted => .pending", ".pending, .interrupted => .proven"],
   ["SuspendedCloseRetained", "!.phase = \"suspended\"", "!.phase = \"idle\""],
