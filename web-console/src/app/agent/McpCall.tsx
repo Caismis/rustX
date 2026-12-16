@@ -55,7 +55,9 @@ export function McpCall({ server, name, raw, argumentView, result, status, progr
     </dl>
     <section className="p-3">
       <h4 className="m-0 mb-1 font-medium text-muted-foreground">{input}</h4>
-      {argumentView ?? <div className="max-h-[min(240px,30vh)] overflow-auto"><Arguments raw={raw} label={input}/></div>}
+      <div data-mcp-arguments className="max-h-[min(240px,30vh)] overflow-auto overscroll-contain [&>pre]:[font:var(--type-markdown-code-block-small)]">
+        {argumentView ?? <Arguments raw={raw} label={input}/>}
+      </div>
     </section>
     {progressText && <p className="m-0 p-3 wrap-anywhere" role="status">{progressText}</p>}
     {result && <section className="p-3">

@@ -165,3 +165,26 @@ test('MCP shows the registered server and keeps structured content navigable on 
   await expect(panel).toBeHidden();
   await expect(toggle).toBeFocused();
 });
+
+test('paged MCP arguments scroll locally without displacing the result', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${origin}/test/fixtures/tool-details.html?paged-mcp`);
+  await page.locator('[data-disclosure-row]').click();
+  const input = page.locator('[data-mcp-arguments]');
+  const output = page.getByRole('tree', { name: 'Result' });
+  await expect(input).toContainText('0–65536');
+  await expect(output).toBeInViewport();
+  await expect(page.getByText('Found one document')).toBeInViewport();
+  const before = await output.boundingBox();
+  const size = await input.evaluate(element => {
+    element.scrollTo(element.scrollWidth, element.scrollHeight);
+    return [element.clientHeight, element.scrollLeft, element.scrollTop];
+  });
+  expect(size[0]).toBeLessThanOrEqual(240);
+  expect(size[1]).toBeGreaterThan(0);
+  expect(size[2]).toBeGreaterThan(0);
+  await input.getByRole('button', { name: '→' }).click();
+  await expect(input).toContainText('65536–131072');
+  expect(await output.boundingBox()).toEqual(before);
+  await expect(output).toBeInViewport();
+});
