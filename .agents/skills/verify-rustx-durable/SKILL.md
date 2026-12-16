@@ -77,7 +77,7 @@ diff "$base/artifacts/chart.mmd" "$out/chart.mmd"
 diff "$base/artifacts/report.md" "$out/report.md"
 ```
 
-Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` to check both models and their negative controls. The settlement mutations clear staged P while writing U, force the staged boundary to tools, or force the committed boundary to tools. TLC must reject the first with `StagedOrder` and each of the others with `BranchAgreement`. The choice of branch abstracts the inbox, hook and tool guards. These checks do not prove the Rust code chose the correct branch.
+Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` to check both models and their negative controls. The recovery mutation rewrites an adopted boundary to tools during reopen. `CommittedBoundaryPersists` requires every committed boundary to survive reopening and duplicate retries. The other settlement mutations clear staged P while writing U, force the staged boundary to tools, or force the committed boundary to tools. TLC must reject the first with `StagedOrder` and each of the others with `BranchAgreement`. The choice of branch abstracts the inbox, hook and tool guards. These checks do not prove the Rust code chose the correct branch.
 
 Run the paired Rust behavior regressions:
 
