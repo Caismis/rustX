@@ -10,6 +10,7 @@ Issue #254 establishes authority, not a deletion operation.
 | Child lineage | Typed SubagentOwnershipCommitted in parent's durable store | Yes | External access after managed retirement | No | Yes |
 | Child private execution roots | Exclusively allocated incarnation inside the child's semantic allocation | Yes | External access after managed retirement | No | Yes |
 | Child inspection socket / liveness | Identity-derived routing; OS lock is liveness only | Disposable sidecars | External access after managed retirement | Not ownership evidence | Marker survives, lock does not |
+| Workspace upload batch | Session registry with the admitted workspace identity and UUIDv4 | Only on last owner deletion | Client unavailable leaves cleanup pending | Forks share mutable files, including archived owners | Frozen deletion keys |
 | Shared Session workspace | User/project authority; frozen as the absolute binding in ownership facts | Never | No | External project files | Yes |
 | Agent activation physical settlement | Terminal `physical_settlement_proven`, later `SubagentPhysicalSettlementProven`, proven admission rollback | No | Until proven | No | Yes |
 | Environments / capability resources / caches | Runtime resource composition, independent of node artifacts | No | No | Shared | Yes |

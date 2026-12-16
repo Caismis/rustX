@@ -23,8 +23,7 @@ pub struct UploadProjection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedUpload {
     pub file: UploadedFileRef,
-    /// Absent when the Session no longer owns this historical attachment.
-    pub path: Option<String>,
+    pub path: String,
 }
 fn escaped_character(character: char) -> Option<&'static str> {
     match character {
@@ -80,11 +79,7 @@ impl UploadProjection {
                 for block in content {
                     if let UserContentBlock::UploadedFile(reference) = block {
                         let file = files.get(reference).ok_or("unresolved Session upload")?;
-                        if file
-                            .path
-                            .as_ref()
-                            .is_some_and(|path| !std::path::Path::new(path).is_absolute())
-                        {
+                        if !std::path::Path::new(&file.path).is_absolute() {
                             return Err("upload projection path must be absolute".into());
                         }
                     }
@@ -126,15 +121,7 @@ impl UploadProjection {
             for content in user_content.iter() {
                 if let UserContentBlock::UploadedFile(reference) = content {
                     let file = files.get(reference).ok_or("unresolved Session upload")?;
-                    let Some(path) = &file.path else {
-                        writeln!(
-                            &mut prefix,
-                            "  <file name=\"{}\" status=\"attachment unavailable\" />",
-                            escape(&reference.name)
-                        )
-                        .expect("string write");
-                        continue;
-                    };
+                    let path = &file.path;
                     if !std::path::Path::new(path).is_absolute() {
                         return Err("upload projection path must be absolute".into());
                     }
@@ -227,11 +214,11 @@ mod tests {
             files: vec![
                 ResolvedUpload {
                     file: second,
-                    path: Some("/workspace/data.csv".into()),
+                    path: "/workspace/data.csv".into(),
                 },
                 ResolvedUpload {
                     file: first,
-                    path: Some("/a\"&<>'/a.png".into()),
+                    path: "/a\"&<>'/a.png".into(),
                 },
             ],
         };

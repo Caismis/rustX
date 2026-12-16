@@ -32,7 +32,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 19;
+pub const PROTOCOL_VERSION: u16 = 20;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -1695,7 +1695,7 @@ pub enum ClientReply {
     TreeProgress(TreeProgress),
     /// The requested tree mutation finished.
     TreeMutated(TreeProgress),
-    /// Session upload cleanup skipped a different directory at the recorded Workspace path.
+    /// Upload batch cleanup skipped a different directory at the recorded Workspace path.
     UploadCleanupWorkspaceReplaced,
     /// Reply from the Client-owned Workspace observation service.
     WorkspaceChanges(changes::ChangeReply),

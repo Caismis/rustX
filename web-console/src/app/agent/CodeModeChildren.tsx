@@ -7,7 +7,7 @@ import { traceReaderIdentity, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import type { CardTool } from '../../bindings/tools';
 import { ToolPresentation } from './ToolPresentation';
-import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v93';
+import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v94';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';

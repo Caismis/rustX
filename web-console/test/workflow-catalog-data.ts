@@ -1,4 +1,4 @@
-import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../protocol/app-server/v93';
+import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../protocol/app-server/v94';
 import { workflowRun } from './workflow-data';
 import { Server, snapshot } from './fixture';
 

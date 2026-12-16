@@ -136,18 +136,16 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     // The Fork runs on the click; the attached Fork replaces the selected Session.
     await expect.poll(() => selectedSessionId(page)).not.toBe(originalId);
     await expect(message).toHaveValue('');
-    const forkId = await selectedSessionId(page);
     const forkConversation = (await snapshot()).conversation_id;
     await expect(transcript.getByText('Original native answer', { exact: true })).toBeVisible();
-    await expect(page.getByText(/Native restored upload batch/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Remove draft upload' })).toHaveCount(0);
     await expect(page.getByLabel('Completed Turn', { exact: true })).toHaveCount(1);
     await expect(usageButton).toHaveCount(1);
     expect(await usageDetails()).toBe(originalUsage);
     // As a Harness fork folds its copied prefix, the composer's session totals
     // include the inherited turn rather than starting empty.
     await expect(page.getByLabel('Session statistics', { exact: true }).getByRole('button', { name: '120 token', exact: true })).toBeVisible();
-    // Native #319 copies uploads in the inherited post-response prefix before publishing the child.
-    const root = join(fixture.workspaceA, '.agents/uploads', forkId);
+    const root = join(fixture.workspaceA, '.agents/uploads');
     const batches = readdirSync(root);
     expect(batches).toHaveLength(1);
     expect(readFileSync(join(root, batches[0], 'note.txt'), 'utf8')).toBe('Owned by native Session');

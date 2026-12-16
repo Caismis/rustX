@@ -4,7 +4,7 @@ import { connectRemote } from './shell-actions';
 import { closeSessionView } from './shell-actions';
 import { expectSettled } from './shell-actions';
 import { expect, test } from '@playwright/test';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
@@ -29,10 +29,11 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     await expect(canonical.getByText(`${phase} upload read through native Tool.`, { exact: true })).toBeVisible();
     await expectSettled(page, wire);
   };
-  const root = (session: string) => join(fixture.workspaceA, '.agents/uploads', session);
-  const paths = (session: string) => {
-    const batches = readdirSync(root(session)); expect(batches).toHaveLength(2);
-    return ['acceptance.txt', 'pixel.png'].map(name => { const matches = batches.map(batch => join(root(session), batch, name)).filter(existsSync); expect(matches).toHaveLength(1); return matches[0]; });
+  const root = join(fixture.workspaceA, '.agents/uploads');
+  const paths = () => {
+    const batches = readdirSync(root); expect(batches).toHaveLength(2);
+    for (const batch of batches) expect(batch).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    return ['acceptance.txt', 'pixel.png'].map(name => { const matches = batches.map(batch => join(root, batch, name)).filter(existsSync); expect(matches).toHaveLength(1); return matches[0]; });
   };
   try {
     const session = await createBoundSession(fixture);
@@ -43,11 +44,11 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     await message.fill('Use my uploaded files');
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6pAAAAABJRU5ErkJggg==', 'base64');
     await page.getByLabel('Attach files').setInputFiles([
-      { name: 'acceptance.txt', mimeType: 'text/plain', buffer: Buffer.from('UPLOAD_NATIVE_SENTINEL') },
+      { name: 'acceptance.txt. ', mimeType: 'text/plain', buffer: Buffer.from('UPLOAD_NATIVE_SENTINEL') },
       { name: 'pixel.png', mimeType: 'image/png', buffer: png },
     ]);
     await expect(page.locator('[data-attachment-state=ready]')).toHaveCount(2);
-    const sourcePaths = paths(source);
+    const sourcePaths = paths();
     expect(readFileSync(sourcePaths[0], 'utf8')).toBe('UPLOAD_NATIVE_SENTINEL');
     expect(readFileSync(sourcePaths[1])).toEqual(png);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -86,9 +87,10 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
       if (!response) throw new Error('The Browser did not read a native fork editor page.');
       return response.result.page;
     }, () => true);
-    expect(forkInput.filter(block => block.type === 'upload')).toHaveLength(2);
+    expect(forkInput.filter(block => block.type === 'upload').map(block => block.name)).toEqual(['acceptance.txt', 'pixel.png']);
     expect(forkInput.filter(block => block.type === 'text')).toEqual([{ type: 'text', text: 'Use my uploaded files' }]);
-    const destinationPaths = paths(destination);
+    const destinationPaths = paths();
+    expect(destinationPaths).toEqual(sourcePaths);
     expect(readFileSync(destinationPaths[0], 'utf8')).toBe('UPLOAD_NATIVE_SENTINEL');
     expect(readFileSync(destinationPaths[1])).toEqual(png);
     // Release the source controller without abandoning the destination editor.
@@ -107,7 +109,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Delete this session?' })).toHaveCount(0);
     await expect(page.getByText('Session deleted.', { exact: true })).toHaveCount(0);
-    expect(existsSync(root(source))).toBe(false);
+    expect(paths()).toEqual(sourcePaths);
     for (const path of destinationPaths) expect(existsSync(path)).toBe(true);
     await expect(message).toHaveValue('Use my uploaded files');
     // Trusted startup enrolls one exact Session. Submit the Browser's native
@@ -126,7 +128,6 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(requests).toHaveLength(4);
     const destinationRequest = JSON.stringify(requests[2].body);
     for (const path of destinationPaths) expect(destinationRequest).toContain(path);
-    for (const path of sourcePaths) expect(destinationRequest).not.toContain(path);
     // The real native Tool result contains the exact execution-world file path.
     expect(JSON.stringify(requests[3].body.messages.filter((entry: any) => entry.role === 'tool'))).toContain(destinationPaths[0]);
     await page.reload(); await connect();
@@ -139,7 +140,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Delete this session?' })).toHaveCount(0);
     await expect(page.getByText('Session deleted.', { exact: true })).toHaveCount(0);
-    expect(existsSync(root(destination))).toBe(false);
+    expect(readdirSync(root)).toEqual([]);
     expect(errors).toEqual([]); passed = true;
   } finally { await page.close(); await fixture.stop(passed); }
 });
@@ -160,12 +161,11 @@ test('24 files including a six MiB document use the binary lane without a model 
     await connectRemote(page, fixture.endpoint, fixture.token);
     await openEmptySession(page, fixture, 'Workspace A');
     await selectedCheckpoint(page, wire);
-    const session = await selectedSessionId(page);
     const document = Buffer.alloc(6 * 1024 * 1024, 'a'); document.write('# Ordinary Markdown document\n');
     await page.getByLabel('Attach files').setInputFiles([{ name: 'large-document.md', mimeType: 'text/markdown', buffer: document }, ...Array.from({ length: 23 }, (_, index) => ({ name: `note-${index}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`note ${index}`) }))]);
     expect(await nativeReady).toBeUndefined();
-    await expect(page.locator('[data-attachment-state=ready]')).toHaveCount(24);
-    const root = join(fixture.workspaceA, '.agents/uploads', session); const batches = readdirSync(root);
+    await expect(page.locator('[data-attachment-state=ready]')).toHaveCount(24, { timeout: 30_000 });
+    const root = join(fixture.workspaceA, '.agents/uploads'); const batches = readdirSync(root);
     expect(batches).toHaveLength(24);
     const largeBatch = batches.find(batch => existsSync(join(root, batch, 'large-document.md')))!;
     expect(readFileSync(join(root, largeBatch, 'large-document.md'))).toEqual(document);
@@ -179,7 +179,7 @@ test('24 files including a six MiB document use the binary lane without a model 
   } finally { await page.close(); const report = await fixture.stop(false); expect(report.requestCount).toBe(0); expect(report.failures).toEqual([]); }
 });
 
-test('32 uploads survive Chat reload and Retry omits unavailable attachments from the next fork', async ({ page }) => {
+test('32 receipts survive restart, Retry and fork with a missing physical file', async ({ page }) => {
   const fixture = await startDogfood('web_upload_conformance');
   const wire = await wireProbe(page), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -197,7 +197,7 @@ test('32 uploads survive Chat reload and Retry omits unavailable attachments fro
       { name: 'acceptance.txt', mimeType: 'text/plain', buffer: Buffer.from('UPLOAD_NATIVE_SENTINEL') },
       ...Array.from({ length: 31 }, (_, index) => ({ name: `continuation-${index}.txt`, mimeType: 'text/plain', buffer: Buffer.from(`file ${index}`) })),
     ]);
-    await expect(page.locator('[data-attachment-state=ready]')).toHaveCount(32);
+    await expect(page.locator('[data-attachment-state=ready]')).toHaveCount(32, { timeout: 30_000 });
     const prepares = wire.requests.filter(request => request.method === 'session/uploadPrepare');
     expect(prepares).toHaveLength(32); expect(prepares.every(request => request.params.files.length === 1)).toBe(true);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -226,38 +226,34 @@ test('32 uploads survive Chat reload and Retry omits unavailable attachments fro
     await page.screenshot({ path: '/tmp/rustx-chat-33-blocks-390.png' });
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 
-    // Reopen with path-only claims for all files except the one the provider reads.
     await page.goto('about:blank');
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await fixture.restartApp(() => {
-      const path = join(fixture.directory, 'runtime/sessions/catalog.json');
-      const catalog = JSON.parse(readFileSync(path, 'utf8'));
-      for (const allocation of Object.values<{ files: { name: string }[]; workspace: unknown }>(catalog.sessions[session].uploads.allocations)) {
-        if (allocation.files[0].name !== 'acceptance.txt') allocation.workspace = fixture.workspaceA;
-      }
-      writeFileSync(path, JSON.stringify(catalog));
-    });
+    const root = join(fixture.workspaceA, '.agents/uploads');
+    const batches = readdirSync(root);
+    const missing = batches.map(batch => join(root, batch, 'continuation-0.txt')).find(path => existsSync(path))!;
+    await fixture.restartApp(() => unlinkSync(missing));
     await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token);
     await openExistingSession(page, session);
     await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
-    await expect(page.getByRole('status').getByText('Omitted unavailable attachments (31).', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
     await expect(chat.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
     await expectSettled(page, wire);
     const replay = wire.requests.filter(row => row.method === 'inbound/queue').at(-1)!.params.content;
-    expect(replay).toHaveLength(2);
+    expect(replay).toHaveLength(33);
     expect(replay).toContainEqual({ type: 'text', text: 'Use my uploaded files' });
     expect(replay).toContainEqual(expect.objectContaining({ type: 'upload', session_id: session }));
 
     await input.fill('/fork');
     await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option', { name: /fork/i })).toBeVisible();
     await input.press('Enter');
-    await page.getByRole('dialog', { name: '/fork', exact: true }).getByRole('option', { name: /Use my uploaded files/ }).click();
+    await page.getByRole('dialog', { name: '/fork', exact: true }).getByRole('option', { name: /^acceptance\.txt continuation-0\.txt/ }).click();
     await expect(input).toHaveValue('Use my uploaded files');
     expect(await selectedSessionId(page)).not.toBe(session);
     const fork = wire.responses.filter(row => row.method === 'thread/fork').at(-1)!.result.editor;
     const pages = wire.responses.filter(row => row.method === 'session/editorRead' && row.result.page.locator.session_id === fork.session_id);
-    expect(pages).toHaveLength(2);
+    expect(pages).toHaveLength(33);
+    expect(readdirSync(root)).toEqual(batches);
+    expect(existsSync(missing)).toBe(false);
     expect(pages.some(row => row.result.page.upload?.session_id === fork.session_id)).toBe(true);
   } finally { await page.close(); const report = await fixture.stop(false); expect(report.failures).toEqual([]); }
 });

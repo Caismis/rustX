@@ -15184,13 +15184,17 @@
         },
         "token": {
           "type": "string"
+        },
+        "name": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
         "session_id",
         "batch_id",
-        "token"
+        "token",
+        "name"
       ]
     },
     "UploadedFileRef": {
@@ -46077,6 +46081,9 @@
             "token": {
               "type": "string"
             },
+            "name": {
+              "type": "string"
+            },
             "type": {
               "type": "string",
               "const": "upload"
@@ -46087,7 +46094,8 @@
             "type",
             "session_id",
             "batch_id",
-            "token"
+            "token",
+            "name"
           ]
         }
       ]

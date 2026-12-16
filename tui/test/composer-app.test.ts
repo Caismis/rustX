@@ -12,13 +12,13 @@ import { TransientFeedbackSurface } from "../src/ui/components/transient-feedbac
 import { harness, nextRequest } from "./support/app-server-harness.ts";
 import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction, assistantBlocks, foreground, toolCallBlock } from "./support/fixtures.ts";
 import { CODE_MODE_PAGE_SIZE, CODE_MODE_TOOL_ID, codeModeDomain } from "../../protocol/app-server/code-mode.ts";
-import type { CheckpointReadCut, CodeModeChild, MethodResult } from "../../protocol/app-server/v93.ts";
+import type { CheckpointReadCut, CodeModeChild, MethodResult } from "../../protocol/app-server/v94.ts";
 import { ConversationView } from "../src/ui/conversation-view.ts";
 import { plainText } from "../src/ui/theme.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
 import type { RuntimeClientSnapshot, UserInputBlock } from "../src/protocol/app-server.ts";
 
-function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v93.ts').MethodResult,{type:'agent_observe'}> {
+function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v94.ts').MethodResult,{type:'agent_observe'}> {
  const value=snapshot({conversation_id:child.child_conversation_id,transcript:{entries:text?[{cursor:'1',item:{type:'message',message:userMessage('child-message',text)}}]:[]}});
  const bounded=checkpoint(value);bounded.read_cut.activation_id=child.activation_id;
  return {type:'agent_observe',observation:{type:'checkpoint',agent_id:child.agent_id,conversation_id:child.child_conversation_id,activation_id:child.activation_id,source:'durable_only',cursor:null,checkpoint:bounded}};
@@ -27,7 +27,7 @@ const continuation = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test("T11 a late bounded content read cannot replace its successor view or Applied cursor", async t => {
   const h = await appHarness(t);
-  const ref: import("../../protocol/app-server/v93.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v94.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"range-source"}, block_index: 0 },
     representation: "utf8_text", content_revision: 1, readable_end: 5,
@@ -35,8 +35,8 @@ test("T11 a late bounded content read cannot replace its successor view or Appli
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["range"], content_ref: ref, deferred: true }] });
   let entered!: () => void;
   const called = new Promise<void>(resolve => { entered = resolve; });
-  let release!: (value: import("../../protocol/app-server/v93.ts").ContentChunk) => void;
-  const pending = new Promise<import("../../protocol/app-server/v93.ts").ContentChunk>(resolve => { release = resolve; });
+  let release!: (value: import("../../protocol/app-server/v94.ts").ContentChunk) => void;
+  const pending = new Promise<import("../../protocol/app-server/v94.ts").ContentChunk>(resolve => { release = resolve; });
   t.mock.method(h.session, "readContent", () => { entered(); return pending; });
   const applied = h.session.state.cursor;
   h.editor.setText("/content 1"); h.input("\r");
@@ -346,12 +346,12 @@ test("actual app Ctrl+R searches local prompts, excludes commands, Esc preserves
 
 test("actual app command overlay uploads selected bytes without losing text order or local draft", async t => {
   const temp = TempFixture.create("rustx-tui-373-"); t.after(() => temp.cleanup());
-  const path = temp.path("selected.txt"); writeFileSync(path, "selected bytes");
+  const path = temp.path("selected.txt."); writeFileSync(path, "selected bytes");
   const h = await appHarness(t);
   h.editor.setText("before\n"); h.input("\x10"); // Ctrl+P command, normal draft stays intact
   h.input(`attach ${path}`); h.input("\r");
   const upload = await nextRequest(h, "session/uploadPrepare", 0);
-  assert.deepEqual((upload.params as { files: unknown }).files, [{ name: "selected.txt", size: 14 }]);
+  assert.deepEqual((upload.params as { files: unknown }).files, [{ name: "selected.txt.", size: 14 }]);
   h.editor.setText("after"); // typing after the upload action is a separate ordered region
   const beforeNavigation = { lists: h.transport.log.count("session/list"), attaches: h.transport.log.count("thread/resume") };
   h.input("\x10"); h.input("resume"); h.input("\r");
@@ -359,7 +359,7 @@ test("actual app command overlay uploads selected bytes without losing text orde
   assert.equal(h.transport.log.count("session/list"), beforeNavigation.lists, "an unresolved upload owns this draft; Resume cannot detach its completion owner");
   assert.equal(h.transport.log.count("thread/resume"), beforeNavigation.attaches);
   assert.equal(h.editor.getExpandedText(), "after");
-  const receipt = { session_id: h.session.sessionId, batch_id: "batch", token: "receipt" };
+  const receipt = { session_id: h.session.sessionId, batch_id: "batch", name: 'selected.txt', token: "receipt" };
   h.transport.respond(upload.id, { type: "upload_prepared", transfer: { path: "/session-upload/" + "a".repeat(43), loopback_port: 1234, expires_in_seconds: 60 } });
   const status = await nextRequest(h, "session/uploadStatus", h.transport.transportCount("session/uploadStatus"));
   h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt, file: { batch_id: "batch", name: "selected.txt" }, path: "/server/native/path" }] } });
@@ -377,7 +377,7 @@ test("actual app command overlay uploads selected bytes without losing text orde
 });
 
 test("restored interleaved drafts cannot be flattened", () => {
-  const blocks: UserInputBlock[] = [{ type: "text", text: "one" }, { type: "upload", session_id: "s", batch_id: "a", token: "x" }, { type: "text", text: "two" }];
+  const blocks: UserInputBlock[] = [{ type: "text", text: "one" }, { type: "upload", session_id: "s", batch_id: "a", name: 'selected.txt', token: "x" }, { type: "text", text: "two" }];
   const draft = new ComposerDraft(); draft.restore(blocks);
   assert.deepEqual(draft.submission(), blocks);
   assert.throws(() => draft.submission("changed"), /ordering/);
@@ -385,14 +385,14 @@ test("restored interleaved drafts cannot be flattened", () => {
 });
 
 test("raw draft joins preserve editable text and the original ordering baseline", () => {
-  const blocks: UserInputBlock[] = [{ type: "text", text: "before" }, { type: "upload", session_id: "s", batch_id: "a", token: "x" }, { type: "text", text: "after" }];
+  const blocks: UserInputBlock[] = [{ type: "text", text: "before" }, { type: "upload", session_id: "s", batch_id: "a", name: 'selected.txt', token: "x" }, { type: "text", text: "after" }];
   let older = new ComposerDraft(); older.restore(blocks); older.text += " edited";
   const newer = new ComposerDraft(); newer.text = "new tail";
   const original = older;
   assert.doesNotThrow(() => { older = older.combine(newer); });
   assert.equal(original.text, "beforeafter edited", "joining does not consume either owner before the caller installs the result");
   assert.equal(older.text, "beforeafter editednew tail");
-  assert.equal(older.uploads, 1);
+  assert.deepEqual(older.uploadNames, ["selected.txt"]);
   assert.throws(() => older.submission(), /ordering/);
   older.text = "beforeafternew tail";
   assert.deepEqual(older.submission(), [...blocks, { type: "text", text: "new tail" }]);
@@ -402,18 +402,18 @@ test("raw draft joins preserve editable text and the original ordering baseline"
 });
 
 test("raw draft joins preserve unambiguous edits and untouched command provenance", () => {
-  let older = new ComposerDraft(); older.restore([{ type: "text", text: "before" }, { type: "upload", session_id: "s", batch_id: "a", token: "x" }]);
+  let older = new ComposerDraft(); older.restore([{ type: "text", text: "before" }, { type: "upload", session_id: "s", batch_id: "a", name: 'selected.txt', token: "x" }]);
   older.text = "edited before";
   const newer = new ComposerDraft(); newer.text = "tail";
   older = older.combine(newer);
-  assert.deepEqual(older.submission(), [{ type: "text", text: "edited before" }, { type: "upload", session_id: "s", batch_id: "a", token: "x" }, { type: "text", text: "tail" }]);
+  assert.deepEqual(older.submission(), [{ type: "text", text: "edited before" }, { type: "upload", session_id: "s", batch_id: "a", name: 'selected.txt', token: "x" }, { type: "text", text: "tail" }]);
   const untouched = new ComposerDraft(); untouched.text = "/cancel"; untouched.provenance = { literal: false, pasteAtTokenEnd: 7 };
   assert.equal(untouched.combine(new ComposerDraft()), untouched);
   assert.deepEqual(untouched.provenance, { literal: false, pasteAtTokenEnd: 7 });
 });
 
 test("known-unsent captures prepend without validating or laundering newer raw edits", () => {
-  const blocks: UserInputBlock[] = [{ type: "text", text: "before" }, { type: "upload", session_id: "s", batch_id: "a", token: "x" }, { type: "text", text: "after" }];
+  const blocks: UserInputBlock[] = [{ type: "text", text: "before" }, { type: "upload", session_id: "s", batch_id: "a", name: 'selected.txt', token: "x" }, { type: "text", text: "after" }];
   const draft = new ComposerDraft(); draft.restore(blocks); draft.text += " edited";
   assert.doesNotThrow(() => draft.prepend([{ type: "text", text: "captured" }]));
   assert.equal(draft.text, "capturedbeforeafter edited");
@@ -489,7 +489,7 @@ test("typed attach token with pasted path arguments executes upload, including s
     assert.deepEqual((upload.params as { files: unknown }).files, [{ name, size: Buffer.byteLength(name) }]);
     h.transport.respond(upload.id, { type: "upload_prepared", transfer: { path: "/session-upload/" + "a".repeat(43), loopback_port: 1234, expires_in_seconds: 60 } });
   const status = await nextRequest(h, "session/uploadStatus", h.transport.transportCount("session/uploadStatus"));
-  h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt: { session_id: h.session.sessionId, batch_id: `batch-${count}`, token: "receipt" }, file: { batch_id: `batch-${count}`, name }, path: "/server/native/path" }] } });
+  h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt: { session_id: h.session.sessionId, batch_id: `batch-${count}`, name, token: "receipt" }, file: { batch_id: `batch-${count}`, name }, path: "/server/native/path" }] } });
     await continuation();
   }
   assert.equal(h.transport.transportCount("inbound/queue"), 0);
@@ -523,7 +523,7 @@ test("typed attach token accepts a pasted separator and path across whole and fr
     assert.deepEqual((upload.params as { files: unknown }).files, [{ name: "my file.txt", size: 14 }]);
     h.transport.respond(upload.id, { type: "upload_prepared", transfer: { path: "/session-upload/" + "a".repeat(43), loopback_port: 1234, expires_in_seconds: 60 } });
   const status = await nextRequest(h, "session/uploadStatus", h.transport.transportCount("session/uploadStatus"));
-  h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt: { session_id: h.session.sessionId, batch_id: `batch-${count}`, token: "receipt" }, file: { batch_id: `batch-${count}`, name: "my file.txt" }, path: "/server/native/path" }] } });
+  h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt: { session_id: h.session.sessionId, batch_id: `batch-${count}`, name: "my file.txt", token: "receipt" }, file: { batch_id: `batch-${count}`, name: "my file.txt" }, path: "/server/native/path" }] } });
     await continuation();
   }
   assert.equal(h.transport.transportCount("inbound/queue"), 0);

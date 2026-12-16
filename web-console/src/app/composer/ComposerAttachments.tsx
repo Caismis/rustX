@@ -30,7 +30,7 @@ export function ComposerAttachments({ files, canAcceptDrop, onAddFiles, onRemove
         const remove = onRemove ? () => onRemove(item.id) : undefined;
         const recover = uncertain && onReconcile ? () => onReconcile(item.id) : failed && onRetry ? () => onRetry(item.id) : undefined;
         return item.file?.type.startsWith('image/') && !failed && !uncertain
-          ? <DraftImage file={item.file} remove={remove} loading={loading}/>
+          ? <DraftImage name={item.name} file={item.file} remove={remove} loading={loading}/>
           : <FileCard name={item.name} bytes={item.file?.size ?? 0} state={loading ? 'uploading' : failed || uncertain ? 'error' : 'ready'}
               status={uncertain ? tx(item.status === 'reconciling' ? 'agent:upload.reconciling' : 'agent:upload.uncertain') : undefined}
               labels={{ label: tx('agent:upload.pendingFile', { name: item.name }), remove: tx('artifacts:attachment-card.remove-value', { p0: item.name }), uploading: tx('agent:upload.uploading'), failed: tx('agent:upload.failed'), retry: tx(uncertain ? 'agent:upload.reconcile' : 'agent:upload.retry', { name: item.name }) }}
@@ -40,7 +40,7 @@ export function ComposerAttachments({ files, canAcceptDrop, onAddFiles, onRemove
   </>;
 }
 
-export function DraftImage({ file, remove, loading }: { file: File; remove?: () => void; loading: boolean }) {
+export function DraftImage({ file, name, remove, loading }: { file: File; name: string; remove?: () => void; loading: boolean }) {
   const tx = useTranslation();
   const [preview, setPreview] = useState(false), [failed, setFailed] = useState(false);
   const [url, setUrl] = useState<string>();
@@ -51,11 +51,11 @@ export function DraftImage({ file, remove, loading }: { file: File; remove?: () 
     return () => URL.revokeObjectURL(value);
   }, [file]);
   return <div className="group/imgitem relative w-[64px] h-[64px]" data-attachment-state={loading ? 'uploading' : 'ready'} aria-busy={loading}>
-    <button type="button" className="w-[64px] h-[64px] p-0 overflow-hidden [border:1px_solid_var(--border)] rounded-xl bg-accent cursor-zoom-in [&_img]:block [&_img]:w-full [&_img]:h-full [&_img]:object-cover" aria-label={tx('artifacts:attachment-card.open-image-value', { p0: file.name })} onClick={() => setPreview(true)} disabled={!url || failed}>
-      {failed ? <span>{tx('agent:copy.image-preview-unavailable')}</span> : <img src={url} alt={file.name} onError={() => { setFailed(true); setPreview(false); }}/>}
+    <button type="button" className="w-[64px] h-[64px] p-0 overflow-hidden [border:1px_solid_var(--border)] rounded-xl bg-accent cursor-zoom-in [&_img]:block [&_img]:w-full [&_img]:h-full [&_img]:object-cover" aria-label={tx('artifacts:attachment-card.open-image-value', { p0: name })} onClick={() => setPreview(true)} disabled={!url || failed}>
+      {failed ? <span>{tx('agent:copy.image-preview-unavailable')}</span> : <img src={url} alt={name} onError={() => { setFailed(true); setPreview(false); }}/>}
     </button>
     {loading && <span className="absolute bottom-[4px] left-[4px] w-[14px] h-[14px] [border:2px_solid_var(--link)] [border-top-color:transparent] rounded-full animate-upload-spin" role="status" aria-label={tx('agent:upload.uploading')}/>}
-    {remove && <button type="button" className="absolute top-[4px] right-[4px] z-[1] grid place-items-center w-[18px] h-[18px] p-0 border-none rounded-full bg-[var(--foreground)] [color:var(--background)] cursor-pointer opacity-0 transition-opacity duration-200 motion-reduce:transition-none group-hover/imgitem:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100" aria-label={tx('artifacts:attachment-card.remove-value', { p0: file.name })} onClick={remove}><IconCloseFill14 size={12}/></button>}
-    {preview && url && !failed && <ImageLightbox src={url} alt={file.name} labels={{ dialog: file.name, close: tx('artifacts:attachment-card.close-dialog') }} onClose={close}/>}
+    {remove && <button type="button" className="absolute top-[4px] right-[4px] z-[1] grid place-items-center w-[18px] h-[18px] p-0 border-none rounded-full bg-[var(--foreground)] [color:var(--background)] cursor-pointer opacity-0 transition-opacity duration-200 motion-reduce:transition-none group-hover/imgitem:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100" aria-label={tx('artifacts:attachment-card.remove-value', { p0: name })} onClick={remove}><IconCloseFill14 size={12}/></button>}
+    {preview && url && !failed && <ImageLightbox src={url} alt={name} labels={{ dialog: name, close: tx('artifacts:attachment-card.close-dialog') }} onClose={close}/>}
   </div>;
 }

@@ -2,17 +2,23 @@ import { expect, it, vi } from 'vitest';
 import { FirstSubmissions, type FirstSubmitPort, type FirstDraft, type CreatedSession } from '../src/app/new-conversation/first-submit';
 import { UploadFailure } from '../src/client/uploads';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
-import type { UploadReceipt } from '../../protocol/app-server/v93';
+import type { UploadReceipt } from '../../protocol/app-server/v94';
 function gate<T>() { let resolve!: (value: T) => void, reject!: (reason: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 const session: CreatedSession = { id: 'native-session', node: 'native-node', conversation: 'native-conversation' };
 const draft: FirstDraft = { workspaceId: 'registered', text: 'Task', files: [], model: { model: 'explicit' } };
-const receipt = { batch_id: 'batch', token: 'token', session_id: session.id } as UploadReceipt;
+const receipt = { batch_id: 'batch', name: 'note.txt', token: 'token', session_id: session.id } as UploadReceipt;
 const acceptance = { type: 'inbound_accepted' as const, message_id: 'accepted-first', inbound_sequence: '1' };
 function fixture(overrides: Partial<FirstSubmitPort> = {}) {
   const owner = new FirstSubmissions();
   const port: FirstSubmitPort = { current: () => true, create: vi.fn(async () => session), handoff: vi.fn(), attach: vi.fn(async () => {}), upload: vi.fn(async () => receipt), send: vi.fn(async () => {}), ...overrides };
   return { owner, port, start: (input = draft) => owner.submit('draft', input, port) };
 }
+it('shows the committed filename while admitting and after releasing the original file', async () => {
+  const { owner, port, start } = fixture({ upload: async () => ({ ...receipt, name: '_con.txt' }) });
+  port.send = async () => { expect(owner.session(session.id)?.attachments[0].name).toBe('_con.txt'); };
+  await start({ ...draft, files: [new File(['body'], 'con.txt')] });
+  expect(owner.session(session.id)?.attachments[0].name).toBe('_con.txt');
+});
 it('installs the Session owner before navigation, attach, upload and admission; observers never dispatch', async () => {
   const attach = gate<void>(), entered = gate<void>();
   const { owner, port, start } = fixture({ attach: vi.fn(() => { entered.resolve(); return attach.promise; }) });
@@ -102,14 +108,15 @@ it('repairs the retained exact upload without create/upload/send replay, then co
   const { owner, port, start } = fixture({ upload: vi.fn(async () => { throw new OutcomeUncertain(); }) });
   await start({ ...draft, files: [new File(['first'], 'first.md'), new File(['second'], 'second.md')] });
   const lost = owner.session(session.id)!;
-  const reply = gate<import('../../protocol/app-server/v93').UploadOutcome>();
+  const reply = gate<import('../../protocol/app-server/v94').UploadOutcome>();
   port.status = vi.fn(() => reply.promise);
   const repair = owner.recoverUpload(lost, port, false);
   await owner.recoverUpload(lost, port, false);
   expect(port.status).toHaveBeenCalledExactlyOnceWith(session, lost.operations[0]);
-  reply.resolve({ state: 'ready', files: [{ receipt, file: { name: 'first.md', batch_id: receipt.batch_id }, path: '/native/first.md' }] });
+  reply.resolve({ state: 'ready', files: [{ receipt, file: { name: receipt.name, batch_id: receipt.batch_id }, path: '/native/note.txt' }] });
   await repair;
   const repaired = owner.session(session.id)!;
+  expect(repaired.attachments.map(file => file.name)).toEqual([receipt.name, 'second.md']);
   expect(repaired.receipts).toEqual([receipt]); expect(repaired.phase).toBe('paused');
   expect(port.upload).toHaveBeenCalledOnce(); expect(port.create).toHaveBeenCalledOnce(); expect(port.send).not.toHaveBeenCalled();
   const second = { ...receipt, token: 'second' }; port.upload = vi.fn(async () => second);

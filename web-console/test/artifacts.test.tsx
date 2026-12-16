@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ArtifactResources, ARTIFACT_CHUNK_BYTES } from '../src/client/artifacts';
 import { Artifact, ArtifactContext } from '../src/app/components/Artifact';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
-import type { UploadedFile } from '../../protocol/app-server/v93';
+import type { UploadedFile } from '../../protocol/app-server/v94';
 import { Server, capabilities, TOKEN } from './fixture';
 let server: Server;
 let sequence = 0;
@@ -125,7 +125,7 @@ it('mixed draft order and failed admission retain text and attachments, with det
   ui.unmount(); expect(revoke).toHaveBeenCalledTimes(1);
 });
 
-const completed = (name: string, token: string): UploadedFile => ({ receipt: { session_id: 'A', batch_id: 'batch', token }, file: { batch_id: 'batch', name }, path: `/workspace/.agents/uploads/A/batch/${name}` });
+const completed = (name: string, token: string): UploadedFile => ({ receipt: { session_id: 'A', batch_id: 'batch', name, token }, file: { batch_id: 'batch', name }, path: `/workspace/.agents/uploads/batch/${name}` });
 it('single-file transfers preserve selection order and Send references receipts without a modality preflight', async () => {
   await server.attached('A'); server.held.add('session/uploadPrepare');
   const files = [new File(['x'], 'first.png', { type: 'image/png' }), new File(['y'], 'second.txt')];

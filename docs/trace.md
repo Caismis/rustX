@@ -753,7 +753,7 @@ no TUI Trajectory, server search, telemetry platform, new recovery behavior or
 compatibility mode. This view deliberately omits unaccepted publication bodies,
 Harness-only semantics lacking native facts. Interaction settlement remains in the existing Chat controls.
 
-See [Session-owned workspace uploads](session-uploads.md) for receipt admission, model paths, fork copies and durable cleanup.
+See [Shared workspace uploads](session-uploads.md) for receipt admission, model paths, shared mutable batches and last-owner cleanup.
 
 The inspector uses entity-specific Summary/Payload/Result/Schema/Usage/Timing and
 attachment views, Markdown, the audited Harness JSON tree and code primitives.

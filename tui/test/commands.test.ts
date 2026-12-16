@@ -101,7 +101,7 @@ it('streams selected binary content to a new file and removes partial exports on
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(`${tmpdir()}/original-`);
   const h = await harness();
-  const ref: import('../../protocol/app-server/v93.ts').ContentRef = {
+  const ref: import('../../protocol/app-server/v94.ts').ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
     representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
@@ -132,7 +132,7 @@ it('streams selected binary content to a new file and removes partial exports on
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v93.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v94.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
@@ -934,13 +934,12 @@ describe("CommandDispatcher", () => {
     assert.equal(h.transport.log.count("session/name"), 0);
   });
 
-  it("can fork submitted editor content again after restoring unavailable attachments", async () => {
+  it("can fork submitted editor content again with the same committed attachment name", async () => {
     const h = await harness();
     const child = sessionView({ id: "ses_5d906140-8048-712d-8539-25aed45333a1" });
-    const text = { type: "text" as const, text: "[attachment unavailable]" };
-    const receipt = { type: "upload" as const, session_id: child.id, batch_id: "batch", token: "retained" };
-    const unavailable = Array.from({ length: 32 }, () => null);
-    const blocks = [text, ...unavailable, receipt];
+    const text = { type: "text" as const, text: "shared attachment" };
+    const receipt = { type: "upload" as const, session_id: child.id, batch_id: "batch", name: 'note.txt', token: "retained" };
+    const blocks = [text, receipt];
     const forking = h.dispatcher.forkAt({
       surface_revision: "1", locator: { type: "by_ledger_position", position: 1 },
       block_count: String(blocks.length), content: [], collections: [],
@@ -976,7 +975,6 @@ describe("CommandDispatcher", () => {
     assert.ok(reopened.kind === "focus_session", JSON.stringify(reopened));
     assert.deepEqual(reopened.editorContent, [text, { ...receipt, session_id: grandchild.id }]);
     assert.deepEqual(sent, [text, receipt]);
-    assert.match(outcome.notice ?? "", /32 attachments unavailable/i);
     assert.doesNotMatch(reopened.notice ?? "", /unavailable/i);
     destination.client.close();
     h.client.close();

@@ -17,7 +17,7 @@ import { CommandSession } from '../src/app/commands/native';
 import { CommandPanel } from '../src/app/commands/CommandPanel';
 import { App } from '../src/app/App';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
-import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v93';
+import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v94';
 import { Server, snapshot } from './fixture';
 
 let server: Server;
@@ -100,7 +100,7 @@ function nativeFixture() {
   original.transcript.entries = [{ cursor: '1', completed_response: {closing_locator:{type:'by_message_id',message_id:'original-assistant'},deferred_fields:[],retry_locator:{type:'by_message_id',message_id:'user-cut'}, closing_message_id: 'original-assistant', origin: {attempt_id_source:null, conversation_id: 'origin-conversation', closing_message_id: 'original-assistant', attempt_id: 'original-attempt' }, completed_at: '2026-09-19T08:00:00Z', surface_revision: '9007199254740997', retry_message_id: 'user-cut' }, item: { type: 'message', message: { id: 'original-assistant', role: 'assistant', content: [{ type: 'text', text: 'Original assistant response' }] } } }];
   const originals = structuredClone(original);
   server.snapshots.set('A', original); server.nodeSnapshots.set('node-A', original);
-  const content: UserInputBlock[] = [{ type: 'text', text: 'Try this' }, { type: 'upload', session_id: 'A', batch_id: 'batch', token: 'native-receipt' }];
+  const content: UserInputBlock[] = [{ type: 'text', text: 'Try this' }, { type: 'upload', session_id: 'A', batch_id: 'batch', name: 'note.txt', token: 'native-receipt' }];
   const boundary: SessionUserMessageBoundaryObservation = { surface_revision: '9007199254740997', locator:{type:'by_message_id',message_id:'user-cut'},block_count:'2',content:[],collections:[], message: { id: 'user-cut', kind: 'message', source: 'human', content: [{ type: 'text', text: 'Try this' }, { type: 'uploaded_file', batch_id: 'batch', name: 'note.txt' }] } };
   const nodes: SessionNodeObservation[] = [{ id: 'node-A', conversation_id: 'conversation-A', ordinal: '1', origin: { type: 'new' } }];
   const committed: Extract<MethodResult, { type: 'session_transition' }>[] = [];
@@ -448,22 +448,22 @@ describe('inbound transport frontier', () => {
 });
 
 describe('restored native editor content', () => {
-  const uploads: UserInputBlock[] = ['one', 'two'].map(token => ({ type: 'upload', session_id: 'A', batch_id: 'same-batch', token }));
+  const uploads: UserInputBlock[] = ['one', 'two'].map(token => ({ type: 'upload', session_id: 'A', batch_id: 'same-batch', name: 'same.txt', token }));
   it.each([0, 1])('same-batch receipts have independent stable identities; remove index %s', async index => {
     const errors = vi.spyOn(console, 'error');
     await server.attached('A');
     const send = vi.fn(async (text, receipts, delivery) => { await server.client.send('A', text, receipts, delivery); return true; });
     render(<AgentComposer disabled={false} busy={false} active={false} initialContent={[...uploads, { type: 'text', text: 'unchanged text' }]} onSend={send} onUpload={async () => []} onCancel={() => {}} />);
-    expect(screen.getAllByText('Native restored upload batch same-batch')).toHaveLength(2);
+    expect(screen.getAllByText('same.txt')).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove draft upload' })[index]);
-    expect(screen.getAllByText('Native restored upload batch same-batch')).toHaveLength(1);
+    expect(screen.getAllByText('same.txt')).toHaveLength(1);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
     const request = await server.waitFor('inbound/queue', 1);
     expect(request.params).toMatchObject({ content: [uploads[1 - index], { type: 'text', text: 'unchanged text' }] });
     expect(errors).not.toHaveBeenCalled();
   });
   it('a genuine Fork seeds once and sidebar reselect preserves authored text, native uploads, selection and incarnation', async () => {
-    const f = nativeFixture(); f.content.splice(0, f.content.length, { type: 'upload', session_id: 'A', batch_id: 'seed-batch', token: 'seed-token' }, { type: 'text', text: 'Authorized Fork input' });
+    const f = nativeFixture(); f.content.splice(0, f.content.length, { type: 'upload', session_id: 'A', batch_id: 'seed-batch', name: 'seed.txt', token: 'seed-token' }, { type: 'text', text: 'Authorized Fork input' });
     await server.attached('A');
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost}/>));
@@ -472,12 +472,12 @@ describe('restored native editor content', () => {
     const input = await screen.findByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
     await act(async () => { await server.client.request({ method: 'server/info', params: {} }, 'server_info'); });
     await waitFor(() => expect(input.value).toBe('Authorized Fork input'));
-    expect(screen.getByText('Native restored upload batch seed-batch')).toBeTruthy();
+    expect(screen.getByText('seed.txt')).toBeTruthy();
     fireEvent.change(input, { target: { value: 'Edited Fork input' } }); input.setSelectionRange(2, 8, 'backward'); fireEvent.select(input);
     const card = input.closest('[data-editor-incarnation]')!, incarnation = card.getAttribute('data-editor-incarnation'), revision = card.getAttribute('data-editor-revision');
     const target = server.client.target('child'), before = server.requests.length;
     for (let click = 0; click < 2; click++) await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Open Session A (1)' })));
-    expect(input.value).toBe('Edited Fork input'); expect(screen.getByText('Native restored upload batch seed-batch')).toBeTruthy();
+    expect(input.value).toBe('Edited Fork input'); expect(screen.getByText('seed.txt')).toBeTruthy();
     expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 8, 'backward']);
     expect(card.getAttribute('data-editor-incarnation')).toBe(incarnation); expect(card.getAttribute('data-editor-revision')).toBe(revision);
     expect(server.client.target('child')).toBe(target);
@@ -582,14 +582,14 @@ describe('typed native operations and continuation fencing', () => {
     expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
     expect(server.client.target('A').conversation_id).toBe('conversation-A');
   });
-  it('Retry keeps the source selected when its only upload is unavailable', async () => {
+  it('Retry keeps the source selected when the upload page lacks a receipt', async () => {
     const { scope, fixture, selection } = await subject();
     fixture.content.shift(); // Only the original upload remains in this message.
     server.handlers.set('session/editorRead', request => {
       if (request.method !== 'session/editorRead') throw new Error('wrong method');
       return { type: 'editor_page', page: { locator: request.params.locator, block_index: 0, next_block: null, chunk: null, upload: null } };
     });
-    await expect(scope.transition('retry', selection)).rejects.toThrow(/Branch branch-A committed.*unavailable attachments \(1\)/);
+    await expect(scope.transition('retry', selection)).rejects.toThrow(/Branch branch-A committed.*neither text nor an upload receipt/);
     expect(server.client.getSnapshot().views.A.nodeId).toBe('node-A');
     expect(server.client.target('A')).toEqual(scope.target);
     expect(methods()).not.toContain('session/switchNode');

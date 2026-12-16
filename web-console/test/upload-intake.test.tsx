@@ -5,10 +5,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AttachmentIntake, AttachmentIntakes, intake, pasteText, transferInputs, type UploadPort } from '../src/client/uploads';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
 import { capabilities } from './fixture';
-import type { UploadedFile, UploadOutcome } from '../../protocol/app-server/v93';
+import type { UploadedFile, UploadOutcome } from '../../protocol/app-server/v94';
 const policy = capabilities.upload_policy;
 const file = (name = 'document.md', size = 1) => new File([new Uint8Array(size)], name);
-const ready: UploadedFile = { receipt: { session_id: 'A', batch_id: 'original', token: 'original' }, file: { batch_id: 'original', name: 'document.md' }, path: '/native/document.md' };
+const ready: UploadedFile = { receipt: { session_id: 'A', batch_id: 'original', name: 'document.md', token: 'original' }, file: { batch_id: 'original', name: 'document.md' }, path: '/native/document.md' };
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 afterEach(cleanup);
 
@@ -27,7 +27,7 @@ it('refuses an invalid addition atomically, preserving existing files and starti
   const owner = new AttachmentIntake(); owner.add([{ file: file('keep.md') }], policy);
   const previous = owner.snapshot();
   const port: UploadPort = { upload: vi.fn(async () => []), status: vi.fn(async (): Promise<UploadOutcome> => ({ state: 'absent' })) };
-  for (const [input, reason] of [[{ file: file('../unsafe') }, 'name'], [{ file: file('folder'), directory: true }, 'directory'], [{ file: null }, 'unavailable']] as const) {
+  for (const [input, reason] of [[{ file: file('folder'), directory: true }, 'directory'], [{ file: null }, 'unavailable']] as const) {
     expect(owner.add([{ file: file('valid.md') }, input], policy, port)).toBe(reason);
     expect(owner.snapshot()).toBe(previous);
   }
@@ -56,14 +56,14 @@ it('preserves exact text and selection when inserting a file-plus-text paste', (
 });
 it('uncertain reconciliation reuses original receipts and performs no second upload', async () => {
   const owner = new AttachmentIntake();
-  owner.add([{ file: file() }], policy);
+  owner.add([{ file: file('../document.md') }], policy);
   const port: UploadPort = { upload: vi.fn(async () => { throw Error('lost reply'); }), status: vi.fn(async (): Promise<UploadOutcome> => ({ state: 'unresolved' })) };
   const id = owner.snapshot()[0].id;
   await owner.upload(id, port);
   expect(owner.snapshot()[0].status).toBe('uncertain');
   port.status = vi.fn(async (): Promise<UploadOutcome> => ({ state: 'ready', files: [ready] }));
   await owner.reconcile(id, port);
-  expect(owner.snapshot()[0].receipt).toEqual(ready.receipt);
+  expect(owner.snapshot()[0]).toMatchObject({ receipt: ready.receipt, name: ready.file.name });
   expect(port.upload).toHaveBeenCalledOnce(); expect(port.status).toHaveBeenCalledOnce();
 });
 it('known failure retries once, preserves order, and remove never fabricates rollback', async () => {
@@ -114,7 +114,7 @@ it('rebind stops a finite selection and gates old publication until explicit nat
   await owner.reconcile(first.id, port);
   expect(port.status).toHaveBeenCalledOnce();
   statusGate.resolve({ state: 'ready', files: [ready] }); await repair;
-  expect(owner.snapshot()[0].receipt).toEqual(ready.receipt); expect(port.upload).toHaveBeenCalledOnce();
+  expect(owner.snapshot()[0]).toMatchObject({ receipt: ready.receipt, name: ready.file.name }); expect(port.upload).toHaveBeenCalledOnce();
   await owner.reconcile(second.id, port);
   expect(port.status).toHaveBeenCalledExactlyOnceWith(first.operation);
   port.upload = vi.fn(async () => [ready]);
@@ -124,17 +124,19 @@ it('rebind stops a finite selection and gates old publication until explicit nat
   expect(owner.snapshot()[1].operation).not.toBe(second.operation);
 });
 
-it.each(['picker', 'drop', 'paste'])('%s refuses invalid additions with a toast and preserves the text draft', async source => {
+it.each(['picker', 'drop', 'paste'])('%s shows the committed name and preserves the text draft', async source => {
   const owner = new AttachmentIntake(); const send = vi.fn(async () => true);
-  const ui = render(<AgentComposer intakeOwner={owner} uploadPolicy={policy} disabled={false} busy={false} active={false} onDraftSend={send} onUpload={async () => []} onSend={send} onCancel={() => {}} />);
-  const files = [file('ok.md'), file('../unsafe')];
+  const upload = vi.fn(async () => [ready]);
+  const ui = render(<AgentComposer intakeOwner={owner} uploadPolicy={policy} disabled={false} busy={false} active={false} onUpload={upload} onSend={send} onCancel={() => {}} />);
+  const files = [file('../document.md. ')];
   const input = ui.getByLabelText('Message');
   fireEvent.change(input, { target: { value: 'retained text' } });
   if (source === 'picker') fireEvent.change(ui.getByLabelText('Attach files'), { target: { files } });
   if (source === 'paste') fireEvent.paste(input, { clipboardData: { files, items: [], getData: () => '' } });
   if (source === 'drop') fireEvent.drop(input, { dataTransfer: { files, items: [], types: ['Files'] } });
-  expect(owner.snapshot()).toEqual([]);
-  expect((await ui.findByRole('alert')).textContent).toContain('Unsafe filename');
+  expect(await ui.findByText('document.md')).toBeTruthy();
+  expect(upload).toHaveBeenCalledWith(files, expect.any(String));
+  expect(owner.snapshot()[0]).toMatchObject({ status: 'ready', name: ready.file.name, receipt: ready.receipt });
   expect(send).not.toHaveBeenCalled();
   expect((input as HTMLTextAreaElement).value).toBe('retained text');
 });

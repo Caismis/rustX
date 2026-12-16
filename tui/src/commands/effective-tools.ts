@@ -1,4 +1,4 @@
-import type { AgentInspection } from '../../../protocol/app-server/v93.ts';
+import type { AgentInspection } from '../../../protocol/app-server/v94.ts';
 
 const dependencies = 'Derived Tools · Jobs require Bash, Agent controls require delegation, MCP Resources require an enabled All source. Automatic means the owner chooses exposure.';
 

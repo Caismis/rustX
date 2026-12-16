@@ -15,7 +15,7 @@ import { modelPreferences, NewSessionModelPreference, selectSessionModel } from 
 import { inputTrigger } from '../src/app/composer/input-trigger';
 import { cfg3Source, cfg3Effective } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
-import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v93';
+import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v94';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 
 // These spies execute the actual functions, including their hooks. Calls count
@@ -319,7 +319,7 @@ it('files selected before first attachment retain exact draft identity and submi
   const file=new File(['original bytes'],'note.txt',{type:'text/plain'});
   const upload=vi.spyOn(server.client,'upload').mockImplementation(async(session,files,_gate,operation)=>{
     expect(session).toBe('A');expect(files).toEqual([file]);
-    return [{receipt:{session_id:session,batch_id:operation!,token:'file-0'},file:{name:file.name,batch_id:operation!},path:'/workspace/A/note.txt'}];
+    return [{receipt:{session_id:session,batch_id:operation!,name: file.name, token:'file-0'},file:{name:file.name,batch_id:operation!},path:'/workspace/A/note.txt'}];
   });
   await act(async()=>{render(<App client={server.client} workspaceHost={server.workspaceHost}/>);});
   await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Open Session A'})));

@@ -1,7 +1,7 @@
 import { compactReceipt } from './fixture';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v93';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v94';
 import { composerPreferences } from '../src/app/composer/preferences';
 import { App } from '../src/app/App';
 import { isOutcomeUncertain } from '../src/client/errors';
@@ -22,7 +22,7 @@ async function mount(initial = running()) {
   vi.useFakeTimers();
 }
 it('eligible double Escape sends exactly one native target; a gated reply and settlement preserve drafts/receipts', async () => {
-  await mount(); const receipt = { session_id: 'A', batch_id: 'batch', token: 'token' };
+  await mount(); const receipt = { session_id: 'A', batch_id: 'batch', name: 'kept.txt', token: 'token' };
   server.handlers.set('session/uploadStatus', () => ({ type: 'upload_status', outcome: { state: 'ready', files: [{ receipt, file: { batch_id: 'batch', name: 'kept.txt' }, path: '/kept.txt' }] } }));
   await act(async () => fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [new File(['kept'], 'kept.txt')] } }));
   fireEvent.change(input(), { target: { value: 'keep draft' } }); act(() => input().focus()); input().setSelectionRange(2, 5);

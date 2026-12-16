@@ -137,12 +137,14 @@ pub(super) async fn read(
     .map_err(|_| domain(ErrorData::OperationFailed))?
     .map_err(client_error)?;
     if let Some(block) = upload_block {
-        page.upload = sessions
-            .catalog
-            .lock()
-            .await
-            .editor_upload_receipt(&page.locator.session_id, &block)
-            .map_err(super::rpc_error::session_error)?;
+        page.upload = Some(
+            sessions
+                .catalog
+                .lock()
+                .await
+                .editor_upload_receipt(&page.locator.session_id, &block)
+                .map_err(super::rpc_error::session_error)?,
+        );
     }
     Ok(MethodResult::EditorPage { page })
 }
@@ -178,8 +180,10 @@ fn next_block(
 fn read_upload(
     store: &dyn crate::durable::ObservationStore,
     content_source: &ContentSource,
-) -> Result<crate::message::types::UserContentBlock, crate::runtime_client::types::RuntimeClientError>
-{
+) -> Result<
+    crate::message::content::UploadedFileRef,
+    crate::runtime_client::types::RuntimeClientError,
+> {
     let reference = store
         .content_descriptor(content_source, ContentRepresentation::CanonicalJsonV1)
         .map_err(store_error)?
@@ -215,17 +219,14 @@ fn read_upload(
                 message: "invalid canonical editor block".into(),
             }
         })?;
-    if !matches!(
-        block,
-        crate::message::types::UserContentBlock::UploadedFile(_)
-    ) {
+    let crate::message::types::UserContentBlock::UploadedFile(reference) = block else {
         return Err(
             crate::runtime_client::types::RuntimeClientError::InvalidRequest {
                 message: "editor block is not an upload".into(),
             },
         );
-    }
-    Ok(block)
+    };
+    Ok(reference)
 }
 
 #[allow(

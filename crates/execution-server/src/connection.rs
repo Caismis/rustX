@@ -174,7 +174,7 @@ pub struct SearchResult {
 
 /// Result of cleaning uploads at the Workspace identity recorded by the Server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionUploadCleanup {
+pub enum UploadBatchCleanup {
     /// The owned allocation is durably absent.
     Complete,
     /// The Client found a different Workspace identity and left it untouched.
@@ -399,26 +399,29 @@ impl LocalConnection {
         }
     }
 
-    /// Removes an owned Session upload directory from the captured physical Workspace.
+    /// Removes an owned upload batch from the captured physical Workspace.
     ///
     /// # Errors
     /// Returns an error if the Client cannot settle the cleanup.
-    pub fn remove_session_uploads(
+    pub fn remove_upload_batch(
         &mut self,
         workspace: rustx_execution_protocol::machine::ResolvedDirectory,
-        session: rustx_execution_protocol::SessionId,
-    ) -> io::Result<SessionUploadCleanup> {
+        batch_id: String,
+    ) -> io::Result<UploadBatchCleanup> {
         if !self.supports(Capability::TreeMutations) {
             return Err(io::ErrorKind::Unsupported.into());
         }
         match self.tree_exchange(
-            &MachineRequest::RemoveSessionUploads { workspace, session },
+            &MachineRequest::RemoveUploadBatch {
+                workspace,
+                batch_id,
+            },
             || Ok(()),
             |_, _| {},
         )? {
-            ClientReply::TreeMutated(_) => Ok(SessionUploadCleanup::Complete),
+            ClientReply::TreeMutated(_) => Ok(UploadBatchCleanup::Complete),
             ClientReply::UploadCleanupWorkspaceReplaced => {
-                Ok(SessionUploadCleanup::WorkspaceReplaced)
+                Ok(UploadBatchCleanup::WorkspaceReplaced)
             }
             ClientReply::Error { kind } => Err(read_error(kind)),
             _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
@@ -1962,7 +1965,7 @@ impl LocalConnection {
                     let error = io::Error::other(WriteOutcomeUnknown);
                     // Cleanup has its own durable retry owner and can resume by
                     // rechecking the exact registered workspace on this pair.
-                    if matches!(request, MachineRequest::RemoveSessionUploads { .. }) {
+                    if matches!(request, MachineRequest::RemoveUploadBatch { .. }) {
                         return Err(error);
                     }
                     return Err(self.retire(error));
@@ -1971,7 +1974,7 @@ impl LocalConnection {
                     return denied.map_or(Ok(reply), Err);
                 }
                 ClientReply::UploadCleanupWorkspaceReplaced
-                    if matches!(request, MachineRequest::RemoveSessionUploads { .. })
+                    if matches!(request, MachineRequest::RemoveUploadBatch { .. })
                         && last == TreeProgress::ZERO =>
                 {
                     return Ok(reply);

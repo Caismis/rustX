@@ -218,8 +218,6 @@ export function focusTransition(
   if (transition.durabilityDiagnostic !== undefined) {
     notice += `, but its durability became uncertain: ${compactDiagnostic(transition.durabilityDiagnostic)}`;
   }
-  const missing = transition.editor?.unavailableAttachments;
-  if (missing) notice += `. ${missing} attachment${missing === 1 ? "" : "s"} unavailable and omitted.`;
   return {
     kind: "focus_session",
     sessionId: transition.session.id,

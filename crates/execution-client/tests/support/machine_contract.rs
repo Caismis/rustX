@@ -10,7 +10,7 @@ use rustx_execution_protocol::process::{
 use rustx_execution_protocol::{
     CancelDisposition, DecimalU64, ProcessCancelDisposition, ReadError, WriteExpectation,
 };
-use rustx_execution_server::{LocalConnection, PhysicalError, SessionUploadCleanup};
+use rustx_execution_server::{LocalConnection, PhysicalError, UploadBatchCleanup};
 use std::os::unix::fs::MetadataExt as _;
 
 #[test]
@@ -68,12 +68,54 @@ fn pair(rig: &Rig) -> (LocalConnection, UnixStream, Child) {
     (admit_machine_control(rig, control), wire, child)
 }
 
+const BATCH: &str = "550e8400-e29b-41d4-a716-446655440000";
+
 #[test]
-fn upload_cleanup_crosses_4097_nodes_and_retries_from_a_missing_session() {
+fn upload_cleanup_requires_a_canonical_batch_in_the_captured_workspace() {
     let rig = rig();
     let workspace = rig.workspace_path.join("workspace");
-    let session = SessionId::new("many-uploads");
-    let owned = workspace.join(".agents/uploads").join(session.as_str());
+    let uploads = workspace.join(".agents/uploads");
+    let other = rig.workspace_path.join("other/.agents/uploads").join(BATCH);
+    fs::create_dir_all(&other).unwrap();
+    fs::create_dir_all(uploads.join(BATCH)).unwrap();
+    fs::write(other.join("keep"), b"other").unwrap();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let proof = connection.resolve_directory(&workspace).unwrap();
+    for invalid in [
+        "session",
+        "550E8400-E29B-41D4-A716-446655440001",
+        "550e8400e29b41d4a716446655440000",
+        "550e8400-e29b-71d4-a716-446655440000",
+        "550e8400-e29b-41d4-0716-446655440000",
+    ] {
+        fs::create_dir(uploads.join(invalid)).unwrap();
+        assert!(
+            connection
+                .remove_upload_batch(proof.clone(), invalid.to_owned())
+                .is_err()
+        );
+        assert!(uploads.join(invalid).is_dir());
+    }
+    assert!(
+        connection
+            .remove_upload_batch(proof.clone(), format!("../{BATCH}"))
+            .is_err()
+    );
+    connection
+        .remove_upload_batch(proof, BATCH.to_owned())
+        .unwrap();
+    assert!(!uploads.join(BATCH).exists());
+    assert!(uploads.join("session").is_dir());
+    assert_eq!(fs::read(other.join("keep")).unwrap(), b"other");
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn upload_cleanup_crosses_4097_nodes_and_retries_from_a_missing_batch() {
+    let rig = rig();
+    let workspace = rig.workspace_path.join("workspace");
+    let owned = workspace.join(".agents/uploads").join(BATCH);
     fs::create_dir_all(&owned).unwrap();
     for index in 0..4096 {
         fs::write(owned.join(index.to_string()), b"").unwrap();
@@ -83,9 +125,9 @@ fn upload_cleanup_crosses_4097_nodes_and_retries_from_a_missing_session() {
     for _ in 0..2 {
         assert_eq!(
             connection
-                .remove_session_uploads(proof.clone(), session.clone())
+                .remove_upload_batch(proof.clone(), BATCH.to_owned())
                 .unwrap(),
-            SessionUploadCleanup::Complete
+            UploadBatchCleanup::Complete
         );
         assert!(!owned.exists());
     }
@@ -99,24 +141,23 @@ fn retrying_upload_cleanup_accepts_missing_upload_ancestors() {
     let workspace = rig.workspace_path.join("workspace");
     let agents = workspace.join(".agents");
     let uploads = agents.join("uploads");
-    let session = rustx_execution_protocol::SessionId::new("session");
-    fs::create_dir_all(uploads.join(session.as_str())).unwrap();
+    fs::create_dir_all(uploads.join(BATCH)).unwrap();
     let (mut connection, _wire, mut child) = pair(&rig);
     let proof = connection.resolve_directory(&workspace).unwrap();
     assert_eq!(
         connection
-            .remove_session_uploads(proof.clone(), session.clone())
+            .remove_upload_batch(proof.clone(), BATCH.to_owned())
             .unwrap(),
-        SessionUploadCleanup::Complete
+        UploadBatchCleanup::Complete
     );
-    assert!(!uploads.join(session.as_str()).exists());
+    assert!(!uploads.join(BATCH).exists());
     for missing in [uploads, agents] {
         fs::remove_dir(&missing).unwrap();
         assert_eq!(
             connection
-                .remove_session_uploads(proof.clone(), session.clone())
+                .remove_upload_batch(proof.clone(), BATCH.to_owned())
                 .unwrap(),
-            SessionUploadCleanup::Complete
+            UploadBatchCleanup::Complete
         );
         assert!(!missing.exists());
     }
@@ -132,13 +173,13 @@ fn upload_cleanup_reports_a_replaced_workspace() {
     let (mut connection, _wire, mut child) = pair(&rig);
     let proof = connection.resolve_directory(&workspace).unwrap();
     fs::rename(&workspace, workspace.with_extension("moved")).unwrap();
-    let owned = workspace.join(".agents/uploads/session");
+    let owned = workspace.join(".agents/uploads").join(BATCH);
     fs::create_dir_all(&owned).unwrap();
     assert_eq!(
         connection
-            .remove_session_uploads(proof, rustx_execution_protocol::SessionId::new("session"))
+            .remove_upload_batch(proof, BATCH.to_owned())
             .unwrap(),
-        SessionUploadCleanup::WorkspaceReplaced
+        UploadBatchCleanup::WorkspaceReplaced
     );
     assert!(owned.is_dir());
     drop(connection);
@@ -159,8 +200,7 @@ fn assert_upload_cleanup_reports_non_directory_replacement(symlink: bool) {
     let rig = rig();
     let workspace = rig.workspace_path.join("workspace");
     let moved = workspace.with_extension("moved");
-    let session = rustx_execution_protocol::SessionId::new("session");
-    let uploads = PathBuf::from(".agents/uploads").join(session.as_str());
+    let uploads = PathBuf::from(".agents/uploads").join(BATCH);
     fs::create_dir_all(workspace.join(&uploads)).unwrap();
     fs::write(workspace.join(&uploads).join("keep"), b"original").unwrap();
     let (mut connection, _wire, mut child) = pair(&rig);
@@ -172,7 +212,9 @@ fn assert_upload_cleanup_reports_non_directory_replacement(symlink: bool) {
         fs::write(&workspace, b"replacement").unwrap();
     }
 
-    let outcome = connection.remove_session_uploads(proof, session).unwrap();
+    let outcome = connection
+        .remove_upload_batch(proof, BATCH.to_owned())
+        .unwrap();
 
     if symlink {
         assert_eq!(fs::read_link(&workspace).unwrap(), moved);
@@ -185,13 +227,15 @@ fn assert_upload_cleanup_reports_non_directory_replacement(symlink: bool) {
     );
     drop(connection);
     expect_success(&mut child);
-    assert_eq!(outcome, SessionUploadCleanup::WorkspaceReplaced);
+    assert_eq!(outcome, UploadBatchCleanup::WorkspaceReplaced);
 }
 
 #[test]
 fn upload_chunks_refuse_a_directory_leaf() {
     let rig = rig();
-    let relative = PathBuf::from(".agents/uploads/session/batch/directory");
+    let relative = PathBuf::from(".agents/uploads")
+        .join(BATCH)
+        .join("directory");
     let directory = rig.workspace_path.join(&relative);
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join("keep"), b"original").unwrap();

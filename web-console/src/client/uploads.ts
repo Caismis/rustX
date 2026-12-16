@@ -1,4 +1,4 @@
-import type { UploadPolicy, UploadReceipt, UploadedFile, UploadOutcome } from '../../../protocol/app-server/v93';
+import type { UploadPolicy, UploadReceipt, UploadedFile, UploadOutcome } from '../../../protocol/app-server/v94';
 import { uploadOperationId } from '../../../protocol/app-server/upload';
 
 export type IntakeInput = { file: File | null; name?: string; directory?: boolean };
@@ -6,18 +6,17 @@ export class UploadFailure extends Error {
   constructor(readonly state: 'failed' | 'uncertain', cause?: unknown) { super(`Upload ${state}${cause === undefined ? '' : `: ${String(cause)}`}`, { cause }); }
 }
 export const uploadFailureState = (error: unknown) => error instanceof UploadFailure ? error.state : 'uncertain';
-export type IntakeReason = 'name' | 'directory' | 'policy' | 'unavailable';
+export type IntakeReason = 'directory' | 'policy' | 'unavailable';
 export type IntakeFile = { id: string; file: File; name: string; operation: string; status: 'draft' | 'queued' | 'uploading' | 'ready' | 'failed' | 'uncertain' | 'reconciling'; receipt?: UploadReceipt; error?: string };
 export type UploadPort = { upload(files: readonly File[], operation: string): Promise<UploadedFile[]>; status(operation: string): Promise<UploadOutcome> };
-const safeName = (name: string) => !!name && new TextEncoder().encode(name).length <= 255 && !/[\p{Cc}/\\:*?"<>|]/u.test(name) && !/[. ]$/.test(name) && !/^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\.|$)/i.test(name);
 
-/** One normalization path for picker, paste and document drop. File limits are
+/** One intake path for picker, paste and document drop. File limits are
  * not invented by the client; native workspace files carry no product cap. */
 export function intake(inputs: readonly IntakeInput[], policy?: UploadPolicy): { files: IntakeFile[]; reason?: IntakeReason } {
   if (!inputs.length) return { files: [] };
   if (!policy) return { files: [], reason: 'policy' };
   for (const { file, directory } of inputs) {
-    const reason = directory ? 'directory' : !file ? 'unavailable' : !safeName(file.name) ? 'name' : undefined;
+    const reason = directory ? 'directory' : !file ? 'unavailable' : undefined;
     if (reason) return { files: [], reason };
   }
   return { files: inputs.map(({ file, name }) => ({ file: file!, name: name ?? file!.name, id: uploadOperationId(), operation: uploadOperationId(), status: 'draft' })) };
@@ -49,7 +48,7 @@ export class AttachmentIntake {
     // Local File selections are recoverable. Native receipts/operations never
     // transfer to a replacement attachment, and nothing is automatically replayed.
     if (replaced) {
-      this.publish(this.files.map(file => file.status === 'draft' ? file : { ...file, status: 'draft', receipt: undefined, error: undefined, operation: uploadOperationId() }));
+      this.publish(this.files.map(file => file.status === 'draft' ? file : { ...file, name: file.file.name, status: 'draft', receipt: undefined, error: undefined, operation: uploadOperationId() }));
       return;
     }
     this.publish(this.files.map(file => file.status === 'queued' ? { ...file, status: 'failed' } : ['uploading', 'reconciling'].includes(file.status) ? { ...file, status: 'uncertain' } : file));
@@ -100,7 +99,7 @@ export class AttachmentIntake {
     finally { if (this.actions.get(id) === action) this.actions.delete(id); }
   }
   private apply(id: string, outcome: UploadOutcome) {
-    if (outcome.state === 'ready' && outcome.files.length === 1) this.update(id, { status: 'ready', receipt: outcome.files[0].receipt, error: undefined });
+    if (outcome.state === 'ready' && outcome.files.length === 1) this.update(id, { status: 'ready', name: outcome.files[0].receipt.name, receipt: outcome.files[0].receipt, error: undefined });
     else this.update(id, { status: outcome.state === 'absent' || outcome.state === 'failed' ? 'failed' : 'uncertain' });
   }
   async upload(id: string, port: UploadPort) {
@@ -114,7 +113,7 @@ export class AttachmentIntake {
     try {
       const result = await port.upload([file.file], operation);
       if (result.length !== 1) throw new Error('Invalid upload result');
-      if (revision === this.revision) this.update(id, { status: 'ready', receipt: result[0].receipt });
+      if (revision === this.revision) this.apply(id, { state: 'ready', files: result });
     } catch (error) {
       if (error instanceof UploadFailure) {
         if (revision === this.revision) this.update(id, { status: error.state, error: String(error) });

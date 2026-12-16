@@ -113,7 +113,7 @@ test("upload returns native receipts, preserves ordered blocks, never submits a 
   const work = h.session.upload("data.csv", new TextEncoder().encode("a,b"));
   const request = await nextRequest(h, "session/uploadPrepare", 0);
   assert.deepEqual((request.params as { files: unknown }).files, [{ name: "data.csv", size: 3 }]);
-  const receipt = { session_id: h.session.sessionId, batch_id: "batch", token: "opaque" };
+  const receipt = { session_id: h.session.sessionId, batch_id: "batch", name: 'data.csv', token: "opaque" };
   h.transport.respond(request.id, { type: "upload_prepared", transfer: { path: "/session-upload/" + "a".repeat(43), loopback_port: 1234, expires_in_seconds: 60 } });
   const status = await nextRequest(h, "session/uploadStatus", h.transport.transportCount("session/uploadStatus"));
   h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt, file: { batch_id: "batch", name: "data.csv" }, path: "/server/uploads/data.csv" }] } });

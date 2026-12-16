@@ -168,8 +168,8 @@ export interface PresentationState {
   inbound: InboundDiagnostics;
   /** Runtime-owned live interactions, reconstructed from snapshot/events. */
   pendingInteractions: DisplayInteraction[];
-  deferredTranscriptEntries: import("../../../protocol/app-server/v93.ts").CheckpointPageItem[];
-  messageDescriptors: import("../../../protocol/app-server/v93.ts").RuntimeClientMessageDescriptor[];
+  deferredTranscriptEntries: import("../../../protocol/app-server/v94.ts").CheckpointPageItem[];
+  messageDescriptors: import("../../../protocol/app-server/v94.ts").RuntimeClientMessageDescriptor[];
   jobs: RuntimeClientJob[];
   agents: RuntimeClientAgent[];
   /**
@@ -191,11 +191,11 @@ export interface PresentationState {
   /** The active runtime resource generation: context files, agent profile. */
   resources: RuntimeClientResourcesView;
   /** Published origins for visible qualified Skills when the inspection is deferred. */
-  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v93.ts').SkillProvenance[];
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v94.ts').SkillProvenance[];
   /** The session's *desired* model configuration. */
   sessionModel: SessionModelView | null;
   /** Availability and deferral published by the native Session model owner. */
-  modelStatus: import("../../../protocol/app-server/v93.ts").RuntimeClientModelStatus | null;
+  modelStatus: import("../../../protocol/app-server/v94.ts").RuntimeClientModelStatus | null;
   /**
    * The attached Agent runtime's frozen native Agent Extension composition.
    *

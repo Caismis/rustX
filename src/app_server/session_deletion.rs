@@ -1,6 +1,6 @@
 //! App Server-owned bounded Session deletion wire projections. Native recovery authority is
 //! deliberately absent: clients confirm identity and revision, never a workset.
-// Schema names are pinned to the published App Server v93 definitions. They
+// Schema names are pinned to the published App Server v94 definitions. They
 // do not imply Runtime Client ownership or expose a Runtime Client alias.
 use crate::local_runtime::SessionId;
 use serde::{Deserialize, Serialize};
@@ -167,7 +167,6 @@ mod tests {
                 }))
                 .collect();
             let preview = SessionDeletePreview {
-                upload_workspaces: vec![],
                 session_id: session_id.clone(),
                 name: Some("x".repeat(10_000)),
                 target_revision: "a".repeat(64),
@@ -185,7 +184,7 @@ mod tests {
             assert!(text.len() < 600);
             assert!(!text.contains("scopes"));
             let record = DeletionRecord {
-                upload_workspaces: vec![],
+                upload_batches: vec![],
                 session_id: session_id.clone(),
                 target_revision: "a".repeat(64),
                 scopes,

@@ -34,14 +34,14 @@ const mutations = (from: number) => server.requests.slice(from).filter(({ reques
 it('restored native upload blocks survive temporary unmount only under their original receipt authority', () => {
   const draftOwner = new ComposerDraft();
   const props = { draftOwner, binding: 'same-editor', disabled: false, busy: false, active: false, onSend: async () => false, onUpload: async () => [], onCancel: () => {} };
-  const initialContent = [{ type: 'upload' as const, session_id: 'A', batch_id: 'original-batch', token: 'original-token' }, { type: 'text' as const, text: 'Native restored draft' }];
+  const initialContent = [{ type: 'upload' as const, session_id: 'A', batch_id: 'original-batch', name: 'note.txt', token: 'original-token' }, { type: 'text' as const, text: 'Native restored draft' }];
   let ui = render(<AgentComposer {...props} initialContent={initialContent} receiptAuthority="original-native"/>);
   fireEvent.change(ui.getByLabelText('Message'), { target: { value: 'Edited restored draft' } }); ui.unmount();
   ui = render(<AgentComposer {...props} initialContent={initialContent} receiptAuthority="original-native"/>);
   expect((ui.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('Edited restored draft');
-  expect(ui.getByText(/original-batch/)).toBeTruthy(); ui.unmount();
+  expect(ui.getByText('note.txt')).toBeTruthy(); ui.unmount();
   ui = render(<AgentComposer {...props} initialContent={initialContent} receiptAuthority="replacement-native"/>);
-  expect((ui.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('Edited restored draft'); expect(ui.queryByText(/original-batch/)).toBeNull();
+  expect((ui.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('Edited restored draft'); expect(ui.queryByText('note.txt')).toBeNull();
 });
 it('draft identity survives retirement of a completed submission while a different editor identity discards content', () => {
   const draftOwner = new ComposerDraft();

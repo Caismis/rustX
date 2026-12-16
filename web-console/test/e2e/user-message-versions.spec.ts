@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EditorPage, UserInputBlock } from '../../../protocol/app-server/v93';
+import type { EditorPage, UserInputBlock } from '../../../protocol/app-server/v94';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, openEmptySession } from './shell-actions';
 import { wireProbe } from './wire-probe';
@@ -99,8 +99,8 @@ test('edits and retries a user message, then pages through durable conversation 
     const upload = submissions()[0]?.find(block => block.type === 'upload');
     if (!upload) throw new Error('The original submission did not contain its native upload receipt.');
     const { type: _, ...receipt } = upload;
-    expect(receipt).toEqual({ session_id: sessionId, batch_id: expect.any(String), token: expect.any(String) });
-    const attachmentPath = join(fixture.workspaceA, '.agents/uploads', sessionId, receipt.batch_id, attachment.name);
+    expect(receipt).toEqual({ session_id: sessionId, batch_id: expect.any(String), name: attachment.name, token: expect.any(String) });
+    const attachmentPath = join(fixture.workspaceA, '.agents/uploads', receipt.batch_id, receipt.name);
     expect(readFileSync(attachmentPath, 'utf8')).toBe(attachment.text);
     const fileContext = `<user_uploaded_files>\n  <file name="${attachment.name}" path="${attachmentPath}" />\n</user_uploaded_files>\n\n`;
     const expectPrompts = async (...prompts: string[]) => {

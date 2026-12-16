@@ -29,10 +29,10 @@ pub(super) fn mutate(
     })
 }
 
-pub(super) fn remove_session_uploads(
+pub(super) fn remove_upload_batch(
     root: &PackageDirectory,
     arbitration: &Arbitration,
-    session: &str,
+    batch_id: &str,
     report: &mut dyn FnMut(TreeProgress) -> io::Result<()>,
 ) -> ClientReply {
     with_mutation(arbitration, report, |authority| {
@@ -50,7 +50,7 @@ pub(super) fn remove_session_uploads(
         };
         walk::remove(
             &directory,
-            OsStr::new(session),
+            OsStr::new(batch_id),
             true,
             true,
             authority,
@@ -375,7 +375,12 @@ fn write_upload_chunk(
     encoded: &str,
     authority: &Authority<'_>,
 ) -> io::Result<()> {
-    let upload = path.starts_with(".agents/uploads") && path.components().count() == 5;
+    let upload = path
+        .strip_prefix(".agents/uploads")
+        .ok()
+        .and_then(Path::parent)
+        .and_then(Path::to_str)
+        .is_some_and(rustx_execution_protocol::machine::valid_upload_batch_id);
     if (!upload && !skill_stage_entry(path)) || encoded.len() > MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4
     {
         return Err(invalid("invalid upload chunk"));
@@ -488,26 +493,47 @@ mod tests {
     }
 
     #[test]
-    fn missing_upload_ancestors_require_a_successful_directory_sync() {
+    fn upload_cleanup_requires_parent_sync_after_unlink_and_on_retries() {
         let (temporary, root) = fixture();
         let directory = PackageDirectory::open(Path::new(&root)).unwrap();
         let arbitration = Arbitration::new();
-        for agents_exists in [false, true] {
-            if agents_exists {
-                std::fs::create_dir(temporary.path().join(".agents")).unwrap();
-            }
+        let batch = "550e8400-e29b-41d4-a716-446655440000";
+        let uploads = temporary.path().join(".agents/uploads");
+        for path in [
+            temporary.path().to_owned(),
+            temporary.path().join(".agents"),
+            uploads.clone(),
+        ] {
+            std::fs::create_dir_all(path).unwrap();
             FAIL_DIRECTORY_SYNC.set(true);
             assert_eq!(
-                remove_session_uploads(&directory, &arbitration, "session", &mut |_| Ok(())),
+                remove_upload_batch(&directory, &arbitration, batch, &mut |_| Ok(())),
                 ClientReply::Error {
                     kind: rustx_execution_protocol::ReadError::Unavailable,
                 }
             );
+            assert!(!uploads.join(batch).exists());
             assert!(matches!(
-                remove_session_uploads(&directory, &arbitration, "session", &mut |_| Ok(())),
+                remove_upload_batch(&directory, &arbitration, batch, &mut |_| Ok(())),
                 ClientReply::TreeMutated(_)
             ));
         }
+
+        std::fs::create_dir(uploads.join(batch)).unwrap();
+        FAIL_DIRECTORY_SYNC.set(true);
+        assert!(matches!(
+            remove_upload_batch(&directory, &arbitration, batch, &mut |_| Ok(())),
+            ClientReply::TreeOutcomeUnknown {
+                kind: rustx_execution_protocol::ReadError::Unavailable,
+                progress,
+            } if progress.changes.get() == 1
+        ));
+        assert!(!uploads.join(batch).exists());
+        assert!(matches!(
+            remove_upload_batch(&directory, &arbitration, batch, &mut |_| Ok(())),
+            ClientReply::TreeMutated(_)
+        ));
+        assert!(uploads.is_dir());
     }
 
     #[test]

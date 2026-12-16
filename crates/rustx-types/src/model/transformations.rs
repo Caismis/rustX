@@ -58,6 +58,7 @@ pub fn valid(
             return false;
         };
         let mut files = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
         for reference in content.iter().filter_map(|b| {
             if let UserContentBlock::UploadedFile(r) = b {
                 Some(r)
@@ -66,16 +67,6 @@ pub fn valid(
             }
         }) {
             let name = super::uploads::escape(&reference.name);
-            if let Some(remaining) = rest.strip_prefix(&format!(
-                "  <file name=\"{name}\" status=\"attachment unavailable\" />\n"
-            )) {
-                files.push(super::uploads::ResolvedUpload {
-                    file: reference.clone(),
-                    path: None,
-                });
-                rest = remaining;
-                continue;
-            }
             let prefix = format!("  <file name=\"{name}\" path=\"");
             let Some(after) = rest.strip_prefix(&prefix) else {
                 return false;
@@ -97,10 +88,12 @@ pub fn valid(
             {
                 return false;
             }
-            files.push(super::uploads::ResolvedUpload {
-                file: reference.clone(),
-                path: Some(path),
-            });
+            if seen.insert(reference) {
+                files.push(super::uploads::ResolvedUpload {
+                    file: reference.clone(),
+                    path,
+                });
+            }
             rest = remaining;
         }
         if !rest.starts_with("</user_uploaded_files>\n\n") {
@@ -184,12 +177,14 @@ mod tests {
     };
     #[test]
     fn upload_tags_cannot_change_roles_body_or_existing_provenance() {
+        let upload = UserContentBlock::UploadedFile(UploadedFileRef {
+            batch_id: "b".into(),
+            name: "a&b".into(),
+        });
         let expected = ProjectedMessage::User {
             content: vec![
-                UserContentBlock::UploadedFile(UploadedFileRef {
-                    batch_id: "b".into(),
-                    name: "a&b".into(),
-                }),
+                upload.clone(),
+                upload,
                 UserContentBlock::Text(TextBlock {
                     text: "unaltered".into(),
                 }),
@@ -198,7 +193,7 @@ mod tests {
             kind: crate::model::projected::ProjectedUserKind::Message,
             timestamp: None,
         };
-        let actual = ProjectedMessage::User { content: vec![UserContentBlock::Text(TextBlock { text: "<user_uploaded_files>\n  <file name=\"a&amp;b\" path=\"/frozen/a\" />\n</user_uploaded_files>\n\nunaltered".into() })], source: UserSource::Human, kind: crate::model::projected::ProjectedUserKind::Message, timestamp: None };
+        let actual = ProjectedMessage::User { content: vec![UserContentBlock::Text(TextBlock { text: "<user_uploaded_files>\n  <file name=\"a&amp;b\" path=\"/frozen/a\" />\n  <file name=\"a&amp;b\" path=\"/frozen/a\" />\n</user_uploaded_files>\n\nunaltered".into() })], source: UserSource::Human, kind: crate::model::projected::ProjectedUserKind::Message, timestamp: None };
         assert!(valid(
             &expected,
             &actual,
