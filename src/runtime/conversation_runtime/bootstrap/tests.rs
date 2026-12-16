@@ -3725,3 +3725,30 @@ async fn abandoned_workflow_publication_keeps_inspection_on_retained_history() {
         "inspection must not clear publication uncertainty"
     );
 }
+
+#[tokio::test]
+async fn late_job_owner_conflict_releases_both_runtime_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let conversation = ConversationId::new("conv_3e98d554-da03-7c85-899c-22164a246018");
+    let store = crate::durable::SqliteConversationStore::in_memory(conversation.clone()).unwrap();
+    let agent = AgentId::new("agent-a");
+    let (_, config, _) = subagent_runtime_config_with_registry(
+        &dir,
+        conversation.as_str(),
+        Arc::new(store),
+        &conversation,
+        &agent,
+        &agent,
+    )
+    .await;
+    let tools = config.tool_runtime.clone();
+    let capability = config.capability.clone();
+    tools.background().bind_job_owner(agent, Vec::new).unwrap();
+
+    let error = ConversationRuntime::new(config).unwrap_err();
+    assert!(
+        matches!(error, ConversationRuntimeError::Storage(ref message) if message.contains("Job ownership"))
+    );
+    assert!(!tools.is_conversation_runtime_bound());
+    assert!(!capability.is_conversation_runtime_bound());
+}

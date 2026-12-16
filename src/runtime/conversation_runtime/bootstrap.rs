@@ -422,6 +422,21 @@ impl RuntimeInner {
     }
 }
 
+struct PendingRuntimeClaims<'a> {
+    tools: &'a ConversationToolRuntime,
+    capability: &'a CapabilityCoordinator,
+    committed: bool,
+}
+
+impl Drop for PendingRuntimeClaims<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.capability.release_conversation_runtime_claim();
+            self.tools.release_conversation_runtime_claim();
+        }
+    }
+}
+
 impl ConversationRuntime {
     /// Creates the runtime in its **inactive** lifecycle state, unless an
     /// authoritative MCP physical-settlement failure is replayed during
@@ -626,96 +641,52 @@ impl ConversationRuntime {
             return Err(ConversationRuntimeError::RuntimeAlreadyBound { conversation_id });
         };
 
-        // ---- Final subagent ownership arbitration (Issue #60) ----
-        //
-        // The tool-runtime/mailbox ownership claim above bound the canonical
-        // mailbox to this runtime's `Inactive` lifecycle. A standalone
-        // `SubagentRegistry::commit` can therefore no longer enter: its
-        // mailbox `begin_running_admission`/`with_running_commit` observes
-        // the runtime-owned `Inactive` lifecycle and is refused. This is
-        // the deterministic total-order point against any standalone child
-        // ownership commit that won the race before the bind. That commit
-        // installs an exact ownership_committing claim before its off-lock
-        // durable write. This pristine check observes that claim or the
-        // published record atomically; it never waits on SQLite or silently
-        // adopts a child started outside this runtime's ownership transfer.
+        let mut claims = PendingRuntimeClaims {
+            tools: &config.tool_runtime,
+            capability: &config.capability,
+            committed: false,
+        };
+
+        // Binding the inactive mailbox fences new standalone commits. A child
+        // that won before the bind must still prevent ownership transfer.
         if let Some(subagents) = &config.subagents
             && !subagents.is_pristine()
         {
-            config.capability.release_conversation_runtime_claim();
-            config.tool_runtime.release_conversation_runtime_claim();
             return Err(ConversationRuntimeError::SubagentRegistryNotPristine { conversation_id });
         }
 
-        // ---- Startup recovery (Issue #12, M9a) ----
-        //
-        // Recovery runs **after** the ownership transfer and **before** the
-        // runtime object exists. Both halves of that placement are
-        // load-bearing:
-        //
-        // - *after* the claim, because reconciliation commits new durable
-        //   facts. A construction that loses the ownership race must leave no
-        //   trace, so it must never have reconciled anything; and the claim's
-        //   local plane is pristine. A child Activation can additionally have
-        //   live Jobs in its Server. Only that authenticated owner can exempt
-        //   exact executions from crash reconciliation.
-        // - *before* the runtime exists, because activation and admission
-        //   must not race an unfinished reconciliation. There is no
-        //   coordinator lock yet, so no `SQLite` work here can ever be
-        //   performed under the admission mutex.
-        //
-        // The conversation runtime is the recovery-policy owner and runs the
-        // complete pipeline:
-        //
-        //     reconstruct -> classify -> reconcile -> recovered state
-        //
-        // The store contributes durable evidence and semantic transactions
-        // only; it never decides whether an ambiguous request is replayable.
-        //
-        // A recovery failure rolls the ownership transfer back to its exact
-        // previous standalone state and returns typed, so no runtime exists
-        // that could admit work as though recovery had completed.
+        // Only the winning owner may reconcile durable state, before admission.
         let supervised = config
             .tool_runtime
             .background()
             .child_job_client()
             .map_or(&[][..], |client| client.supervised());
-        let recovery = match crate::runtime::recovery::recover_owned(
+        let recovery = crate::runtime::recovery::recover_owned(
             store.as_ref(),
             clock.as_ref(),
             supervised,
             config.role.is_root().then_some(&config.agent_id),
-        ) {
-            Ok(recovery) => recovery,
-            Err(error) => {
-                config.capability.release_conversation_runtime_claim();
-                config.tool_runtime.release_conversation_runtime_claim();
-                return Err(match error {
-                    crate::runtime::recovery::RecoveryError::Durable(detail) => {
-                        ConversationRuntimeError::Storage(detail)
-                    }
-                    crate::runtime::recovery::RecoveryError::Unrecoverable(reason) => {
-                        ConversationRuntimeError::RecoveryRequired { reason }
-                    }
-                });
+        )
+        .map_err(|error| match error {
+            crate::runtime::recovery::RecoveryError::Durable(detail) => {
+                ConversationRuntimeError::Storage(detail)
             }
-        };
-        if let Err(error) = super::compaction_observation::reconcile_compaction_restart(
-            store.as_ref(),
-            clock.as_ref(),
-        ) {
-            config.capability.release_conversation_runtime_claim();
-            config.tool_runtime.release_conversation_runtime_claim();
-            return Err(ConversationRuntimeError::Storage(format!(
-                "independent compaction restart reconciliation failed: {error}"
-            )));
-        }
+            crate::runtime::recovery::RecoveryError::Unrecoverable(reason) => {
+                ConversationRuntimeError::RecoveryRequired { reason }
+            }
+        })?;
+        super::compaction_observation::reconcile_compaction_restart(store.as_ref(), clock.as_ref())
+            .map_err(|error| {
+                ConversationRuntimeError::Storage(format!(
+                    "independent compaction restart reconciliation failed: {error}"
+                ))
+            })?;
 
         let (
             last_permission_reminder_mode,
             permission_task_message,
             recovered_permission_task_message,
-        ) = match recovery
+        ) = recovery
             .latest_primary_request()
             .map(|request_id| {
                 let permission = store.load_request_permission_state(request_id)?;
@@ -773,14 +744,8 @@ impl ConversationRuntime {
                     }
                 }
                 Ok((mode, task, candidate))
-            }) {
-            Ok(evidence) => evidence,
-            Err(error) => {
-                config.capability.release_conversation_runtime_claim();
-                config.tool_runtime.release_conversation_runtime_claim();
-                return Err(ConversationRuntimeError::Storage(error.to_string()));
-            }
-        };
+            })
+            .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
 
         if config.role.is_root()
             && config
@@ -790,8 +755,6 @@ impl ConversationRuntime {
             && let Some(domain) = config.tool_runtime.goal()
             && let Err(error) = domain.disarm()
         {
-            config.capability.release_conversation_runtime_claim();
-            config.tool_runtime.release_conversation_runtime_claim();
             return Err(ConversationRuntimeError::Storage(error.to_string()));
         }
 
@@ -939,10 +902,10 @@ impl ConversationRuntime {
             conversation_id,
             agent_id: config.agent_id,
             context: config.context,
-            tool_runtime: config.tool_runtime,
+            tool_runtime: config.tool_runtime.clone(),
             mailbox,
             store,
-            capability: config.capability,
+            capability: config.capability.clone(),
             capability_publication,
             subagents: config.subagents,
             role: config.role,
@@ -1049,6 +1012,7 @@ impl ConversationRuntime {
         inner
             .capability
             .install_mcp_retirement_failure_callback(&mcp_failure_callback);
+        claims.committed = true;
         Ok(Self { inner })
     }
 
