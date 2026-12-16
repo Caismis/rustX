@@ -1,4 +1,4 @@
-import { choose } from './shell-actions';
+import { choose, discardDraftForReconnect } from './shell-actions';
 import { readSource } from './source-reading';
 import { openEmptySession, savePage } from './shell-actions';
 import { expect, test } from '@playwright/test';
@@ -79,7 +79,10 @@ test('C01 C02 C06 C08 C09 C10 real zero-Session Settings, Workspace authorizatio
    await choose(settings, 'Exposure for read', 'Disabled');
    await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
    await expect.poll(wire.lost).toBe(1);
+   await discardDraftForReconnect(page);
    await connectionAction(page, 'Reconnect');
+   await openSettingsPage(page, 'Tools & Permissions');
+   await expect(settings.getByRole('combobox', { name: 'Exposure for read', exact: true })).toHaveAttribute('data-value', 'disabled');
    expect(wire.lost()).toBe(1);
    expect(wire.requests.filter(row => row.method === 'configuration/sourceWrite')).toHaveLength(before + 1);
    expect((await sessions()).sessions).toEqual([]);

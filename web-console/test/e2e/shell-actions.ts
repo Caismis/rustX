@@ -46,6 +46,13 @@ export async function openWorkspaceSettings(page: Page, label: string) {
   await page.getByRole('menuitem', { name: 'Workspace settings', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Settings', exact: true })).toBeVisible();
 }
+export async function discardDraftForReconnect(page: Page) {
+  const advanced = page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { name: 'Advanced', exact: true });
+  await advanced.click();
+  const leave = page.getByRole('dialog', { name: 'Discard unsaved changes?', exact: true });
+  await leave.getByRole('button', { name: 'Discard and leave', exact: true }).click();
+  await expect(advanced).toHaveAttribute('aria-selected', 'true');
+}
 export async function connectionAction(page: Page, action: 'Disconnect' | 'Reconnect') {
   const settings = page.getByRole('region', { name: 'Settings', exact: true });
   const previous = await settings.isVisible() ? await selectedSettingsPage(page) : undefined;

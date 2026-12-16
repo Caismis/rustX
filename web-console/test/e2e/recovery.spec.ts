@@ -1,5 +1,5 @@
 import { editMcpConnection, expandModelAuthoring, leaveRetainedDetail } from './shell-actions';
-import { openEmptySession } from './shell-actions';
+import { discardDraftForReconnect, openEmptySession } from './shell-actions';
 import { connectionAction, connectRemote, openSettingsPage, selectedSettingsPage, settingsSectionMenu } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { readFileSync, appendFileSync } from 'node:fs';
@@ -22,10 +22,11 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     const model = page.getByRole('dialog', { name: 'Model fixture/console-model', exact: true });
     expect(await selectedSettingsPage(page)).toBe('General');
     const writes = () => wire.requests.filter(request => request.method === 'configuration/sourceWrite');
-    const reconnect = async () => {
+    const reconnect = async (draft?: 'discard') => {
       await expect(page.locator('button[data-phase=disconnected]')).toBeVisible();
       if (await model.isVisible()) await model.getByRole('button', { name: 'Close', exact: true }).click();
-      await openSettingsPage(page, 'Advanced');
+      if (draft === 'discard') await discardDraftForReconnect(page);
+      else await openSettingsPage(page, 'Advanced');
       await connectionAction(page, 'Reconnect');
       await expect(page.getByLabel('Access token')).toBeHidden();
       await settings.getByRole('button', { name: 'Reload configuration', exact: true }).click();
@@ -88,7 +89,7 @@ test('CFG3 committed write and reconciliation response loss reconstructs native 
     await model.getByRole('button', { name: 'Save Model fixture/console-model', exact: true }).click();
     await expect.poll(wire.lost).toBe(1);
     expect(readFileSync(fixture.settings, 'utf8')).toContain('250000');
-    await reconnect();
+    await reconnect('discard');
     await openModel('restore');
     await expect(model.getByLabel('Context window')).toHaveValue('250000');
     expect(writes()).toHaveLength(2);
