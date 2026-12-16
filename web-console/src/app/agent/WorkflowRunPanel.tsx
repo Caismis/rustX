@@ -6,6 +6,7 @@ import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconChevronRightOutline14 } from '../../presentation/primitives/icons';
 import { StateDot } from '../../presentation/primitives/StateDot';
+import { WorkflowIcon } from 'lucide-react';
 import { KindIcon } from '../workflows/ui/icons';
 import { useSubagents } from './subagent-context';
 import { workflowChildren, workflowKey } from '../../bindings/workflow-children';
@@ -56,7 +57,7 @@ function WorkflowMember({ instance, onInspectCanvas, children }: {
  const canvasOnly = !navigable && !!onInspectCanvas;
  const attributes = { 'data-workflow-node': instance.node!, 'data-workflow-activation-id': instance.child ?? undefined, 'data-node-state': instance.state.type };
  return <div className="flex items-center gap-[6px] min-w-0">
- {navigable || canvasOnly || focused ? <button type="button" {...attributes} className={`flex items-center gap-[12px] max-[560px]:gap-[6px] w-full min-w-0 min-h-(--message-row-height) text-muted-foreground box-border p-0 border-0 rounded-sm bg-transparent text-left ${navigable || canvasOnly ? 'cursor-pointer focus-visible:outline-none [&_.member-label]:text-link [&_.member-label]:font-medium hover:[&_.member-label]:underline-dotted hover:[&_.member-label]:[text-underline-offset:3px] focus-visible:[&_.member-label]:underline-dotted focus-visible:[&_.member-label]:[text-underline-offset:3px] focus-visible:[&_.member-copy]:[outline:var(--focus-width)_solid_var(--ring)] focus-visible:[&_.member-copy]:-outline-offset-1 focus-visible:[&_.member-copy]:rounded-sm' : ''}`}
+ {navigable || canvasOnly || focused ? <button type="button" {...attributes} className={`flex items-center gap-[12px] max-[560px]:grid max-[560px]:grid-cols-[20px_minmax(0,1fr)] max-[560px]:gap-x-[6px] max-[560px]:gap-y-0 w-full min-w-0 min-h-(--message-row-height) text-muted-foreground box-border p-0 border-0 rounded-sm bg-transparent text-left ${navigable || canvasOnly ? 'cursor-pointer focus-visible:outline-none [&_.member-label]:text-link [&_.member-label]:font-medium hover:[&_.member-label]:underline-dotted hover:[&_.member-label]:[text-underline-offset:3px] focus-visible:[&_.member-label]:underline-dotted focus-visible:[&_.member-label]:[text-underline-offset:3px] focus-visible:[&_.member-copy]:[outline:var(--focus-width)_solid_var(--ring)] focus-visible:[&_.member-copy]:-outline-offset-1 focus-visible:[&_.member-copy]:rounded-sm' : ''}`}
  aria-label={tx(canvasOnly ? 'workflows:run-canvas.inspect-node' : 'common:subagents.open', canvasOnly ? { p0: instance.node! } : { name: instance.node! })}
  aria-disabled={(!navigable && !canvasOnly) || pending || undefined} aria-busy={pending || undefined}
  tabIndex={navigable || canvasOnly ? undefined : -1} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -66,7 +67,7 @@ function WorkflowMember({ instance, onInspectCanvas, children }: {
  setPending(true); setError(false);
  void scope!.openWorkflow!(instance.child_agent_id!, instance.child!, instance.node!).catch(() => setError(true)).finally(() => setPending(false));
  }}>{children}</button>
- : <div {...attributes} className="flex items-center gap-[12px] max-[560px]:gap-[6px] w-full min-w-0 min-h-(--message-row-height) text-muted-foreground box-border p-0 border-0 rounded-sm bg-transparent text-left">{children}</div>}
+ : <div {...attributes} className="flex items-center gap-[12px] max-[560px]:grid max-[560px]:grid-cols-[20px_minmax(0,1fr)] max-[560px]:gap-x-[6px] max-[560px]:gap-y-0 w-full min-w-0 min-h-(--message-row-height) text-muted-foreground box-border p-0 border-0 rounded-sm bg-transparent text-left">{children}</div>}
  {navigable && onInspectCanvas && <button type="button" className={`flex-none inline-flex items-center justify-center h-(--message-row-height) px-[8px] py-0 [border:1px_solid_var(--input)] rounded-sm bg-card text-muted-foreground ${blockCss.caption} font-medium cursor-pointer hover:bg-accent hover:text-foreground focus-visible:[outline:var(--focus-width)_solid_var(--ring)] focus-visible:outline-offset-1`}
  aria-label={tx('workflows:run-canvas.inspect-node', { p0: instance.node! })}
  title={tx('workflows:run-canvas.inspect-node', { p0: instance.node! })}
@@ -106,13 +107,13 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  headerAction={runCanvas && <button type="button" className={`flex-none inline-flex items-center justify-center h-(--message-row-height) px-[8px] py-0 [border:1px_solid_var(--input)] rounded-sm bg-card text-muted-foreground ${blockCss.caption} font-medium cursor-pointer hover:bg-accent hover:text-foreground focus-visible:[outline:var(--focus-width)_solid_var(--ring)] focus-visible:outline-offset-1`}
  aria-label={tx('workflows:run-canvas.open')} title={tx('workflows:run-canvas.open')}
  onClick={event => openRun(undefined, event.currentTarget)}>
- {tx('workflows:run-canvas.open')}
+ <WorkflowIcon size={16} aria-hidden="true" className="min-[561px]:hidden"/><span className="max-[560px]:hidden">{tx('workflows:run-canvas.open')}</span>
  </button>}
  summary={<>
- <span className={blockCss.separator} aria-hidden="true"/><span className="flex-none max-w-[40%] truncate">
- <span className={children.length ? "max-[560px]:hidden" : undefined}>{tx('common:workflow.nodes', { count: nodes.length })}{children.length > 0 && ' · '}</span>
+ <span className="flex-1 min-w-0 max-w-max overflow-hidden inline-flex items-center"><span className={blockCss.separator} aria-hidden="true"/><span className="truncate">
+ <span className={children.length ? "max-[560px]:hidden" : "block truncate"}>{tx('common:workflow.nodes', { count: nodes.length })}{children.length > 0 && ' · '}</span>
  {children.length > 0 && tx(run.omitted_instances > 0 ? 'common:subagents.count-at-least' : 'common:subagents.count', { count: children.length })}
- </span>
+ </span></span>
  <span className="inline-flex flex-none items-center gap-[4px] max-w-[45%] ml-2 font-medium whitespace-nowrap overflow-hidden"><StateDot state={attention ? 'warning' : dot(run.state)}/>{attention ? waiting : label(run.state)}</span>
  </>}>
  {nodes.map(instance => <WorkflowMember instance={instance} key={nodeKey(instance)}
@@ -128,7 +129,7 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  {instance.block.definition.blocks.join(' / ')} · {instance.block.invocations.slice(1).join('.')}
  </span>}
  </span>
- <span className={`inline-flex flex-none items-center justify-end gap-[4px] max-w-[42%] overflow-hidden ${blockCss.rowText} text-right text-ellipsis whitespace-nowrap`}><StateDot state={reviewing(instance) ? 'warning' : dot(instance.state)}/>{reviewing(instance) ? waiting : label(instance.state)}</span>
+ <span className={`inline-flex flex-none items-center justify-end gap-[4px] max-w-[42%] max-[560px]:col-start-2 max-[560px]:max-w-full max-[560px]:justify-start overflow-hidden ${blockCss.rowText} text-right text-ellipsis whitespace-nowrap`}><StateDot state={reviewing(instance) ? 'warning' : dot(instance.state)}/>{reviewing(instance) ? waiting : label(instance.state)}</span>
  </WorkflowMember>)}
  {!nodes.length && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:workflow.empty')}</span>}
  {run.omitted_instances > 0 && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:activity.omitted', { n: run.omitted_instances })}</span>}

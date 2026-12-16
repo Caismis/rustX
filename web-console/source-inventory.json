@@ -796,6 +796,7 @@
         "../workflows/ui/icons",
         "./subagent-context",
         "./workflow-state",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -803,7 +804,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "3e0fcdd6925fefee03823689006d8150980deb5df7038684e2dd97f08acc880d",
+      "local_sha256": "95b9896ff8305f956750c1a4fc773a4c9894171fcbfb7b24196108dccc3df762",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",

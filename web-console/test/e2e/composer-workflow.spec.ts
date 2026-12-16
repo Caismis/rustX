@@ -12,6 +12,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     await page.clock.setFixedTime(new Date('2026-11-03T06:43:00Z'));
     await page.addInitScript(({ theme, locale }) => {
+      if (theme === 'dark') localStorage.setItem('rustx-conversation-preferences-v1', JSON.stringify({ fontSize: 22 }));
       localStorage.setItem('rustx-appearance-v1', theme); localStorage.setItem('rustx-locale-v1', locale);
     }, { theme, locale });
     await page.goto(`${origin}/test/fixtures/agent.html?mode=composer&workflow-runs`);
@@ -35,6 +36,11 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       const title = header.getByText(header === first ? 'test_flow' : 'test_flow_cancelled_with_a_long_name_for_layout', { exact: true });
       const count = header.getByText(countText, { exact: true });
       const labelBox = (await title.boundingBox())!, countBox = (await count.boundingBox())!, headerBox = (await header.boundingBox())!;
+      if (width === 390) {
+        if (theme === 'dark') await expect(title).toHaveCSS('font-size', '20px');
+        if (header === first) expect(await title.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        else expect(countBox.width).toBeLessThanOrEqual(1);
+      }
       expect(countBox.x - labelBox.x - labelBox.width).toBeGreaterThanOrEqual(6);
       expect(countBox.x + countBox.width).toBeLessThan(headerBox.x + headerBox.width);
       expect(await header.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
