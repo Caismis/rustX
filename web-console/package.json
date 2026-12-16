@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "pnpm build:host && vite --host 127.0.0.1",
-    "lint": "biome lint && node scripts/boundaries.ts && node scripts/effects.ts",
+    "lint": "biome lint && node scripts/design.ts && node scripts/boundaries.ts && node scripts/effects.ts",
     "typecheck": "tsc --noEmit",
     "test": "pnpm build:host && vitest run",
     "build": "pnpm build:host && vite build && node scripts/provenance.ts --artifact && node scripts/geometry-runtime.ts --artifact",
@@ -132,6 +132,7 @@
     "jsdom": "30.0.1",
     "micromark-util-types": "2.0.2",
     "pngjs": "7.0.0",
+    "postcss": "8.5.28",
     "typescript": "5.9.3",
     "vite": "8.3.0",
     "vitest": "5.0.0"
