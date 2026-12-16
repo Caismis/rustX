@@ -74,7 +74,7 @@ export function DisclosureRow({
     <div className={clsx('flex flex-col w-full min-w-0', className)} data-open={open || undefined}>
       <div className="flex items-center min-w-0 data-[has-accessory]:gap-[8px] data-[has-accessory]:[&_[data-disclosure-row]]:flex-[0_1_auto]" data-disclosure-header>
       <div
-        className={clsx(blockCss.row, blockCss.label, 'group/dr flex-auto relative overflow-hidden transition-colors duration-100 motion-reduce:transition-none data-[expandable]:cursor-pointer focus-visible:text-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:-outline-offset-2 focus-visible:rounded-sm data-[expandable]:hover:text-foreground')}
+        className={clsx(blockCss.row, blockCss.rowText, 'group/dr flex-auto relative overflow-hidden transition-colors duration-100 motion-reduce:transition-none data-[expandable]:cursor-pointer focus-visible:text-foreground focus-visible:[outline:2px_solid_var(--primary)] focus-visible:-outline-offset-2 focus-visible:rounded-sm data-[expandable]:hover:text-foreground')}
         data-disclosure-row
         data-expandable={rowExpands || undefined}
         role={rowIsButton ? 'button' : undefined}

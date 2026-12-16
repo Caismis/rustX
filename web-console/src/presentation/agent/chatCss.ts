@@ -9,7 +9,7 @@ export const chatCss = {
   callRow: 'rounded-[6px]',
   runningCls: 'chat-running motion-safe:[:where(.chat-column>.chat-flow-item[data-chat-flow-kind=steering])+&]:animate-running-enters-slot relative flex flex-col data-[holding]:invisible data-[holding]:opacity-0 items-start [--dsh-chat-flow-gap:12px] shimmer-primary text-link min-w-0',
   runningDivider: 'motion-safe:[transition:opacity_160ms_ease] absolute top-[-4px] inset-x-0 h-px bg-border opacity-0 pointer-events-none [.chat-column>:nth-last-child(2_of_:not([hidden]):not(:empty)):is(.chat-flow-item:not([data-chat-flow-kind=user],[data-chat-flow-kind=steering]))~.chat-running_&]:opacity-100',
-  runningContent: `${blockCss.label} tabular-nums inline-flex items-center min-w-0 mt-1 h-[calc(28px+var(--dsh-content-font-delta))]`,
+  runningContent: `${blockCss.rowText} tabular-nums inline-flex items-center min-w-0 mt-1 h-[calc(28px+var(--dsh-content-font-delta))]`,
   runningIcon: 'relative inline-flex flex-none size-(--message-glyph) contain-strict overflow-hidden',
   runningWhaleAnimated: 'hidden absolute inset-0 motion-safe:supports-[mask-mode:alpha]:[display:block] motion-safe:supports-[mask-mode:alpha]:bg-current motion-safe:supports-[mask-mode:alpha]:[mask:var(--chat-whale-mask)] motion-safe:supports-[mask-mode:alpha]:[mask-mode:alpha] motion-safe:supports-[mask-mode:alpha]:will-change-transform',
   runningWhaleStill: '[display:initial] motion-safe:supports-[mask-mode:alpha]:hidden',

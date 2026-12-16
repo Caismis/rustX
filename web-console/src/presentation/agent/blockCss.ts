@@ -4,7 +4,7 @@ const result = 'min-w-0 my-1 ml-1';
 export const blockCss = {
   bubble: '[font-size:var(--dsh-content-font-size,14px)] leading-[max(1.5em,calc(22px+var(--dsh-content-font-delta)))]',
   prose: '[font-size:var(--dsh-content-font-size,14px)] leading-(--message-row-height)',
-  label: '[font-size:var(--dsh-content-font-size-secondary)] leading-(--message-row-height)',
+  rowText: '[font-size:var(--dsh-content-font-size-secondary)] leading-(--message-row-height)',
   detail: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(20px+var(--dsh-content-font-delta-secondary))]',
   caption: '[font-size:var(--dsh-content-font-size-secondary)] leading-[calc(18px+var(--dsh-content-font-delta-secondary))]',
   code: '[font:var(--type-markdown-code-block-small)]',

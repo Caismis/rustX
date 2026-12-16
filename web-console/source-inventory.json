@@ -803,7 +803,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "7f79b4f3574476ac42ef48ff19b302a03d4ff156e2a6784f9b685f52e66103ee",
+      "local_sha256": "dfdb80084dc11633d6b88cc84656138db37a6b894c92309dc84785ed791a309c",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",
@@ -3773,7 +3773,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "77ff7429b91e76e6a541b1f419040a6b75fd418b32788467171e19dbe0c015aa"
+      "local_sha256": "5a9b63ca024d65b1243eaf3908fd8b3a5bb68f811c0c85c8677211f9b5a0a194"
     },
     {
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
@@ -3886,7 +3886,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "15f953d09e2694e5d780017cff1f996b491d994120f0db6716f36590f5a4914d",
+      "local_sha256": "0b56ac58e1cfc5bdd22ddf4c47fecd29715a24b38bfaad0e0e2e233118423ea6",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
@@ -4986,7 +4986,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d9741219edb34bbcddbc5cf966b4a20e16d83339279ac8569b2a40df62620d5e",
+      "local_sha256": "dc037a7410a982c08e5092ade6368f7cb9d9b674d231273ae88663577fd380df",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",

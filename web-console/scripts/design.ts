@@ -91,7 +91,7 @@ export function designViolations(path: string, source: string): string[] {
     }
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       if (agent && file !== blockStyles && node.text.includes('--dsh-content-font-size-secondary')) {
-        report(line(), 'Use blockCss.label, detail or caption for secondary message text.');
+        report(line(), 'Use blockCss.rowText, detail or caption for secondary message text.');
       }
       if ((messageBlock || file === disclosure) && /(?:^|\s)(?:text-\[\d+(?:\.\d+)?px\]|\[font-size:|text-(?:xs|sm|base|lg)\b|(?:h|pl|ml)-\[calc\((?:22|24)px\+var\(--dsh-content-font-delta)/.test(node.text)) {
         report(line(), 'Use blockCss typography and row geometry so message blocks scale together.');

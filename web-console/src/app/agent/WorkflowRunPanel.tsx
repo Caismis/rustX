@@ -128,7 +128,7 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  {instance.block.definition.blocks.join(' / ')} · {instance.block.invocations.slice(1).join('.')}
  </span>}
  </span>
- <span className={`inline-flex flex-none items-center justify-end gap-[4px] max-w-[42%] overflow-hidden ${blockCss.label} text-right text-ellipsis whitespace-nowrap`}><StateDot state={reviewing(instance) ? 'warning' : dot(instance.state)}/>{reviewing(instance) ? waiting : label(instance.state)}</span>
+ <span className={`inline-flex flex-none items-center justify-end gap-[4px] max-w-[42%] overflow-hidden ${blockCss.rowText} text-right text-ellipsis whitespace-nowrap`}><StateDot state={reviewing(instance) ? 'warning' : dot(instance.state)}/>{reviewing(instance) ? waiting : label(instance.state)}</span>
  </WorkflowMember>)}
  {!nodes.length && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:workflow.empty')}</span>}
  {run.omitted_instances > 0 && <span className={`text-muted-foreground ${blockCss.detail} wrap-anywhere`}>{tx('common:activity.omitted', { n: run.omitted_instances })}</span>}
