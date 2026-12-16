@@ -98,6 +98,32 @@ jobs:
       - name: Test notification filters, signing, and secret isolation
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
+  formal-verification:
+    name: TLA+ and Lean
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run)['formal-verification']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install verified TLC and Lean releases
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          curl --fail --location --retry 3 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
+          echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  tla2tools.jar" | sha256sum -c -
+          echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean.tar.zst" | sha256sum -c -
+          tar --zstd -xf lean.tar.zst
+      - name: Check models, proofs, axiom audits and negative controls
+        env:
+          TLC_JAR: ${{ runner.temp }}/tla2tools.jar
+          LEAN_BIN: ${{ runner.temp }}/lean-4.19.0-linux/bin/lean
+        run: python3 -u test-support/verify_lifecycles.py --formal-only
+
   quality:
     name: Format and lint
     needs: plan
@@ -556,7 +582,7 @@ jobs:
 
   rust-boundaries-report:
     name: Boundary suites coverage
-    needs: [plan, rust-boundaries, rust-boundaries-shard]
+    needs: [plan, rust-boundaries, rust-boundaries-shard, rust-contracts]
     if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -572,6 +598,15 @@ jobs:
           path: ${{ runner.temp }}/runs
       - name: Verify complete coverage across shards
         run: python3 test-support/rust_test_shards.py verify --inventory "$RUNNER_TEMP/inventory/boundaries-inventory/inventory.json" --runs "$RUNNER_TEMP/runs"
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-contracts-inventory
+          path: ${{ runner.temp }}/contracts
+      - name: Require every lifecycle witness in the verified shard inventories
+        run: |
+          python3 test-support/verify_lifecycles.py --inventories \
+            "$RUNNER_TEMP/contracts/contracts-inventory/inventory.json" \
+            "$RUNNER_TEMP/inventory/boundaries-inventory/inventory.json"
       - name: All selected shards succeeded
         run: test "${{ needs.rust-boundaries-shard.result }}" = success
 
@@ -1399,6 +1434,7 @@ jobs:
       - plan
       - notifications
       - quality
+      - formal-verification
       - documentation-contracts
       - rust-contracts
       - rust-contracts-shard

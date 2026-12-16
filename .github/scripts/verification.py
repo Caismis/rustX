@@ -151,6 +151,7 @@ def selected_jobs(profile, surfaces, native_step=True):
     s = set(surfaces)
     return {
         "quality": full,
+        "formal-verification": full,
         "documentation-contracts": not full and "documentation" in s,
         "rust-contracts": full,
         "rust-contracts-shard": full,

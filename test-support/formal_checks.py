@@ -59,11 +59,14 @@ def check_lean(tmp, name, source, theorem=None):
     output = run([LEAN, "-DwarningAsError=true", file.name], tmp, failure=bool(theorem))
     declarations = theorem_lines(source)
     if theorem:
-        errors = re.findall(rf"{name}\.lean:(\d+):\d+: error:", output)
+        errors = re.findall(rf"^{name}\.lean:(\d+):\d+: error: (.*)$", output, re.MULTILINE)
+        proof_errors = ("omega could not prove", "unsolved goals", "type mismatch",
+                        "application type mismatch", "tactic 'rfl' failed", "tactic 'subst' failed")
         start = declarations[theorem]
         end = min((line for line in declarations.values() if line > start), default=len(source.splitlines()) + 1)
         proof_failed = re.search(rf"^'{name}\.{theorem}' depends on axioms: .*sorryAx", output, re.MULTILINE)
-        if not errors or not start <= int(errors[0]) < end or not proof_failed:
+        if (not errors or not start <= int(errors[0][0]) < end
+                or not errors[0][1].startswith(proof_errors) or not proof_failed):
             sys.exit(f"Expected a proof failure in {theorem}\n{output}")
         print(f"Rejected lean:{theorem}")
         return

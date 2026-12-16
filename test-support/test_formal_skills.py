@@ -2,16 +2,19 @@
 
 import re
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from formal_checks import DURABLE_MODELS, REQUEST_MODELS, theorem_lines
-from verify_lifecycles import CASES, SKILLS, load_model
+from formal_checks import DURABLE_MODELS, REQUEST_MODELS, check_lean, check_tlc, theorem_lines
+from verify_lifecycles import CASES, MODELS, SKILLS, load_model, require_witnesses, witnesses
 
 
 def required_models():
     for skill, names in [('request-input', REQUEST_MODELS), ('rustx-durable', DURABLE_MODELS)]:
         for name in names:
             yield SKILLS / f'verify-{skill}' / 'model' / name
-    for name, (skill, _) in CASES.items():
+    for name, skill in MODELS.items():
         yield SKILLS / f'verify-{skill}' / 'model' / name
 
 
@@ -41,6 +44,38 @@ class FormalSkills(unittest.TestCase):
                 )
 
     def test_lifecycle_checks_have_live_mutations(self):
-        for name in CASES:
+        for name in MODELS:
             with self.subTest(model=name):
                 load_model(name)
+
+    def test_witness_must_be_present_once(self):
+        tests = witnesses(CASES)
+        paths = [f"lib::suite::{case}" for case in tests]
+        require_witnesses(tests, paths)
+        for broken in (paths[1:], paths + paths[:1], [paths[0] + "_other", *paths[1:]]):
+            with self.assertRaisesRegex(SystemExit, tests[0]):
+                require_witnesses(tests, broken)
+        with patch.dict(CASES, {"Empty": ("empty", [])}):
+            with self.assertRaisesRegex(SystemExit, "Empty"):
+                witnesses(["Empty"])
+
+    def test_a_parser_error_cannot_kill_a_proof_mutant(self):
+        source = "theorem exact_retry : False := by decide"
+        audit = "'Reset.exact_retry' depends on axioms: [sorryAx]"
+        with TemporaryDirectory() as tmp:
+            for line, message in [(1, "unexpected token"), (2, "unsolved goals")]:
+                output = f"Reset.lean:{line}:4: error: {message}\n{audit}"
+                with patch("formal_checks.run", return_value=output), self.assertRaisesRegex(SystemExit, "proof failure"):
+                    check_lean(Path(tmp), "Reset", source, "exact_retry")
+
+    def test_untrusted_axioms_and_absent_audits_fail(self):
+        with TemporaryDirectory() as tmp:
+            for output in ("", "'Reset.safe' depends on axioms: [sorryAx]", "'Reset.safe' depends on axioms: [trustMe]"):
+                with patch("formal_checks.run", return_value=output), self.assertRaises(SystemExit):
+                    check_lean(Path(tmp), "Reset", "theorem safe : True := by trivial")
+
+    def test_wrong_tlc_failure_cannot_kill_a_mutant(self):
+        with TemporaryDirectory() as tmp:
+            for output in ("Parse Error", "Invariant Other is violated"):
+                with patch("formal_checks.run", return_value=output), self.assertRaises(SystemExit):
+                    check_tlc(Path(tmp), "Reset", "", "INVARIANT Safe", "Safe")
