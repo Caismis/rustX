@@ -70,7 +70,7 @@ try {
   const names = (catalog.workspaces ?? []).map(w => w.displayName);
   checks.push({
     name: 'workspaces-available',
-    ok: hasFixtureWorkspaces(catalog),
+    ok: hasFixtureWorkspaces(catalog, state.fixtureCatalog),
     detail: `authority=${catalog.authorityId ?? 'none'} workspaces=${names.join(', ')}`,
   });
 } catch (err) {

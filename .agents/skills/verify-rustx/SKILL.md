@@ -38,7 +38,7 @@ node .agents/skills/verify-rustx/scripts/launch.ts \
 
 1. `fake-provider` prints its ready port on stdout.
 2. `target/debug/rustx app-server` finishes startup and prints its bound `ws://127.0.0.1:<port>` endpoint on stderr.
-3. `vite preview` serves HTTP 200 with `<title>rustX</title>` AND `POST /product-host/list` returns both `Workspace A` and `Workspace B`.
+3. `vite preview` serves HTTP 200 with `<title>rustX</title>` AND `POST /product-host/list` matches the native endpoint and workspace ID/name pairs captured before the fixture Host stopped. The Vite child writes its own fresh authority ID to a private file. The Web catalog must match that ID too.
 
 All instance metadata (PIDs, ports, `webUrl`, `endpoint`, `tokenFile`, `hostConfigFile`, `workspaceA`, `workspaceB`, `runtimeRoot`, `providerControl`, `gitHead`, `rustxBinaryMtime`) is written to the `--state` JSON file.
 
@@ -57,7 +57,7 @@ node .agents/skills/verify-rustx/scripts/doctor.ts \
 2. `web-process`: recorded `webPid` is alive on `webPort`.
 3. `build-identity`: `git HEAD` and `target/debug/rustx` mtime match the launched instance.
 4. `web-reachable`: `GET <webUrl>` returns HTTP 200 with `<title>rustX</title>`.
-5. `workspaces-available`: `POST <webUrl>/product-host/list` returns a valid `authorityId` and both `Workspace A` and `Workspace B`.
+5. `workspaces-available`: `POST <webUrl>/product-host/list` matches the launch manifest’s `fixtureCatalog` by authority and workspace ID/name pairs.
 6. `app-server-connected`: `AppServerHost.connectRemote` completes an authenticated WebSocket `initialize` and `session/list` handshake against `endpoint` using `tokenFile`.
 
 Exit code `0` means the instance is healthy and ready to drive.

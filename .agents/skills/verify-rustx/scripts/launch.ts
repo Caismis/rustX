@@ -13,7 +13,7 @@ import {
   type ProcessIdentity,
 } from './teardown.ts';
 
-import { hasFixtureWorkspaces, readCatalog } from './catalog.ts';
+import { type Catalog, hasFixtureWorkspaces, readCatalog } from './catalog.ts';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const webDir = resolve(repoRoot, 'web-console');
@@ -72,16 +72,19 @@ function allocatePort(): Promise<number> {
   });
 }
 
-async function waitForHttpAndHost(webUrl: string, timeoutMs = 30_000) {
+async function waitForHttpAndHost(webUrl: string, fixture: Omit<Catalog, 'authorityId'>,
+  authorityFile: string, web: ReturnType<typeof spawn>, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   let lastError = 'not ready';
   while (Date.now() < deadline) {
+    if (web.exitCode !== null || web.signalCode) throw new Error('Vite preview exited before readiness');
     try {
+      const expected = { ...fixture, authorityId: readFileSync(authorityFile, 'utf8') };
       const htmlRes = await fetch(webUrl);
       const html = await htmlRes.text();
       if (htmlRes.ok && html.includes('<title>rustX</title>')) {
         const catalog = await readCatalog(webUrl);
-        if (hasFixtureWorkspaces(catalog)) return catalog;
+        if (hasFixtureWorkspaces(catalog, expected)) return { catalog, expected };
         lastError = `workspace catalog incomplete: ${JSON.stringify(catalog)}`;
       } else {
         lastError = `web root status ${htmlRes.status}`;
@@ -228,6 +231,7 @@ export async function launchInstance(options: LaunchOptions) {
     const webPort = requestedPort ?? await allocatePort();
     const webUrl = `http://127.0.0.1:${webPort}`;
     const webOutFd = openSync(webLog, 'wx', 0o600);
+    const authorityFile = join(runDir, 'preview-authority');
     const viteBin = resolve(webDir, 'node_modules/.bin/vite');
     writeLaunchingState({ pendingSpawn: 'web', dogfoodProcess });
     const web = spawn(
@@ -237,7 +241,8 @@ export async function launchInstance(options: LaunchOptions) {
         cwd: webDir,
         detached: true,
         stdio: ['ignore', webOutFd, webOutFd],
-        env: { ...process.env, RUSTX_WORKSPACE_HOST_CONFIG: dogfoodManifest.hostConfigFile },
+        env: { ...process.env, RUSTX_WORKSPACE_HOST_CONFIG: dogfoodManifest.hostConfigFile,
+          RUSTX_VERIFY_HOST_AUTHORITY_FILE: authorityFile },
       },
     );
     closeSync(webOutFd);
@@ -245,7 +250,7 @@ export async function launchInstance(options: LaunchOptions) {
     web.unref();
     writeLaunchingState({ pendingSpawn: null, dogfoodProcess, webProcess });
 
-    const catalog = await waitForHttpAndHost(webUrl);
+    const { catalog, expected } = await waitForHttpAndHost(webUrl, dogfoodManifest.fixtureCatalog, authorityFile, web);
     const fixtureDir = resolve(dogfoodManifest.settings, '..');
     const state = {
       status: 'ready',
@@ -269,6 +274,7 @@ export async function launchInstance(options: LaunchOptions) {
       dogfoodLog,
       webLog,
       ...dogfoodManifest,
+      fixtureCatalog: expected,
       workspaces: catalog.workspaces,
     };
     if (!isOwnedStateFile(stateFile, runId, instanceId)) {

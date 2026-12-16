@@ -43,6 +43,9 @@ REPLAY_MUTATIONS = [
 
 
 SETTLEMENT_MUTATIONS = [
+    ("CommittedBoundaryPersists",
+     'durableC, durableBoundary, durableTerminalCount,\n                   faultsLeft, retryRejected>>',
+     'durableC, durableTerminalCount,\n                   faultsLeft, retryRejected>>\n    /\\ durableBoundary\' = IF durableBoundary = "steering_adopted" THEN "tools_requested" ELSE durableBoundary'),
     ("StagedOrder", "stagedP, stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>>",
      "stagedC, stagedBoundary, faultsLeft, crashesLeft, retryRejected>> /\\ stagedP' = FALSE"),
     ("BranchAgreement", "stagedBoundary' = BoundaryForBranch(branch)",

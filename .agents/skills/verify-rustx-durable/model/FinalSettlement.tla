@@ -196,6 +196,8 @@ BranchAgreement ==
     /\ (tx = "ready_commit" => stagedBoundary = BoundaryForBranch(branch))
     /\ (tx = "committed" => durableBoundary = BoundaryForBranch(branch))
 
+CommittedBoundaryPersists == [][durableBoundary # "none" => UNCHANGED durableBoundary]_vars
+
 ImplicationChain ==
     /\ (durableC => durableU)
     /\ (durableU => durableP)

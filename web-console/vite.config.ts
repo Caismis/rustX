@@ -1,5 +1,5 @@
 import { pdfAssets } from './scripts/pdf-assets.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { startLocalWorkspaceHost } from './host/workspaces.ts';
 import { workspaceHandler } from './host/http.ts';
 import { defineConfig } from 'vitest/config';
@@ -8,6 +8,11 @@ import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 import geometryRuntime from './geometry-runtime.json' with { type: 'json' };
 const host = process.env.RUSTX_WORKSPACE_HOST_CONFIG ? await startLocalWorkspaceHost(JSON.parse(readFileSync(process.env.RUSTX_WORKSPACE_HOST_CONFIG, 'utf8'))) : undefined;
+const authorityFile = process.env.RUSTX_VERIFY_HOST_AUTHORITY_FILE;
+if (host && authorityFile) {
+  const { authorityId } = await host.listWorkspaces();
+  writeFileSync(authorityFile, authorityId, { flag: 'wx', mode: 0o600 });
+}
 export default defineConfig({
   // Local file dependency lockfiles miss SDK content updates; couple the cached glue to its WASM.
   cacheDir: `node_modules/.vite/cad-${geometryRuntime.assets['occt-import-js.js'].sha256.slice(0, 12)}-${geometryRuntime.assets['occt-import-js.wasm'].sha256.slice(0, 12)}`,

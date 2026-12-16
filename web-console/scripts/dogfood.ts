@@ -5,9 +5,11 @@ const { scenario } = parseDogfoodArgs(process.argv.slice(2));
 const server = await startDogfood(scenario);
 // The Vite carrier will own this Host configuration. Do not leave a second
 // metadata writer running alongside it.
+const { endpoint, workspaces } = await server.workspaceHost.host.listWorkspaces();
 await server.workspaceHost.stop();
 console.log(JSON.stringify({
   endpoint: server.endpoint, tokenFile: server.tokenFile,
+  fixtureCatalog: { endpoint, workspaces: workspaces.map(({ id, displayName }) => ({ id, displayName })) },
   hostConfigFile: server.hostConfigFile,
   workspaceA: server.workspaceA, workspaceB: server.workspaceB,
   settings: server.settings, providerControl: `${server.providerUrl}/__control`,

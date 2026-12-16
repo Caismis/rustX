@@ -16,12 +16,17 @@ import {
 
 const scriptsDir = import.meta.dirname;
 
-test('fixture readiness requires an authority and both distinct workspace names', () => {
-  const a = { displayName: 'Workspace A' };
-  const b = { displayName: 'Workspace B' };
-  assert.equal(hasFixtureWorkspaces({ workspaces: [a, b] }), false);
-  assert.equal(hasFixtureWorkspaces({ authorityId: 'host', workspaces: [a, a] }), false);
-  assert.equal(hasFixtureWorkspaces({ authorityId: 'host', workspaces: [b, a] }), true);
+test('readiness binds workspace labels to the exact IDs from the launched Host', () => {
+  const a = { id: 'a', displayName: 'Workspace A' };
+  const b = { id: 'b', displayName: 'Workspace B' };
+  const expected = { authorityId: 'host', endpoint: 'ws://127.0.0.1:1234/', workspaces: [a, b] };
+  assert.ok(hasFixtureWorkspaces({ ...expected, workspaces: [b, a] }, expected));
+  assert.ok(!hasFixtureWorkspaces({ ...expected, authorityId: 'other' }, expected));
+  assert.ok(!hasFixtureWorkspaces({ ...expected, endpoint: 'ws://127.0.0.1:5678/' }, expected));
+  for (const workspaces of [
+    [a], [a, a], [a, { ...b, id: a.id }], [{ ...a, id: b.id }, { ...b, id: a.id }],
+    [a, { ...b, id: 'other' }], [a, b, a],
+  ]) assert.ok(!hasFixtureWorkspaces({ ...expected, workspaces }, expected));
 });
 
 function spawnSleeper(tag: string) {
