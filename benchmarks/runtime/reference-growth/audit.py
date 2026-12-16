@@ -18,8 +18,6 @@ def main(a):
         combined = json.loads((root / 'result.json').read_text())
         assert combined['accepted']
         for name, expected in identity['inputs'].items():
-            # summarize.py/audit.py are derived-output tools and may be added
-            # after measurements. Measured provider/worker/controller must match.
             if Path(name).name in ['run.py', 'provider.py', 'pi-worker.mjs', 'pi-imports.mjs']:
                 assert hashlib.sha256(Path(name).read_bytes()).hexdigest() == expected, name
         for item in combined['results']:

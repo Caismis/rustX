@@ -169,7 +169,7 @@ test('stdio parent EOF requests explicit owned shutdown; competing signal cannot
   f.child.stdin!.end();
   let stopping = false;
   while (!stopping) stopping = JSON.parse(await f.messages.next()).stopping === true;
-  process.kill(f.owned.pid, 0); // drain is still blocked, so settlement cannot finish
+  process.kill(f.owned.pid, 0);
   const signal = once(f.child, 'message'); f.child.kill('SIGTERM'); await signal;
   f.socket.write('release\n');
   assert.deepEqual(await f.closed, [0, null], f.errors());

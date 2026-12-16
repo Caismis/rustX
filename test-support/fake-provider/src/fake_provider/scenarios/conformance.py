@@ -35,16 +35,12 @@ from fake_provider.scenario import (
     Usage,
 )
 
-# -- the catalog the Rust driver publishes ---------------------------------
-
 CHAT_MODEL = "chat-model"
 WORKFLOW_MODEL = "workflow-model"
 RESPONSES_MODEL = "responses-model"
 ANTHROPIC_MODEL = "anthropic-model"
 SUMMARY_MODEL = "summary-model"
 SECOND_MODEL = "second-model"
-
-# -- fixed user inputs -----------------------------------------------------
 
 TURN_ONE = "conformance: turn one"
 READ_PROMPT = "conformance: read the note"
@@ -53,20 +49,12 @@ TURN_TWO = "conformance: turn two"
 FIRST_ATTEMPT = "conformance: first attempt"
 SECOND_ATTEMPT = "conformance: second attempt"
 
-# -- workspace fixtures the Rust driver writes -----------------------------
-
-# Conformance calls use absolute host paths so the provider-side script can
-# address the fixture independently of the process cwd. A Skill package is an
-# ordinary host directory, so its SKILL.md is addressed exactly the same way —
-# the path rustX publishes in its Skill catalog.
 NOTE_PATH = "{workspace}/note.txt"
 NOTE_MARKER = "deterministic-note-payload-6d41"
 SKILL_NAME = "conformance-skill"
 SKILL_DESCRIPTION = "The deterministic workspace Skill of the issue 47 conformance harness."
 SKILL_PATH = f"{{workspace}}/.agents/skills/{SKILL_NAME}/SKILL.md"
 SKILL_BODY_MARKER = "skill-body-marker-a17c"
-
-# -- compaction ------------------------------------------------------------
 
 COMPACTION_MARKER = "compaction-filler-marker-93be"
 
@@ -86,8 +74,6 @@ def _filler(marker: str) -> str:
 
 FILLER = _filler(COMPACTION_MARKER)
 SUMMARY_TEXT = "conformance summary: the assistant produced one long report."
-#: The exact deterministic prefix `ModelBackedSummarizer` sends. A summary
-#: request is identified structurally, never by guessing at its content.
 SUMMARY_INSTRUCTION = "Write the minimum handoff needed to continue the current user task."
 
 
@@ -102,12 +88,7 @@ def summary_json(goal: str) -> str:
         "critical_context": [],
     }, separators=(",", ":"))
 
-# -- repeated compaction ---------------------------------------------------
-
 TURN_THREE = "conformance: turn three"
-#: Two distinct filler markers: the wire assertions below prove the first
-#: compaction's retired span never reaches the provider again, including
-#: inside the second compaction's own summary input.
 FILLER_ONE_MARKER = "compaction-filler-one-marker-51f0"
 FILLER_TWO_MARKER = "compaction-filler-two-marker-b27d"
 FILLER_ONE = _filler(FILLER_ONE_MARKER)
@@ -246,8 +227,6 @@ def tool_call_continuation() -> Scenario:
             Expect(
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=CHAT_MODEL,
-                # The continuation carries the *real* tool result, produced
-                # by rustX's own Read through ConversationToolRuntime.
                 body_contains=(READ_PROMPT, "call-read-1", NOTE_MARKER),
             ),
             Stream(Text(f"the note says {NOTE_MARKER}"), Finish("stop")),
@@ -594,9 +573,6 @@ def _compaction(name: str, summary_model: str, summary_protocol: str = OPENAI_CH
             Expect(
                 protocol=summary_protocol,
                 model=summary_model,
-                # A summary invocation is structurally distinct: no tools, no
-                # Agent Status, no Skill catalog, and the runtime's own
-                # deterministic instruction.
                 no_direct_tools=True,
                 json_subset={"temperature": 0.2} if summary_protocol == ANTHROPIC_MESSAGES else None,
                 body_contains=(SUMMARY_INSTRUCTION, COMPACTION_MARKER),
@@ -608,8 +584,6 @@ def _compaction(name: str, summary_model: str, summary_protocol: str = OPENAI_CH
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=CHAT_MODEL,
                 tools_include=("read",),
-                # The compacted projection reached the primary model: the
-                # summary is present and the retired filler is gone.
                 body_contains=(SUMMARY_TEXT, TURN_TWO),
                 body_excludes=(COMPACTION_MARKER,),
             ),
@@ -700,7 +674,6 @@ def _compaction_twice(name: str, summary_model: str) -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=CHAT_MODEL,
                 tools_include=("read",),
-                # The first rewritten surface: summary present, filler gone.
                 body_contains=(SUMMARY_ONE_TEXT, TURN_TWO),
                 body_excludes=(FILLER_ONE_MARKER,),
             ),
@@ -711,9 +684,6 @@ def _compaction_twice(name: str, summary_model: str) -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=summary_model,
                 no_direct_tools=True,
-                # The second compaction's span is the already-compacted
-                # surface: the first summary and the second filler, never
-                # the first filler's retired bytes.
                 body_contains=(SUMMARY_INSTRUCTION, SUMMARY_ONE_TEXT, FILLER_TWO_MARKER),
                 body_excludes=(FILLER_ONE_MARKER,),
             ),
@@ -724,8 +694,6 @@ def _compaction_twice(name: str, summary_model: str) -> Scenario:
                 protocol=OPENAI_CHAT_COMPLETIONS,
                 model=CHAT_MODEL,
                 tools_include=("read",),
-                # The second rewritten surface carries exactly the second
-                # summary: no filler, and no resurrected first summary.
                 body_contains=(SUMMARY_TWO_TEXT, TURN_THREE),
                 body_excludes=(FILLER_ONE_MARKER, FILLER_TWO_MARKER, SUMMARY_ONE_TEXT),
             ),
@@ -756,8 +724,6 @@ def _compaction_format_rejection(name: str, model: str, protocol: str, wrapper: 
             "type": "error",
             "error": {"type": "invalid_request_error", **detail},
         })
-        # The first Responses rejection is the standard top-level SSE envelope.
-        # The second keeps the HTTP rejection path in the same operation test.
         if protocol == OPENAI_RESPONSES and len(steps) == 1:
             steps.append(Step(native, _flat_responses_error(detail)))
         else:
@@ -855,14 +821,12 @@ def chunked_compaction() -> AdaptiveScenario:
                     "type": "invalid_request_error",
                     "message": "'response_format.type' : value is not one of the allowed values ['text','json_object']",
                 }})), False
-            # Deliberately omit input/total usage: an absent quantity is not
-            # zero. The nonzero output and reasoning subtotals remain real.
             partial_usage = Raw(b'data: {"id":"usage-522","object":"chat.completion.chunk","choices":[],"usage":{"completion_tokens":49,"completion_tokens_details":{"reasoning_tokens":13}}}\n\n')
             gate = (Gate("first-prompt-summary"),) if summary_count == 1 else ()
             return Step(expect, Stream(*gate, Reasoning(SUMMARY_REASONING),
                                        Text(summary_json(CHUNKED_SUMMARY)), Finish("stop"), partial_usage)), False
         if current.model == CHAT_MODEL and CHUNKED_SUMMARY in current.body_text:
-            if summary_count <= 13:  # one rejected Native plus at least 13 accepted fragments
+            if summary_count <= 13:
                 raise ValueError("compaction did not accept more than twelve fragments")
             return Step(
                 Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
@@ -1011,8 +975,6 @@ def image_coverage_overflow_retry() -> Scenario:
              Stream(Reasoning("complete signed native thinking"), ToolCall("seventeenth-image", "read", '{"path":"{workspace}/sample.png"}'), Finish("tool_calls"), Usage(17, 1))),
         Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("image/png", "image omitted from this request")),
              HttpError(400, {"error": {"type": "invalid_request_error", "message": "prompt is too long: context window exceeded"}})),
-        # With no continuation anchor, keep-recent selects the first legal
-        # prefix. A stale owner instead forces retirement through image #17.
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=SUMMARY_MODEL, body_contains=(SUMMARY_INSTRUCTION,), body_excludes=("seventeenth-image", "complete signed native thinking")),
              Stream(Text(summary_json("coverage retirement summary")), Finish("stop"))),
         Step(Expect(protocol=ANTHROPIC_MESSAGES, model=ANTHROPIC_MODEL, body_contains=("coverage retirement summary", "image/png", "image omitted from this request")),

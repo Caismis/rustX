@@ -27,7 +27,6 @@ def process(ticks=0, writes=0, rss=1024):
     fields = ['0'] * 50
     fields[0] = 'R'
     fields[11], fields[12] = str(ticks), '0'
-    # Reaped-child CPU must not enter product self CPU accounting.
     fields[13], fields[14] = '1000000', '2000000'
     return {'stat': '123 (name with ) parentheses) ' + ' '.join(fields),
             'io': f'write_bytes: {writes}\nread_bytes: 0\n',

@@ -1,13 +1,3 @@
-/**
- * `present` in the TUI consumes only committed typed deliveries.
- *
- * The contracts: a delivery is drawn or listed only from the `deliveries`
- * field of a successfully committed canonical Tool-result message; arguments,
- * tool output text, generic JSON and foreground settlements forge nothing;
- * client-local actions are bounded, explicit and never interpret a remote
- * server path locally.
- */
-
 import assert from "node:assert/strict";
 import {
   accessSync,
@@ -74,16 +64,15 @@ function file(name: string, description?: string): SessionFileReference {
   };
 }
 const REPORT = file("报告 final.md", "Final report");
-/** Names that must never reach the terminal as typed. */
 const HOSTILE_NAMES = [
-  "\u001b[2J\u001b[31mcleared.md", // ESC + CSI
-  "\u001b]0;retitled\u0007x.md", // OSC
-  "\u009b31mc1.md", // C1 CSI
+  "\u001b[2J\u001b[31mcleared.md",
+  "\u001b]0;retitled\u0007x.md",
+  "\u009b31mc1.md",
   "line\nbreak.md",
   "carriage\rreturn.md",
-  "invoice\u202etxt.exe", // bidi override
-  "isolate\u2066x\u2069.md", // bidi isolate
-  "mark\u061c.md", // Arabic letter mark
+  "invoice\u202etxt.exe",
+  "isolate\u2066x\u2069.md",
+  "mark\u061c.md",
 ];
 /** Every rendered character outside this client's own SGR and cursor marks. */
 function foreignControls(lines: string[]): string[] {
@@ -99,21 +88,14 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve };
 }
 type Written = { bytesWritten: number };
-/** Interposition points on the staged file: its exclusive create, and its handle. */
 interface HandleHooks {
-  /** Runs immediately before the exclusive create of `path`. */
   create?: (path: string) => void;
   write?: (call: number, proceed: () => Promise<Written>) => Promise<Written>;
   sync?: (proceed: () => Promise<void>) => Promise<void>;
   close?: (proceed: () => Promise<void>) => Promise<void>;
-  /** The `call`th `stat` of the staged file's handle. */
   stat?: (call: number, proceed: () => Promise<BigIntStats>) => Promise<BigIntStats>;
 }
-/** Save's filesystem operations, plus the staged path it created and the
- * mode it asked that creation for. */
 type Interposed = SaveFiles & { staged: () => string; requested: () => number | undefined };
-/** The real Save filesystem operations, with explicit interposition points
- * on the staged file (the one file Save creates). */
 function saveFiles(over: Partial<SaveFiles> = {}, hooks: HandleHooks = {}): Interposed {
   let staged: string | undefined;
   let requested: number | undefined;
@@ -154,7 +136,6 @@ function saveFiles(over: Partial<SaveFiles> = {}, hooks: HandleHooks = {}): Inte
     requested: () => requested,
   };
 }
-/** Real files whose `call`th chunk write parks, before writing, until released. */
 function parkedWrite(call = 2): { files: Interposed; parked: Promise<void>; release: () => void } {
   const parked = deferred<void>();
   const proceed = deferred<void>();
@@ -169,7 +150,6 @@ function parkedWrite(call = 2): { files: Interposed; parked: Promise<void>; rele
     }),
   };
 }
-/** An entry's device and inode: what identifies a file, unlike its name. */
 function identity(path: string): string {
   const { dev, ino } = lstatSync(path, { bigint: true });
   return `${dev}:${ino}`;
@@ -177,7 +157,6 @@ function identity(path: string): string {
 function failure(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: injected`), { code });
 }
-/** The directory's entries; a Save leaves only what it published. */
 function listing(dir: string): string[] {
   return readdirSync(dir).sort();
 }
@@ -189,7 +168,6 @@ function aclEntries(path: string): string[] {
 function staging(dir: string): string[] {
   return listing(dir).filter((name) => name.startsWith(".rustx-save-"));
 }
-/** Someone who may write the parent moves `path` to `to`. */
 function moved(path: string, to: string): string {
   renameSync(path, to);
   return to;
@@ -206,7 +184,6 @@ async function inDir(prefix: string, body: (dir: string) => Promise<void>): Prom
 const BODY_BYTES = Buffer.concat([Buffer.from("line\r\n\u0000报告 ", "utf8"), Buffer.alloc(SAVE_CHUNK_BYTES * 2, 0xff)]);
 const answer = deliveryReader(BODY_BYTES);
 
-/** Distinct valid names that trimming or normalization would conflate. */
 const FIDELITY_NAMES = ["report.md", " report.md", "report.md ", "  report final.md  ", "报告 final.md", "naïve résumé — v2.txt"];
 const DATA = file("data set.csv");
 const ARGS = { files: [{ path: "out/报告 final.md" }, { path: "out/data set.csv" }] };
@@ -453,7 +430,6 @@ describe("atomic Save publication", () => {
       await assert.rejects(saveDelivery(answer, existing), /already exists/);
       assert.equal(readFileSync(existing, "utf8"), "kept");
 
-      // 10. Created by another writer while this save was staging.
       const raced = join(dir, "raced");
       const writes = parkedWrite(2);
       const saving = saveDelivery(answer, raced, undefined, writes.files);
@@ -481,9 +457,6 @@ describe("atomic Save publication", () => {
       const settled = await Promise.allSettled(contenders);
       const won = settled.findIndex((result) => result.status === "fulfilled");
       assert.equal(settled.filter((result) => result.status === "fulfilled").length, 1);
-      // Both found the name free, so the loser's EEXIST came from its own
-      // link: what a retransmitted link it performed would also return. The
-      // other save's file there does not show this one created nothing.
       const lost = (settled[1 - won] as PromiseRejectedResult).reason as unknown;
       assert.ok(lost instanceof DeliveryUncertainError, String(lost));
       assert.equal(lost.linked, false);
@@ -535,7 +508,6 @@ describe("atomic Save publication", () => {
       const counted = (over: Partial<SaveFiles> = {}, hooks: HandleHooks = {}) =>
         saveFiles({ link: async (existing, path) => { links += 1; return SAVE_FILES.link(existing, path); }, ...over }, hooks);
 
-      // Before staging begins: the read answered, cancellation won.
       const beforeStaging = new AbortController();
       const answered = deferred<Awaited<ReturnType<DeliveryRangeReader>>>();
       let staged = 0;
@@ -546,7 +518,6 @@ describe("atomic Save publication", () => {
       await assert.rejects(early, (error) => error === beforeStaging.signal.reason);
       assert.equal(staged, 0, "no staging allocated");
 
-      // During the first write, and between chunks.
       for (const [name, hook] of [
         ["first", (abort: AbortController) => async (_call: number, write: () => Promise<Written>) => {
           abort.abort();
@@ -565,7 +536,6 @@ describe("atomic Save publication", () => {
         );
       }
 
-      // After sync, before admission.
       const synced = new AbortController();
       await assert.rejects(
         saveDelivery(answer, join(dir, "synced"), synced.signal, counted({}, {
@@ -574,7 +544,6 @@ describe("atomic Save publication", () => {
         (error) => error === synced.signal.reason,
       );
 
-      // A destination another writer created meanwhile is theirs, untouched.
       const theirs = new AbortController();
       const writes = parkedWrite(2);
       const replaced = saveDelivery(answer, join(dir, "theirs"), theirs.signal, writes.files);
@@ -630,7 +599,6 @@ describe("atomic Save publication", () => {
       }
       assert.deepEqual(listing(dir), []);
 
-      // Closing comes after the outcome and the cleanup: it cannot change them.
       const closing = join(dir, "closing");
       const closed = await saveDelivery(answer, closing, undefined, saveFiles({}, {
         close: async (close) => { await close(); throw failure("EIO"); },
@@ -643,8 +611,6 @@ describe("atomic Save publication", () => {
 
   it("13. claims publication only on identity and refusal only before dispatch; otherwise uncertain", async () => {
     await inDir("rustx-save-evidence-", async (dir) => {
-      /** A real link whose acknowledgement is replaced by `code`, after
-       * `meanwhile`: a retransmission answering for a link performed first. */
       const linkedThen = (code: string | undefined, meanwhile: (path: string, staged: string) => void = () => {}) => saveFiles({
         link: async (existing, path) => {
           await SAVE_FILES.link(existing, path);
@@ -652,8 +618,6 @@ describe("atomic Save publication", () => {
           if (code !== undefined) throw failure(code);
         },
       });
-      /** Every link this test's saves dispatched, by destination: one each,
-       * never a second attempt, never a rollback. */
       const dispatched = new Map<string, number>();
       const outcome = (destination: string, files: SaveFiles) => {
         const counted = {
@@ -665,23 +629,17 @@ describe("atomic Save publication", () => {
         };
         return saveDelivery(answer, destination, undefined, counted).catch((error: unknown) => error);
       };
-      /** Someone replaces `path` with a new file of their own. */
       const replace = (path: string) => {
         writeFileSync(join(dir, "replacement"), "theirs");
         renameSync(join(dir, "replacement"), path);
       };
 
-      // C. The link committed and the destination still names the staged
-      // file: published, whatever the error (EIO, or EEXIST from a
-      // retransmitted request).
       for (const code of ["EIO", "EEXIST"]) {
         const created = join(dir, `created ${code}`);
         assert.deepEqual(await outcome(created, linkedThen(code)), { path: created });
         assert.deepEqual(readFileSync(created), BODY_BYTES);
       }
 
-      // D. The link committed, someone removed the entry, then EIO: absence
-      // does not prove nothing was published.
       const removed = join(dir, "removed");
       const gone = await outcome(removed, linkedThen("EIO", (path) => rmSync(path)));
       assert.ok(gone instanceof DeliveryUncertainError, String(gone));
@@ -690,16 +648,12 @@ describe("atomic Save publication", () => {
       assert.equal((gone.cause as NodeJS.ErrnoException).code, "EIO");
       assert.match(gone.message, /outcome unknown: linking .*removed failed \(EIO\) and it is now absent; this save may have created it$/);
 
-      // E. The link committed, someone replaced the entry, then EIO: a
-      // foreign file does not prove it either, and it is never touched.
       const replaced = join(dir, "replaced");
       const foreign = await outcome(replaced, linkedThen("EIO", replace));
       assert.ok(foreign instanceof DeliveryUncertainError, String(foreign));
       assert.deepEqual(foreign.observed, { kind: "foreign" });
       assert.equal(readFileSync(replaced, "utf8"), "theirs");
 
-      // G. The link succeeded, but by the time it is checked the destination
-      // names another file: a successful link alone is not publication.
       const overtaken = join(dir, "overtaken");
       const unshown = await outcome(overtaken, linkedThen(undefined, replace));
       assert.ok(unshown instanceof DeliveryUncertainError, String(unshown));
@@ -710,8 +664,6 @@ describe("atomic Save publication", () => {
       assert.match(unshown.message, /linking .*overtaken succeeded, but it now names another file, so this save cannot show it holds the saved bytes$/);
       assert.equal(readFileSync(overtaken, "utf8"), "theirs");
 
-      // F. An ambiguous error and a destination that cannot be inspected
-      // after the link (the preflight found it absent): both kept.
       const unknown = join(dir, "unknown");
       const linkError = failure("EIO");
       const inspection = failure("EACCES");
@@ -730,16 +682,12 @@ describe("atomic Save publication", () => {
       assert.equal(blind.residue, undefined, "staging was removed; uncertainty stays");
       assert.match(blind.message, /cannot be inspected \(EACCES\)/);
 
-      // An error with no code: uncertain, and nothing else shows otherwise.
       const unexplained = await outcome(join(dir, "unexplained"), saveFiles({
         link: async () => { throw new Error("no code"); },
       }));
       assert.ok(unexplained instanceof DeliveryUncertainError);
       assert.deepEqual(unexplained.observed, { kind: "absent" });
 
-      // H. EEXIST as a retransmitted link returns it: the link committed, then
-      // someone removed or replaced the entry, then EEXIST. That proves only
-      // that the name existed, not whose it was: uncertain, never refused.
       for (const [name, meanwhile] of [["retransmitted removed", (path: string) => rmSync(path)], ["retransmitted replaced", replace]] as const) {
         const destination = join(dir, name);
         const retransmitted = await outcome(destination, linkedThen("EEXIST", meanwhile));
@@ -750,8 +698,6 @@ describe("atomic Save publication", () => {
       }
       assert.equal(readFileSync(join(dir, "retransmitted replaced"), "utf8"), "theirs");
 
-      // B. An entry already there is refused before any link is dispatched,
-      // so "already exists" is definite and the entry is untouched.
       writeFileSync(join(dir, "occupied"), "kept");
       const refused = await outcome(join(dir, "occupied"), saveFiles());
       assert.ok(!(refused instanceof DeliveryUncertainError));
@@ -777,9 +723,6 @@ describe("atomic Save publication", () => {
       assert.match(String(unseen), /Not saved: .*hidden cannot be inspected \(EACCES\)/);
       for (const path of [tooLong, hidden]) assert.equal(dispatched.get(path), undefined, "no link dispatched");
 
-      // 4. The original link was performed; someone then moved the staged
-      // name away and removed the entry; the retransmission answers ENOENT.
-      // Absent now, published then: never reported as not saved.
       const resent = await outcome(join(dir, "resent removed"), linkedThen("ENOENT", (path, staged) => {
         renameSync(staged, join(dir, "resent moved"));
         rmSync(path);
@@ -790,13 +733,10 @@ describe("atomic Save publication", () => {
       assert.deepEqual(resent.observed, { kind: "absent" });
       assert.equal((resent.cause as NodeJS.ErrnoException).code, "ENOENT");
       assert.equal(resent.residue, undefined, "the file has no links left: removed");
-      // The same ENOENT with the entry still naming the file: published.
       const kept = join(dir, "resent kept");
       assert.deepEqual(await outcome(kept, linkedThen("ENOENT", (_path, staged) => rmSync(staged))), { path: kept });
       assert.deepEqual(readFileSync(kept), BODY_BYTES);
 
-      // 5. The original link was performed and the entry then replaced: the
-      // retransmission's ENOENT proves nothing, and the replacement is theirs.
       const resentReplaced = join(dir, "resent replaced");
       const foreignNow = await outcome(resentReplaced, linkedThen("ENOENT", (path, staged) => {
         rmSync(staged);
@@ -828,9 +768,6 @@ describe("atomic Save publication", () => {
       assert.equal(obscured.observed.kind, "uninspectable");
       assert.deepEqual(readFileSync(hides), BODY_BYTES, "the published file is never touched");
 
-      // 7. A genuine refusal: the link creates nothing. Once dispatched,
-      // that cannot be told from a retransmission's answer: uncertain, with
-      // the destination absent and the original error kept.
       const denial = failure("EACCES");
       const denied = await outcome(join(dir, "denied"), saveFiles({ link: async () => { throw denial; } }));
       assert.ok(denied instanceof DeliveryUncertainError, String(denied));
@@ -854,8 +791,6 @@ describe("atomic Save publication", () => {
       mkdirSync(join(other, "nested"), { recursive: true });
       mkdirSync(workspace);
       symlinkSync("../other/nested/", join(workspace, "link"));
-      // Lexically `workspace/link/..` is `workspace`; the OS resolves `link`
-      // first, so it is `other`.
       const destination = deliveryDestination("link/../报告 final.md", workspace);
       assert.equal(destination, `${workspace}/link/../报告 final.md`, "the meaningful components are kept");
       const settled = () => {
@@ -864,7 +799,6 @@ describe("atomic Save publication", () => {
         assert.deepEqual(listing(root), ["other", "workspace"]);
       };
 
-      // Cancelled mid-write: staging was in the real parent, and is gone.
       const abort = new AbortController();
       const cancelled = parkedWrite(2);
       const cancelling = saveDelivery(answer, destination, abort.signal, cancelled.files);
@@ -877,14 +811,12 @@ describe("atomic Save publication", () => {
       assert.deepEqual(listing(other), ["nested"]);
       settled();
 
-      // Failed write: same.
       await assert.rejects(saveDelivery(answer, destination, undefined, saveFiles({}, {
         write: async () => { throw failure("EIO"); },
       })), /EIO/);
       assert.deepEqual(listing(other), ["nested"]);
       settled();
 
-      // Residue is reported by the spelled path, which names the real one.
       const kept = await saveDelivery(answer, destination, undefined, saveFiles({ unlink: async () => { throw failure("EIO"); } }));
       const residue = kept.residue?.path;
       assert.ok(residue !== undefined && residue.startsWith(`${workspace}/link/../.rustx-save-`), residue);
@@ -896,7 +828,6 @@ describe("atomic Save publication", () => {
       rmSync(real);
       rmSync(join(other, "报告 final.md"));
 
-      // Published: the staged file is written there and linked there.
       const linked: [string, string][] = [];
       const writes = parkedWrite(2);
       const saving = saveDelivery(answer, destination, undefined, {
@@ -964,9 +895,7 @@ describe("atomic Save publication", () => {
   it("2, 5. a staged name replaced by another same-user file before the link is never reported as published", async () => {
     await inDir("rustx-save-substituted-", async (dir) => {
       const boundaries: [string, (files: () => Interposed, swap: () => void) => HandleHooks][] = [
-        // 2. Mid-write, after the first chunk.
         ["mid-write", (_files, swap) => ({ write: async (call, write) => { if (call === 2) swap(); return write(); } })],
-        // 5. After every byte is synced, before admission and the link.
         ["synced", (_files, swap) => ({ sync: async (sync) => { await sync(); swap(); } })],
       ];
       for (const [boundary, hooks] of boundaries) {
@@ -1008,13 +937,9 @@ describe("atomic Save publication", () => {
         },
       });
       const outcome = await saveDelivery(answer, destination, undefined, files).catch((error: unknown) => error);
-      // The link was dispatched and failed: its ENOENT does not prove it
-      // created nothing, so the outcome is uncertain, not "nothing saved".
       assert.ok(outcome instanceof DeliveryUncertainError, String(outcome));
       assert.equal((outcome.cause as NodeJS.ErrnoException).code, "ENOENT", "the staged name no longer resolves");
       assert.deepEqual(outcome.observed, { kind: "absent" });
-      // F keeps one link, but no observation after the unlink can say whose:
-      // neither the staged name nor the destination names it.
       assert.equal(outcome.staged, "unknown");
       assert.match(outcome.message, /; whether its staged file \(created at .*\) was removed could not be established$/);
       assert.equal(outcome.residue, files.staged());
@@ -1061,7 +986,6 @@ describe("atomic Save publication", () => {
 
   it("6, 7, 8. after publication, cleanup is judged by its own file, never by the staged name", async () => {
     await inDir("rustx-save-cleanup-", async (dir) => {
-      /** Publishes, then lets `meanwhile` act after the link and before cleanup. */
       const published = async (name: string, meanwhile: (staged: string) => void, unlink?: SaveFiles["unlink"]) => {
         const destination = join(dir, name);
         const files: Interposed = saveFiles({
@@ -1074,8 +998,6 @@ describe("atomic Save publication", () => {
         return { saved, destination, staged: files.staged() };
       };
 
-      // 7. Renamed after the link and before cleanup: the name is gone, the
-      // file is not, so it is reported.
       const seven = await published("seven", (staged) => moved(staged, join(dir, "moved 7")));
       assert.equal(seven.saved.residue?.path, seven.staged);
       assert.match(String((seven.saved.residue?.cause as Error).message), /linked elsewhere/);
@@ -1093,8 +1015,6 @@ describe("atomic Save publication", () => {
       assert.equal(identity(join(dir, "moved 6")), identity(six.destination));
       assert.equal(existsSync(six.staged), false, "documented limit: the substituted name was unlinked");
 
-      // 8. A foreign empty directory substituted immediately before the
-      // removal: unlink never removes a directory, so it survives.
       const eight = await published("eight", () => {}, async (path) => {
         moved(path, join(dir, "moved 8"));
         mkdirSync(path);
@@ -1106,8 +1026,6 @@ describe("atomic Save publication", () => {
       assert.deepEqual(readdirSync(eight.staged), []);
       assert.equal(identity(join(dir, "moved 8")), identity(eight.destination));
 
-      // A file already gone everywhere but the destination is done, whatever
-      // the name says.
       const unlinked = await published("unlinked", (staged) => rmSync(staged));
       assert.equal(unlinked.saved.residue, undefined);
       assert.equal(lstatSync(unlinked.destination).nlink, 1);
@@ -1126,9 +1044,6 @@ describe("atomic Save publication", () => {
           sync: async (sync) => { await sync(); moved(join(dir, "parent"), join(dir, `parent ${boundary}`)); after(); },
         });
         const outcome = await saveDelivery(answer, destination, undefined, files).catch((error: unknown) => error);
-        // Nothing was published, but the dispatched link's ENOENT cannot
-        // prove that: a retransmitted link answers the same after a parent
-        // is renamed.
         assert.ok(outcome instanceof DeliveryUncertainError, `${boundary}: ${String(outcome)}`);
         assert.equal((outcome.cause as NodeJS.ErrnoException).code, "ENOENT", "the staged name no longer resolves");
         assert.equal(outcome.residue, files.staged());
@@ -1147,7 +1062,6 @@ describe("atomic Save publication", () => {
 
   it("14. reports a staged file that cannot be removed, keeping the publication outcome", async () => {
     await inDir("rustx-save-residue-", async (dir) => {
-      // Published, then staging cleanup failed: still saved, with a warning.
       const published = join(dir, "published");
       const saved = await saveDelivery(answer, published, undefined, saveFiles({ unlink: async () => { throw failure("EACCES"); } }));
       assert.equal(saved.path, published);
@@ -1155,8 +1069,6 @@ describe("atomic Save publication", () => {
       assert.deepEqual(readFileSync(published), BODY_BYTES);
       assert.equal(identity(saved.residue!.path), identity(published), "retained, never deleted another way");
 
-      // Not published (cancelled), staged name not removable: the original
-      // cancellation is kept as the cause, and the destination is absent.
       const abort = new AbortController();
       const effect = localEffect();
       const kept = await saveDelivery(answer, join(dir, "cancelled"), abort.signal, saveFiles(
@@ -1171,7 +1083,6 @@ describe("atomic Save publication", () => {
       assert.deepEqual(readFileSync(kept.residue), BODY_BYTES);
       assert.deepEqual(effect, { committed: false, residue: true });
 
-      // Uncertain, and the staged file not removable: both are reported.
       const uncertain = await saveDelivery(answer, join(dir, "uncertain"), undefined, saveFiles({
         link: async () => { throw failure("EIO"); },
         unlink: async () => { throw failure("EIO"); },
@@ -1186,7 +1097,6 @@ describe("atomic Save publication", () => {
   it("stages privately at 0600, through a parked write, publication, cancellation and residue", async () => {
     await inDir("rustx-save-private-", async (dir) => {
       const privateMode = (path: string) => lstatSync(path).mode & 0o777;
-      // Parked mid-write, before publication: the staged bytes are private.
       const destination = join(dir, "published");
       const writes = parkedWrite(2);
       const saving = saveDelivery(answer, destination, undefined, writes.files);
@@ -1197,7 +1107,6 @@ describe("atomic Save publication", () => {
       await saving;
       assert.equal(privateMode(destination), 0o600, "the published file is the same private inode");
 
-      // Cancelled after sync: private until removed, and no destination.
       const abort = new AbortController();
       let synced = 0;
       const cancelled = saveFiles({}, { sync: async (sync) => { await sync(); synced = privateMode(cancelled.staged()); abort.abort(); } });
@@ -1205,7 +1114,6 @@ describe("atomic Save publication", () => {
       assert.equal(synced, 0o600);
       assert.equal(existsSync(join(dir, "cancelled")), false);
 
-      // Cleanup failed: the staged file left behind is still private.
       const kept = await saveDelivery(answer, join(dir, "kept"), undefined, saveFiles({
         link: async () => { throw failure("EACCES"); },
         unlink: async () => { throw failure("EIO"); },
@@ -1244,10 +1152,6 @@ describe("atomic Save publication", () => {
       const me = userInfo().username;
       const shared = join(dir, "shared");
       mkdirSync(shared, { mode: 0o700 });
-      // The chosen directory's sharing policy, set with the system tool and
-      // no privilege: its new files grant another principal read and write,
-      // and this user execute; a 0600 mode grants neither. only_inherit leaves
-      // the directory's own access unchanged.
       execFileSync("/bin/chmod", ["+a", "user:nobody allow read,write,file_inherit,only_inherit", shared]);
       execFileSync("/bin/chmod", ["+a", `user:${me} allow execute,file_inherit,only_inherit`, shared]);
       const policy = aclEntries(shared);
@@ -1267,14 +1171,8 @@ describe("atomic Save publication", () => {
         assert.deepEqual(readFileSync(destination), BODY_BYTES);
         assert.equal(lstatSync(destination).mode & 0o777, 0o600);
         assert.deepEqual(listing(shared), ["报告 final.md"]);
-        // Save added, removed and rewrote no entry, here or on the directory.
         assert.deepEqual(aclEntries(destination).sort(), inherited);
         assert.deepEqual(aclEntries(shared), policy);
-        // Effective access is the ACL's and the mode's together. The kernel
-        // grants this user execute on the saved 0600 file through the
-        // inherited entry, which a 0600 file outside that policy lacks. So the
-        // mode alone does not bound access. (Access as `nobody` would need
-        // privilege, so the other entry is shown inherited, not exercised.)
         accessSync(destination, constants.X_OK);
         const control = join(dir, "control");
         writeFileSync(control, "", { mode: 0o600 });
@@ -1289,12 +1187,8 @@ describe("atomic Save publication", () => {
 
   it("reports cleanup only on fresh evidence taken after its unlink, never on the publication's", async () => {
     await inDir("rustx-save-cleanup-evidence-", async (dir) => {
-      /** An unlink that fails without removing anything. */
       const unlinkFails = { unlink: async () => { throw failure("EIO"); } };
-      /** A link that fails without creating anything. */
       const ambiguous = { link: async () => { throw failure("EIO"); } };
-      /** Inspection of `path` refused once the link is dispatched; the
-       * preflight before it finds `path` absent. */
       const uninspectable = (path: string) => {
         let inspections = 0;
         return {
@@ -1304,8 +1198,6 @@ describe("atomic Save publication", () => {
           },
         };
       };
-      /** Someone who may change the parent acts after publication was
-       * observed and before cleanup, then the real unlink runs. */
       const beforeCleanup = (act: (staged: string) => void) => ({
         unlink: async (path: string) => { act(path); return SAVE_FILES.unlink(path); },
       });
@@ -1320,29 +1212,23 @@ describe("atomic Save publication", () => {
         return { result, effect, links, staged: files.staged(), destination: join(dir, name) };
       };
       const residue = (result: unknown) => (result as { residue?: { staged: string } }).residue;
-      /** The staged file is still on disk, linked once, holding the saved bytes. */
       const stillStaged = (staged: string) => {
         assert.equal(lstatSync(staged).nlink, 1);
         assert.deepEqual(readFileSync(staged), BODY_BYTES);
       };
 
-      // Destination names F; unlink succeeds: published, and removed because
-      // the destination's own lstat shows it is F's only link.
       const one = await outcome("one", {});
       assert.deepEqual(one.result, { path: one.destination });
       assert.equal(existsSync(one.staged), false);
       assert.equal(lstatSync(one.destination).nlink, 1);
       assert.deepEqual(one.effect, { committed: true, residue: false });
 
-      // Destination names F; unlink fails: F's count is 2, so a link besides
-      // the destination remains.
       const two = await outcome("two", unlinkFails);
       assert.equal((two.result as { path: string }).path, two.destination);
       assert.deepEqual(residue(two.result), { path: two.staged, staged: "remains", cause: failure("EIO") });
       assert.equal(identity(two.staged), identity(two.destination));
       assert.deepEqual(two.effect, { committed: true, residue: true });
 
-      // An existing destination: refused before any link, so definitely.
       writeFileSync(join(dir, "three"), "kept");
       const three = await outcome("three", {});
       assert.match(String(three.result), /already exists/);
@@ -1350,7 +1236,6 @@ describe("atomic Save publication", () => {
       assert.equal(existsSync(three.staged), false);
       assert.deepEqual(three.effect, { committed: false, residue: false });
 
-      // The same with a failing unlink: the staged name still names F.
       writeFileSync(join(dir, "four"), "kept");
       const four = await outcome("four", unlinkFails);
       assert.ok(four.result instanceof DeliveryResidueError, String(four.result));
@@ -1359,9 +1244,6 @@ describe("atomic Save publication", () => {
       stillStaged(four.staged);
       assert.equal(readFileSync(join(dir, "four"), "utf8"), "kept");
 
-      // Ambiguous link error, destination absent or (created by someone else
-      // during the link) foreign; unlink fails: uncertain, and the staged
-      // name, observed after the unlink, holds F.
       for (const name of ["five", "six"]) {
         const link = async (_staged: string, path: string) => {
           if (name === "six") writeFileSync(path, "theirs");
@@ -1389,9 +1271,6 @@ describe("atomic Save publication", () => {
       assert.equal(existsSync(seven.destination), false);
       assert.deepEqual(seven.effect, { committed: true, residue: true }, "owed after /files retires");
 
-      // As seven, but the staged name was moved away before the unlink: F's
-      // one link is neither the staged name nor a destination anyone could
-      // inspect, so cleanup is not established.
       const sevenMoved = join(dir, "seven moved");
       const sevenB = await outcome("seven-b", {
         ...ambiguous,
@@ -1404,7 +1283,6 @@ describe("atomic Save publication", () => {
       stillStaged(sevenMoved);
       assert.equal(sevenB.effect.residue, true);
 
-      // Uninspectable destination; unlink succeeds, F has no links: removed.
       const eight = await outcome("eight", { ...ambiguous, ...uninspectable(join(dir, "eight")) });
       assert.ok(eight.result instanceof DeliveryUncertainError, String(eight.result));
       assert.equal(eight.result.residue, undefined);
@@ -1412,7 +1290,6 @@ describe("atomic Save publication", () => {
       assert.equal(existsSync(eight.staged), false);
       assert.deepEqual(eight.effect, { committed: true, residue: false });
 
-      // Uninspectable destination and an unreadable count: unknown.
       const nine = await outcome("nine", { ...ambiguous, ...uninspectable(join(dir, "nine")) }, {
         stat: async (call, stat) => { if (call === 2) throw failure("EIO"); return stat(); },
       });
@@ -1421,18 +1298,12 @@ describe("atomic Save publication", () => {
       assert.equal(nine.result.residue, nine.staged);
       assert.equal(nine.effect.residue, true);
 
-      // An unreadable count after a verified publication: the destination's
-      // own lstat, taken after the unlink, shows it is F's only link.
       const ten = await outcome("ten", {}, {
         stat: async (call, stat) => { if (call === 2) throw failure("EIO"); return stat(); },
       });
       assert.deepEqual(ten.result, { path: ten.destination });
       assert.equal(lstatSync(ten.destination).nlink, 1);
 
-      // The review's counterexample. Published and observed; then the staged
-      // name is moved and the destination removed; the unlink finds nothing.
-      // F's one link is the moved file, so cleanup is never reported removed:
-      // no fresh observation names it, so it is unknown. Nothing is deleted.
       writeFileSync(join(dir, "unrelated"), "unrelated");
       const elsewhere = join(dir, "eleven moved");
       let eleventh = "";
@@ -1449,8 +1320,6 @@ describe("atomic Save publication", () => {
       assert.equal(readFileSync(join(dir, "unrelated"), "utf8"), "unrelated");
       assert.deepEqual(eleven.effect, { committed: true, residue: true });
 
-      // Destination replaced after publication; the unlink removes the staged
-      // name: F has no links, so removed. The replacement is untouched.
       const twelve = await outcome("twelve", beforeCleanup(() => {
         rmSync(join(dir, "twelve"));
         writeFileSync(join(dir, "twelve"), "replacement");
@@ -1458,8 +1327,6 @@ describe("atomic Save publication", () => {
       assert.deepEqual(twelve.result, { path: twelve.destination });
       assert.equal(readFileSync(twelve.destination, "utf8"), "replacement");
 
-      // Staged name moved after publication, destination intact: F's count is
-      // 2, so a link besides the destination remains.
       const thirteenMoved = join(dir, "thirteen moved");
       const thirteen = await outcome("thirteen", beforeCleanup((staged) => moved(staged, thirteenMoved)));
       assert.deepEqual(residue(thirteen.result), {
@@ -1469,9 +1336,6 @@ describe("atomic Save publication", () => {
       });
       assert.equal(identity(thirteenMoved), identity(thirteen.destination));
 
-      // Staged name replaced by a foreign file after publication: the unlink
-      // removes that file (no call removes a name only while it names F), and
-      // the destination's lstat shows it is F's only link: removed.
       const fourteen = await outcome("fourteen", beforeCleanup((staged) => {
         writeFileSync(join(dir, "foreign"), "foreign");
         renameSync(join(dir, "foreign"), staged);
@@ -1480,7 +1344,6 @@ describe("atomic Save publication", () => {
       assert.deepEqual(readFileSync(fourteen.destination), BODY_BYTES);
       assert.equal(lstatSync(fourteen.destination).nlink, 1);
 
-      // A permission failure of the unlink after publication: remains.
       const fifteen = await outcome("fifteen", { unlink: async () => { throw failure("EACCES"); } });
       assert.deepEqual(residue(fifteen.result), { path: fifteen.staged, staged: "remains", cause: failure("EACCES") });
     });
@@ -1559,7 +1422,6 @@ describe("client-local Open", () => {
         return { effect, options: { sharedHost: true, opener: "xdg-open", effect, launch } };
       };
 
-      // Verified local file: the opener is asked, with argv only.
       const verified = options(async (_command, target) => { opened.push(target); return 0; });
       assert.deepEqual(await openDelivery(async () => location, verified.options), { path, opener: "xdg-open" });
       assert.equal(verified.effect.committed, true);
@@ -1581,9 +1443,6 @@ describe("client-local Open", () => {
         assert.equal(refused.effect.committed, false);
       }
 
-      // Replaced after verification, before the opener resolves the path:
-      // the opener opens whatever the path names then. rustX reports the
-      // accepted request and nothing about which file it showed.
       writeFileSync(join(dir, "swap"), "replacement");
       const raced = options(async (_command, target) => {
         renameSync(join(dir, "swap"), target);
@@ -1594,8 +1453,6 @@ describe("client-local Open", () => {
       assert.deepEqual(Object.keys(requested).sort(), ["opener", "path"], "no identity is claimed for what was opened");
       assert.equal(opened.at(-1), "replacement", "the limit is real: the opener resolves the pathname itself");
 
-      // Rejected by the opener, or the opener could not start: committed, and
-      // reported as the opener's answer.
       writeFileSync(path, "delivered");
       const fresh = lstatSync(path, { bigint: true });
       const current = { ...location, device: fresh.dev.toString(), inode: fresh.ino.toString() };
@@ -1745,7 +1602,7 @@ it("deferred metadata is selected explicitly and one loaded delivery page replac
   assert.equal((started[0] as unknown[])[1],"metadata");
   assert.match(selector.render(120).join("\n"),/metadata deferred/);
   selector.installMetadata(1,record,REPORT);
-  selector.handleInput("o"); // action mode ignores list shortcuts
+  selector.handleInput("o");
   selector.handleInput("\r");
   assert.equal((started[1] as unknown[])[1],"open");
   assert.deepEqual((started[1] as {file:unknown}[])[2]!.file,REPORT);

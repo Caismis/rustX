@@ -1,8 +1,3 @@
-/**
- * The working indicator follows the native Thread status: active work animates,
- * waiting for a human is a still line, and idle shows nothing.
- */
-
 import assert from "node:assert/strict";
 import { it, mock } from "node:test";
 import type { TUI } from "@earendil-works/pi-tui";

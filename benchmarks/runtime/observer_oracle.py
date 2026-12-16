@@ -58,7 +58,7 @@ def validate_pi_versions(sample, case, workspace=None):
             size = block['bytes']
             encoded = expected.encode()
             assert isinstance(size, int) and not isinstance(size, bool) and 0 <= size <= len(encoded)
-            encoded[:size].decode('utf-8')  # no partial-codepoint prefix can stand in for valid text
+            encoded[:size].decode('utf-8')
             assert block['sha256'] == hashlib.sha256(encoded[:size]).hexdigest()
             if witness['complete']:
                 assert size == len(encoded)

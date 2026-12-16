@@ -1,13 +1,3 @@
-/**
- * A bounded native checkpoint reconstructs its captured display facts.
- *
- * Pi components are disposable render targets: their instance history and local
- * preferences cannot become a conversation authority. Complete native events
- * advance the current fold; deferred fields use exact source reads independently
- * of Applied. This finite fixture verifies checkpoint replacement and local
- * display preferences, without claiming it contains every deferred body.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -46,12 +36,6 @@ import {
 } from "./support/fixtures.ts";
 import { blockText, prefs } from "./support/render.ts";
 
-/**
- * One snapshot with a representative mix of everything the UI shows:
- * conversation history, a settled tool call, a streaming assistant message
- * with a live tool call, background work, a pending approval, model state,
- * usage, and pending inbound.
- */
 function representative(): RuntimeClientSnapshot {
   return snapshot({
     messages: [
@@ -129,7 +113,6 @@ function representative(): RuntimeClientSnapshot {
   });
 }
 
-/** Everything the screen shows, as plain text, from one state. */
 function visible(
   state: ReturnType<typeof replaceFromSnapshot>,
   preferences = prefs(),
@@ -151,28 +134,21 @@ describe("snapshot reconstruction", () => {
   it("rebuilds every semantic region from one fresh snapshot", () => {
     const screen = visible(replaceFromSnapshot(representative(), runtimeCursor(42)));
 
-    // Conversation
     assert.match(screen, /run the tests/, "the user turn");
     assert.match(screen, /I should run cargo test/, "reasoning");
     assert.match(screen, /Running the suite\./, "the answer");
     assert.match(screen, /Now checking the lints\./, "the streaming answer");
 
-    // The settled tool card, joined from three separate runtime facts
     assert.match(screen, /✓ Bash \$ cargo test · ok · 2\.8s · exit 0/);
     assert.match(screen, /test result: ok\. 842 passed/, "the committed result body");
 
-    // The live tool card, with runtime progress
     assert.match(screen, /◐ Grep "AttemptSettled" · running · scanning · 40\/900/);
 
-    // Activity
     assert.match(screen, /Jobs · 1 active of 1 known/);
     assert.match(screen, /Human input required · 1 pending/);
 
-    // Working status: the pending approval for this attempt outranks the
-    // running execution, because it is what the runtime is actually waiting on.
     assert.match(screen, /Waiting for approval of bash…/);
 
-    // Footer: stable model/policy/usage; activity remains on the working surface.
     assert.match(screen, /beta\/model-b/);
     assert.match(screen, /attempt alpha\/model-a/);
     assert.match(screen, /Waiting for approval of bash…/);
@@ -190,8 +166,6 @@ describe("snapshot reconstruction", () => {
   });
 
   it("reconstructs the same screen with every domain expanded", () => {
-    // Expansion is client state, so it is not in the snapshot — but the facts
-    // it reveals are, and two independent rebuilds must reveal the same ones.
     const state = replaceFromSnapshot(representative(), runtimeCursor(42));
     const preferences = withExpandedInteractions(
       withExpandedBackgroundExecutions(
@@ -207,8 +181,6 @@ describe("snapshot reconstruction", () => {
     );
     assert.equal(first, second);
 
-    // The expanded approval shows the complete published request, and nothing
-    // was written back into the projection to produce it.
     assert.match(first, /native policy requires approval/);
     assert.match(first, /printf original/);
     assert.deepEqual(
@@ -239,8 +211,6 @@ describe("snapshot reconstruction", () => {
       withToggledToolCall(prefs(), "call-1"),
     ).map(blockText);
 
-    // Expanding changes how much of a result is drawn and nothing else: the
-    // same blocks, the same order, the same runtime facts.
     assert.equal(collapsed.length, expanded.length);
     for (const [index, block] of collapsed.entries()) {
       const other = expanded[index] ?? "";
@@ -250,7 +220,6 @@ describe("snapshot reconstruction", () => {
         `block ${index} keeps its identity line`,
       );
     }
-    // And the projection itself is untouched by either render.
     assert.deepEqual(
       state,
       replaceFromSnapshot(representative(), runtimeCursor(42)),
@@ -267,7 +236,6 @@ it("pure Tool/footer rendering performs no filesystem, process, or native contro
   const { rendererFor } = await import("../src/ui/components/tool-renderers.ts");
   const state = replaceFromSnapshot(representative(), runtimeCursor(42));
   const tools = correlateTools(state);
-  // Imports/fixtures are complete before effect tripwires are installed.
   t.mock.method(globalThis, "fetch", () => assert.fail("render called a provider/network service"));
   t.mock.method(net.Socket.prototype, "connect", () => assert.fail("render opened a provider/runtime socket"));
   for (const key of ["readFileSync", "readFile", "readdirSync", "statSync"] as const) {
@@ -279,7 +247,6 @@ it("pure Tool/footer rendering performs no filesystem, process, or native contro
   const adapter = rendererFor("tool-bash");
   const original = adapter.renderResult!;
   t.mock.method(adapter as Required<typeof adapter>, "renderResult", (content: Parameters<typeof original>[0], args: unknown) => {
-    // Committed deliveries are typed content facts, never lifecycle authority.
     assert.deepEqual(Object.keys(content), ["content", "deliveries"], "specialized renderers receive no lifecycle authority");
     return original(content, args);
   });

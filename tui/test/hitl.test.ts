@@ -1,14 +1,4 @@
 import {hasInteractionBody, type DisplayInteraction} from '../src/presentation/interaction-display.ts';
-/**
- * The unified human-input surface (Issue #185).
- *
- * One overlay presents every live pending routed interaction — approvals and
- * questionnaires, primary and subagent — with exactly one focused panel, a
- * deterministic queue, and kind-typed responses that always name the exact
- * `InteractionRef` they were collected for. These tests drive the component
- * directly with raw key sequences; the app-level routing (Esc precedence,
- * Ctrl+G, resync) is covered in `app.test.ts`.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -102,7 +92,6 @@ function surface(initial?: {
   return { overlay, recorded };
 }
 
-/** Re-points the surface, as the app does on every authoritative render. */
 function sync(
   overlay: HumanInteractionOverlay,
   interactions: RoutedInteraction[],
@@ -123,12 +112,6 @@ function rendered(overlay: HumanInteractionOverlay, width = 100): string {
   return plainText(overlay.render(width).join("\n"));
 }
 
-/**
- * One rendered page as a continuous character sequence. Wrap boundaries are
- * presentation, not content: a marker may legitimately straddle two wrapped
- * rows of the same page, so reachability is checked against the flattened
- * page, never against a single row.
- */
 function flattened(text: string): string {
   return text.replaceAll("\n", "");
 }
@@ -224,10 +207,7 @@ describe("human-input surface", () => {
     const second = childApprovalInteraction("child-a-interaction-1");
     const interactions = [second, first];
     const { overlay, recorded } = surface({ interactions });
-    // The child approval is the first native publication. Arm it.
     overlay.handleInput(DOWN);
-    // Navigate to the primary approval: the app moves the focus, and the
-    // surface must not carry the armed selection over.
     overlay.handleInput(CTRL_DOWN);
     assert.deepEqual(recorded.navigations, [
       { conversation_id: "conv_01900000-0000-7000-8000-000000000002", interaction_id: "attempt-1-interaction-approval-a" },
@@ -268,9 +248,9 @@ describe("human-input surface", () => {
   it("submits the existing typed questionnaire response for the exact ref", () => {
     const questionnaire = questionnaireInteraction();
     const { overlay, recorded } = surface({ interactions: [questionnaire] });
-    overlay.handleInput(ENTER); // choose "staging" on the question tab
-    overlay.handleInput("\t"); // review tab
-    overlay.handleInput(ENTER); // submit
+    overlay.handleInput(ENTER);
+    overlay.handleInput("\t");
+    overlay.handleInput(ENTER);
     assert.deepEqual(recorded.submissions, [
       {
         interaction: questionnaire.interaction,
@@ -298,7 +278,6 @@ describe("human-input surface", () => {
     const { overlay, recorded } = surface({ interactions });
     for (const key of [CTRL_DOWN, CTRL_DOWN, CTRL_UP]) {
       overlay.handleInput(key);
-      // The app applies the navigation by re-pointing the surface.
       const moved = recorded.navigations[recorded.navigations.length - 1];
       if (moved !== undefined) {
         overlay.update(interactions, moved, defaultPreferences());
@@ -358,7 +337,6 @@ describe("human-input surface", () => {
     const { overlay, recorded } = surface({ interactions });
     const focused = overlay.focusedInteraction!.interaction;
     assert.equal(focused.conversation_id, "conv_01900000-0000-7000-8000-000000000001");
-    // The runtime settles the focused child approval; the surface follows.
     const remaining = interactions.filter(
       (entry) => entry.interaction !== focused,
     );
@@ -375,13 +353,11 @@ describe("human-input surface", () => {
     const questionnaire = questionnaireInteraction("attempt-1-interaction-question-b");
     const interactions = [childApprovalInteraction("child-a-interaction-1"), questionnaire];
     const { overlay, recorded } = surface({ interactions });
-    // Draft an answer in the questionnaire panel, then remove the child
-    // approval (e.g. its child died): the draft panel must survive.
     const focus = sync(overlay, interactions, undefined);
     assert.equal(focus?.interaction_id, "child-a-interaction-1");
     overlay.handleInput(CTRL_DOWN);
     sync(overlay, interactions, questionnaire.interaction);
-    overlay.handleInput(ENTER); // choose "staging"
+    overlay.handleInput(ENTER);
     const remaining = [questionnaire];
     sync(overlay, remaining, questionnaire.interaction);
     overlay.handleInput("\t");
@@ -421,13 +397,9 @@ describe("human-input surface", () => {
     const { overlay, recorded } = surface({
       interactions: [questionnaire, approval],
     });
-    // Focus is the child questionnaire; its rejection must not touch the
-    // approval's submitting state, and vice versa.
     overlay.escape();
     assert.equal(recorded.declines.length, 1);
     overlay.submissionFailed(questionnaire.interaction);
-    // The questionnaire panel is live again: a second Esc declines again
-    // (the runtime would reject a duplicate; the surface stays responsive).
     overlay.escape();
     assert.equal(recorded.declines.length, 2);
   });
@@ -437,11 +409,8 @@ describe("human-input surface", () => {
     const second = approvalInteraction("attempt-1-interaction-approval-b");
     const interactions = [first, second];
     const { overlay, recorded } = surface({ interactions });
-    // Focus starts on A (the first native publication). Submit A; its response stays
-    // in flight until the authoritative projection removes A.
     overlay.handleInput(ENTER);
     assert.equal(recorded.decisions.length, 1);
-    // Navigate A -> B -> A while A's response is unresolved.
     overlay.handleInput(CTRL_DOWN);
     overlay.update(interactions, recorded.navigations.at(-1)!, defaultPreferences());
     assert.equal(
@@ -454,8 +423,6 @@ describe("human-input surface", () => {
       overlay.focusedInteraction!.interaction.interaction_id,
       "attempt-1-interaction-approval-a",
     );
-    // The in-flight guard belongs to A's exact routed identity, not to the
-    // focused panel: a second Enter emits no second semantic response.
     overlay.handleInput(ENTER);
     assert.equal(recorded.decisions.length, 1, "exactly one response for A");
     assert.ok(
@@ -469,18 +436,14 @@ describe("human-input surface", () => {
     const second = approvalInteraction("attempt-1-interaction-approval-b");
     const interactions = [first, second];
     const { overlay, recorded } = surface({ interactions });
-    overlay.handleInput(ENTER); // A in flight
+    overlay.handleInput(ENTER);
     overlay.handleInput(CTRL_DOWN);
     overlay.update(interactions, recorded.navigations.at(-1)!, defaultPreferences());
-    overlay.handleInput(ENTER); // B in flight
+    overlay.handleInput(ENTER);
     assert.equal(recorded.decisions.length, 2);
-    // The Runtime Client rejected A's response: A — and only A — re-arms.
     overlay.submissionFailed(first.interaction);
-    // B is focused and still in flight: Enter on B emits nothing.
     overlay.handleInput(ENTER);
     assert.equal(recorded.decisions.length, 2, "B stays in flight");
-    // Returning to A, the intentional retry goes through — once, and then the
-    // guard is armed again.
     overlay.handleInput(CTRL_UP);
     overlay.update(interactions, recorded.navigations.at(-1)!, defaultPreferences());
     overlay.handleInput(ENTER);
@@ -497,12 +460,11 @@ describe("human-input surface", () => {
     const first = approvalInteraction("attempt-1-interaction-approval-a");
     const second = approvalInteraction("attempt-1-interaction-approval-b");
     const { overlay, recorded } = surface({ interactions: [first, second] });
-    overlay.handleInput(ENTER); // A in flight
+    overlay.handleInput(ENTER);
     // The runtime settles A: the projection drops it, focus advances to B,
     // and A's now-obsolete in-flight guard goes with it.
     const focus = sync(overlay, [second], first.interaction);
     assert.equal(focus?.interaction_id, "attempt-1-interaction-approval-b");
-    // B never carried any in-flight state and remains submittable.
     assert.ok(
       !rendered(overlay).includes("Submitting response"),
       "B is not in flight",
@@ -530,8 +492,6 @@ describe("human-input surface", () => {
         approval.interaction,
       ]),
     });
-    // The expanded detail is the complete invocation, but the viewport stays
-    // bounded: the tail starts past the visible window.
     const initial = rendered(overlay);
     assert.ok(initial.includes("key-0"), "the first page shows the head");
     assert.ok(!initial.includes("key-99"), "the tail starts past the viewport");
@@ -540,8 +500,6 @@ describe("human-input surface", () => {
       "the position line names the deterministic navigation",
     );
     assert.equal(recorded.decisions.length, 0, "rendering settles nothing");
-    // Each PageDown exposes content that lay past the viewport, in order,
-    // until the final formatted line is on screen.
     overlay.handleInput(PAGE_DOWN);
     const secondPage = rendered(overlay);
     assert.ok(!secondPage.includes("key-0"), "the window moved past the head");
@@ -552,12 +510,10 @@ describe("human-input surface", () => {
     assert.ok(tail.includes("key-99"), "the final argument line is reachable");
     assert.ok(tail.includes("}"), "the closing line of the invocation shows");
     assert.ok(tail.includes("of 104"), "the position line reports the full length");
-    // PageUp walks back to the head.
     overlay.handleInput(PAGE_UP);
     overlay.handleInput(PAGE_UP);
     overlay.handleInput(PAGE_UP);
     assert.ok(rendered(overlay).includes("key-0"), "the head is reachable again");
-    // Scrolling settled nothing, and the pinned choices still work.
     assert.equal(recorded.decisions.length, 0, "paging settles nothing");
     overlay.handleInput(DOWN);
     overlay.handleInput(ENTER);
@@ -581,7 +537,6 @@ describe("human-input surface", () => {
     assert.ok(collapsed.includes("more"), "collapsed detail stays bounded");
     assert.ok(!collapsed.includes("key-99"));
     assert.ok(collapsed.includes("Deny") && collapsed.includes("Allow once"));
-    // Paging is inert while collapsed: nothing scrolls, nothing is emitted.
     overlay.handleInput(PAGE_DOWN);
     assert.equal(rendered(overlay), collapsed, "collapsed detail does not page");
     assert.equal(recorded.decisions.length, 0);
@@ -614,7 +569,6 @@ describe("human-input surface", () => {
     const collapsed = rendered(overlay, width);
     assert.ok(collapsed.includes("more"), "collapsed detail is bounded");
     assert.ok(!collapsed.includes(tail), "collapsed detail hides the tail");
-    // Expanding is disclosure only.
     overlay.handleInput(CTRL_E);
     assert.deepEqual(recorded.expansions, [approval.interaction]);
     assert.equal(recorded.decisions.length, 0, "expanding settles nothing");
@@ -624,15 +578,12 @@ describe("human-input surface", () => {
       approval.interaction,
       withExpandedInteractions(defaultPreferences(), [approval.interaction]),
     );
-    // The beginning shows immediately; the tail starts past the viewport.
     const initial = rendered(overlay, width);
     assert.ok(initial.includes("BEGIN-"), "the head shows first");
     assert.ok(!flattened(initial).includes(tail), "the tail starts past the viewport");
-    // No rendered row overflows the terminal width.
     for (const line of overlay.render(width)) {
       assert.ok(plainText(line).length <= width, "no horizontal overflow");
     }
-    // Paging the wrapped rows eventually reaches the final character.
     let paged = initial;
     for (let page = 0; page < 8 && !flattened(paged).includes(tail); page += 1) {
       overlay.handleInput(PAGE_DOWN);
@@ -641,7 +592,6 @@ describe("human-input surface", () => {
     assert.ok(flattened(paged).includes(tail), "the authoritative tail is reachable");
     assert.ok(paged.includes("Deny") && paged.includes("Allow once"), "choices stay pinned");
     assert.equal(recorded.decisions.length, 0, "paging settles nothing");
-    // After inspection, an explicit decision still emits exactly one response.
     overlay.handleInput(DOWN);
     overlay.handleInput(ENTER);
     assert.deepEqual(recorded.decisions, [
@@ -695,10 +645,6 @@ describe("human-input surface", () => {
         },
       },
     };
-    // At width 21 the space between "prefix" and "foo" is the last column of
-    // the first wrapped row of the argument line. A prose wrapper trims it
-    // and the flattened content reads "prefixfoo"; the authorization surface
-    // may not.
     const width = 21;
     const { overlay, recorded } = surface({
       interactions: [approval],
@@ -726,9 +672,6 @@ describe("human-input surface", () => {
     const base = approvalInteraction();
     if (base.request.kind.type !== "approval") throw new Error("fixture");
     const cases = [
-      // The two spaces between "alpha" and "beta" are columns 17 and 18: one
-      // ends the first row, the other opens the second, at width 18. Both
-      // must survive; a trim on either side reads "alphabeta".
       {
         arguments: { value: "alpha  beta" },
         width: 18,
@@ -835,7 +778,6 @@ describe("human-input surface", () => {
     const narrow = totalRows(30);
     const wide = totalRows(90);
     assert.ok(narrow > wide, "a narrower width wraps into more rows");
-    // The same tail is reachable at both widths, deterministically.
     for (const width of [30, 90]) {
       const { overlay } = surface({ interactions: [approval], preferences });
       let paged = rendered(overlay, width);
@@ -902,10 +844,10 @@ describe("Workflow Human Input in the unified queue", () => {
   it("sends the chosen action with the original instance and subject once", () => {
     const review = reviewInteraction();
     const { overlay, recorded } = surface({ interactions: [review], focused: review.interaction });
-    overlay.handleInput("\x1b[B"); // Revise
+    overlay.handleInput("\x1b[B");
     overlay.handleInput(ENTER);
-    overlay.handleInput("\t"); // review tab
-    overlay.handleInput(ENTER); // submit
+    overlay.handleInput("\t");
+    overlay.handleInput(ENTER);
     assert.equal(recorded.reviews.length, 1);
     const response = recorded.reviews[0]!.response;
     if (review.request.kind.type !== "review") throw new Error("review");

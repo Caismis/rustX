@@ -1,31 +1,5 @@
 import {SubagentTranscript} from '../src/app-server/subagent-transcript.ts';
 import { materializeSource } from '../../protocol/app-server/source-observation.ts';
-/**
- * The real boundary: a real `rustx app-server`, real pipes, a real socket.
- *
- * ```text
- * local self-hosted                        existing / remote
- *   AppServerHost.spawnLocal                 AppServerHost.connectRemote
- *   -> AppServerChild (real OS process)      -> WebSocketTransport (real socket)
- *   -> StdioTransport (real JSONL)           -> the #36 admission contract
- *          \                                        /
- *           \____ AppServerClient (one protocol) __/
- * ```
- *
- * A scripted peer alone would not prove this client speaks the bytes rustX
- * actually writes, or that the process and socket boundaries behave. The model
- * provider is the shared external emulator (Issue #47), so the server exercises
- * its own adapter, credential resolution and streaming path with no network and
- * no credential in CI — and the TUI owns no provider protocol of its own.
- *
- * Readiness is protocol synchronization throughout: the client writes a request
- * and awaits its correlated response, or awaits a provider gate. Nothing sleeps,
- * and no ordering is established by a timer.
- *
- * The suite skips itself with a clear reason when the binary has not been built
- * or the provider emulator's toolchain is missing, so a partial checkout still
- * runs the rest of the tests.
- */
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -61,7 +35,6 @@ import { backgroundCompactionStatus } from '../src/ui/components/status.ts';
 import { defaultPreferences, compactionKey, withToggledCompaction } from '../src/ui/preferences.ts';
 import { blockText } from './support/render.ts';
 
-/** The cargo target directory, overridable for a non-default layout. */
 const builtBinary =
   process.env.RUSTX_BINARY ??
   fileURLToPath(new URL("../../target/debug/rustx", import.meta.url));
@@ -79,9 +52,6 @@ const BINARY = SKIP === undefined ? stageNativeBinary(builtBinary) : builtBinary
 function stageNativeBinary(source: string): string {
   const binary = realpathSync(source);
   const directory = dirname(binary);
-  // Cargo can replace the executable while a live server still needs to
-  // spawn a child from its own path. Keep the server and its siblings linked
-  // at stable paths on the same filesystem until all children have stopped.
   const staged = mkdtempSync(join(directory, "rustx-tui-test-"));
   const cleanup = () => rmSync(staged, { recursive: true, force: true });
   try {
@@ -103,16 +73,8 @@ function stageNativeBinary(source: string): string {
 
 const CREDENTIAL_VARIABLE = "RUSTX_TUI_INTEGRATION_KEY";
 const CREDENTIAL_VALUE = "integration-secret";
-/** 43 base64url characters, exactly as the server's credential bound requires. */
 const TRANSPORT_TOKEN = "tui-integration-token-0000000000000000000000";
 
-/**
- * One user environment for a standalone App Server.
- *
- * The App Server owns process-level user configuration; a Session owns its own
- * cwd and project configuration. This fixture builds both, keeps them separate,
- * and never lets the process's launch directory stand in for a Session's cwd.
- */
 class ServerFixture {
   readonly fixture: TempFixture;
   readonly home: string;
@@ -124,7 +86,6 @@ class ServerFixture {
     this.env = env;
   }
 
-  /** Authors the canonical user documents with the real `rustx init`. */
   static create(prefix: string, providerUrl: string): ServerFixture {
     const fixture = TempFixture.create(prefix);
     const home = fixture.path("home");
@@ -157,7 +118,6 @@ class ServerFixture {
     return new ServerFixture(fixture, home, env);
   }
 
-  /** A Workspace with an explicit Root profile, ready to be a Session's cwd. */
   workspace(name: string): string {
     const workspace = this.fixture.path(name);
     mkdirSync(workspace, { recursive: true });
@@ -187,7 +147,6 @@ class ServerFixture {
   }
 }
 
-/** One externally managed App Server, listening on an ephemeral loopback port. */
 class ExternalAppServer {
   readonly #child: ChildProcessWithoutNullStreams;
   readonly endpoint: string;
@@ -203,7 +162,6 @@ class ExternalAppServer {
     });
   }
 
-  /** Starts the server and waits for the address it actually bound. */
   static async start(server: ServerFixture, ...roots: string[]): Promise<ExternalAppServer> {
     const child = spawn(
       BINARY,
@@ -217,8 +175,6 @@ class ExternalAppServer {
       { env: server.env, stdio: ["pipe", "pipe", "pipe"] },
     ) as ChildProcessWithoutNullStreams;
 
-    // The server advertises its bound address on stderr only after bootstrap
-    // succeeds, so this is a readiness barrier rather than a delay.
     const lines = createInterface({ input: child.stderr });
     const endpoint = await new Promise<string>((resolve, reject) => {
       child.once("exit", (code) =>
@@ -245,7 +201,6 @@ class ExternalAppServer {
   }
 }
 
-/** Creates and attaches one Session, returning its live attachment. */
 async function openSession(
   host: AppServerHost,
   settings: SessionSettings,
@@ -262,8 +217,6 @@ async function loadTranscriptThroughAnchor(session: AppServerSession, anchor: st
     const last = loaded().at(-1);
     return last !== undefined && BigInt(last.cursor) >= BigInt(anchor);
   }, 'published transcript reaches the installed checkpoint anchor');
-  // The scenario permits at most 64 primary requests. Eight bounded native
-  // pages cover its history even when async installation falls outside the tail.
   for (let page = 0; page <= 8; page += 1) {
     const first = loaded()[0];
     if (first !== undefined && (BigInt(first.cursor) <= BigInt(anchor) || session.state.transcriptNextCursor == null)) return;
@@ -347,8 +300,6 @@ it('early TUI startup waits for live MCP discovery before its first provider req
   let passed = false;
   let settled: Promise<void> | undefined;
   const cleanup = () => settled ??= (async () => {
-    // Close the peer's held recv before joining native shutdown. The hook owns
-    // partial setup too, including cancellation before the test body unwinds.
     try { await gate?.close(); }
     finally {
       try { await host?.shutdown(); }
@@ -391,7 +342,6 @@ it('early TUI startup waits for live MCP discovery before its first provider req
     await gate.waitForDiscovery(attaching);
     assert.equal(attached, false, 'attachment waits for the selected live catalog');
     assert.deepEqual(await startupWait(() => provider.requests(), t.signal), [], 'no provider request may cross the held startup gate');
-    // The actual first Send reaches native independently of the held attach.
     await startupWait(() => activeHost.submissionIntent(connecting.sessionId, nodeId), t.signal);
     gate.release();
     const session = await startupWait(() => attaching, t.signal);
@@ -423,9 +373,6 @@ it("same-model TUI command persists inherited intent then delegates explicit NoO
     const created = await host.createSession(settings);
     await host.renameSession(created.session.id, "TUI inherited model fixture");
     await host.shutdown();
-    // Public creation materializes its selected default. Seed a legitimate
-    // inherited Session only while the native owner is stopped; the next
-    // owner then loads it normally, as in the native inherited-selection test.
     const catalogPath = join(fixture.runtimeRoot, "sessions/catalog.json");
     const catalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
       sessions: Record<string, { state: SessionSettings }>;
@@ -687,7 +634,6 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
       env: server.env,
     });
     try {
-      // The handshake completed over real JSONL against the real binary.
       assert.equal(host.ownership, "owned_child");
       assert.ok(host.client.capabilities?.multi_session);
       assert.equal(host.childExit, undefined);
@@ -696,14 +642,11 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
       const a = await openSession(host, server.settings("ses_fa57a52d-bf08-7902-9852-9730a3e99db6"));
       const b = await openSession(host, server.settings("ses_e8de016f-bd70-782f-ad23-25e81df82550"));
 
-      // Two Sessions, two distinct runtimes, one process. Nothing about the
-      // second attachment replaced or restarted anything.
       assert.notEqual(a.sessionId, b.sessionId);
       assert.notEqual(a.target.runtime_incarnation, b.target.runtime_incarnation);
       assert.equal(host.attached.length, 2);
       assert.equal(host.childExit, undefined);
 
-      // Returning to A reuses its exact attachment: same four-domain target.
       const returned = await host.attach(a.sessionId);
       assert.equal(returned, a);
       assert.deepEqual(returned.target, a.target);
@@ -731,18 +674,15 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
       const a = await openSession(host, server.settings("multi-a"));
       const b = await openSession(host, server.settings("multi-b"));
 
-      // A starts work and the provider holds its response open.
       await a.submitInbound([
         { type: "text", text: "tui multi-session: session A long task" },
       ]);
       await provider.awaitGate("session-a-holding");
 
-      // Focus moves to B. Nothing was sent that could stop A.
       const before = host.attached.length;
       await host.attach(b.sessionId);
       assert.equal(host.attached.length, before);
 
-      // B is fully usable while A is still executing in the same process.
       await b.submitInbound([
         { type: "text", text: "tui multi-session: session B quick task" },
       ]);
@@ -756,8 +696,6 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
         "Session A kept executing while Session B held the screen",
       );
 
-      // A finishes, and focus returns to it. The projection is repaired from
-      // authoritative state rather than from what the client last believed.
       await provider.releaseGate("session-a-holding");
       await until(
         () => a.state.attempt?.phase.type === "settled",
@@ -796,10 +734,6 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
   });
 
   it("keeps child diagnostics out of the protocol stream", { timeout: 90_000 }, async () => {
-    // The child writes its bound-address diagnostic and any warning to stderr.
-    // stderr is read into a bounded tail by the process owner and is never
-    // handed to the protocol decoder, so no amount of logging can corrupt a
-    // JSONL record — which a completed handshake proves.
     const host = await AppServerHost.spawnLocal({
       binary: BINARY,
       launch: server.launch("stderr-session"),
@@ -818,8 +752,6 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
   });
 
   it("reports unexpected child death as a process failure, never as a runtime outcome", { timeout: 90_000 }, async () => {
-    // The child is driven directly here: the subject is what the client does
-    // when a process it owns disappears mid-request.
     const child = AppServerChild.spawn({
       binary: BINARY,
       launch: server.launch("death-session"),
@@ -846,15 +778,12 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
         {threadId:(created.session.id).replace(/^ses_/, 'conv_')},
         "attached",
       );
-      // The process dies with a request in flight.
       process.kill(child.pid!, "SIGKILL");
 
       const failure = await pending.then(
         () => undefined,
         (error: unknown) => error,
       );
-      // `session/attach` can change server state, so a lost response is an
-      // unknown outcome — not a failure, and never something to resend.
       assert.ok(failure instanceof UncertainOutcomeError, String(failure));
       assert.ok(failure.transportFailure instanceof TransportClosedError);
       // SIGKILL can be observed first by the pending pipe write, stdout EOF
@@ -875,8 +804,6 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
           failure.transportFailure.reason,
         );
       }
-      // Nothing here claims a turn settled, an interaction was answered, or a
-      // tool completed. The client only lost its ability to observe.
       assert.ok(client.closed);
       assert.deepEqual(await child.wait(), { code: null, signal: "SIGKILL" });
     } finally {
@@ -953,8 +880,6 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
       assert.equal(host.ownership, "external");
       assert.ok(host.client.capabilities?.multi_session);
       assert.match(host.describe(), /external App Server at ws:\/\//);
-      // Ownership is structural, not inferred: a loopback endpoint is still
-      // somebody else's process.
       assert.equal(host.childExit, undefined);
       assert.deepEqual(host.stderrTail(), { text: "", truncatedBytes: 0 });
     } finally {
@@ -987,34 +912,25 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
     const requests = (await provider.requests()).length;
     const a = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
     const b = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
-    // The status line, composed exactly as the TUI composes it.
     const status = new SourceRepairStatus();
     status.adopt(a.authorityId);
     for (const observation of a.sourceRepairs()) status.observe(a.authorityId, observation);
     a.onSourceRepair(observation => status.observe(a.authorityId, observation));
     const warned = () => status.pendingSources().some(source => key(source) === key(w0));
     try {
-      // 1. A observes W0's unresolved receipt: its failed Session admits W0.
       writeFileSync(w0File, malformed(1));
       await assert.rejects(a.createSession({ cwd: w0.directory }));
       await until(() => held(a)?.receipt?.status === "unresolved", "A observes W0 unresolved");
       assert.ok(warned());
       const first = held(a)!;
-      // 2. A addresses 63 more Workspaces: native interest is full.
       for (const target of others.slice(0, 63)) await a.readSourceRepairs(target);
-      // 3. W0's unresolved document changes, observed through B: a newer
-      //    unresolved level, which A — still interested — observes most
-      //    recently.
       writeFileSync(w0File, malformed(2));
       await assert.rejects(b.createSession({ cwd: w0.directory }));
       await until(() => held(a) !== undefined && BigInt(held(a)!.sequence) > BigInt(first.sequence), "A observes W0's newer level");
       assert.equal(held(a)!.receipt?.status, "unresolved");
-      // 4. A 65th Workspace: native forgets W0, the least recently addressed;
-      //    A's caches forget the least recently observed, and keep W0.
       await a.readSourceRepairs(others[63]!);
       assert.equal(held(a)?.receipt?.status, "unresolved");
       assert.ok(warned());
-      // 5. B resolves W0 through the manual repair; A is no longer interested.
       await b.readSourceRepairs(w0);
       const source = await b.client.call('configuration/sourcesRead', { target: w0 }, 'source_settings');
       const read = await materializeSource(source.projection, async (reference, offset) =>
@@ -1025,14 +941,11 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
         mutation: { kind: "repair_config", document: '[environment]\nRESIDENCY_SESSION = "converged"\n' },
       }, "sources_written");
       const healthy = readFileSync(w0File, "utf8");
-      // 6. A re-admits W0 by opening a Session there — no read of W0 — and the
-      //    native admission level withdraws the stale warning.
       const session = await openSession(a, { cwd: w0.directory });
       await until(() => held(a)?.receipt === undefined, "native announces W0's empty level");
       assert.equal(warned(), false);
       assert.equal(status.visible, status.pendingSources().length > 0);
       assert.ok(!status.pendingSources().some(source => key(source) === key(w0)));
-      // 7. Reads and a reconnect to the same authority never restore it.
       await a.readSourceRepairs(w0);
       assert.equal(held(a)?.receipt, undefined);
       const reconnected = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
@@ -1045,8 +958,6 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
       } finally {
         await reconnected.shutdown();
       }
-      // Observation alone: W0's bytes are B's write, the Session is idle, and
-      // no model was asked anything.
       assert.equal(readFileSync(w0File, "utf8"), healthy);
       assert.equal(session.state.attempt ?? null, null);
       assert.equal((await provider.requests()).length, requests);
@@ -1078,29 +989,22 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
     a.onSourceRepair(observation => status.observe(a.authorityId, observation));
     const warned = () => status.pendingSources().some(source => key(source) === key(w0));
     try {
-      // 1. A's failed Session admits W0, and A observes its unresolved R0.
       writeFileSync(w0File, malformed(1));
       await assert.rejects(a.createSession({ cwd: w0.directory }));
       await until(() => held(a)?.receipt?.status === "unresolved", "A observes W0 unresolved");
       assert.ok(warned());
       const r0 = held(a)!;
-      // From here A sends nothing: no read, no Session, so no re-admission.
       const sent: string[] = [];
       const call = a.client.call.bind(a.client);
       t.mock.method(a.client, "call", (...args: Parameters<typeof call>) => {
         sent.push(args[0]);
         return call(...args);
       });
-      // 2. B reconciles 64 malformed Workspaces A never addressed; each is a
-      //    newer ledger entry, so native's finite ledger forgets W0.
       for (const target of others) await b.client.call("configuration/reconcile", { target }, "configuration_receipt");
-      // 3. Native still observes W0 for A and delivers its absence.
       await until(() => held(a)?.receipt === undefined, "native delivers W0's absence");
       assert.ok(BigInt(held(a)!.sequence) > BigInt(r0.sequence));
       assert.equal(warned(), false);
       assert.deepEqual(sent, []);
-      // Absence is not health: W0's bytes are unchanged and its read still
-      // reports the malformed document.
       assert.equal(readFileSync(w0File, "utf8"), malformed(1));
       await b.readSourceRepairs(w0);
       const source = await b.client.call('configuration/sourcesRead', { target: w0 }, 'source_settings');
@@ -1108,18 +1012,14 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
         (await b.client.call('configuration/sourceValueRead', { target: w0, reference, offset, max_bytes: 65_536 }, 'source_value_chunk')).chunk, () => !b.client.closed);
       assert.equal(read.workspace_repair ?? null, null);
       assert.ok(read.workspace?.diagnostic);
-      // 4. R0 delivered again late is older and restores nothing.
       assert.equal(status.observe(a.authorityId, r0), false);
       assert.equal(warned(), false);
-      // 5. A still observes W0: a new episode reaches it with no request.
       writeFileSync(w0File, malformed(2));
       await assert.rejects(b.createSession({ cwd: w0.directory }));
       await until(() => held(a)?.receipt?.status === "unresolved", "A observes W0's new episode");
       assert.notEqual(held(a)!.receipt!.id, r0.receipt!.id);
       assert.ok(warned());
       assert.deepEqual(sent, []);
-      // R0's announcement identity survived its retirement: R0 current again
-      // at a newer sequence retires R1 from the line and is not announced.
       assert.equal(status.observe(a.authorityId, { ...r0, sequence: String(BigInt(held(a)!.sequence) + 1n) }), true);
       assert.equal(warned(), false);
       assert.equal((await provider.requests()).length, requests);
@@ -1146,7 +1046,6 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
     });
     await session.submitInbound([{ type: "text", text: "tui multi-session: session A long task" }]);
     try {
-      // Admission accepts input; the provider arrival deadline starts after native execution starts.
       await running;
       await provider.awaitGate("session-a-holding");
     } catch (error) {
@@ -1171,12 +1070,9 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
 
     const applied=session.state.cursor, attemptId=session.state.attempt?.attemptId;
     assert.ok(BigInt(applied)>0n);
-    // Exiting a remote TUI is a disconnect and nothing more.
     await first.shutdown();
     assert.ok(external.running, "TUI exit never stops an external App Server");
 
-    // Reconnect to the same Runtime using its matching locally Applied seed.
-    // The fresh registration must replay from the exact cursor already folded.
     const second = await AppServerHost.connectRemote({
       endpoint: external.endpoint,
       token: TRANSPORT_TOKEN,
@@ -1204,8 +1100,6 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
         incarnation,
         "the Session kept running in the same server incarnation",
       );
-      // The Session's accepted work survived the disconnect: the projection
-      // this client reads is the server's, not the previous client's.
       assert.equal(reattached.state.conversationId, session.state.conversationId);
       assert.equal(reattached.state.attempt?.phase.type, "running");
       const b = await openSession(second, server.settings("remote-b"));
@@ -1237,7 +1131,7 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
         const result = typeof message === "object" && message !== null && "result" in message
           ? message.result : undefined;
         if (loseResponse && typeof result === "object" && result !== null && "type" in result && result.type === "session") {
-          transport.close(); // The server committed the rename; drop its response.
+          transport.close();
           return;
         }
         listener(message);
@@ -1245,7 +1139,7 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
     } });
     const host = new AppServerHost({ client, ownership: "external" });
     const session = await openSession(host, server.settings("replay-session"));
-    sentMutations = 0; // Count only the mutation whose response is deliberately lost.
+    sentMutations = 0;
     loseResponse = true;
     await assert.rejects(host.renameSession(session.sessionId, "accepted-once"), UncertainOutcomeError);
     const recovered = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
@@ -1275,7 +1169,6 @@ describe("cross-transport parity", { skip: SKIP }, () => {
   });
 
   it("invokes the same operations and reaches the same projection over stdio and WebSocket", { timeout: 120_000 }, async () => {
-    /** One representative scenario, expressed once, run over each transport. */
     async function scenario(host: AppServerHost, name: string) {
       const session = await openSession(host, server.settings(name));
       const renamed = await host.renameSession(session.sessionId, "parity");
@@ -1304,8 +1197,6 @@ describe("cross-transport parity", { skip: SKIP }, () => {
       const boundaries = await session.boundaries();
       await session.resync();
       return {
-        // Everything compared here is server-authoritative and
-        // transport-independent by construction.
         named: renamed.name,
         listedSelf: listed.sessions.some((row) => row.id === session.sessionId),
         conversation: session.state.conversationId === session.target.conversation_id,
@@ -1344,8 +1235,6 @@ describe("cross-transport parity", { skip: SKIP }, () => {
       assert.equal(remote.ownership, "external");
     } finally {
       await remote.shutdown();
-      // The one legitimate difference: who owns the process, and therefore
-      // what exiting means. Everything above this line is identical.
       assert.ok(external.running, "exiting a remote TUI stops nothing");
       await external.stop();
     }
@@ -1372,8 +1261,6 @@ describe("bounded product lifecycle", { skip: SKIP }, () => {
             : await AppServerHost.spawnLocal({ binary: BINARY, launch: server.launch(`cycle-${cycle}`), env: server.env });
           try {
             let baseline = (await host.client.call("server/diagnostics", {}, "diagnostics")).snapshot;
-            // On the same external process, wait for actual prior socket reaping.
-            // No elapsed duration establishes this resource claim.
             while (remote && baseline.transport.websocket_connections !== 1) {
               baseline = (await host.client.call("server/diagnostics", {}, "diagnostics")).snapshot;
             }
@@ -1463,7 +1350,6 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     const waiting = await session.agentTranscriptPage(child.agent_id);
     assert.ok(waiting); assert.equal(session.state.pendingInteractions.length, 2, "reading creates no second waiter or answer");
     const answer = { type: "questionnaire", response: { type: "submitted", value: { answers: [{ question_index: 0, answer: { type: "option", value: { option_index: 0 } } }] } } } as const;
-    // Only the root attachment answers the exact child-routed InteractionRef.
     await session.respondInteraction(routed.interaction, { ...answer, response: { type: "submitted", value: { answers: [...answer.response.value.answers] } } });
     await provider.awaitGate("child-completion");
     const withTool = await session.agentTranscriptPage(child.agent_id);
@@ -1476,8 +1362,6 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     const block = proposal.content[result.occurrence.block_index];
     assert.ok(block?.type === "tool_call"); assert.equal(block.id, result.tool_call_id);
     assert.equal(withTool.entries!.filter(entry => entry.completed_response).length, 0);
-    // Explicit original Child inspection uses this same parent carrier while
-    // both model owners remain at their existing execution gates.
     const beforeInspection=(await provider.requests()).length;
     const childTrace=await host.client.call('agent/trace',{target:session.target,agent_id:child.agent_id,limit:32,records:[]},'trace');
     const toolRecord=childTrace.page.records.find(record=>record.kind==='tool'&&record.tool?.call_id===result.tool_call_id);
@@ -1545,7 +1429,6 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     assert.equal(closing.item.type, "message");
     if (closing.item.type === "message") assert.equal(closing.completed_response!.closing_message_id, closing.item.message.id);
     assert.equal(closing.completed_response!.usage?.total_tokens, "132");
-    // Explicit one-entry paging proves exact child cursor order over the transport.
     const newest = await host.client.call("agent/transcript", { target: session.target, agent_id: child.agent_id, at: { type: "latest" }, limit: 1 }, "transcript_window");
     assert.equal(newest.window.page.entries!.length, 1); assert.ok(newest.window.page.next_cursor);
     const older = await host.client.call("agent/transcript", { target: session.target, agent_id: child.agent_id, at: { type: "older", before: newest.window.page.next_cursor!, cut: newest.window.cut }, limit: 1 }, "transcript_window");
@@ -1624,9 +1507,6 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
     assert.equal(interrupted.agent_id, first.agent_id);
     await Promise.all([provider.releaseGate("interrupt-initial-0"), provider.releaseGate("interrupt-initial-1")]);
     await session.resync();
-    // The execution receipt and native display publication have separate
-    // owners. An exact checkpoint may precede the registry's inactive fact;
-    // wait for its contiguous native event instead of assuming a newer cut.
     if (!session.state.agents.some(agent => agent.agent_id === first.agent_id
       && agent.activation_id === first.activation_id && agent.state === "inactive")) {
       await new Promise<void>(resolve => {
@@ -1667,7 +1547,6 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
     assert.equal(inactive.activation_id, null);
     assert.equal("outcome" in inactive, false);
     assert.equal(inactive.agent_id, first.agent_id);
-    // Await the canonical parent report through its native stream, not a timer.
     if (!JSON.stringify(session.state.transcript).includes("Parent received resumed report.")) {
       await new Promise<void>(resolve => {
         const unsubscribe = session.onState(() => {

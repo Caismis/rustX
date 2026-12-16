@@ -1,29 +1,3 @@
-/**
- * The task panel: the model's plan, kept on screen.
- *
- * ```text
- * ● Todos (2/5)
- * ├─ ✓ Define the canonical snapshot
- * ├─ ◐ Register the native tool
- * ├─ ○ Read the native snapshot
- * └─ ○ Document the capability
- * ```
- *
- * The panel sits above the editor because it answers a question the reader
- * has *while typing the next message* — what is this agent doing, and what is
- * still queued. It is drawn from {@link selectTodos}, so it holds no state of
- * its own and disappears when the list is empty.
- *
- * # The budget is a floor on what stays visible, not a cap on the list
- *
- * A long list must not push the conversation off the screen, so the panel is
- * bounded. What it drops is chosen so the *unfinished* work is the last thing
- * to go: completed rows go first, newest first, and only then is the tail of
- * the remaining list trimmed. Whatever is hidden is always named on a final
- * `+N more` row, so the reader is never shown a silently truncated plan —
- * and `/todos` names unloaded records and their bounded observation route.
- */
-
 import {
   type TodoSnapshot,
   type TodoStatus,
@@ -37,7 +11,6 @@ import { clipText } from "./tool-renderers.ts";
 /** The content rows the panel may draw, heading and `+N more` included. */
 export const TODO_PANEL_ROWS = 12;
 
-/** The minimum sensible budget: a heading, one task, and a summary row. */
 const MINIMUM_ROWS = 3;
 
 const GLYPH: Record<TodoStatus, string> = {
@@ -102,9 +75,6 @@ export function renderTodoInspection(
   composed = true,
   deferredTasks?: string,
 ): string {
-  // A runtime that composes no Todo Extension has no task list and no `todo_write`
-  // tool, so "no tasks yet" would describe the wrong thing entirely: nothing
-  // the agent could do would ever create one (Issue #259).
   if (!composed) {
     return "The Todo Extension is off for this generation. Set agent.tools.native.todo to direct or code_mode for the next admission.";
   }
@@ -169,22 +139,15 @@ function statusStyle(status: TodoStatus): (value: string) => string {
   }
 }
 
-/**
- * Chooses the rows to draw within the budget.
- *
- * Completed rows are dropped newest-first, so the oldest finished work — the
- * part a reader scrolls back to for context — is the last completed row to
- * go. Only when the unfinished tasks alone overflow is their tail trimmed.
- */
 function fit(
   tasks: TodoTask[],
   budget: number,
 ): { shown: TodoTask[]; hiddenCompleted: number; hiddenUnfinished: number } {
-  const forRows = budget - 1; // the heading always costs one row
+  const forRows = budget - 1;
   if (tasks.length <= forRows) {
     return { shown: tasks, hiddenCompleted: 0, hiddenUnfinished: 0 };
   }
-  const room = forRows - 1; // the `+N more` row costs one more
+  const room = forRows - 1;
   const completedIndices = tasks
     .map((task, index) => ({ task, index }))
     .filter((entry) => entry.task.status === "completed")

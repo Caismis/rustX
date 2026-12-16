@@ -20,8 +20,6 @@ name = "interactive-supervisor"
 path = "src/bin/interactive_supervisor.rs"
 
 [features]
-# Root consumer tests enable the physical fixture seams through their own
-# dev-dependency; no production dependency ever selects this feature.
 test-support = []
 
 [dependencies]

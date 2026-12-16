@@ -1,4 +1,3 @@
-/** Startup routing: catalog browsing never acquires an attachment. */
 import type { TuiArguments } from "./cli.ts";
 import type { AppServerHost } from "./app-server/host.ts";
 import type { AppServerSession } from "./app-server/session.ts";
@@ -23,7 +22,6 @@ export async function prepareStartup(
   if (parsed.routing.openSessionSelector) {
     const resumePage = await host.listSessions();
     if (resumePage.sessions.length > 0) return { resumePage };
-    // An empty durable catalog is the one explicit resume creation path.
   }
   const created = await host.createSession(parsed.sessionSettings);
   if (parsed.sessionName !== undefined) {

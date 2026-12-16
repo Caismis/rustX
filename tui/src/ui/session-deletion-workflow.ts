@@ -1,15 +1,3 @@
-/**
- * Client-owned observation of submitted durable Session deletion requests.
- *
- * Deletion addresses the durable Session catalog, so this talks to the
- * connection's catalog rather than to an attachment. The attached Session it is
- * bound to decides only *when this observation is still worth publishing*.
- *
- * The uncertain-outcome rule applies here in full: a deletion whose response
- * was lost is reported as `unknown`, never as failed and never resent. Only the
- * server can say whether it committed, and the operator must observe authoritative state before any
- * committed cleanup recovery is offered.
- */
 import type { AppServerHost } from "../app-server/host.ts";
 import {
   AppServerRequestError,
@@ -71,7 +59,6 @@ export class SessionDeletionWorkflow {
   recover(context: DeletionContext): void {
     const state = this.#state;
     if (!this.#live() || state.kind !== "result" || !this.canRecover()) return;
-    // Native recovery authority stays frozen; only the view domain is recaptured.
     this.#context = { ...context, ids: [...context.ids] };
     void this.#submit({ operation: "recover", sessionId: state.sessionId });
   }
@@ -103,7 +90,6 @@ export class SessionDeletionWorkflow {
     const { operation, sessionId } = request;
     this.#state = { kind: "pending", operation, sessionId };
     this.#attention = true;
-    // The owner is already installed before invoking the typed native boundary.
     this.#publish();
     let outcome: DeletionOutcome;
     try {
@@ -112,8 +98,6 @@ export class SessionDeletionWorkflow {
         : await this.#client.recoverSessionDeletion(sessionId);
     } catch (error) {
       if (error instanceof UncertainOutcomeError) {
-        // The response was lost. The deletion may well have committed, so this
-        // is `unknown` — never a failure, and never a resend.
         outcome = { status: "unknown" };
       } else if (error instanceof TransportClosedError) {
         this.terminate();
@@ -123,15 +107,11 @@ export class SessionDeletionWorkflow {
         error instanceof AppServerRequestError &&
         error.kind !== "committed_durability_uncertain"
       ) {
-        // A typed answer arrived, so the server refused before committing.
-        // Recovery has no such mapping; do not infer its commit status.
         outcome = { status: "precommit_failure" };
       } else {
         outcome = { status: "unknown" };
       }
     }
-    // Only concrete attachment/transport termination ends observation. A popup
-    // replacement or a same-attachment snapshot is deliberately irrelevant.
     if (!this.#live()) return;
     await this.#reconcile();
     if (!this.#live()) return;
@@ -146,7 +126,7 @@ export class SessionDeletionWorkflow {
   async #reconcile(): Promise<void> {
     ++this.#generation;
     this.#reconciliation = { kind: "pending" };
-    this.#publish(); // Invalidate every mounted selector's pre-mutation requests now.
+    this.#publish();
     const { query, loaded } = this.#context;
     try {
       let page = await this.#client.listSessions(query, 0);

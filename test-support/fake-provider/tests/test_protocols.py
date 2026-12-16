@@ -196,8 +196,6 @@ def test_responses_reasoning_summary_follows_the_documented_lifecycle_exactly():
     reasoning_done = decoded[6]["item"]
     assert reasoning_done["status"] == "completed"
     assert reasoning_done["summary"] == [{"type": "summary_text", "text": "plan"}]
-    # Every reasoning event names the same item, and the message that follows
-    # is a distinct output item at the next index.
     for index in range(2, 6):
         assert decoded[index]["item_id"] == reasoning_added["item"]["id"]
         assert decoded[index]["output_index"] == 0
@@ -301,8 +299,6 @@ def test_anthropic_thinking_emits_a_signed_thinking_block():
     ]
     assert kinds[:2] == ["thinking_delta", "signature_delta"]
 
-
-# -- The raw-wire escape hatch ---------------------------------------------
 
 
 def test_raw_bytes_and_control_items_pass_through_every_codec():

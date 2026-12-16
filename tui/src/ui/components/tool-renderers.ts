@@ -1,44 +1,3 @@
-/**
- * Tool *presentation* renderers.
- *
- * The rule this module exists to enforce, stated once:
- *
- * > Tool identity may select a presentation renderer.
- * > Tool identity may never select or infer execution semantics.
- *
- * A renderer receives facts that are already authoritative — the runtime's
- * published arguments and its normalized result — and decides how to *show*
- * them. Whether a call is running, succeeded, was denied, cancelled, timed
- * out, or settled with an unknown outcome is decided before a renderer is
- * ever consulted, in Rust, and is rendered by the card shell in
- * {@link ./tool-card.ts}. No
- * function here receives the lifecycle, so none of them can express an
- * opinion about it.
- *
- * A renderer may:
- *   format a title, the published arguments, the normalized result content,
- *   and a deterministic diff derivable from those arguments.
- *
- * A renderer does **not** decide how much of that is shown. Every renderer
- * here is context-free: it separates what must always be visible (a title, a
- * one-line subject, a runtime-published summary) from verbose *detail*, and
- * the card shell in {@link ./tool-card.ts} applies the collapse budget to the
- * detail. That keeps progressive disclosure in one place instead of asking
- * every present and future renderer to remember to truncate itself.
- *
- * A renderer may not:
- *   execute anything, touch the filesystem, shell out, make a network
- *   request, decide a status from output text, mutate arguments or results,
- *   create messages, or change runtime behaviour in any way. There is no I/O
- *   surface in this module and no argument through which one could be
- *   supplied.
- *
- * Arguments arrive as opaque JSON text. Parsing it here is a *formatting*
- * step: a renderer that cannot make sense of a shape returns `undefined` and
- * the generic renderer takes over, so a malformed or unexpected argument
- * object degrades instead of crashing.
- */
-
 import type {
   SessionFileReference,
   ToolExecutionResult,
@@ -120,10 +79,6 @@ export interface ToolPresentationRenderer {
   ): ToolResultPresentation | undefined;
 }
 
-// ---------------------------------------------------------------------------
-// Shared formatting helpers
-// ---------------------------------------------------------------------------
-
 /** Parses published argument text for display. Never for meaning. */
 export function parseArguments(argumentsText: string): unknown {
   if (argumentsText.trim().length === 0) {
@@ -134,16 +89,11 @@ export function parseArguments(argumentsText: string): unknown {
     const pending = [value];
     while (pending.length) {
       const item = pending.pop();
-      // Opaque provider integers have no JavaScript numeric schema. Preserve
-      // their original published JSON text rather than formatting a rounded
-      // Number through a specialized or generic renderer.
       if (typeof item === 'number' && (!Number.isFinite(item) || Number.isInteger(item) && !Number.isSafeInteger(item))) return undefined;
       if (item != null && typeof item === 'object') pending.push(...Object.values(item));
     }
     return value;
   } catch {
-    // A partially streamed argument fragment is not valid JSON yet. That is
-    // an ordinary intermediate state, not an error.
     return undefined;
   }
 }
@@ -211,8 +161,6 @@ export function bounded(
       consumed += 1;
       continue;
     }
-    // The line itself is over budget, so this band's bulk is width rather
-    // than height. Keep the part that fits and stop.
     if (room > 0) {
       kept.push(clip(line, room));
       clipped = width - room;
@@ -226,8 +174,6 @@ export function bounded(
   if (hiddenLines === 0 && clipped === 0) {
     return kept;
   }
-  // Both dimensions are reported, because hiding either silently would let a
-  // collapsed card look complete when it is not.
   const parts: string[] = [];
   if (hiddenLines > 0) {
     parts.push(`${hiddenLines} more ${hiddenLines === 1 ? noun : `${noun}s`}`);
@@ -330,10 +276,6 @@ export function formatJson(value: unknown): string[] {
   }
 }
 
-// ---------------------------------------------------------------------------
-// The generic renderer
-// ---------------------------------------------------------------------------
-
 /**
  * The renderer every unknown tool gets, and the fallback for every known one.
  *
@@ -346,8 +288,6 @@ export function formatJson(value: unknown): string[] {
 export const genericRenderer: ToolPresentationRenderer = {
   renderCall(args: unknown): ToolCallPresentation | undefined {
     if (args === undefined) {
-      // Not JSON (yet). The card shows the raw fragment instead, so a call
-      // whose arguments are still streaming is never blank.
       return undefined;
     }
     const fields = record(args);
@@ -381,8 +321,6 @@ export function genericResultLines(
   if (json !== undefined) {
     detail.push(...formatJson(json));
   }
-  // Non-textual content markers are body, not summary: a result carrying a
-  // hundred file blocks is a hundred lines of detail and is bounded as such.
   for (const content of result.content ?? []) {
     if (content.type === "file") {
       detail.push(role.meta("(file)"));
@@ -393,14 +331,6 @@ export function genericResultLines(
   }
   return { detail };
 }
-
-// ---------------------------------------------------------------------------
-// Native tool renderers
-//
-// Keyed by the canonical `ToolId` the runtime publishes, never by the
-// model-facing name: the name is what a model was told to type, the id is
-// rustX's own identity for the capability.
-// ---------------------------------------------------------------------------
 
 const bashRenderer: ToolPresentationRenderer = {
   renderCall(args) {
@@ -418,8 +348,6 @@ const bashRenderer: ToolPresentationRenderer = {
       subject: safeDescription ?? `${role.chrome("$")} ${first ?? ""}${
         timeout === undefined ? "" : ` ${role.meta(`(foreground wait ${timeout}s)`)}`
       }`,
-      // The remaining lines of a multiline command are call *detail*: the
-      // first line identifies the call, the rest is bounded by the shell.
       detail: (safeDescription === undefined ? rest : toLines(command)).map((line) => `  ${line}`),
     };
   },
@@ -462,9 +390,6 @@ const readRenderer: ToolPresentationRenderer = {
     return {
       title: "Read",
       subject: path,
-      // Only the window the model actually asked for is stated. The runtime's
-      // own defaults are not restated here, because a default is a runtime
-      // decision and this client is not its second owner.
       detail: window(offset, limit),
     };
   },
@@ -565,9 +490,6 @@ const editRenderer: ToolPresentationRenderer = {
     if (path === undefined || !Array.isArray(edits)) {
       return undefined;
     }
-    // The diff is built only from what the model published. The workspace is
-    // never read to reconstruct surrounding context — the TUI has no
-    // filesystem access and must not acquire one to draw a nicer card.
     const detail: string[] = [
       role.meta(
         `${edits.length} ${edits.length === 1 ? "replacement" : "replacements"}`,
@@ -641,15 +563,6 @@ const todoRenderer: ToolPresentationRenderer = {
   },
 };
 
-/**
- * `present` declarations.
- *
- * The call band shows the declared paths from the published arguments: an
- * intent, not a delivery. Delivered files come only from the committed typed
- * `deliveries`, in canonical order; tool output text and argument JSON never
- * become entries. Before commit, or after failure, the generic body shows the
- * tool's own output and the card header its runtime status.
- */
 const presentRenderer: ToolPresentationRenderer = {
   renderCall(args) {
     const files = record(args)?.["files"];
@@ -679,15 +592,6 @@ const presentRenderer: ToolPresentationRenderer = {
   },
 };
 
-/**
- * The renderer registry.
- *
- * Small on purpose. A tool without an entry is not degraded — it renders
- * through {@link genericRenderer}, which is a first-class presentation, not a
- * placeholder. MCP tools — including managed Python tool packages, which
- * surface as MCP-origin — and future tool sources are expected to live here
- * forever.
- */
 const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
   ["tool-bash", bashRenderer],
   ["tool-ask-user", {
@@ -735,8 +639,6 @@ const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
           title,
           subject: text(fields["agent_id"]) ?? text(fields["job_id"]) ?? text(fields["agent"]) ?? text(fields["server"]) ?? text(fields["path"])
             ?? text(fields["title"]) ?? text(fields["id"]) ?? (name === "wait_agent" ? "any Agent" : undefined),
-          // Arguments and results remain published evidence, never a source
-          // of lifecycle state for the Agent or Job activity panels.
           detail: toLines(JSON.stringify(fields, null, 2)),
         };
       },

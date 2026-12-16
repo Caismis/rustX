@@ -19,20 +19,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Union
 
-# ---------------------------------------------------------------------------
-# Protocols
-# ---------------------------------------------------------------------------
-
 OPENAI_CHAT_COMPLETIONS = "openai_chat_completions"
 OPENAI_RESPONSES = "openai_responses"
 ANTHROPIC_MESSAGES = "anthropic_messages"
 
 PROTOCOLS = (OPENAI_CHAT_COMPLETIONS, OPENAI_RESPONSES, ANTHROPIC_MESSAGES)
 
-
-# ---------------------------------------------------------------------------
-# High-level response script items
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -113,10 +105,6 @@ class Disconnect:
 Chunk = Union[Text, Reasoning, ToolCall, Usage, Finish, Gate, Raw, Disconnect]
 
 
-# ---------------------------------------------------------------------------
-# Responses
-# ---------------------------------------------------------------------------
-
 
 @dataclass(frozen=True)
 class Stream:
@@ -150,10 +138,6 @@ class RawResponse:
 
 Response = Union[Stream, HttpError, RawResponse]
 
-
-# ---------------------------------------------------------------------------
-# Request expectations
-# ---------------------------------------------------------------------------
 
 
 def _json_subset_failures(expected: Any, actual: Any, path: str) -> list[str]:
@@ -250,10 +234,6 @@ class Expect:
         return failures
 
 
-# ---------------------------------------------------------------------------
-# Steps and scenarios
-# ---------------------------------------------------------------------------
-
 
 @dataclass(frozen=True)
 class Step:
@@ -261,8 +241,6 @@ class Step:
 
     expect: Expect
     respond: Response
-    #: A step whose stream the test is expected to abandon (cancellation).
-    #: Without this, a client disconnect mid-response is a scenario failure.
     allow_disconnect: bool = False
 
 
@@ -294,13 +272,6 @@ class AdaptiveScenario:
     steps: tuple[Step, ...] = ()
 
 
-# ---------------------------------------------------------------------------
-# Request observation
-# ---------------------------------------------------------------------------
-
-#: Request headers worth recording. `authorization`, `x-api-key`, and any
-#: other credential-bearing header is deliberately absent: the harness
-#: records that a credential header *arrived*, never its value.
 RECORDED_HEADERS = ("content-type", "accept", "anthropic-version", "user-agent")
 
 CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "proxy-authorization")

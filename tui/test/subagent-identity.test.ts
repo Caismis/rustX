@@ -34,8 +34,6 @@ describe("subagent identity", () => {
     const [child] = state.agents;
     assert.ok(child);
     assert.equal(child.agent, "explore");
-    // Two separate identities (Issue #258): the source definition the child
-    // started with, and the effective execution profile it committed with.
     assert.equal(child.definition_digest, "sha256:d1");
     assert.equal(child.profile_digest, "sha256:d1-profile");
     assert.equal(
@@ -100,9 +98,6 @@ describe("subagent identity", () => {
   });
 
   it("keeps a running child bound to the digest it started with", () => {
-    // A later generation may redefine the same agent name. A live update
-    // about *this* child still carries its own digest, so a client can never
-    // conclude the running child now has the new definition.
     let state = replaceFromSnapshot(
       { ...snapshot(), agents: [subagent("explore", "sha256:d1")] },
       runtimeCursor(1),

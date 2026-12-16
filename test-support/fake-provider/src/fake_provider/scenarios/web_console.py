@@ -331,7 +331,6 @@ SCENARIOS["web_upload_conformance"] = web_upload_conformance
 
 
 def web_workflow_conformance() -> Scenario:
-    # Reuse the native conformance script, including its child-admission gate.
     from dataclasses import replace
 
     from .conformance import workflow_output
@@ -342,7 +341,6 @@ def web_workflow_conformance() -> Scenario:
 
 
 def web_workflow_observation() -> Scenario:
-    # Ordinary child Tool execution, then a separate reserved result commit.
     return Scenario(
         "web_workflow_observation",
         Step(Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
@@ -519,7 +517,6 @@ SCENARIOS["web_reading_scale_1000"] = web_reading_scale_1000
 def web_file_delivery() -> Scenario:
     """Ordinary Write/Bash/present Tool settlement; the browser owns no file facts."""
     markdown = '# Delivered report\r\n\r\n**Original** Unicode bytes.\r\n\r\n<script>globalThis.PWNED=1</script>\r\n\r\n![Remote illustration](https://example.org/tracker)\r\n\r\n![Local illustration](./relative-delivery-image.png)\r\n'
-    # File delivery exercises Workspace Bash while Python readiness is independent.
     script = r"""set -eu
 printf 'plain\r\noriginal\r\n' > 'plain 空格.txt'
 printf '%s\n' 'fn main() { println!("native"); }' > source.rs
@@ -635,8 +632,6 @@ def web_stop() -> Scenario:
         Step(expected("Stop during proposal"), Stream(Text("Preparing a file without executing it."),
             Raw(b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"stopped-write","type":"function","function":{"name":"write","arguments":"{\\\"path\\\":"}}]},"finish_reason":null}]}\n\n'),
             Gate("stop-proposal"), Finish("tool_calls")), allow_disconnect=True),
-        # Redirect keeps the chain unproven: sleep+printf alone is read-only and
-        # would Allow under Plan without the Ask this Stop-while-running case needs.
         Step(expected("Stop running tool"), Stream(ToolCall("stopped-bash", "bash", json.dumps({
             "command": "sleep 30; printf must-not-run >> stop-effect",
             "elevation_reason": "integration fixture escalates unproven bash under Plan mode",
@@ -945,8 +940,6 @@ def web_bash_promotion() -> Scenario:
     def expected(text: str) -> Expect:
         return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model", body_contains=(text,))
 
-    # Append on every launch so a foreground-to-background restart is observable.
-    # The browser releases the second line only after it sees the first in the panel.
     command = (
         "IFS= read -r promotion_port < promotion.listener && "
         "exec 9<>\"/dev/tcp/127.0.0.1/$promotion_port\" || exit 1; "

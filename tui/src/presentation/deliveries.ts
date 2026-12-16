@@ -1,18 +1,3 @@
-/**
- * Committed `present` deliveries, as `/files` lists them.
- *
- * The only source is the typed `deliveries` field of a **successfully
- * committed canonical Tool-result message**, read from bounded native
- * transcript pages. Tool arguments, tool output text, generic JSON content,
- * model prose, and foreground settlements never become entries: none of them
- * is a committed canonical result.
- *
- * A delivery's stable address is its committed Tool-result message id and
- * delivery index. The reference inside keeps its original Conversation and
- * root identity across forks and history reads, so the address is all a client
- * holds; the native side resolves it again on every access.
- */
-
 import type {
   CanonicalContentLocator,
   CheckpointReadCut,

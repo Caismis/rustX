@@ -1,5 +1,3 @@
-/** Client-local destination ownership. Only the prepare closure contacts native
- * authority; it receives no destination and returns one byte source. */
 import { open, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -20,8 +18,6 @@ export async function saveSessionArchive(destination: string, prepare: () => Pro
   signal?.addEventListener('abort', abort, { once: true });
   try {
     signal?.throwIfAborted();
-    // Never truncate existing user data. The successfully created file is ours
-    // to remove if the server fails or cancellation leaves partial output.
     file = await open(destination, 'wx', 0o600);
     for (;;) {
       signal?.throwIfAborted();

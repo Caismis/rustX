@@ -1,12 +1,4 @@
 import { contentAdvance } from './support/fixtures.ts';
-/**
- * The semantic transcript contract.
- *
- * These assertions are about *meaning*, not about spacing: that an answer is
- * an answer, that reasoning stays reasoning whether or not it is shown, that
- * a refusal is never dressed up as a reply, and that canonical block order
- * survives the trip to the screen.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -47,7 +39,6 @@ describe("assistant text", () => {
 
     assert.equal(blocks.length, 1);
     assert.equal(blocks[0]?.kind, "markdown");
-    // The old debug grammar prefixed every text block with `▌ answer`.
     assert.equal(blockText(blocks[0]!), "# Heading\n\nthe answer");
     assert.ok(!transcriptString(state).includes("answer\n"));
     assert.ok(!/▌\s*answer/.test(transcriptString(state)));
@@ -79,7 +70,6 @@ describe("assistant text", () => {
       messages: [assistantMessage("m1", "final answer")],
     });
 
-    // Nothing reflows when the message commits: the same text, the same kind.
     assert.deepEqual(transcriptText(streaming), ["final answer"]);
     assert.deepEqual(transcriptText(committed), ["final answer"]);
   });
@@ -116,8 +106,6 @@ describe("assistant text", () => {
           type: "failed" as const,
           error: {
             type: "runtime" as const,
-            // The runtime failure vocabulary is closed; `internal` is one of
-            // its members, and an invented spelling no longer type-checks.
             error: { type: "internal" as const, message: "runtime detail" },
           },
         },
@@ -263,7 +251,6 @@ describe("reasoning", () => {
     assert.equal(hidden.length, 2);
     assert.equal(blockText(hidden[0]!), "Thinking...");
     assert.equal(blockText(hidden[1]!), "the answer");
-    // The reasoning body is gone from the screen but was never promoted.
     assert.ok(!transcriptString(state, prefs({ reasoningVisible: false })).includes("step one"));
   });
 
@@ -274,7 +261,6 @@ describe("reasoning", () => {
     renderTranscript(state, prefs({ reasoningVisible: false }));
     renderTranscript(state, prefs({ reasoningVisible: true }));
 
-    // Rendering with either preference mutates nothing the runtime owns.
     assert.deepEqual(state, before);
   });
 
@@ -353,12 +339,8 @@ describe("inbound provenance", () => {
     const blocks = renderTranscript(state, prefs());
     const [human, provenance, runtime] = blocks;
 
-    // A human turn is its own band and carries no label.
     assert.equal(blockText(human!), "a human turn");
     assert.equal(human?.background, "user");
-    // A runtime-originated turn is labelled above the band, never disguised
-    // as a human one — and it still gets the same band, because it is still
-    // an inbound turn.
     assert.equal(blockText(provenance!), "runtime");
     assert.equal(provenance?.background, undefined);
     assert.equal(blockText(runtime!), "a runtime turn");
@@ -474,7 +456,6 @@ describe("durable transcript audits", () => {
   });
 });
 
-// Canonical metadata renders without parsing the model-only XML projection.
 it("renders typed workspace upload names in canonical order", () => {
   const message = userMessage("upload", "Analyze these files.");
   message.content.unshift(

@@ -28,7 +28,6 @@ it('T11 explicit finite Tool inspection exposes its original Definition through 
  const shown=await showing;assert.equal(shown.kind,'inspect');if(shown.kind==='inspect')assert.match(shown.body,/Tool definition: available/);
  assert.equal(h.session.state.cursor,'0','a read never advances Applied');
  const listing=await h.dispatcher.submit('/content');assert.equal(listing.kind,'inspect');if(listing.kind==='inspect')assert.match(listing.body,/trace:9 · definition/);
- // A later unrelated native CP cannot replace this selected original cut.
  h.transport.notify({jsonrpc:'2.0',method:'session/event',params:{target:h.target,registration_id:'harness-registration-1',cursor:'1',event:{type:'checkpoint_advanced',transition:'unrelated-native-cut',checkpoint:checkpoint(snapshot(),'1')}}});
  const reading=h.dispatcher.submit('/content 1');const range=await nextRequest(h,'conversation/checkpointValueRead');
  assert.deepEqual(paramsOf(range,'conversation/checkpointValueRead'),{target:h.target,agent_id:null,cut:selected.read_cut,domain:definition.domain,item_offset:2,path:[],offset:0,max_bytes:65536});
@@ -141,7 +140,6 @@ for(const oldFailure of [false,true])it(`T11 Child selection fences a held A con
  const first=h.reader.loadContent(start),firstRequest=await nextRequest(h,'conversation/checkpointValueRead');h.transport.respond(firstRequest.id,chunk(0,0,'"AAA'));await first;assert.equal(h.reader.content?.next,4);
  const old=h.reader.loadContent(start,4),oldRequest=await nextRequest(h,'conversation/checkpointValueRead',1);
  const fresh=h.reader.loadContent(start+1),freshRequest=await nextRequest(h,'conversation/checkpointValueRead',2);
- // A superseded failure cannot alter the newer selection while B is pending.
  if(oldFailure){h.transport.respond(oldRequest.id,chunk(0,4,'BAD!',9));await old;assert.equal(h.reader.error,undefined);}
  h.transport.respond(freshRequest.id,chunk(1,0,'"BBBBBB"'));await fresh;assert.equal(h.reader.content?.text,'"BBBBBB"');
  if(!oldFailure){h.transport.respond(oldRequest.id,chunk(0,4,'AAA"'));await old;}

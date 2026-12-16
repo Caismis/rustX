@@ -1,5 +1,3 @@
-/** Deterministic keyboard/rendering tests for native Session selectors. */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -78,8 +76,6 @@ describe("native Session selectors", () => {
     );
   });
 
-  // Before a generated or manual title exists, use the native preview or identity.
-  // Search uses the same label that the selector displays.
   it("shows and searches an unnamed Session by its first message", () => {
     const selector = new SessionSelector({
       sessions: [
@@ -150,7 +146,6 @@ describe("native Session selectors", () => {
       selections.push(selection.kind);
     };
 
-    // The initial highlight is the last item, which is the branch boundary.
     selector.handleInput("\r");
     selector.handleInput("\u001b[A");
     selector.handleInput("\r");
@@ -214,9 +209,6 @@ describe("native Session selectors", () => {
       }
     };
 
-    // The initial highlight is the last row, so one native navigation event
-    // starts the first continuation. The second call models the next load
-    // after the history stream remains active.
     selector.handleInput("\u001b[B");
     selector.onLoadMore?.();
 
@@ -319,10 +311,6 @@ function node(id: string): SessionNodeView {
 }
 
 describe("finite viewports (issue #161)", () => {
-  // The selectors must lay out their lists inside the finite body rows
-  // PopupFrame allocated, so a selection the user can move to is always
-  // visible — never clipped away by the frame. Budget 16 is a realistic
-  // constrained popup: a 24-row terminal at the selectors' 70% height.
   function framed(component: PopupContent, budget = 16): PopupFrame {
     const frame = new PopupFrame(component);
     frame.setViewportHeight(budget);
@@ -349,15 +337,12 @@ describe("finite viewports (issue #161)", () => {
     const chosen: string[] = [];
     selector.onSelect = (session) => chosen.push(session.id);
 
-    // Ten sessions cost twenty physical rows; the first window cannot
-    // contain the tail of the list.
     assert.doesNotMatch(interiorRows(frame).join("\n"), /work 9/);
 
     for (let index = 0; index < 7; index += 1) selector.handleInput("\u001b[B");
     const rows = interiorRows(frame);
     const markerRow = rows.find((line) => line.includes("❯"));
     assert.ok(markerRow?.includes("work 7"), "the selected session is visible and marked");
-    // Both physical rows of the selected entry render.
     assert.ok(rows.some((line) => line.includes(many[7]!.id)));
 
     selector.handleInput("\r");
@@ -386,8 +371,6 @@ describe("finite viewports (issue #161)", () => {
     const chosen: string[] = [];
     selector.onSelect = (value) => chosen.push(value.surface_revision);
 
-    // The initial highlight is the last boundary; it must be visible
-    // immediately even though ten boundaries cost twenty physical rows.
     const initial = interiorRows(frame);
     assert.ok(
       initial.find((line) => line.includes("❯"))?.includes("approach 9"),
@@ -421,13 +404,11 @@ describe("finite viewports (issue #161)", () => {
       chosen.push(selection.kind === "node" ? selection.node.id : selection.boundary.message!.id);
     };
 
-    // The initial highlight is the last branch boundary and must be visible.
     assert.ok(
       interiorRows(frame).find((line) => line.includes("❯"))?.includes("branch at: user-3"),
       "the initially selected branch is visible",
     );
 
-    // Move six steps up into the node range, beyond the first window.
     for (let index = 0; index < 6; index += 1) selector.handleInput("\u001b[A");
     const rows = interiorRows(frame);
     assert.ok(

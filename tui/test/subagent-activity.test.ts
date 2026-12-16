@@ -1,13 +1,3 @@
-/**
- * Issue #178: the subagent section renders one compact live-activity row
- * per non-terminal child, driven entirely by the runtime-published
- * observation projection.
- *
- * The clock is injected, so elapsed and last-activity labels are proven
- * against fixed instants; the terminal filtering proves the section never
- * impersonates the lifecycle authority.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -98,13 +88,11 @@ describe("subagent activity section", () => {
 
   it("derives elapsed time from started_at at render time", () => {
     const rendered = render([child({ type: "awaiting_activity" })]);
-    // started_at 10:00:00Z, rendered at 10:03:00Z.
     assert.match(rendered, /active · 3m/);
   });
 
   it("shows the time since the last projected activity", () => {
     const rendered = render([child({ type: "awaiting_activity" })]);
-    // last_activity_at 10:02:55Z, rendered at 10:03:00Z.
     assert.match(rendered, /last activity 5s ago/);
   });
 

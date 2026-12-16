@@ -47,8 +47,6 @@ function assertMeasurementIdentity(rust, pi) {
  return mode;
 }
 
-// `dynamic` rewrites only the declared workspace cwd and read path. The fixed
-// benchmark clock is never rewritten to <TIME>.
 export function normalizedRustBody(body,workspace,dynamic=true) {
  if(dynamic) {
   assert.equal(typeof workspace,'string','known fixture workspace string is required');
@@ -134,8 +132,6 @@ export function comparePayloads(rust,pi) {
   for(const key of ['method','path','protocol','model','index']) assert.deepEqual(r[key],p[key]);
   const a=normalizedRustBody(r.body,rustWorkspace,true);
   const b=sameEngine?normalizedRustBody(p.body,piWorkspace,true):normalizedPi(p.body,piWorkspaceOf(p),true);
-  // Compare the core independently, and retain the meaningful schema differences
-  // for cross-engine comparisons; same-engine enforces full normalized equality.
   const {tools:rustTools,...rustCore}=a,{tools:piTools,...piCore}=b;
   assert.deepEqual(sameEngine?rustCore:sharedRustCore(rustCore),piCore);
   if(sameEngine) assert.deepEqual(a,b);

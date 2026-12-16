@@ -1,11 +1,3 @@
-/**
- * Presentation-only selection helpers for the subagent inspection rows.
- *
- * The Runtime Client owns the rows and their `child_conversation_id` values.
- * This module owns only which row the user has highlighted; it never stores a
- * message, event, lifecycle fact, or transcript for a child.
- */
-
 import type { RuntimeClientAgent } from "../protocol/app-server.ts";
 
 /**

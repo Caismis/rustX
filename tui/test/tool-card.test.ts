@@ -1,12 +1,3 @@
-/**
- * The tool card: runtime facts decide semantics, tool identity decides looks.
- *
- * The two halves are tested separately on purpose. The status half must be
- * identical for every tool given the same runtime result; the presentation
- * half may differ per tool and must always degrade to the generic renderer
- * rather than fail.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -62,7 +53,6 @@ describe("runtime-owned outcomes", () => {
     const cases: Array<[Partial<ToolExecutionResult>, RegExp]> = [
       [{}, /ok/],
       [{ status: { type: "failed", error: "boom" } }, /failed/],
-      // The header names the settlement; the reason is a separate band.
       [{ status: { type: "denied", reason: "human denied" } }, /denied/],
       [
         {
@@ -94,8 +84,6 @@ describe("runtime-owned outcomes", () => {
         },
       }),
     });
-    // The header names the settlement as unknown, never as a failure, and
-    // the bounded detail lands in the reason band like a denial's prose.
     assert.match(unknown, /outcome unknown/);
     assert.match(unknown, /worker exited before settlement was recorded/);
     assert.ok(!/failed/.test(unknown));
@@ -109,8 +97,6 @@ describe("runtime-owned outcomes", () => {
   });
 
   it("never reads a status out of the output text", () => {
-    // Output that says "ok" under an outcome-unknown settlement is still of
-    // unknown outcome; output that says "error" under a success is still ok.
     const unknown = card({
       lifecycle: settled({
         status: { type: "outcome_unknown", detail: "settlement not recorded" },
@@ -148,8 +134,6 @@ describe("runtime-owned outcomes", () => {
       }),
     });
     assert.match(rendered, /runtime-truncated result \(from 9001 bytes\)/);
-    // Expanding the card is a client act and does not undo the runtime's own
-    // truncation, which stays reported.
     assert.match(
       card(
         {
@@ -217,14 +201,6 @@ describe("progressive disclosure", () => {
 });
 
 describe("progressive disclosure bounds call details too", () => {
-  /**
-   * A collapsed card must stay concise whatever the *call* looks like, not
-   * only whatever the result looks like. The bound is owned by the card
-   * shell, so it applies to every renderer — including ones written later.
-   *
-   * Expanding is pure presentation throughout: each case renders the same
-   * `CorrelatedTool` twice, with nothing but the collapse flag changed.
-   */
   it("bounds a huge generic argument object", () => {
     const items = Array.from({ length: 300 }, (_, index) => `item-${index}`);
     const argumentsText = JSON.stringify({ items });
@@ -250,8 +226,6 @@ describe("progressive disclosure bounds call details too", () => {
       },
       expanded,
     );
-    // Every argument fact the client already holds, and nothing more: the
-    // expansion reads the same `argumentsText` string.
     assert.match(opened, /item-0/);
     assert.match(opened, /item-299/);
     assert.ok(!/more argument lines/.test(opened));
@@ -311,8 +285,6 @@ describe("progressive disclosure bounds call details too", () => {
   });
 
   it("bounds a long partially streamed argument fragment", () => {
-    // Not JSON yet, and with no line structure to bound: the raw fallback is
-    // bounded by characters so a streaming fragment cannot fill the terminal.
     const fragment = `{"query":"${"x".repeat(4_000)}`;
     const call = {
       toolId: "tool-mcp-search",
@@ -353,7 +325,6 @@ describe("progressive disclosure bounds call details too", () => {
     };
 
     const collapsed = card(call);
-    // Neither band may be starved by the other, and neither may be unbounded.
     assert.match(collapsed, /… \d+ more argument lines/);
     assert.match(collapsed, /… \d+ more lines/);
     assert.match(collapsed, /echo call-0/);
@@ -384,8 +355,6 @@ describe("progressive disclosure bounds call details too", () => {
   });
 
   it("keeps the subject band to one line whatever the arguments contain", () => {
-    // A published path with an embedded newline must not turn the
-    // always-visible band into an unbounded one.
     const rendered = card({
       toolId: "tool-write",
       name: "write",
@@ -394,7 +363,6 @@ describe("progressive disclosure bounds call details too", () => {
         content: "x",
       }),
     });
-    // The subject shares the header line, and stays exactly one line of it.
     assert.match(rendered, /^◇ Write a\.rs …/m);
     assert.ok(!rendered.includes("\nb"));
     assert.ok(rendered.split("\n").length <= DEFAULT_PREVIEW_LINES + 3);
@@ -428,8 +396,6 @@ describe("progressive disclosure bounds call details too", () => {
       }),
     });
     assert.match(collapsed, /bulk/);
-    // The header states the settlement and stops there; the runtime's own
-    // prose lives once, in the bounded reason band below it.
     assert.match(collapsed.split("\n")[0] ?? "", /denied/);
     assert.ok(!(collapsed.split("\n")[0] ?? "").includes("human denied"));
     assert.equal(
@@ -582,8 +548,6 @@ describe("specialized native renderers", () => {
       }),
       /from line 10/,
     );
-    // With no window published, none is stated: the runtime's default is the
-    // runtime's business.
     const bare = card({
       toolId: "tool-read",
       name: "read",
@@ -658,8 +622,6 @@ describe("specialized native renderers", () => {
   });
 
   it("degrades to the generic presentation on an unexpected argument shape", () => {
-    // Every specialized renderer is handed a shape it cannot read. None may
-    // crash, and each must still show the call.
     const shapes = [
       ["tool-bash", "bash", '{"cmd":"ls"}'],
       ["tool-read", "read", '{"file":"a.rs"}'],
@@ -688,18 +650,6 @@ describe("specialized native renderers", () => {
 });
 
 describe("boundedness in both dimensions", () => {
-  /**
-   * The bug this suite exists for: a line budget alone is not a bound.
-   *
-   * `{"payload": "<50 kB>"}` is three pretty-printed lines, a 50 kB path is
-   * one line, and a 50 kB denial reason is one line. Every case below would
-   * have passed a "show the first 8 lines" rule while printing 50 kB.
-   *
-   * Each case asserts an actual ceiling rather than only the absence of the
-   * last token, and asserts that doubling the input does not move it — a
-   * collapsed card that cannot grow with its input is bounded, whatever the
-   * constants are.
-   */
   const HUGE = "x".repeat(50_000);
   const HUGER = "x".repeat(200_000);
   /**
@@ -727,8 +677,6 @@ describe("boundedness in both dimensions", () => {
       lineCount(small) <= 4 * DEFAULT_PREVIEW_LINES,
       `${name} collapsed to ${lineCount(small)} lines`,
     );
-    // Quadrupling the input may move the card only by the decimal width of
-    // the omitted-count markers. Anything proportional fails here.
     assert.ok(
       large.length - small.length < 32,
       `${name} grew ${large.length - small.length} characters when the input grew 150 kB`,
@@ -744,8 +692,6 @@ describe("boundedness in both dimensions", () => {
     });
     const collapsed = assertBounded("generic JSON", build);
     assert.match(collapsed, /ingest/, "the identity survives the bound");
-    // Both dimensions are reported: the closing brace was dropped as a line,
-    // and the payload line was cut mid-content.
     assert.match(collapsed, /… 1 more argument line · \d+ more characters · ctrl\+o to expand/);
 
     // Expansion reveals the whole fact the client already holds. It re-renders
@@ -844,8 +790,6 @@ describe("boundedness in both dimensions", () => {
   });
 
   it("bounds a runtime-published summary, so summary is not an escape hatch", () => {
-    // A native Write result is plain model-facing text. The card still bounds
-    // the published result body when the path is enormous.
     const build = (payload: string) => ({
       toolId: "tool-write",
       name: "write",
@@ -868,7 +812,6 @@ describe("boundedness in both dimensions", () => {
       lifecycle: settled({ content: [{ type: "text" as const, text: payload }] }),
     });
     const collapsed = assertBounded("mixed", build);
-    // Both bands are present, and neither starved the other.
     assert.equal(
       collapsed.split("\n").filter((line) => line.includes("more characters")).length,
       2,
@@ -878,14 +821,6 @@ describe("boundedness in both dimensions", () => {
 });
 
 describe("duration formatting", () => {
-  /**
-   * The unit is chosen from the *rounded* value, not the raw one.
-   *
-   * Choosing the bucket first and rounding inside it let a value round out of
-   * its own bucket: `floor(ms / 60000)` with `round(ms % 60000 / 1000)` printed
-   * 119,999 ms as `1m60s`, and the sub-minute branch printed 59,999 ms as
-   * `60.0s`. Both are durations rendered in the wrong unit's terms.
-   */
   it("never rolls a component past its own unit", () => {
     const cases: Array<[number, string]> = [
       [0, "0ms"],
@@ -895,7 +830,6 @@ describe("duration formatting", () => {
       [2_800, "2.8s"],
       [59_499, "59.5s"],
       [59_949, "59.9s"],
-      // Rounds to a full minute, so it is rendered as one rather than 60.0s.
       [59_950, "1m00s"],
       [59_999, "1m00s"],
       [60_000, "1m00s"],
@@ -911,8 +845,6 @@ describe("duration formatting", () => {
   });
 
   it("keeps the seconds component in 00-59 across every boundary", () => {
-    // The invariant, swept rather than sampled: no input may produce a
-    // seconds component of 60, and no sub-minute rendering may reach 60.0s.
     for (let durationMs = 0; durationMs <= 300_000; durationMs += 1) {
       const rendered = formatDuration(durationMs);
       const minutes = /^(\d+)m(\d{2})s$/.exec(rendered);

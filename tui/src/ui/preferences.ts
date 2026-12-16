@@ -165,10 +165,6 @@ export function withReasoningVisible(
   return { ...preferences, reasoningVisible: visible };
 }
 
-// ---------------------------------------------------------------------------
-// Tool-call domain
-// ---------------------------------------------------------------------------
-
 /** Toggles one tool card's expansion. Purely visual, never a runtime request. */
 export function withToggledToolCall(
   preferences: PresentationPreferences,
@@ -193,10 +189,6 @@ export function isToolCallExpanded(
 ): boolean {
   return preferences.expandedToolCalls.has(callId);
 }
-
-// ---------------------------------------------------------------------------
-// Background-execution domain
-// ---------------------------------------------------------------------------
 
 /** Toggles one background card's expansion. */
 export function withToggledBackgroundExecution(
@@ -225,10 +217,6 @@ export function isBackgroundExecutionExpanded(
 ): boolean {
   return preferences.expandedBackgroundExecutions.has(executionId);
 }
-
-// ---------------------------------------------------------------------------
-// Interaction domain
-// ---------------------------------------------------------------------------
 
 /**
  * Toggles one interaction card's expansion.
@@ -267,10 +255,6 @@ export function isInteractionExpanded(
 ): boolean {
   return preferences.expandedInteractions.has(interactionKey(interaction));
 }
-
-// ---------------------------------------------------------------------------
-// All domains
-// ---------------------------------------------------------------------------
 
 /**
  * Collapses everything, in every identity domain.

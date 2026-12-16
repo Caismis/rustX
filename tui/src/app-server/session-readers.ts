@@ -76,7 +76,6 @@ export class SessionReaders {
     const page = this.#projectionHistory;
     return page && page.epoch === this.#port.epoch() && sameTarget(page.target, this.#port.target()) && !this.#port.released() ? page.records : [];
   }
-  // One explicit bounded inspection viewport, independent of projection/Applied.
   #traceInspection?: {epoch:number;id:string;owned:()=>boolean;head?:import('../../../protocol/app-server/v96.ts').TraceInspectionHead;page?:import('../../../protocol/app-server/v96.ts').CheckpointPage;messages?:import('../../../protocol/app-server/v96.ts').TraceInspectionMessage[];compactionCalls?:import('../../../protocol/app-server/v96.ts').TraceInspectionCompactionCall[];collection?:import('../../../protocol/app-server/v96.ts').CheckpointPage};
   #currentTraceInspection() {
     const selected=this.#traceInspection;
@@ -268,10 +267,6 @@ export class SessionReaders {
     return page.window.page;
   }
 
-  /**
-   * Whether this connection's transport was granted delivery access: the
-   * owned stdio child, or the separate remote delivery credential.
-   */
   get deliveryAccess(): boolean {
     return this.#port.client().capabilities?.delivery_access === true;
   }
@@ -385,7 +380,6 @@ export class SessionReaders {
     if (this.#port.released() || epoch !== this.#port.epoch() || signal.aborted) throw new Error('Child observation view was replaced.');
     return result.observation;
   }
-  /** One original occupancy-model field range at its captured native cut. */
   async readOccupancyModel(offset: number, capturedCut?: import('../../../protocol/app-server/v96.ts').CheckpointReadCut) {
     const occupancy = this.#port.state().context.occupancy, domain = occupancy?.model_source;
     const cut = capturedCut ?? this.#port.checkpoint()?.read_cut, epoch = this.#port.epoch(), target = this.#port.target();
@@ -417,7 +411,6 @@ export class SessionReaders {
     return chunk;
   }
 
-  /** A read is valid only in the exact parent attachment/presentation epoch. */
   async agentTranscriptPage(
     agentId: AgentId,
     before?: RuntimeClientTranscriptCursor,
@@ -455,7 +448,6 @@ export class SessionReaders {
     };
   }
 
-  /** A domain reader fenced by the Session epoch it was created in. */
   domainReader(agent_id: string | null = null): DomainReader {
     const epoch = this.#port.epoch(), target = this.#port.target();
     return {current:()=>!this.#port.released() && !this.#port.serverClosed() && epoch===this.#port.epoch(),
@@ -483,7 +475,6 @@ export class SessionReaders {
     const inspection = await read<import('../../../protocol/app-server/v96.ts').AgentInspection | null>(page, reader);
     return { inspection, mode: checkpoint.snapshot.effective_approval_mode, activation: observation?.activation_id };
   }
-  /** Read a finite native domain page without loading deferred item bodies. */
   async observationPage(domain:string,offset=0,from?:CheckpointPage|CheckpointReadCut,owned:()=>boolean=()=>true,limit=32) {
     const source=this.observationCollections.find(row=>row.frontier.domain===domain),inspection=source?.inspection;
     const previous=from && 'read_cut' in from ? from : undefined;
@@ -541,7 +532,6 @@ export class SessionReaders {
     if(this.#port.released() || epoch!==this.#port.epoch() || !sameTarget(target,this.#port.target()) || checkpointReadCutKey(chunk.cut)!==checkpointReadCutKey(cut) || chunk.domain!=='pending_interactions' || chunk.item_offset!==itemOffset || chunk.offset!==offset || JSON.stringify(chunk.path)!==JSON.stringify(path)) throw new Error('Interaction body read authority changed.');
     return chunk;
   }
-  /** One bounded capability page, preserving deferred fields and continuation. */
   async capabilitiesPage(): Promise<import('../../../protocol/app-server/v96.ts').CheckpointPage> {
     const target = this.#port.target();
     const { page } = await this.#port.call('resources/read', { target }, 'domain_page');

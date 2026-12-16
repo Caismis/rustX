@@ -54,8 +54,6 @@ theorem closing_requires_retirement_and_no_leases {first last : Retirement}
   | append _ step almost =>
     exact retirement_step_preserves_safety almost step
 
--- Each event that changes the invalidation epoch advances it once. This
--- projection includes notifications and replacement attempts.
 inductive EpochStep : Nat → Nat → Prop where
   | unchanged (epoch : Nat) : EpochStep epoch epoch
   | invalidate (epoch : Nat) : EpochStep epoch (epoch + 1)
@@ -81,8 +79,6 @@ theorem enqueue_epoch_equality_excludes_invalidation {capture atEnqueue count : 
   have total := epoch_counts_invalidations trace
   omega
 
--- Follow one predecessor across any number of interrupted waits. Only
--- the first terminal poll can settle it, even if another caller retries.
 inductive Settlement where
   | pending | failed | proven
 

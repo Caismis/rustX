@@ -121,7 +121,6 @@ const BOOLEAN_FLAGS = [
   "--resume",
 ] as const;
 
-/** Local-only because they bind sources of the App Server *process*. */
 const PROCESS_FLAGS = ["--config", "--runtime-root", "--local-execution-workspace"] as const;
 
 type ValueFlag = (typeof VALUE_FLAGS)[number];
@@ -194,8 +193,6 @@ export function parseArguments(argv: readonly string[]): TuiArguments {
     throw new ArgumentError("argument --node requires --session");
   }
 
-  // Only a self-hosted child shares the TUI's filesystem namespace. Never
-  // resolve, normalize, or default a remote path against the client machine.
   let cwd: string;
   if (mode.kind === "local") {
     const workspace = values.get("--workspace");

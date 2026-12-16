@@ -4,7 +4,6 @@ import { accessSync, constants, mkdirSync, realpathSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** The bound Client and its supervisor must both be staged beside the Server. */
 export function requireMcpStartupSupervisor(binary: string): void {
   const directory = dirname(realpathSync(binary));
   const extension = process.platform === 'win32' ? '.exe' : '';
@@ -35,7 +34,6 @@ export async function startupWait<T>(operation: () => Promise<T>, signal: AbortS
   }
 }
 
-/** The gate is reached only by the real peer's tools/list request. */
 export async function mcpStartupGate(workspace: string, signal: AbortSignal, toolName = 'startup_echo') {
   signal.throwIfAborted();
   let peer: Socket | undefined, calls = 0, initializations = 0, probes = 0, completedLists = 0;
@@ -44,7 +42,6 @@ export async function mcpStartupGate(workspace: string, signal: AbortSignal, too
   const peers = new Set<Socket>();
   let entered!: () => void, failed!: (reason: unknown) => void;
   const reached = new Promise<void>((resolve, reject) => { entered = resolve; failed = reject; });
-  // Closing an unused fixture still settles this owned receipt.
   void reached.catch(() => {});
   const server = createServer(socket => {
     peer = socket;

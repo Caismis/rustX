@@ -1,12 +1,4 @@
 import { contentAdvance, utf8Length } from './support/fixtures.ts';
-/**
- * One logical tool call is one visual entity.
- *
- * The contract under test: every fact rustX publishes about a call —
- * the assistant's `tool_call` block, the attempt's foreground execution
- * lifecycle, and the committed canonical result message — lands on the same
- * card, keyed by the runtime's own `ToolCallId` and by nothing else.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -113,13 +105,10 @@ describe("correlation identity", () => {
     assert.match(card, /Bash/);
     assert.match(card, /\$ ls/);
     assert.match(card, /ok/);
-    // The raw argument object is gone from the default presentation.
     assert.ok(!card.includes('"command"'));
   });
 
   it("keeps two concurrent identical calls apart", () => {
-    // Same tool, same arguments, same turn. Only the call id differs, which
-    // is exactly why correlation may use nothing else.
     const state = stateOf({
       messages: [
         assistantBlocks("m1", [
@@ -154,7 +143,6 @@ describe("correlation identity", () => {
   });
 
   it("never regresses a settled entity to running", () => {
-    // A stale foreground slot must not undo a loaded native J settlement.
     const state = stateOf({
       messages: [
         assistantBlocks("m1", [
@@ -181,8 +169,6 @@ describe("correlation identity", () => {
   });
 
   it("keeps an execution visible when its stream was dropped", () => {
-    // The attempt settled without committing, so the streaming message is
-    // gone. The execution the runtime still reports is not.
     const state = stateOf({
       attempt: attemptView({
         phase: { type: "settled", outcome: { type: "timed_out" } },
@@ -203,17 +189,6 @@ describe("correlation identity", () => {
 });
 
 describe("tool-result chronology", () => {
-  /**
-   * The fold invariant, proven at the level a reader sees.
-   *
-   * > A committed tool result is folded into its call's card only when
-   * > folding cannot move it across unrelated canonical content.
-   *
-   * rustX's canonical model permits `text, tool_call, text` — an
-   * `AssistantMessageBlock` is a plain block vector, and `StructuralIndex`
-   * rejects only duplicate calls, duplicate results, and orphan results — so
-   * this is a shape the TUI must render, not a shape it may assume away.
-   */
   it("keeps a later result after intervening text, as one split card", () => {
     const state = stateOf({
       messages: [
@@ -230,7 +205,6 @@ describe("tool-result chronology", () => {
     });
     const rendered = renderTranscript(state, prefs()).map(blockText);
 
-    // Canonical order: A, the call, B, the result. Exactly what is drawn.
     assert.equal(rendered.length, 4);
     assert.equal(rendered[0], "A");
     assert.match(rendered[1] ?? "", /Bash/);
@@ -241,8 +215,6 @@ describe("tool-result chronology", () => {
     assert.match(rendered[3] ?? "", /Bash/);
     assert.match(rendered[3] ?? "", /842 passed/);
 
-    // One identity, two fragments — never the pre-#79 duplication of a raw
-    // call block, a separate running card, and a separate result block.
     assert.ok(!(rendered[1] ?? "").includes("842 passed"), "no reordering");
     assert.ok(!(rendered[3] ?? "").includes("result below"));
     assert.ok(!rendered.some((block) => block.includes('"command"')));
@@ -268,8 +240,6 @@ describe("tool-result chronology", () => {
   });
 
   it("folds a whole trailing batch of parallel calls", () => {
-    // Calls and results of one batch are related content, so folding moves
-    // nothing across anything unrelated and each call stays one card.
     const state = stateOf({
       messages: [
         assistantBlocks("m1", [
@@ -292,8 +262,6 @@ describe("tool-result chronology", () => {
   });
 
   it("splits every call of a mixed message, never only the trailing ones", () => {
-    // Folding just `call-b` would draw its result before `call-a`'s, which
-    // canonical order puts first. The decision is per message for that reason.
     const state = stateOf({
       messages: [
         assistantBlocks("m1", [
@@ -319,16 +287,6 @@ describe("tool-result chronology", () => {
     assert.match(rendered[4] ?? "", /second result/);
   });
 
-  /**
-   * The interval half of the invariant.
-   *
-   * `StructuralIndex::build` rejects orphan results, duplicate calls, and
-   * duplicate results — and nothing else. It never requires a tool result to
-   * immediately follow the assistant message that requested it, so the
-   * canonical domain can hold a `User` or unrelated `Assistant` message in between, and a
-   * fold rule that reads only the owning message's block tail would move the
-   * result across it.
-   */
   it("does not fold a result across an intervening user message", () => {
     const state = stateOf({
       messages: [
@@ -376,9 +334,6 @@ describe("tool-result chronology", () => {
   });
 
   it("never partially folds a parallel batch interrupted mid-results", () => {
-    // Folding `call-a` alone would draw its result at the anchor while
-    // `call-b`'s stays below the user turn. The batch is the unit, so both
-    // split and no result crosses `U`.
     const state = stateOf({
       messages: [
         assistantBlocks("m1", [
@@ -404,15 +359,12 @@ describe("tool-result chronology", () => {
     assert.match(rendered[2] ?? "", /first result/);
     assert.match(rendered[3] ?? "", /U/);
     assert.match(rendered[4] ?? "", /second result/);
-    // The canonical positions of both results are preserved, so neither one
-    // was moved across the user turn.
     assert.ok(!(rendered[0] ?? "").includes("first result"));
     assert.ok(!(rendered[1] ?? "").includes("second result"));
     assert.ok(!(rendered[4] ?? "").includes("first result"));
   });
 
   it("still folds an uninterrupted batch, without split fragments", () => {
-    // The control for the case above: same batch, nothing in the interval.
     const state = stateOf({
       messages: [
         assistantBlocks("m1", [
@@ -437,8 +389,6 @@ describe("tool-result chronology", () => {
   });
 
   it("derives the same fold decision from a fresh snapshot", () => {
-    // The fold plan is a pure derivation of the ordered transcript: no
-    // `alreadyFolded` memory, so a resync cannot disagree with itself.
     const messages = [
       assistantBlocks("m1", [
         toolCallBlock("call-a", "tool-bash", "bash", { command: "one" }),
@@ -460,8 +410,6 @@ describe("tool-result chronology", () => {
   });
 
   it("draws a whole card when the result has no call anchor at all", () => {
-    // The assistant message was never committed, so the result is the only
-    // place this call is visible and it may not render as a fragment.
     const state = stateOf({
       messages: [toolMessage("m1", "call-1", "tool-bash")],
     });
@@ -520,8 +468,6 @@ describe("tool-result chronology", () => {
     });
     const rendered = renderTranscript(state, prefs()).map(blockText);
 
-    // The foreground projection agrees the call settled; that does not move
-    // the result's canonical position.
     assert.equal(rendered.length, 3);
     assert.match(rendered[0] ?? "", /result below/);
     assert.ok(!(rendered[0] ?? "").includes("ok"));
@@ -531,7 +477,6 @@ describe("tool-result chronology", () => {
 });
 
 describe("lifecycle progression", () => {
-  /** Drives the reducer through one call's full event sequence. */
   function driveToRunning() {
     let state = replaceFromSnapshot(snapshot(), runtimeCursor(0));
     const events = [
@@ -638,7 +583,6 @@ describe("lifecycle progression", () => {
         : undefined,
       { message: "compiling", completed: 3, total: 9 },
     );
-    // A progress update changes the same entity, never adds a second one.
     assert.equal(correlateTools(state).byCallId.size, 1);
 
     push({
@@ -656,8 +600,6 @@ describe("lifecycle progression", () => {
   });
 
   it("carries the runtime-published name and arguments into the execution", () => {
-    // `tool_execution_started` repeats neither, so the reducer must have
-    // created the slot at `tool_call_started`, exactly as Rust does.
     const state = driveToRunning();
     const slot = state.attempt?.foreground[0];
 

@@ -1,14 +1,3 @@
-/**
- * `/files`: committed `present` deliveries of the focused Session.
- *
- * A presentation and intent surface only. Entries are the typed committed
- * delivery records the App Server pages to it; the selector never reads files,
- * resolves paths, or authenticates. It dispatches explicit intents — load an
- * older page, save to a typed destination, open — and shows the outcome the
- * owning app reports for the exact operation it started. An outcome for an
- * operation this surface no longer owns is dropped.
- */
-
 import {
   Input,
   matchesKey,
@@ -302,8 +291,6 @@ export class DeliverySelector implements PopupContent, Focusable {
       return;
     }
     if (action === "save") {
-      // The original name becomes an editable path only when it renders as
-      // itself; a sanitized display string never silently names a file.
       const prefilled = isRenderableField(record.file.name);
       this.#destination.setValue(prefilled ? record.file.name : "");
       this.#setMode({ kind: "destination", record, prefilled });

@@ -1,20 +1,3 @@
-/**
- * Presentation of native automatic `rustx.toml` repair receipts (Issue #464).
- *
- * The App Server owns repair: classification, candidate validation, backup,
- * publication and the receipt itself. This module only words those bounded,
- * redacted receipts for the terminal and remembers which receipts
- * were announced by the App Server authority and native receipt identity, so
- * a reconnect, a repeated read, or the same receipt from both a notification
- * and a read never announces one repair twice. A receipt id names one native
- * repair occurrence within its authority — a second commit of identical bytes
- * has another id — and an equal id from another App Server, or a replacement
- * process, is a repair of its own.
- *
- * Nothing here reads a configuration file, applies a rule, or reaches a model:
- * a repair notice is presentation only and never becomes a conversation Turn.
- */
-
 import type {
   ConfigRepairChange,
   ConfigRepairReceipt,
@@ -44,7 +27,6 @@ export class SourceRepairAnnouncements {
     const identity = JSON.stringify([authorityId, receipt.id]);
     if (this.#announced.has(identity)) return false;
     this.#announced.add(identity);
-    // Finite: receipts are per source, so a small window suffices.
     if (this.#announced.size > SourceRepairAnnouncements.LIMIT) {
       const oldest = this.#announced.values().next().value;
       if (oldest !== undefined) this.#announced.delete(oldest);
@@ -55,9 +37,6 @@ export class SourceRepairAnnouncements {
 
 export type RepairNoticeLevel = "info" | "warning" | "error";
 
-/** How much a receipt matters to a combined notice: a publication whose
- * durability was not confirmed — reread before editing or retrying — outranks
- * a repair that published nothing, which outranks a committed one. */
 const SEVERITY: Record<ConfigRepairReceipt["status"], number> = {
   repaired: 0,
   unresolved: 1,
@@ -73,8 +52,6 @@ export function mostSevere(receipts: readonly ConfigRepairReceipt[]): ConfigRepa
   );
 }
 
-/** The `/settings … repairs` command that inspects exactly `target`, a
- * Workspace by its native directory, quoted as the command parses it. */
 function inspectionCommand(target: SourceTarget): string {
   return target.kind === "user" ? "/settings user repairs" : `/settings workspace ${JSON.stringify(target.directory)} repairs`;
 }
@@ -126,8 +103,6 @@ const STATUS: Record<ConfigRepairReceipt["status"], string> = {
   commit_uncertain: "commit uncertain — reread before editing; nothing is replayed",
 };
 
-/** What the listed changes are to the source: committed, never published,
- * or published without durable confirmation — never a confirmed application. */
 const CHANGES_HEADING: Record<ConfigRepairReceipt["status"], string> = {
   repaired: "Applied:",
   unresolved: "Eligible, not applied:",

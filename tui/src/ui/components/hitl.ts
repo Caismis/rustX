@@ -89,10 +89,8 @@ import {
   type ToolRenderContext,
 } from "./tool-renderers.ts";
 
-/** How many queue rows the surface shows at once. */
 const QUEUE_BUDGET = 4;
 
-/** The deny reason sent when the user picks Deny without typing prose. */
 const DENY_REASON = "denied by the user";
 
 const APPROVAL_FOOTER =
@@ -215,8 +213,6 @@ export class HumanInteractionOverlay implements PopupContent {
         }
       }
     }
-    // Body/draft caches may be evicted when offscreen. This never answers or
-    // cancels an interaction, and keeps every viewport cache within 32 items.
     for (const key of [...this.#approvalScroll.keys()]) {
       if (!live.has(key)) {
         this.#approvalScroll.delete(key);
@@ -255,8 +251,6 @@ export class HumanInteractionOverlay implements PopupContent {
       return;
     }
     if (!hasInteractionBody(focused) || focused.request.kind.type === "approval") {
-      // An in-flight response keeps its surface up: dismissal is
-      // presentation-only and must not look like a second answer path.
       if (!this.#inFlight.has(interactionKey(focused.interaction))) {
         this.#options.onDismiss(focused.interaction);
       }
@@ -290,9 +284,6 @@ export class HumanInteractionOverlay implements PopupContent {
   }
 
   invalidate(): void {
-    // Surface state (focus panel, questionnaire drafts) is intentionally
-    // retained across redraws. Authoritative replacement closes the surface
-    // and the next sync constructs a new one, discarding only drafts.
   }
 
   popupFooter(): string[] {
@@ -358,8 +349,6 @@ export class HumanInteractionOverlay implements PopupContent {
       this.#approvalInput(focused.interaction, data);
       return;
     }
-    // The questionnaire panel owns its established input contract: tabs,
-    // rows, multi-select toggles, bounded custom answers, review, submit.
     this.#questionnairePanel(focused)?.handleInput(data);
   }
 
@@ -386,8 +375,6 @@ export class HumanInteractionOverlay implements PopupContent {
     }
 
     const detailHeight = Math.max(1, this.#bodyHeight - queue.length - 1);
-    // Only a focused expanded approval owns a scrollable detail viewport;
-    // anything else leaves no stale window to scroll.
     this.#detailViewport = undefined;
     const detail =
       !hasInteractionBody(focused) ? this.#deferredBody(focused, safeWidth, detailHeight) : focused.request.kind.type === "approval"
@@ -451,9 +438,6 @@ export class HumanInteractionOverlay implements PopupContent {
       return;
     }
     if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
-      // Presentation-only scrolling of the expanded detail. It moves the
-      // visible window over the runtime-prepared invocation; it can never
-      // answer, arm, or disarm the approval.
       this.#scrollApprovalDetail(key, matchesKey(data, Key.pageUp) ? -1 : 1);
       return;
     }
@@ -462,20 +446,14 @@ export class HumanInteractionOverlay implements PopupContent {
       return;
     }
     if (matchesKey(data, Key.enter)) {
-      // Deny is index 0 and is where every approval starts: an affirmative
-      // grant requires explicit navigation to "Allow once" first.
       const decision: ApprovalDecision =
         this.#approvalChoice === 1
           ? { type: "allow" }
           : { type: "deny", reason: DENY_REASON };
-      // The exactly-once guard is keyed by the full routed identity before
-      // the response leaves: no later focus move can re-arm this ref.
       this.#inFlight.add(key);
       this.#options.onDecision(interaction, decision);
       this.#changed();
     }
-    // Every other key is swallowed: nothing the user types here is editor
-    // input, and none of it can become an approval response.
   }
 
   /**
@@ -560,8 +538,6 @@ export class HumanInteractionOverlay implements PopupContent {
           `${this.#approvalChoice === 0 ? role.accent("›") : " "} ${role.strong("Deny")}`,
           `${this.#approvalChoice === 1 ? role.accent("›") : " "} ${role.strong("Allow once")}`,
         ];
-    // Expanded detail is the complete invocation — never a larger but still
-    // permanently truncated prefix.
     const facts = [...toLines(kind.reason), ...approvalContext(kind, routed.interaction.conversation_id)];
     const middle = [
       ...preview(facts, context, "reason line"),
@@ -578,23 +554,12 @@ export class HumanInteractionOverlay implements PopupContent {
       }
       return [...headBase, ...visible, ...foot];
     }
-    // The expanded detail is a lossless viewport transformation over the
-    // authoritative text: every logical line is hard-wrapped to the actual
-    // viewport width into visual rows — on the plain text, before any styling
-    // is applied per row — and only then is the vertical window taken. The
-    // wrap inserts row boundaries only; it never trims, collapses, or
-    // relocates a character, so concatenating one logical line's rows
-    // reproduces it exactly and PgUp/PgDn reaches every character of the
-    // reason and the arguments, however long a single line is. The width
-    // decides how many rows exist, never what content exists.
     const detailRows = [
       ...facts.flatMap((line) => hardWrapLossless(line, width)),
       ...formatJson(kind.arguments)
         .flatMap((line) => hardWrapLossless(line, width))
         .map((line) => role.meta(line)),
     ];
-    // The position line is always present in expanded mode, so the geometry
-    // is stable whether or not the detail currently overflows.
     const room = Math.max(0, height - headBase.length - 1 - foot.length);
     const maxOffset = Math.max(0, detailRows.length - room);
     const offset = Math.min(Math.max(0, this.#approvalScroll.get(key) ?? 0), maxOffset);
@@ -639,8 +604,6 @@ export class HumanInteractionOverlay implements PopupContent {
       return existing;
     }
     const ref = routed.interaction;
-    // A Workflow Human Input asks its actions on the same surface; its
-    // answer is the submission alone, and Esc only closes the surface.
     const asked = kind.type === "review"
       ? { questionnaire: kind.review.questionnaire, title: `Human Input · ${kind.review.instance.node}`,
         onSubmit: (response: QuestionnaireResponse) => response.type === "submitted"

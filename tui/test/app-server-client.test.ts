@@ -5,19 +5,6 @@ import { checkpoint } from "./support/fixtures.ts";
 import { fixtures as uploadFixtures } from "../../protocol/app-server/test-support/fixtures.ts";
 const uploadPolicy = uploadFixtures.find(row => "result" in row && row.result?.type === "initialized")!;
 const nativeUploadPolicy = "result" in uploadPolicy && uploadPolicy.result?.type === "initialized" ? uploadPolicy.result.capabilities.upload_policy : (() => { throw new Error("missing policy") })();
-/**
- * The one typed App Server client, proved at its own boundary.
- *
- * These tests use {@link FakeTransport}, which has no bytes at all. That is
- * deliberate: every contract below is a *client* contract — negotiation,
- * correlation, routing, fencing, settlement, no-replay — and running them over
- * a real pipe would let a framing bug masquerade as a semantics bug, or a
- * semantics bug hide behind framing that happened to work.
- *
- * Nothing here sleeps. Every ordering is established by a data barrier: a test
- * writes a message and the client's own promise settles, or it awaits the
- * request log reaching an exact count.
- */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -66,7 +53,6 @@ function target(overrides: Partial<AttachmentTarget> = {}): AttachmentTarget {
   };
 }
 
-/** Answers the pending `initialize` and returns the live client. */
 async function initialized(): Promise<{
   transport: FakeTransport;
   client: AppServerClient;
@@ -82,13 +68,6 @@ async function initialized(): Promise<{
   return { transport, client: await pending };
 }
 
-/**
- * Attaches one Session.
- *
- * The count is captured before the request is issued so a second attach on the
- * same connection answers its *own* request rather than re-answering the first
- * one — the same correlation discipline the client itself keeps.
- */
 async function attached(
   client: AppServerClient,
   transport: FakeTransport,
@@ -136,7 +115,6 @@ describe("initialization", () => {
     );
     assert.ok(failure instanceof AppServerRequestError);
     assert.equal(failure.kind, "unsupported_version");
-    // There is no downgrade: the client does not retry with another version.
     assert.equal(transport.log.count("initialize"), 1);
     assert.ok(transport.closed, "failed initialization releases its physical transport");
   });
@@ -170,8 +148,6 @@ describe("request correlation", () => {
     const list = requests[2]!;
     assert.notEqual(info.id, list.id);
 
-    // Answer the *second* request first. Correlation is by id and nothing
-    // else, so neither promise may take the other's result.
     transport.respond(list.id, { type: "sessions", sessions: ([]).map(row=>summaryFor(row)), next_offset: null });
     transport.respond(info.id, { type: "server_info", capabilities: CAPABILITIES });
 
@@ -198,7 +174,6 @@ describe("request correlation", () => {
       data: { kind: "invalid_state" },
     });
     await assert.rejects(pending, AppServerRequestError);
-    // A protocol error is a well-formed answer from a healthy server.
     assert.equal(client.closed, undefined);
   });
 
@@ -229,7 +204,6 @@ describe("terminal settlement", () => {
     assert.equal(client.pendingCount, 2);
 
     transport.fail("input_eof", "the peer closed its output");
-    // A second terminal event must not settle anything twice.
     transport.fail("process_exit", "and then the process exited");
     await tick();
 
@@ -254,7 +228,6 @@ describe("terminal settlement", () => {
     await transport.log.awaitMethod("session/list");
     transport.fail("socket_error");
     const failure = await read.then(() => undefined, (cause: unknown) => cause);
-    // Re-reading after reconnecting is always safe: nothing happened.
     assert.ok(failure instanceof TransportClosedError);
     assert.ok(!isUncertainOutcome(failure));
   });
@@ -360,7 +333,6 @@ describe("Session routing and stale fencing", () => {
   it("ignores an observation at or before the installed cursor", async () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
-    // The snapshot was taken at cursor 5, so 5 is already described by it.
     session.applyNotification(
       notification("session/event", {
         target: session.target,
@@ -375,8 +347,6 @@ describe("Session routing and stale fencing", () => {
   it("orders cursors numerically, not as text", async () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
-    // "10" < "5" lexicographically and 10 > 5 numerically. A client comparing
-    // text would silently drop every event past cursor 9.
     for (let cursor = 6; cursor <= 10; cursor++) session.applyNotification(
       notification("session/event", { target: session.target, cursor: runtimeCursor(cursor), event: { type: "runtime_shutdown" } }),
     );
@@ -430,8 +400,6 @@ describe("authoritative repair", () => {
     });
     await tick();
 
-    // The gap is never interpolated: the client asks for authoritative state
-    // and installs exactly that.
     assert.equal(session.state.cursor, "41");
     assert.equal(session.state.runtimeShutdown, true);
     assert.equal(session.resyncCount, 1);
@@ -443,16 +411,12 @@ describe("authoritative repair", () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
 
-    // The attach workflow already captured its independent checkpoint and
-    // subscribed at that exact cut. Repeating Subscribe here would replace
-    // the registration the client already holds.
     assert.equal(transport.log.count("session/subscribe"), 1);
 
     const repair = session.resync();
     const snapshotRequest = (await transport.log.awaitMethod("session/checkpoint", 2)).at(-1)!;
     transport.respond(snapshotRequest.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id }),runtimeCursor(60))});
     const resubscribe = (await transport.log.awaitMethod("session/subscribe", 2)).at(-1)!;
-    // The new registration starts exactly where the new snapshot ends.
     assert.equal(
       paramsOf(resubscribe, "session/subscribe").after_cursor,
       runtimeCursor(60),
@@ -500,8 +464,6 @@ describe("authoritative repair", () => {
       message: "resync required",
       data: { kind: "resync_required" },
     });
-    // The ring moved again between the snapshot and the subscription. The
-    // answer is another authoritative read, never an interpolated gap.
     const second = (await transport.log.awaitMethod("session/checkpoint", 3)).at(-1)!;
     transport.respond(second.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id }),runtimeCursor(90))});
     const resubscribe = (await transport.log.awaitMethod("session/subscribe", 3)).at(-1)!;
@@ -529,7 +491,6 @@ describe("authoritative repair", () => {
     const repair = session.resync();
     const snapshotRequest = (await transport.log.awaitMethod("session/checkpoint", 2)).at(-1)!;
 
-    // The attachment is released while the authoritative read is in flight.
     const detach = session.detach();
     const detachRequest = (await transport.log.awaitMethod("session/detach")).at(-1)!;
     transport.respond(detachRequest.id, { type: "detached" });
@@ -538,8 +499,6 @@ describe("authoritative repair", () => {
     transport.respond(snapshotRequest.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id, shutting_down: true }),runtimeCursor(99))});
     await repair;
 
-    // The late response belongs to an ownership that has ended. Installing it
-    // would overwrite current truth with stale truth.
     assert.equal(session.state.cursor, "5");
     assert.equal(session.state.runtimeShutdown, false);
     assert.equal(session.resyncCount, 0);
@@ -555,8 +514,6 @@ describe("attachment release", () => {
     transport.respond(request!.id, { type: "detached" });
     await detach;
 
-    // Detach is the only thing that was sent: no cancellation, no unload, no
-    // shutdown, no interaction settlement.
     const methods = transport.log.requests.map((message) => message.method);
     assert.ok(!methods.includes("turn/interrupt"));
     assert.ok(!methods.includes("session/switchNode"));
@@ -577,8 +534,6 @@ describe("attachment release", () => {
 
     assert.equal(closed, 1);
     assert.equal(session.serverClosed, true);
-    // Residency ended. That is not an attempt settling, an interaction being
-    // answered, or a tool completing.
     assert.equal(session.state.attempt, undefined);
     assert.equal(session.state.runtimeShutdown, false);
   });
@@ -711,7 +666,6 @@ describe("generated-contract ingress", () => {
   });
 });
 
-// Compile-time regression: extending the vocabulary cannot inherit a default.
 // @ts-expect-error A future method requires its own response-loss decision.
 const futurePolicy: Record<MethodName | "future/mutation", (typeof METHOD_POLICY)[MethodName]> = METHOD_POLICY;
 void futurePolicy;
@@ -728,7 +682,7 @@ describe("bounded request ownership", () => {
       };
       const reads = Array.from({ length: 6 }, (_, index) => scheduled(index));
       const settled = Promise.allSettled(reads);
-      await tick(); // Drain the transport's serialized writes before counting.
+      await tick();
       assert.equal(transport.log.count(method), 6);
       await assert.rejects(scheduled(6), /rpc capacity/);
       const control = client.call('turn/interrupt', { turnId:'attempt-1', target: target() }, 'cancellation_accepted');
@@ -910,14 +864,12 @@ describe("request-scoped delivery cancellation", () => {
     assert.equal(client.closed, undefined);
   });
 
-  /** Every request settled so far has reached the log; a data barrier, not a delay. */
   const drained = () => new Promise<void>((resolve) => setImmediate(resolve));
 
   it("reaches the server through its reserved slot when every other lane is full, never as a fifty-first request", async t => {
     const { client, transport } = await initialized(); t.after(() => client.close());
     const pending: Promise<unknown>[] = [];
     for(let i=0;i<32;i++)pending.push(client.call('thread/resume',{threadId:(`ses_01900000-0000-7000-8000-${String(i).padStart(12,'0')}`).replace(/^ses_/, 'conv_')},'attached'));
-    // All32attachments+8observe+6ordinary+2metadata+2control fill the50-request envelope.
     for(let i=0;i<8;i++)pending.push(client.call('agent/observe',{target:target(),agent_id:`child-${i}`,after:null},'agent_observe'));
     for(let i=0;i<3;i++)pending.push(client.call('job/wait',{target:target(),job_id:`wait-${i}`},'job_outcome'));
     for(let i=0;i<2;i++)pending.push(client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted'));
@@ -930,8 +882,6 @@ describe("request-scoped delivery cancellation", () => {
     await assert.rejects(client.call('agent/list',{target:target()},'domain_page'),/rpc capacity/);
     await assert.rejects(client.call('turn/interrupt',{ turnId:'attempt-1',target:target()},'cancellation_accepted'),/control capacity/);
 
-    // Three reads cancelled together: one cancel in flight, the others wait
-    // for the slot, so the server never sees a fifty-first request.
     for (const owner of owners) owner.abort();
     await drained();assert.equal(transport.log.count('delivery/cancel'),0,'cancel waits without becoming a fifty-first request');
     const [control]=await transport.log.awaitMethod('turn/interrupt');transport.respond(control!.id,{type:'cancellation_accepted',attempt_id:'attempt-a'});
@@ -941,8 +891,6 @@ describe("request-scoped delivery cancellation", () => {
     assert.equal(client.pendingCount, 50);
     assert.deepEqual(paramsOf(first!, "delivery/cancel"), { request_id: reads[0]!.id });
 
-    // The second read's publication wins before its cancel is sent: that
-    // cancel is never sent, and the result stands.
     transport.respond(reads[1]!.id, { type: "session_file_bytes", file: REPORT_FILE, data: "QQ==" });
     transport.respond(first!.id, { type: "delivery_cancel", accepted: true });
     const [, third] = await transport.log.awaitMethod("delivery/cancel", 2);
@@ -1085,8 +1033,6 @@ it("derives parameter-sensitive Goal reads and lanes from the one shared method 
 });
 
 it('the shared method policy has exactly the native admission special lanes', () => {
-  // Complete special-case set from src/app_server/admission.rs::for_method.
-  // Every other generated method must share the native ordinary/rpc lane.
   const nativeSpecialLanes = {
     'thread/tools/stage': 'metadata',
     'thread/tools/abort': 'metadata',

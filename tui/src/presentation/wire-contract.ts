@@ -1,12 +1,3 @@
-/**
- * The two boundary checks the projection performs before folding a fact.
- *
- * These are client-owned presentation rules, not a second copy of the wire
- * contract: they decide which runtime facts belong in a transcript and refuse
- * to fold a fact that contradicts itself, so a malformed pairing surfaces at
- * the boundary rather than as an unexplained gap on screen.
- */
-
 import type { RuntimeClientTranscriptCursor } from "../protocol/app-server.ts";
 
 /** Whether a User message is a hidden Context fact rather than transcript content. */

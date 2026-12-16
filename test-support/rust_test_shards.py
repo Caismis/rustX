@@ -93,10 +93,6 @@ def check_manifest(
         problems.append("artifact was built for a different architecture")
     if manifest.get("cargo_lock_sha256") != sha256_file(root / "Cargo.lock"):
         problems.append("Cargo.lock changed since the artifact was built")
-    # Toolchain binding without invoking rustc (the rustup shim would
-    # auto-install the pinned toolchain on a shard runner that ships only
-    # `stable`): compare the manifest against the checkout's own pin in
-    # rust-toolchain.toml and this runner's architecture.
     toolchain_file = root / "rust-toolchain.toml"
     channel = None
     if toolchain_file.is_file():
@@ -343,8 +339,6 @@ def pack(root: Path, target_dir: Path, cargo_json: Path, out: Path) -> int:
         harness_index[key] = str(rel)
         stage(source, out / rel)
 
-    # Real executables the harnesses exec (staged siblings and top-level
-    # target/debug binaries), keeping the repo-relative layout.
     for candidate in sorted(target_dir.rglob("*")):
         if not candidate.is_file():
             continue

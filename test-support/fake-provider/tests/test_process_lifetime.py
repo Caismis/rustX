@@ -15,7 +15,6 @@ def test_stdin_eof_remains_observable_after_garbage_collection(monkeypatch):
         return host, port
 
     async def serve(self):
-        # Let the observer park on the pipe, then collect unreachable tasks.
         entered = asyncio.Event()
         asyncio.get_running_loop().call_soon(entered.set)
         await entered.wait()
@@ -27,7 +26,6 @@ def test_stdin_eof_remains_observable_after_garbage_collection(monkeypatch):
     monkeypatch.setattr(cli.ProviderServer, "start", start)
     monkeypatch.setattr(cli.ProviderServer, "serve_until_shutdown", serve)
     try:
-        # No scenario request was served; the report must preserve that failure.
         assert asyncio.run(cli.run("web_console_dogfood", "127.0.0.1", 0, None)) == 1
     finally:
         stream.close()

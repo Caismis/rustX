@@ -147,13 +147,6 @@ export type {
   WorkflowState,
 } from "../../../protocol/app-server/v96.ts";
 
-// ---------------------------------------------------------------------------
-// Envelope helpers
-//
-// `Request1` and `Notification1` are the generated method unions. Addressing a
-// method by name keeps every call site typed without a second method table.
-// ---------------------------------------------------------------------------
-
 /** Every method name the App Server admits. */
 export type MethodName = Request1["method"];
 
@@ -181,15 +174,6 @@ export type NotificationParams<M extends NotificationName> = Extract<
 /** The closed typed failure vocabulary of a domain error. */
 export type ErrorKind = ErrorData["kind"];
 
-// ---------------------------------------------------------------------------
-// Identity domains
-//
-// Distinct names for distinct domains, exactly as the protocol requires: a
-// Session ID, a Conversation ID, an incarnation, an attachment ID, a cursor and
-// a JSON-RPC request ID are never interchangeable. The wire carries each as an
-// opaque string; these aliases record which domain a value belongs to.
-// ---------------------------------------------------------------------------
-
 export type AgentId = string;
 export type AttemptId = string;
 export type TurnId = string;
@@ -200,12 +184,6 @@ export type McpServerId = string;
 export type ContentBlockIndex = number;
 /** Canonical binary64 text; never a JSON number. See `./number.ts`. */
 export type FiniteNumberWire = string;
-
-// ---------------------------------------------------------------------------
-// Snapshot sections
-//
-// Each name below is the type of one authoritative snapshot field.
-// ---------------------------------------------------------------------------
 
 export type CapabilityView = RuntimeClientSnapshot["capabilities"];
 export type RuntimeClientTool = NonNullable<CapabilityView["tools"]>[number];
@@ -365,10 +343,6 @@ export type AssistantContentBlock = AssistantMessageBlock["content"][number];
 export type ToolMessageBlock = Extract<MessageBlockValue, { role: "tool" }>;
 
 
-// ---------------------------------------------------------------------------
-// Event sections
-// ---------------------------------------------------------------------------
-
 /** One event variant, addressed by its stable `type` discriminator. */
 export type EventOf<T extends RuntimeClientEvent["type"]> = Extract<
   RuntimeClientEvent,
@@ -380,10 +354,6 @@ export type ToolProgress = NonNullable<
   EventOf<"tool_execution_progress">["progress"]
 >;
 
-// ---------------------------------------------------------------------------
-// Method result sections
-// ---------------------------------------------------------------------------
-
 export type SessionDeleteResult = ResultOf<"deletion">["result"];
 export type SessionDeletePreview = Extract<
   SessionDeleteResult,
@@ -393,10 +363,6 @@ export type DeletionBlocker = Extract<
   SessionDeleteResult,
   { status: "blocked" }
 >["reason"];
-
-// ---------------------------------------------------------------------------
-// Exact integer domains
-// ---------------------------------------------------------------------------
 
 /**
  * Orders two canonical unsigned decimal strings numerically.
@@ -415,13 +381,6 @@ export function compareExact(left: string, right: string): number {
 /** The canonical decimal zero of every exact `u64` domain. */
 export const EXACT_ZERO = "0";
 
-// ---------------------------------------------------------------------------
-// Lifecycle classification
-//
-// Typed against the generated vocabularies, so a new lifecycle state is a
-// compile error here rather than a state this client silently treats as live.
-// ---------------------------------------------------------------------------
-
 /**
  * The background states the registry will publish no further transition for.
  *
@@ -438,13 +397,6 @@ export const BACKGROUND_TERMINAL_STATES: ReadonlySet<BackgroundLifecycle> =
     "timed_out",
     "outcome_unknown",
   ]);
-
-// ---------------------------------------------------------------------------
-// Record classification
-//
-// These classifiers accept only DTOs already validated by decoder.ts. They
-// narrow the generated union; they do not establish trust in arbitrary JSON.
-// ---------------------------------------------------------------------------
 
 /** Whether a validated record is a JSON-RPC response. */
 export function isResponse(record: ProtocolMessage): record is Response {

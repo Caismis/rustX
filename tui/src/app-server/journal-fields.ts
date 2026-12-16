@@ -1,4 +1,3 @@
-/** Native indexed fields referenced by the current immutable attempt display. */
 import type { ForegroundToolExecution, JournalFieldRef, RuntimeClientAttemptPhase } from '../../../protocol/app-server/v96.ts';
 
 export interface DeferredJournalField {

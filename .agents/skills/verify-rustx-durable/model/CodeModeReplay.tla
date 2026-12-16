@@ -1,8 +1,6 @@
 ---- MODULE CodeModeReplay ----
 EXTENDS Naturals
 
-\* A serial script issues a second call in the first delivery's callback.
-\* Each call has a durable native wait. A completion may race with park/reap.
 VARIABLE s
 Calls == 2
 Live == s.stop = "none" /\ s.batch = 0

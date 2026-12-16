@@ -50,9 +50,6 @@ def tree_identity(tree):
 def dsh_summary(result, ticks):
     dsh.verify_result(result)
     measured = [sample for sample in result['samples'] if sample['measured']]
-    # The same contiguous window as the existing benchmark: after the last
-    # seed turn through the last measured turn. Observation/driver pauses are
-    # included in CPU/write deltas but excluded from mean per-turn wall.
     start = result['samples'][result['history'] - 1]['after'] if result['history'] else measured[0]['before']
     end = measured[-1]['after']
     a, b = native_totals(start, ticks), native_totals(end, ticks)

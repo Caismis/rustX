@@ -129,8 +129,6 @@ describe("session model A -> B invariant", () => {
     assert.equal(h.transport.log.count("session/setModel"), 1);
     assert.equal(h.session.modelSelectionOutcomeUnknown, true);
 
-    // Native r10 parks captured B across exactly this old readback and no-op
-    // A. This peer controls the client boundary; it does not simulate native CAS.
     const recovered = await harness(initial, h.session.sessionId, h.host);
     assert.equal(recovered.session.state.sessionModel?.configured.model, MODEL_A);
     assert.equal(recovered.session.modelSelectionOutcomeUnknown, true);
@@ -146,8 +144,6 @@ describe("session model A -> B invariant", () => {
     assert.equal(showing.kind, "inspect");
     if (showing.kind === "inspect") assert.match(showing.body, /readback cannot settle it/);
 
-    // A new intentional request is permitted, but its acknowledgement settles
-    // only that request. A true no-op A does not fence previously captured B.
     const choosing = recovered.dispatcher.selectModel(catalogModel(MODEL_A));
     const modelRead = (await recovered.transport.log.awaitMethod("session/model")).at(-1)!;
     recovered.transport.respond(modelRead.id, domainReceipt('model',[sessionModel(MODEL_A)]));
@@ -260,7 +256,6 @@ describe("session model A -> B invariant", () => {
     assert.equal(state.attempt?.model!.primary.model, MODEL_A);
     assert.equal(state.sessionModel!.configured.model, MODEL_A);
 
-    // The session switches to B while that attempt is still running.
     state = fold(state, [
       { type: "session_model_changed", model_status: { available: true, body_deferred: false }, model: sessionModel(MODEL_B) },
     ]);
@@ -281,7 +276,6 @@ describe("session model A -> B invariant", () => {
       "the running attempt is not restarted by a model change",
     );
 
-    // The attempt settles; it still reports the model it ran with.
     state = fold(state, [
       {
         type: "attempt_settled",
@@ -292,7 +286,6 @@ describe("session model A -> B invariant", () => {
     assert.equal(state.attempt?.model!.primary.model, MODEL_A);
     assert.equal(state.sessionModel!.configured.model, MODEL_B);
 
-    // The next admission uses B.
     state = fold(state, [
       { type: "attempt_started", execution_settings: null, attempt_id: "a2", model: attemptModel(MODEL_B) },
     ]);
@@ -313,8 +306,6 @@ describe("session model A -> B invariant", () => {
       { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel(MODEL_A) },
     ]);
 
-    // Every kind of activity that can occur mid-attempt, with the session
-    // switching to B in the middle of it.
     const interleaved: RuntimeClientEvent[] = [
       { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
       contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"still on A"}, 0, 1),
@@ -370,7 +361,6 @@ describe("session model A -> B invariant", () => {
     const attaching = AppServerSession.attach(client, target.session_id);
     await resolveThreadMetadata(transport,sessionView({id:target.session_id,active_conversation_id:target.conversation_id}));
     const attach = (await transport.log.awaitMethod("thread/resume")).at(-1)!;
-    // Identity receipt, bounded cut and registration are independent boundaries.
     transport.respond(attach.id, {type:'attached', target, configuration_revision:'0', attachment_kind:'writable', observation_source:'live'});
     await followAttachment(transport,target,snapshot({model:sessionModel(MODEL_A)}),runtimeCursor(0));
     const session = await attaching;
@@ -380,8 +370,6 @@ describe("session model A -> B invariant", () => {
 
     assert.equal(session.state.sessionModel!.configured.model, MODEL_A);
 
-    // The runtime admits an attempt on A. The start event is self-contained:
-    // the client learns the frozen model without a second snapshot read.
     transport.emit(target, runtimeCursor(1), {
       type: "attempt_started",
       execution_settings: null,
@@ -392,7 +380,6 @@ describe("session model A -> B invariant", () => {
     assert.equal(session.state.attempt?.attemptId, "a1");
     assert.equal(session.state.attempt?.model!.primary.model, MODEL_A);
 
-    // The client requests B while the attempt runs; the runtime accepts.
     const setting = session.modelSet({ model: MODEL_B });
     const modelSet = (await transport.log.awaitMethod("session/setModel")).at(-1)!;
     assert.deepEqual(paramsOf(modelSet, "session/setModel").target, target);
@@ -401,7 +388,6 @@ describe("session model A -> B invariant", () => {
     transport.respond(modelRead.id,domainReceipt('model',[sessionModel(MODEL_B)]));
     await setting;
 
-    // The authoritative change arrives on the same observation stream.
     transport.emit(target, runtimeCursor(2), {
       type: "session_model_changed", model_status: { available: true, body_deferred: false },
       model: sessionModel(MODEL_B),
@@ -416,7 +402,6 @@ describe("session model A -> B invariant", () => {
     );
     assert.equal(session.state.attempt?.phase.type, "running");
 
-    // Settle, then admit the next attempt.
     transport.emit(target, runtimeCursor(3), {
       type: "attempt_settled",
       attempt_id: "a1",
@@ -441,8 +426,6 @@ describe("session model A -> B invariant", () => {
   });
 
   it("presents a model without inventing profiles or reasoning state", () => {
-    // No profile is selectable when none is declared. The client must not
-    // synthesize off/low/medium/high or a reasoning state.
     const alwaysOn = sessionModel("always/always-on", {
       capabilities: {
         inputModalities: ["text"],
@@ -479,7 +462,6 @@ describe("session model A -> B invariant", () => {
   });
 
   it("shows effective capability, not the raw catalog claim", () => {
-    // The catalog claims image input; the runtime cannot represent it yet.
     const narrowed = sessionModel(MODEL_A, {
       capabilities: {
         inputModalities: ["text"],

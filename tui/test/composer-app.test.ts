@@ -348,11 +348,11 @@ test("actual app command overlay uploads selected bytes without losing text orde
   const temp = TempFixture.create("rustx-tui-373-"); t.after(() => temp.cleanup());
   const path = temp.path("selected.txt."); writeFileSync(path, "selected bytes");
   const h = await appHarness(t);
-  h.editor.setText("before\n"); h.input("\x10"); // Ctrl+P command, normal draft stays intact
+  h.editor.setText("before\n"); h.input("\x10");
   h.input(`attach ${path}`); h.input("\r");
   const upload = await nextRequest(h, "session/uploadPrepare", 0);
   assert.deepEqual((upload.params as { files: unknown }).files, [{ name: "selected.txt.", size: 14 }]);
-  h.editor.setText("after"); // typing after the upload action is a separate ordered region
+  h.editor.setText("after");
   const beforeNavigation = { lists: h.transport.log.count("session/list"), attaches: h.transport.log.count("thread/resume") };
   h.input("\x10"); h.input("resume"); h.input("\r");
   await continuation();
@@ -364,7 +364,6 @@ test("actual app command overlay uploads selected bytes without losing text orde
   const status = await nextRequest(h, "session/uploadStatus", h.transport.transportCount("session/uploadStatus"));
   h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt, file: { batch_id: "batch", name: "selected.txt" }, path: "/server/native/path" }] } });
   await continuation(); assert.equal(h.editor.getExpandedText(), "after");
-  // Native projection replacement must leave the editor and receipt untouched.
   const repair = h.session.resync();
   const read = await nextRequest(h, "session/checkpoint", 0);
   h.transport.respond(read.id, {type:'checkpoint', checkpoint:checkpoint(snapshot(),"2")});
@@ -580,7 +579,7 @@ test("actual child A to B navigation rejects late A without Session or control r
   await continuation();
   h.transport.respond(a.id, childObservation(children[0]!, "STALE-A"));
   await continuation();
-  previousView?.handleInput?.("\x1b"); // A stale view callback cannot close B.
+  previousView?.handleInput?.("\x1b");
   assert.ok(h.focus instanceof PopupFrame);
   const rendered = h.focus.render(100).join("\n");
   assert.match(rendered, /ONLY-B/); assert.doesNotMatch(rendered, /STALE-A/);
@@ -662,7 +661,7 @@ test("T15 interaction viewport advances 32 items without changing authoritative 
   const h=await appHarness(t,snapshot({pending_interactions:rows.slice(0,32)}));
   const cut=h.session.checkpoint!;
   cut.collections.push({domain:'pending_interactions',revision:'0',total:'40',loaded:'32',next_offset:'32'});
-  h.input('\x1b[5;5~'); // Ctrl+PageUp is already the first page.
+  h.input('\x1b[5;5~');
   h.input('\x1b[6;5~');
   const request=await nextRequest(h,'conversation/checkpointPage');
   assert.equal((request.params as {offset:number}).offset,32);

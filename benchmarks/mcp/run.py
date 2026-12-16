@@ -152,7 +152,6 @@ async def stop(process, timeout):
     try:
         return await asyncio.wait_for(process.wait(), timeout)
     except TimeoutError:
-        # The process group is dedicated to the measured binary and its children.
         os.killpg(process.pid, signal.SIGKILL)
         await asyncio.wait_for(process.wait(), 3)
         raise TimeoutError("App Server exceeded its shutdown deadline")
@@ -495,7 +494,6 @@ async def main(args):
                    "processes": [], "phases": [], "error": None}
             report["trials"].append(row)
             try:
-                # A bounded total window in addition to individual RPC and shutdown deadlines.
                 trace_dir = (args.trace_processes.resolve() / f"{repetition}-{side}-{mode}"
                              if args.trace_processes else None)
                 async with asyncio.timeout(args.timeout * 12):

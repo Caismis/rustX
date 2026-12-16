@@ -1,57 +1,15 @@
-/**
- * The typed Agent Status presentation.
- *
- * Agent Status is runtime-owned model-visible context, not a conversation
- * speaker. Its canonical message is a hidden `Context(AgentStatus)` User
- * message and stays out of the ordinary transcript; what a reader sees is an
- * *annotation*, drawn subordinate to the turn it belongs to.
- *
- * Everything here reads {@link AgentStatusView.sections} — the runtime's
- * closed typed section vocabulary:
- *
- * ```text
- * temporal               the sampled runtime clock and its timezone
- * background_executions  active executions, with the module's own omission count
- * todo                   the bounded committed task view and its counts
- * ```
- *
- * The runtime also publishes `rendered`, the exact text the model saw. It is
- * diagnostics: this file never parses it, because recovering structure from a
- * model-facing string would make the client a second interpreter of a
- * composition it already receives structurally.
- *
- * One facet model serves both surfaces, so the transcript annotation and
- * `/status` can never drift into two vocabularies:
- *
- * ```text
- * agentStatusFacets     the typed sections, as label/value/detail
- *   -> compact form     ◇ status · 10:42 CST · todo 3 · background 2
- *   -> detail form      /status, one labelled block per section
- * ```
- *
- * Every string a facet produces is bounded. Todo subjects, background tool
- * names, and an unparseable published instant are all externally derived and
- * may be arbitrarily long; a status annotation must stay one short line
- * however narrow the terminal is, and must never reflow the transcript rows
- * around it.
- */
-
 import type {
   AgentStatusView,
   RuntimeClientStatusSection,
 } from "../../protocol/app-server.ts";
 import { role } from "../theme.ts";
 
-/** The glyph that marks contextual runtime metadata, not a speaker. */
 const STATUS_GLYPH = "◇";
 
-/** How much of one externally derived value a facet shows. */
 const VALUE_LIMIT = 64;
 
-/** How much of one externally derived value the detail form shows. */
 const DETAIL_LIMIT = 160;
 
-/** How many background entries the detail form lists before summarizing. */
 const DETAIL_ENTRY_LIMIT = 6;
 
 /**
@@ -137,8 +95,6 @@ function facetOf(
       if (section.current != null) {
         values.push(clip(section.current.content, DETAIL_LIMIT));
       }
-      // Counts restate the runtime's own committed totals; they are never
-      // recomputed from the bounded task list, which may omit entries.
       const counts = [`${section.active_count} active`];
       if (section.completed_count > 0) {
         counts.push(`${section.completed_count} completed`);
@@ -251,13 +207,10 @@ function zonedParts(instant: Date, zone: string): string | undefined {
     }
     return name === undefined ? `${hour}:${minute}` : `${hour}:${minute} ${name}`;
   } catch {
-    // An unknown IANA zone is a runtime fact this client cannot render, not a
-    // reason to fail a transcript render.
     return undefined;
   }
 }
 
-/** Bounds one externally derived value without rewriting it into a lie. */
 function clip(text: string, limit: number): string {
   const flat = text.replace(/\s+/gu, " ").trim();
   const characters = [...flat];

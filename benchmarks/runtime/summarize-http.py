@@ -52,9 +52,6 @@ def sample(path):
         'max_sampled_anon_pss_mib':scaled(max((p['anon_pss_kib'] for p in memory if p['anon_pss_kib'] is not None),default=None),1024),
         'phases':[]}
     if s.get('observer_mode') in OBSERVER_MODES[1:]:
-        # The first in-product endpoint follows module/test-harness loading.
-        # Preserve that runtime delta and expose absolute self counters since
-        # exec separately; never hide startup behind an initialized endpoint.
         start_counters, end_counters = counters(initial), counters(final)
         result.update(startup_self_cpu_ms=start_counters['cpu_ms'],
                       through_cleanup_self_cpu_ms=end_counters['cpu_ms'],

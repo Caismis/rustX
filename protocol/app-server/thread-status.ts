@@ -26,8 +26,6 @@ export class ThreadStatusNotifications {
   private readonly entries = new Map<string,{entry:ThreadStatusEntry;available:boolean;received:number}>();
   private forgottenThrough = 0n;
   private sequence = 0;
-  // Visible proofs can outlive the finite early-notification cache. Receipt
-  // evidence follows those existing objects without retaining their lifetime.
   private receipts = new WeakMap<ThreadStatusEntry,{received:number;revoked:boolean}>();
   checkpoint():number {return this.sequence;}
   latestSince(threadId:string,checkpoint:number,...retained:(ThreadStatusEntry|null|undefined)[]):ThreadStatusEntry|undefined {
@@ -64,15 +62,11 @@ export class ThreadStatusNotifications {
     }
     if(proof&&BigInt(proof.entry.revision)>=BigInt(entry.revision))return proof.available?proof.entry:undefined;
     if(!proof&&BigInt(entry.revision)<this.forgottenThrough)return undefined;
-    // A newer snapshot includes the recovery already certified by the older
-    // available proof. Preserve its cut; this is not a new notification.
     const receipt=proof?.available?this.receipts.get(proof.entry):undefined;
     if(receipt&&!receipt.revoked)this.receipts.set(entry,receipt);
     this.retain(entry,true,0);return entry;
   }
   latest(threadId:string):ThreadStatusEntry|undefined {const proof=this.entries.get(threadId);return proof?.available?proof.entry:undefined;}
-  // Revocation retains the exact revision fence. A late pre-failure event must
-  // not become a new recovery proof merely because the visible status vanished.
   forget(threadId:string,previous?:ThreadStatusEntry|null):void {
     const proof=this.entries.get(threadId);
     const entry=previous?.threadId===threadId?newerThreadStatus(proof?.entry,previous):proof?.entry;

@@ -1,11 +1,3 @@
-/**
- * Runs Save under one umask, in its own process, and prints the mode bits it
- * observed as JSON. The umask is process-global, so the delivery tests change
- * it only here, never in the test runner itself.
- *
- * Usage: node save-under-umask.ts <octal umask> <directory>
- */
-
 import { existsSync, lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deliveryReader } from "./delivery-range.ts";
@@ -19,7 +11,6 @@ process.umask(Number.parseInt(mask, 8));
 const read = deliveryReader(Buffer.alloc(200 * 1024, 0x5a));
 const mode = (path: string) => lstatSync(path).mode & 0o777;
 
-/** Real Save files, observing the staged file's mode at each named boundary. */
 function observed(seen: Record<string, number>, over: Partial<SaveFiles> = {}, onSync?: () => void): SaveFiles {
   let staged = "";
   return {
@@ -50,7 +41,6 @@ function observed(seen: Record<string, number>, over: Partial<SaveFiles> = {}, o
   };
 }
 
-// The umask in force: what an ordinary 0666 creation gets.
 writeFileSync(join(dir, "control"), "", { mode: 0o666 });
 const result: Record<string, unknown> = { control: mode(join(dir, "control")) };
 

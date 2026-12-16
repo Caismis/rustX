@@ -32,8 +32,6 @@ Init ==
 
 InScenario(domain) == scenario = domain /\ UNCHANGED scenario
 
-(* The connection state mutex is held across connect and predecessor close.
-   Close requests cancellation before it can acquire that mutex. *)
 BeginConnect(r) ==
   /\ InScenario("connection")
   /\ state.phase = "idle" /\ state.owner = 0 /\ ~state.closing
@@ -118,9 +116,6 @@ ConnectionNext ==
        FinishStartupCleanup(proven) \/ FinishPredecessorCleanup(proven)
        \/ FinishConnectionClose(proven)
 
-(* Each reader uses the completed catalog through the discovery mutex. The
-   read of the epoch and enqueue poll at the request frontier share the
-   notification's invalidation mutex. *)
 BeginListing(r) ==
   /\ InScenario("catalog")
   /\ state.listing = 0 /\ state.cached # Capture
@@ -160,9 +155,6 @@ CatalogNext ==
        BeginListing(r) \/ CatalogReuse(r) \/ Enqueue(r) \/ RejectObsoleteCapture(r)
   \/ FinishListing \/ CatalogInvalidation \/ ReplaceTransport
 
-(* A retired binding can still be cloned until close is scheduled. A
-   notification already admitted under the read gate can finish while close
-   shuts the service down; the write barrier waits for it. *)
 AcquireLease(r) ==
   /\ InScenario("retirement")
   /\ state.phase = "open" /\ r \notin state.leases
@@ -266,7 +258,6 @@ CompletionHasEvidence ==
     state.phase = "finished" => state.admissionReleased /\ (~state.failure \/ state.recorded)
   ELSE TRUE
 
-(* Failed settlement must be retained and block replacement. *)
 PredecessorFailureBlocksReplacement ==
   IF scenario = "connection" THEN
     state.unproven => /\ state.phase # "connecting" /\ state.phase # "healthy"

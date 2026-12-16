@@ -25,8 +25,6 @@ variable {α β : Type} (headValue : Nat → β) (item : Nat → Option Nat → 
 def normalize (s : Frozen) : β × List α :=
   (headValue s.header, s.keys.map fun k => item k (s.media k))
 
--- A start owns the presentation only at retry zero. A checkpoint replaces
--- both declarations and directory, even if its adopter is a retry.
 inductive ToolEvent where
   | start (retry : Nat) (snapshot : Nat)
   | install (checkpoint : Nat)

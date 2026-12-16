@@ -42,8 +42,6 @@ test('T05/T18 native events follow Applied continuously and DurableOnly stops wi
   const next = live.observed(page('20'), 'live', '1').checkpoint;
   live.reads[1]!.resolve({ type: 'events', after, cursor: { ...after, cursor: '1' }, events: [{ cursor: '1', event: { type:'projection_transition', metadata:{read_cut:next.read_cut,content:[],collections:[]},events:[
     { type: 'message_committed', message: userMessage('20', '20'), transcript_cursor: '20' },
-    // Native C commitment advances its display head; the captured T window is
-    // replaced only by the corresponding source-owned read-domain fact.
     { type: 'read_domains_updated', transcript: next.snapshot.transcript, trace: next.snapshot.trace, todos: next.snapshot.todos, occupancy: next.snapshot.context?.occupancy??null },
   ] } }] }); await live.waitRead(2);
   assert.equal(live.reads[2]!.after?.cursor, '1'); assert.equal(live.reader.page?.entries?.at(-1)?.cursor, '20');

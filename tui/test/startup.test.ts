@@ -1,7 +1,6 @@
 import {threadFor,summaryFor} from '../../protocol/app-server/testing.ts';
 import { followAttachment } from './support/app-server-peer.ts';
 import { checkpoint } from "./support/fixtures.ts";
-/** Startup ownership, driven by explicit wire replies and user selections. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -79,8 +78,6 @@ async function finishFocus(transport: FakeTransport, initial = snapshot(), relea
   const subscribe = await transport.nextPending("session/subscribe");
   transport.respond(subscribe.id, { type: "subscribed", after_cursor: "0" });
   await tick();
-  // App binding (and its footer metadata read) follows both repair and the
-  // explicit intent fence. Tests that hold that fence inspect it here.
   releaseIntent?.();
   await finishFocusMetadata(transport);
 }
@@ -139,8 +136,6 @@ function appFor(t: TestContext, host: AppServerHost, focus: StartupFocus, reconn
   return { app, surfaces, confirmations, commandEntries, hidden, feedback, editor, render: () => surface.render(100).join("\n"), input: (data: string) => input(data) };
 }
 
-/** Replacement Attach and its first subscription are confirmed, but the
- * focus owner's additional repair is separately controlled by the test. */
 async function reconnectInputSurface(t: TestContext, initial = snapshot()) {
   const first = await connected();
   const next = await connected();
@@ -176,8 +171,6 @@ async function reconnectInputSurface(t: TestContext, initial = snapshot()) {
   return { first, next, h, node, previous, reconnect };
 }
 
-/** Drive only public UI controls: Enter after failure, or the real /resume
- * command overlay while attached, then keyboard selection and native metadata. */
 async function selectResumeByKeyboard(h: ReturnType<typeof appFor>, transport: FakeTransport, sessionId: string, node: string, attached = false) {
   if (attached) {
     h.input('\x10');
@@ -227,8 +220,6 @@ async function resumeByKeyboard(h: ReturnType<typeof appFor>, host: AppServerHos
   return target;
 }
 
-/** Author a real structured draft through the command overlay and the exact
- * native upload operation, then stop replacement attachment at its wire cut. */
 async function uploadedReconnectDraft(t: TestContext, tail: string, prefix = 'prefix before selected file\n', laterReplacement?: AppServerHost) {
   const temp = TempFixture.create('rustx-tui-reconnect-upload-');
   t.after(() => temp.cleanup());
@@ -862,7 +853,7 @@ it("unfocused reconnect to empty catalog initializes and reads before explicit c
   assert.equal(next.transport.log.count("initialize"), 1);
   assert.equal(next.transport.log.count("session/list"), 1);
   noControl(first.transport);
-  h.surfaces[0]!.onCreate!(); // retired surface is fenced
+  h.surfaces[0]!.onCreate!();
   await createFromEmpty(h, next.host, next.transport);
   assert.equal(reconnects, 1, "creation does not replace the host");
 });
@@ -907,7 +898,7 @@ it("committed create retires empty authority before failed attach; reopening rea
   for (const method of ["session/delete", "session/unload", "session/detach", "turn/interrupt"]) assert.equal(transport.log.count(method), 0);
   assert.equal(transport.disposed, false, "same host is retained");
 
-  h.input("\r"); // Explicitly reopen resume through the unfocused input path.
+  h.input("\r");
   const createdRow = { ...rows[0]!, id: SESSION_CREATED };
   await catalog(transport, [createdRow]);
   await tick();
@@ -1574,8 +1565,6 @@ it('focus metadata draft ownership: disconnected metadata cannot activate its re
   assert.equal(next.transport.log.count('inbound/queue'), 0);
 });
 
-/** A bound receipt draft P stays cached while a selected unbound Q / R is
- * captured and the returned Session is held at its final observation repair. */
 async function heldReceiptReturn(t: TestContext, captured: boolean, laterReplacement?: AppServerHost) {
   const s = await uploadedReconnectDraft(t, 'P tail before Q.', undefined, laterReplacement);
   const original = await s.complete();

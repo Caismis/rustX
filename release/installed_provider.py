@@ -15,7 +15,6 @@ class InstalledProvider:
 
     def reply(self, body: dict) -> bytes:
         messages = body["messages"]
-        # Chat completions may send content as an array and add runtime notices.
         names = ("web-root", "web-child", "web-fork", "web-resume", "web-fresh", "web-isolated", "terminal-session")
         submission, name = next(
             (index, name) for index, message in reversed(list(enumerate(messages)))

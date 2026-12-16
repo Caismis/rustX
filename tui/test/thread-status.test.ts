@@ -215,7 +215,6 @@ test('catalog eviction preserves an attached Thread proof until detach or native
   await browseColdPages(h,5);
   assert.equal(h.host.attachment(h.target.session_id),h.session);assert.equal(h.session.released,false);
   assert.equal(h.host.threadStatusLabel(threadId),'Idle');assert.equal(h.transport.log.count('thread/read'),1);
-  // Once the attachment ends, only the ordinary 128-entry catalog bound remains.
   if(ending==='detach'){
    const detaching=h.host.detach(h.target.session_id);
    const request=(await h.transport.log.awaitMethod('session/detach'))[0]!;

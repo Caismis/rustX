@@ -139,15 +139,13 @@ async def _shutdown_on_stdin_eof(state: ScenarioRun) -> asyncio.Task[None] | Non
         await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
         )
-    except (ValueError, OSError):  # pragma: no cover - no usable stdin
+    except (ValueError, OSError):
         return
 
     async def watch() -> None:
         await reader.read()
         state.shutdown_requested.set()
 
-    # The caller owns this task for the server lifetime. asyncio retains only
-    # weak task references; an unowned reader can disappear during collection.
     return asyncio.create_task(watch())
 
 
@@ -156,7 +154,7 @@ def _stdin_is_a_pipe() -> bool:
         return False
     try:
         mode = os.fstat(sys.stdin.fileno()).st_mode
-    except (OSError, ValueError):  # pragma: no cover - no usable stdin
+    except (OSError, ValueError):
         return False
     return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
 

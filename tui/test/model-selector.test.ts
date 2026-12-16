@@ -1,11 +1,3 @@
-/**
- * The model selector, driven as a component without a terminal.
- *
- * Everything asserted here is a `CatalogModelView` field the runtime
- * published. The selector must never add a capability, invent a reasoning
- * scale, or reorder a catalog it was handed.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -90,11 +82,6 @@ describe("search", () => {
     );
   });
 
-  /**
-   * Issue #79 asks for fuzzy search over "model reference and useful display
-   * metadata". Each case below matches on a `CatalogModelView` field the
-   * runtime published, and the last one proves the corpus does not fabricate.
-   */
   it("still matches the model reference", () => {
     const component = selector();
     component.setQuery("model-b");
@@ -178,9 +165,6 @@ describe("search", () => {
   });
 
   it("searches only catalog-published facts, never session state", () => {
-    // The corpus is built from the row. `configured` and `effective` are
-    // facts about the session, so they are not searchable row metadata, and
-    // no provider alias is invented from a model reference either.
     const terms = searchTerms(CATALOG[0]!);
     assert.deepEqual(terms, [
       "alpha/model-a",
@@ -215,27 +199,20 @@ describe("search", () => {
     const component = selector();
     component.handleInput("a");
     component.handleInput("b");
-    // Left arrow moves the cursor without changing the filtered catalog.
     component.handleInput("[D");
     component.handleInput("X");
     assert.equal(component.query, "aXb");
-    // Backspace deletes at the cursor, rather than always deleting the last
-    // character as the old selector did.
     component.handleInput("");
     assert.equal(component.query, "ab");
 
-    // Forward delete is also delegated to Input.
     component.handleInput("[3~");
     assert.equal(component.query, "a");
 
-    // Bracketed paste is accepted as one edit and still flows through the
-    // catalog's published-fact filter.
     const pasted = selector();
     pasted.handleInput("[200~beta/model-b[201~");
     assert.equal(pasted.query, "beta/model-b");
     assert.equal(pasted.visibleModels()[0]?.model, "beta/model-b");
 
-    // Pi's undo binding remains available to the same native input object.
     pasted.handleInput("");
     assert.equal(pasted.query, "");
   });
@@ -248,14 +225,11 @@ describe("displayed metadata", () => {
   });
 
   it("renders Model Profiles exactly as the catalog published them", () => {
-    // The row states the *catalog's* fallback and says so in those words, so
-    // it can never be read as the session's current configuration.
     assert.equal(
       profileLine(CATALOG[0]!),
       "catalog profiles (catalog default medium): low (2k out) medium high off",
     );
     assert.equal(profileLine(CATALOG[1]!), "catalog profiles: none");
-    // Sampling presets carry only their authored defaults.
     assert.equal(
       profileLine(
         catalogModel("g/s", {
@@ -268,7 +242,6 @@ describe("displayed metadata", () => {
       ),
       "catalog profiles (catalog default precise): precise creative (1k out)",
     );
-    // No universal off/low/medium/high is invented without profiles.
     assert.equal(
       profileLine(
         catalogModel("g/h", {
@@ -302,16 +275,6 @@ describe("displayed metadata", () => {
 });
 
 describe("model identity distinctions", () => {
-  /**
-   * Four cases the runtime can publish, all of which must survive the UI:
-   *
-   * ```text
-   * A  configured == effective, no attempt
-   * B  configured != effective, no attempt
-   * C  configured == effective, attempt frozen elsewhere
-   * D  configured, effective, and attempt all different
-   * ```
-   */
   function running(model: string) {
     return {
       attemptId: "a1",
@@ -325,7 +288,6 @@ describe("model identity distinctions", () => {
   it("A · compresses configured and effective when they agree", () => {
     const rendered = lines(selector()).join("\n");
     assert.match(rendered, /configured · effective {2}alpha\/model-a/);
-    // With one unambiguous meaning, one unambiguous marker.
     assert.match(rendered, /alpha\/model-a current/);
     assert.ok(!/beta\/model-b current/.test(rendered));
   });
@@ -351,7 +313,6 @@ describe("model identity distinctions", () => {
     ).join("\n");
     assert.match(rendered, /configured {2}alpha\/model-a/);
     assert.match(rendered, /effective {3}beta\/model-b/);
-    // Neither row may claim the ambiguous label.
     assert.ok(!/ current/.test(rendered));
     assert.match(rendered, /alpha\/model-a configured/);
     assert.match(rendered, /beta\/model-b effective/);
@@ -431,8 +392,6 @@ describe("catalog presets are never presented as current configuration", () => {
         },
       }),
     ).join("\n");
-    // The catalog says its fallback is `medium`; the session asked for `high`
-    // and the runtime resolved `low`. Three facts, three distinct statements.
     assert.match(rendered, /catalog default medium/);
     assert.match(rendered, /configured profile {2}high/);
     assert.match(rendered, /effective profile {3}low/);
@@ -445,7 +404,6 @@ describe("catalog presets are never presented as current configuration", () => {
       rendered,
       /configured profile {2}not configured \(the model default applies\)/,
     );
-    // The catalog default is still visible, still labelled as the catalog's.
     assert.match(rendered, /catalog default medium/);
   });
 
@@ -487,11 +445,6 @@ describe("catalog presets are never presented as current configuration", () => {
 });
 
 describe("finite viewport", () => {
-  // Issue #161 blocker regression: the selector must lay out its list inside
-  // the finite body rows PopupFrame allocated, so a selection the user can
-  // move to is always visible — never clipped away by the frame.
-  // Budget 16 is a realistic constrained popup: a 24-row terminal at the
-  // selector's 70% overlay height.
   const manyModels = Array.from({ length: 12 }, (_, index) =>
     catalogModel(`prov/model-${index}`),
   );
@@ -518,28 +471,23 @@ describe("finite viewport", () => {
     const chosen: string[] = [];
     component.onSelect = (model) => chosen.push(model.model);
 
-    // The initial window cannot hold all twelve models at this budget.
     const initial = interiorRows(frame).join("\n");
     assert.doesNotMatch(initial, /model-11/);
 
-    // Move the logical selection well beyond the first viewport.
     for (let index = 0; index < 7; index += 1) component.handleInput("\u001b[B");
     assert.equal(component.selectedModel()?.model, "prov/model-7");
 
     const rows = interiorRows(frame);
     const markerRow = rows.find((line) => line.includes("❯"));
     assert.ok(markerRow?.includes("prov/model-7"), "the selected row is visible and marked");
-    // The selected entry keeps its detail rows when the budget allows them.
     assert.ok(
       rows.some((line) => line.includes("catalog profiles")),
       "the selected entry's detail rows render",
     );
 
-    // Enter selects exactly the visible, marked item.
     component.handleInput("\r");
     assert.deepEqual(chosen, ["prov/model-7"]);
 
-    // Moving back to the beginning shows the first model again.
     for (let index = 0; index < 7; index += 1) component.handleInput("\u001b[A");
     assert.equal(component.selectedModel()?.model, "prov/model-0");
     const back = interiorRows(frame);
@@ -563,7 +511,6 @@ describe("finite viewport", () => {
       rows.every((line) => !line.includes("configured reasoning")),
       "subordinate context yields under constrained height",
     );
-    // The interactive search header is required context and never yields.
     assert.ok(rows.some((line) => line.includes("Search:")));
   });
 });
@@ -617,7 +564,6 @@ describe("keyboard selection", () => {
         line.includes("↑↓ navigate · Enter select · Esc close"),
       ),
     );
-    // The hint is contained: it is not the popup's outer boundary row.
     const hint = framed.findIndex((line) => line.includes("↑↓ navigate"));
     assert.ok(hint > 0 && hint < framed.length - 1);
   });

@@ -141,7 +141,6 @@ RejectDuplicateRetry ==
     /\ UNCHANGED <<tx, branch, durableP, durableU, durableC, durableBoundary, durableTerminalCount,
                    stagedP, stagedU, stagedC, stagedBoundary, faultsLeft, crashesLeft>>
 
-\* Valid terminal stuttering so NoDeadlock passes once settled and duplicate guard verified.
 Done ==
     /\ durableC
     /\ retryRejected

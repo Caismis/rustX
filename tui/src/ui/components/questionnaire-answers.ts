@@ -1,9 +1,3 @@
-/**
- * Pure answer-shape rules and wording of the questionnaire surface: which
- * rows a question offers, how a draft is validated against its declared
- * shape (the exact numeric reading is the shared protocol seam), how bounds
- * and requesters are described. No terminal state lives here.
- */
 import type { AnswerSpecification, FiniteNumberWire, InteractionRequester, OptionSpecification, QuestionSpecification } from "../../protocol/app-server.ts";
 import { exceededAnswerLimit } from "../../../../protocol/app-server/questionnaire.ts";
 import { finiteNumberDecimal, finiteNumberFromWire, readScalarAnswer, type ScalarAnswerRejection } from "../../../../protocol/app-server/number.ts";
@@ -97,8 +91,6 @@ export function scalarValidationError(
     }
     case "number":
     case "integer": {
-      // The shared reading decides syntax, exactness, the canonical domain
-      // and the declared bounds; only the words are this terminal's.
       const reading = readScalarAnswer(answer, value);
       return reading.kind === "answer" ? undefined : scalarRejectionText(answer.type, reading);
     }
@@ -107,7 +99,6 @@ export function scalarValidationError(
   }
 }
 
-/** This terminal's words for one shared machine-readable rejection. */
 function scalarRejectionText(type: "number" | "integer", rejection: ScalarAnswerRejection): string {
   const noun = type === "number" ? "a number" : "a whole number";
   switch (rejection.reason) {

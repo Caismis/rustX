@@ -86,7 +86,6 @@ for (let i=0;i<history+measured;i++) {
   if(observer) observer.firstContentAt=null;
   let content = `benchmark turn ${String(i).padStart(4,'0')}`;
   if (i===0) {
-    // Persist the same two ordered input messages using Pi's native entry API.
     const input = await root.submit({type:'write',entry:{kind:'benchmark.input',model:[{role:'user',content,timestamp:Date.now()}]}},context);
     await input.wait(context);
     content = `<system-reminder>\nTimezone: UTC\nCurrent time: ${MODEL_TIME}\n</system-reminder>`;
@@ -101,7 +100,7 @@ for (let i=0;i<history+measured;i++) {
   } else if (scenario==='stream') {
     for(let delta=0;delta<128;delta++) {
       await control(`observations/await?kind=gate_reached&name=delta-${delta}&timeoutMs=20000`);
-      await new Promise(resolve=>setTimeout(resolve,10)); // identical provider workload pacing
+      await new Promise(resolve=>setTimeout(resolve,10));
       await control(`gates/delta-${delta}/release`,'POST');
     }
   }

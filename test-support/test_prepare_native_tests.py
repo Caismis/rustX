@@ -333,7 +333,6 @@ class ValidationAndStagingTests(unittest.TestCase):
         bin_exe = write_executable(self.root / "target/debug/comp")
         test_exe = write_executable(self.root / "target/debug/build/p/bbb/out/int-bbb")
 
-        # 1. Wrong src_path checkout
         bad_src = [
             artifact_record(
                 pkg_id=self.pkg_id,
@@ -349,7 +348,6 @@ class ValidationAndStagingTests(unittest.TestCase):
         with self.assertRaises(prep.PreparationError):
             prep.collect_package_artifacts(bad_src, self.pkg_id, self.manifest, self.all_targets)
 
-        # 2. Incomplete binary set & missing ordinary library
         libs, bins, harnesses = prep.collect_package_artifacts(
             [
                 artifact_record(
@@ -370,7 +368,6 @@ class ValidationAndStagingTests(unittest.TestCase):
         with self.assertRaises(prep.PreparationError):
             prep.validate_coherence({"comp": self.bin_src, "other": self.bin_src}, bins, harnesses)
 
-        # 3. Feature mismatch
         bin_row = artifact_record(
             pkg_id=self.pkg_id,
             manifest_path=self.manifest,
@@ -396,7 +393,6 @@ class ValidationAndStagingTests(unittest.TestCase):
         with self.assertRaises(prep.PreparationError):
             prep.validate_coherence(self.bin_targets, {"comp": bin_row}, [test_row])
 
-        # 4. Profile & debuginfo mismatch (including ordinary lib vs bin vs test)
         release_test_row = artifact_record(
             pkg_id=self.pkg_id,
             manifest_path=self.manifest,
@@ -576,8 +572,6 @@ class RealCargoIntegrationTests(unittest.TestCase):
             self.host_triple,
         ]
 
-        # 1. Without preparation, Cargo builds under custom-build-dir without
-        # staging `companion` beside the harness, so executing fails clearly.
         subprocess.run([*base_args, "--no-run"], cwd=self.root, env=env, check=True)
         unprepared = subprocess.run(
             [*base_args, "--", "--nocapture"],
@@ -590,8 +584,6 @@ class RealCargoIntegrationTests(unittest.TestCase):
         self.assertNotEqual(unprepared.returncode, 0)
         self.assertIn("failed to exec", unprepared.stdout + unprepared.stderr)
 
-        # 2. With `prepare_native_tests.py`, the exact feature/target binary is
-        # staged beside the emitted harness and executes cleanly.
         with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(custom_target)}):
             binaries, harnesses = prep.prepare(
                 ["prepare_native_tests.py", "--", *base_args, "--no-run"],
@@ -672,7 +664,6 @@ class RealCargoIntegrationTests(unittest.TestCase):
         self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
         self.assertIn("OBSERVED=COMPANION_OK:default:debug", prepared.stdout)
 
-        # Second invocation sees fresh=True on ordinary library without rebuilding.
         bin_records = prep.run_cargo_json(
             ["cargo", "build", "--bins", "--profile=test", "--message-format=json", "--target-dir", str(custom_target)],
             self.root,
@@ -740,7 +731,6 @@ fn upstream_unused_warning_witness() {}
             self.assertEqual(len(harnesses), 1)
             self.assertIn("upstream_unused_warning_witness", stderr_ok.getvalue())
 
-            # A failing compilation relays the compiler error and fails preparation.
             (upstream_dir / "src/lib.rs").write_text(
                 "pub fn ok() -> &'static str { missing_symbol_in_upstream }\n",
                 encoding="utf-8",

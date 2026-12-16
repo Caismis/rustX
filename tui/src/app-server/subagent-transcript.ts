@@ -5,7 +5,6 @@ import { attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-i
 import { deferredAttemptIdentities } from '../presentation/message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { deferredJournalFields as nativeJournalFields } from './journal-fields.ts';
-/** Disposable Child observation and one bounded historical/content viewport. */
 import { ChildObservation } from '../../../protocol/app-server/child-observation.ts';
 import { ContentCache } from '../../../protocol/app-server/content-cache.ts';
 import { replaceFromSnapshot } from '../presentation/projection.ts';
@@ -111,7 +110,6 @@ export class SubagentTranscript {
     const frontier=message?.collections[index]??(selected.head?.content.type==='tool'?selected.head.record.collections[index]:undefined);if(!selected.page||frontier?.domain!==domain)return;
     const advertisedContinuation=selected.collection?.domain===domain&&selected.collection.next_offset===String(offset)||frontier.next_offset===String(offset);
     this.#contentRead++;this.#content=undefined;
-    // A new collection selection retires held pages before its physical response.
     const operation={};this.#collectionOperation=operation;
     const current=()=>this.#ownsInspection(selected)&&this.#collectionOperation===operation;
     try {const page=await this.#session.agentInspectionPage(selected.agent,selected.page.read_cut,domain,offset,current);

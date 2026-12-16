@@ -1,32 +1,3 @@
-/**
- * The OS process lifecycle of a TUI-owned App Server child.
- *
- * This owner is deliberately thin. It spawns `rustx app-server --listen stdio`,
- * exposes its three standard streams, keeps a bounded tail of stderr, and
- * observes exit. It knows nothing about the App Server protocol, allocates no
- * request ids, and never inspects a byte of stdout.
- *
- * ```text
- * stdout  protocol only  -> JSONL App Server messages
- * stderr  diagnostics only -> bounded tail, never parsed as protocol
- * ```
- *
- * That separation is the contract, not a convention: stderr is read into a
- * bounded buffer by this class and is never handed to the protocol decoder, so
- * no amount of child logging can corrupt a protocol record.
- *
- * The launch flags bind **process-level user configuration** — the canonical
- * user TOML, the model catalog, the runtime root. They are not Session
- * settings: a Session's cwd and project configuration come from
- * `thread/start`, and launch cwd is never substituted for Session cwd. This
- * client never reads or interprets any of those files; they are Rust-owned
- * authorities, and reading them here would create a second one.
- *
- * Environment: the child inherits the intended parent environment so rustX
- * performs its own credential resolution. No credential is ever read,
- * resolved, defaulted, or logged on this side.
- */
-
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
@@ -99,9 +70,6 @@ export function appServerArguments(launch: AppServerLaunchOptions): string[] {
   for (const root of launch.localSessionRoots ?? []) {
     argv.push("--local-session-root", root);
   }
-  // This TUI spawned the child and owns its pipes, so it is the stdio owner
-  // the native process may delegate committed-delivery access to. The grant
-  // is this composition choice; no request field or client name confers it.
   argv.push("--listen", "stdio");
   return argv;
 }
@@ -134,7 +102,6 @@ export class AppServerChild {
     this.#child.stderr.on("data", (chunk: Buffer) => {
       this.#appendStderr(chunk);
     });
-    // A diagnostics stream must never crash the client.
     this.#child.stderr.on("error", () => {});
     this.#child.stdin.on("error", () => {});
 
@@ -146,8 +113,6 @@ export class AppServerChild {
     const argv = appServerArguments(options.launch);
     const child = spawn(options.binary, argv, {
       cwd: options.cwd,
-      // The child performs its own credential resolution from this
-      // environment. TypeScript never reads a credential out of it.
       env: options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
@@ -257,10 +222,6 @@ export class AppServerChild {
       this.#child.on("exit", (code, signal) => {
         settle({ code, signal });
       });
-      // A spawn failure (a missing or non-executable binary) emits `error`
-      // and never `exit`. Listening explicitly keeps the failure a resolved
-      // exit rather than an unhandled rejection, so callers waiting on the
-      // process still settle — and the reason survives for the diagnostic.
       this.#child.on("error", (cause: Error) => {
         settle({ code: null, signal: null, spawnError: cause.message });
       });
@@ -285,7 +246,6 @@ export class AppServerChild {
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
-    // A pending grace timer must never hold the process open.
     timer.unref?.();
   });
 }

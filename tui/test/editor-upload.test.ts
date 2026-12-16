@@ -87,7 +87,6 @@ it('TUI refuses an ambiguous restored edit without inbound/queue and retains the
   t.mock.method(CommandDispatcher.prototype, 'submit', async () => ({
     kind: 'focus_session' as const, sessionId: 'destination', editorContent: draft,
   }));
-  // Keep real editor input/submission mechanics; terminal I/O is irrelevant.
   t.mock.method(TUI.prototype, 'start', () => {});
   t.mock.method(TUI.prototype, 'stop', () => {});
   t.mock.method(TUI.prototype, 'requestRender', () => {});
@@ -101,7 +100,6 @@ it('TUI refuses an ambiguous restored edit without inbound/queue and retains the
   const app = new RustxTuiApp({ host, session, sessionSettings: { cwd: '/work/project' } });
   const running = app.run();
   try {
-    // Drive the actual editor selected by app.run().
     editor = focusedEditor!;
     editor.setText('/fork');
     editor.handleInput('\r');

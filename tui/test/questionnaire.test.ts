@@ -57,14 +57,12 @@ function questionnaire(): QuestionnaireSpecification {
   };
 }
 
-/** The native `ask_user_question` requester: built-in, never labelled as MCP. */
 const NATIVE_REQUESTER: InteractionRequester = {
   tool_id: "tool-ask-user",
   tool_name: "ask_user_question",
   origin: "builtin",
 };
 
-/** An MCP-served tool's requester, carrying its canonical server identity. */
 const MCP_REQUESTER: InteractionRequester = {
   tool_id: "mcp:github:create_issue",
   tool_name: "create_issue",
@@ -112,7 +110,6 @@ function focusCustom(view: QuestionnaireOverlay, optionCount: number): void {
   }
 }
 
-/** The DEL byte a terminal sends for Backspace. */
 const BACKSPACE = "\u007f";
 
 function submitSingle(view: QuestionnaireOverlay): void {
@@ -661,9 +658,6 @@ describe("QuestionnaireOverlay", () => {
     assertBounded(review, 120, 14);
     assert.ok(review.some((line) => line.includes("›") && line.includes("Submit")));
   });
-  // -------------------------------------------------------------------------
-  // The typed question vocabulary (Issue #242)
-  // -------------------------------------------------------------------------
 
   function typedOverlay(
     specification: QuestionnaireSpecification,
@@ -742,9 +736,6 @@ describe("QuestionnaireOverlay", () => {
         answer: { type: "integer", minimum: "1", maximum: "5" },
       }],
     };
-    // A fractional value is not an integer: the surface says so concisely and
-    // refuses to submit, keeping the user inside the interaction. Nothing here
-    // can fail the enclosing MCP invocation.
     let submitted: QuestionnaireResponse | undefined;
     const fractional = typedOverlay(integerQuestionnaire, MCP_REQUESTER, (response) => {
       submitted = response;
@@ -753,15 +744,12 @@ describe("QuestionnaireOverlay", () => {
     assert.match(plainText(fractional.render(80).join("\n")), /Enter a whole number\./);
     submitSingle(fractional);
     assert.equal(submitted, undefined, "an invalid draft never submits");
-    // The blocked submission returns focus to the offending question and names
-    // it on the review surface.
     fractional.handleInput("\t");
     assert.match(
       plainText(fractional.render(80).join("\n")),
       /Correct Attempts before submitting\./,
     );
 
-    // Out of range is refused too, with the request's own bound explained.
     const outOfRange = typedOverlay(integerQuestionnaire, MCP_REQUESTER, () => {
       assert.fail("an out-of-range draft never submits");
     });
@@ -784,8 +772,6 @@ describe("QuestionnaireOverlay", () => {
   });
 
   it("keeps an exact whole number above the JavaScript safe range", () => {
-    // The entire legal answer set lies above 2^53, so a client that stored the
-    // draft as a JavaScript number could not represent a single valid answer.
     const ledgerQuestionnaire: QuestionnaireSpecification = {
       questions: [{
         question: "Which ledger entry?",
@@ -811,12 +797,9 @@ describe("QuestionnaireOverlay", () => {
           answers: [{ question_index: 0, answer: { type: "integer", value: { value: exact } } }],
         },
       }, `${exact} must survive the client unchanged`);
-      // The proof that no JavaScript number was ever the authority: `Number`
-      // cannot even hold these values, so a rounded draft would differ here.
       assert.notEqual(String(Number(exact)), exact);
     }
 
-    // Bounds are compared exactly at that magnitude, one step out on each side.
     for (const outside of ["9007199254740991", "9223372036854775808"]) {
       const view = typedOverlay(ledgerQuestionnaire, MCP_REQUESTER, () => {
         assert.fail(`${outside} is outside the declared range`);
@@ -835,7 +818,6 @@ describe("QuestionnaireOverlay", () => {
       submitSingle(view);
     }
 
-    // The widest question accepts both 64-bit extremes.
     const widest: QuestionnaireSpecification = {
       questions: [{
         question: "Which offset?",
@@ -859,7 +841,6 @@ describe("QuestionnaireOverlay", () => {
         { type: "integer", value: { value: extreme } },
       );
     }
-    // One step past the domain overflows and is refused.
     const overflow = typedOverlay(widest, MCP_REQUESTER, () => {
       assert.fail("an out-of-domain integer never submits");
     });
@@ -925,19 +906,12 @@ describe("QuestionnaireOverlay", () => {
         /represent exactly/,
         `${draft} must be refused`,
       );
-      // Refused at the gate, not merely annotated: `submitSingle` walks to the
-      // review tab and presses Enter, and the `onSubmit` above would fire. The
-      // blocked submission returns focus to the offending question and names
-      // it back on the review surface.
       submitSingle(view);
       view.handleInput("\t");
       assert.match(
         plainText(view.render(80).join("\n")),
         /Correct Amount before submitting\./,
       );
-      // The defect this closes, stated directly: `Number` collapses every one
-      // of these onto 2^53, so a client that converted before checking could
-      // no longer tell which integer the user had typed.
       assert.equal(
         Math.abs(Number(draft)),
         9007199254740992,
@@ -960,8 +934,6 @@ describe("QuestionnaireOverlay", () => {
       ["-9007199254740992", -9007199254740992],
       ["-9007199254740992.0", -9007199254740992],
       ["-9.007199254740992e15", -9007199254740992],
-      // Exponent syntax is not itself suspicious: an ordinary integral value
-      // written with it must still submit the integer it denotes.
       ["1.5e3", 1500],
       ["1500.0", 1500],
       ["-2.5e+4", -25000],
@@ -1021,10 +993,6 @@ describe("QuestionnaireOverlay", () => {
         },
       }],
     };
-    // 2^53 + 1 rounds *down* into range, so a client that compared the rounded
-    // value against `maximum` would report a value inside the bounds and
-    // submit it. Admissibility to the domain is settled first, so the user is
-    // told the real reason instead.
     const inexact = typedOverlay(bounded, MCP_REQUESTER, () => {
       assert.fail("an inexact draft never submits, in range or not");
     });
@@ -1034,7 +1002,6 @@ describe("QuestionnaireOverlay", () => {
     assert.doesNotMatch(rendered, /at most/);
     submitSingle(inexact);
 
-    // An exact value outside the bounds still gets the range message.
     const high = typedOverlay(bounded, MCP_REQUESTER, () => {
       assert.fail("an out-of-range draft never submits");
     });
@@ -1076,7 +1043,6 @@ describe("QuestionnaireOverlay", () => {
     assert.equal(readNumberDraft(String(two63)).kind, "inexact");
     assert.deepEqual(readNumberDraft("9223372036854775808"), { kind: "value", value: two63 });
 
-    // The one admissible answer submits, as the exact bits of 2^63.
     let submitted: QuestionnaireResponse | undefined;
     const exact = typedOverlay(pinned, MCP_REQUESTER, (response) => {
       submitted = response;
@@ -1132,8 +1098,6 @@ describe("QuestionnaireOverlay", () => {
       }],
     };
 
-    // Untouched: the question is simply unanswered, and a questionnaire with
-    // no answers at all is a decline, not an empty-string submission.
     let untouched: QuestionnaireResponse | undefined;
     const idle = typedOverlay(optional, MCP_REQUESTER, (response) => {
       untouched = response;
@@ -1141,14 +1105,11 @@ describe("QuestionnaireOverlay", () => {
     submitSingle(idle);
     assert.deepEqual(untouched, { type: "submitted", value: { answers: [] } });
 
-    // Explicitly committed with Enter on the field: a real `Text("")`.
     let committed: QuestionnaireResponse | undefined;
     const explicit = typedOverlay(optional, MCP_REQUESTER, (response) => {
       committed = response;
     });
     explicit.handleInput("\r");
-    // The review surface names the committed empty answer rather than showing
-    // the question as unanswered.
     explicit.handleInput("\t");
     assert.match(plainText(explicit.render(80).join("\n")), /\(empty\)/);
     explicit.handleInput("\r");
@@ -1159,8 +1120,6 @@ describe("QuestionnaireOverlay", () => {
       },
     });
 
-    // Typed and then erased is the same explicit empty answer: the user who
-    // cleared their draft answered, they did not un-answer.
     let erased: QuestionnaireResponse | undefined;
     const cleared = typedOverlay(optional, MCP_REQUESTER, (response) => {
       erased = response;
@@ -1175,7 +1134,6 @@ describe("QuestionnaireOverlay", () => {
       },
     });
 
-    // Non-empty text is unaffected by the presence bit.
     let typed: QuestionnaireResponse | undefined;
     const filled = typedOverlay(optional, MCP_REQUESTER, (response) => {
       typed = response;
@@ -1201,7 +1159,6 @@ describe("QuestionnaireOverlay", () => {
     const view = typedOverlay(required, MCP_REQUESTER, () => {
       assert.fail("an empty answer never submits below a positive minimum");
     });
-    // Committing the empty field is refused, and the user stays here.
     view.handleInput("\r");
     assert.match(plainText(view.render(80).join("\n")), /Enter at least 1 characters\./);
     submitSingle(view);
@@ -1254,7 +1211,6 @@ describe("QuestionnaireOverlay", () => {
     );
     const rendered = plainText(view.render(80).join("\n"));
     assert.doesNotMatch(rendered, /Type something\./);
-    // Only the two declared rows exist: moving down twice cannot leave them.
     view.handleInput("\u001b[B");
     view.handleInput("\u001b[B");
     const focused = view.render(80).filter((line) => plainText(line).includes("›"));
@@ -1289,12 +1245,10 @@ describe("QuestionnaireOverlay", () => {
     );
     assert.match(plainText(view.render(80).join("\n")), /Select exactly 2/);
 
-    // One selection is below the declared minimum: submission is blocked.
     view.handleInput(" ");
     submitSingle(view);
     assert.equal(submitted, undefined);
 
-    // A third selection is refused client-side rather than silently sent.
     view.handleInput("\u001b[B");
     view.handleInput(" ");
     view.handleInput("\u001b[B");
@@ -1312,10 +1266,6 @@ describe("QuestionnaireOverlay", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The Number input boundary (Issue #242)
-// ---------------------------------------------------------------------------
-
 describe("readNumberDraft", () => {
   it("reads the value a decimal spelling denotes, not the value Number() lands on", () => {
     // The runtime's Number domain is the finite binary64. A *fractional*
@@ -1325,7 +1275,6 @@ describe("readNumberDraft", () => {
     // never on the spelling: `9007199254740993`, `9007199254740993.0` and
     // `9.007199254740993e15` are one case, decided identically.
     const cases: Array<[draft: string, expected: number | "malformed" | "not-finite" | "inexact"]> = [
-      // Plain integers, either side of the 2^53 frontier.
       ["0", 0],
       ["-0", -0],
       ["1", 1],
@@ -1342,15 +1291,12 @@ describe("readNumberDraft", () => {
       ["9007199254740993.0", "inexact"],
       ["-9007199254740993.0", "inexact"],
       ["9007199254740993.00000", "inexact"],
-      // And with an exponent, in both directions.
       ["9.007199254740991e15", 9007199254740991],
       ["9.007199254740992e15", 9007199254740992],
       ["9.007199254740993e15", "inexact"],
       ["-9.007199254740993e15", "inexact"],
       ["90071992547409930e-1", "inexact"],
       ["900719925474099300e-2", "inexact"],
-      // The rule generalises past 2^53: exactness is the odd part fitting in
-      // 53 bits, so 2^53 + 2 is exact and 2^54 + 1 is not.
       ["9007199254740994", 9007199254740994],
       ["9007199254740994.0", 9007199254740994],
       ["18014398509481984", 18014398509481984],
@@ -1365,21 +1311,18 @@ describe("readNumberDraft", () => {
       [".5", 0.5],
       ["1.", 1],
       ["-2.5e+4", -25000],
-      // Exponent syntax on an integral value is ordinary, not suspicious.
       ["1.5e3", 1500],
       ["1500.0", 1500],
       ["1e3", 1000],
       // A fraction that is not whole is never subject to the whole-number
       // rule, even where its nearest binary64 happens to be an integer.
       ["9007199254740992.4", 9007199254740992],
-      // Beyond the finite range.
       ["1e400", "not-finite"],
       ["-1e400", "not-finite"],
       // Zero absorbs any exponent, and an underflowing fraction is the
       // nearest binary64 like every other fraction.
       ["0e999999999", 0],
       ["1e-999999999999", 0],
-      // The syntax refused before any of this runs, unchanged by this repair.
       ["", "malformed"],
       [".", "malformed"],
       ["-", "malformed"],
@@ -1436,10 +1379,6 @@ describe("readNumberDraft", () => {
     }
   });
 });
-
-// ---------------------------------------------------------------------------
-// The shared numeric contract (Issue #487): one reading for Web and terminal
-// ---------------------------------------------------------------------------
 
 describe("shared numeric answer contract", () => {
   it("refuses inexact whole numbers however spelled and accepts exact or fractional values", () => {

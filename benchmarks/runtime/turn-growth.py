@@ -209,13 +209,9 @@ class Server:
 
 async def scenario(a, kind, out):
     out.mkdir()
-    # Never put the workspace inside the repository/evidence tree: native
-    # tool change recording would include growing evidence and repo artifacts.
     workspace_owner = tempfile.TemporaryDirectory(prefix='rustx-turn-growth-workspace-')
     workspace = Path(workspace_owner.name)
     if a.git_workspace_source:
-        # A real committed source tree, without sharing its index or objects.
-        # Stream the archive to tar instead of retaining repository bytes.
         with subprocess.Popen(['git', '-C', str(a.git_workspace_source.resolve()),
                                'archive', 'HEAD'], stdout=subprocess.PIPE) as archive:
             subprocess.run(['tar', '-xf', '-', '-C', str(workspace)],
@@ -255,8 +251,6 @@ async def scenario(a, kind, out):
     try:
         ready = json.loads(await asyncio.wait_for(provider.stdout.readline(), 30))
         base = f"http://127.0.0.1:{ready['port']}"
-        # Preauthorize only the isolated deterministic mutation fixture. This is
-        # a top-level current setting, never a legacy native_tools overlay.
         permission = 'approval_mode = "full_access"\n' if a.git_workspace_mutations else ''
         (out / 'rustx.toml').write_text(f'''{permission}[agent]
 [agent.tools]
@@ -369,8 +363,6 @@ shutdown_deadline_seconds = 30
                 if turn in a.reopen:
                     snapshot = out / f'cut-{turn}.sqlite'
                     db = next(server.runtime.rglob(f'sessions/{session}/store.sqlite'))
-                    # Capture a transaction-consistent cut. The hot server
-                    # remains resident; a separate process opens its copy.
                     source = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
                     destination = sqlite3.connect(snapshot)
                     source.backup(destination)
@@ -417,8 +409,6 @@ shutdown_deadline_seconds = 30
             git_after = git_identity(workspace)
             assert git_before == git_after, (git_before, git_after)
             write(out / 'git-unchanged.json', {'before': git_before, 'after': git_after})
-        # Avoid serializing the provider's O(N^2) request report through its
-        # control endpoint. Shutdown is a signal; its local report is compact.
         def shutdown():
             with urllib.request.urlopen(urllib.request.Request(base + '/__control/shutdown', data=b''), timeout=60) as response:
                 while response.read(1024 * 1024):

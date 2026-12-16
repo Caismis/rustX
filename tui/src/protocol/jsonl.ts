@@ -127,9 +127,6 @@ export class JsonlDecoder {
    */
   push(chunk: Buffer): unknown[] {
     this.#assertUsable();
-    // Concatenating only up to the bound would corrupt a record that is
-    // legitimately near the limit, so append first and check the *unterminated*
-    // prefix below; the appended chunk itself is a fixed-size read.
     this.#buffer =
       this.#buffer.byteLength === 0
         ? chunk
@@ -148,7 +145,6 @@ export class JsonlDecoder {
       records.push(this.#decodeRecord(payload));
     }
 
-    // No LF in what remains: the partial record must still respect the bound.
     if (this.#buffer.byteLength > this.#maxRecordBytes) {
       this.#failed = true;
       throw new JsonlFramingError(
@@ -188,13 +184,11 @@ export class JsonlDecoder {
   }
 
   #decodeRecord(raw: Buffer): unknown {
-    // Remove exactly one CR immediately before the terminating LF.
     const payload =
       raw.byteLength > 0 && raw[raw.byteLength - 1] === CR
         ? raw.subarray(0, raw.byteLength - 1)
         : raw;
 
-    // The bound applies to the record as framed, CR included.
     if (raw.byteLength > this.#maxRecordBytes) {
       this.#failed = true;
       throw new JsonlFramingError(
@@ -205,8 +199,6 @@ export class JsonlDecoder {
     }
 
     const text = payload.toString("utf8");
-    // `toString` is lossy: it substitutes U+FFFD rather than failing, so an
-    // invalid sequence is detected by re-encoding and comparing lengths.
     if (Buffer.byteLength(text, "utf8") !== payload.byteLength) {
       this.#failed = true;
       throw new JsonlFramingError(

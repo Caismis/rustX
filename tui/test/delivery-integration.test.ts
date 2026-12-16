@@ -141,7 +141,6 @@ async function deliver(host: AppServerHost, cwd: string, fixture: Fixture, provi
     await until(() => session.state.attempt?.phase.type === "settled", "the present turn settles");
     return session;
   } catch (error) {
-    // Failure-only evidence; do not repair, restamp a cut, or change execution.
     fixture.retainFailure = true;
     let budget = 16 * 1024;
     const print = (label: string, value: unknown) => {
@@ -165,7 +164,6 @@ async function deliver(host: AppServerHost, cwd: string, fixture: Fixture, provi
   } finally { stop(); }
 }
 
-/** Exercise the actual /content reader for a selected deferred Tool result. */
 async function loadCommittedMetadata(host: AppServerHost, session: AppServerSession, cwd: string, tool: CorrelatedTool): Promise<CorrelatedTool> {
   if (!tool.committedResultDeferred) {
     assert.ok(tool.committedResult, "the finite native C result is already loaded");
@@ -191,13 +189,9 @@ async function loadCommittedMetadata(host: AppServerHost, session: AppServerSess
   assert.equal(metadata.tool_call_id, tool.callId);
   assert.equal(metadata.tool_id, tool.toolId);
   assert.ok(Number.isSafeInteger(metadata.result.duration_ms) && metadata.result.duration_ms >= 0);
-  // This schema-owned native clock field is exact in the canonical bytes;
-  // only its typed presentation uses decimal text. Opaque fields stay intact.
   return {...tool,committedResult:{...metadata.result,duration_ms:String(metadata.result.duration_ms)},committedResultDeferred:false};
 }
 
-/** The same real carrier exposes a finite Tool head and original frozen Definition.
- * Neither explicit inspection nor a selected field read may ask the model again. */
 async function inspectPresentDefinition(host:AppServerHost,session:AppServerSession,cwd:string,provider:ProviderEmulator) {
   const before=(await provider.requests()).length;
   const {page}=await host.client.call('session/trace',{target:session.target,limit:32,records:[]},'trace');
@@ -226,8 +220,6 @@ async function inspectPresentDefinition(host:AppServerHost,session:AppServerSess
   const schema=original.input_schema;
   assert.ok(schema&&typeof schema==='object'&&'truncated' in schema&&'value' in schema);assert.equal(schema.truncated,false);
   const value=schema.value;
-  // Present never requests escalation. Inspect the exact frozen business
-  // schema and compare it with the schema sent to the provider.
   assert.ok(value && typeof value === 'object' && 'properties' in value && 'required' in value);
   assert.deepEqual(value.required, ['files']);
   const properties = value.properties;
@@ -276,7 +268,6 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
       assert.equal(session.deliveryAccess, true, "the owned stdio child delegates delivery access");
       const requests = (await provider.requests()).length;
 
-      // The card and /files consume the same committed typed facts.
       const correlation = correlateTools(session.state);
       const present = [...correlation.byCallId.values()].find((tool) => tool.toolId === "tool-present");
       assert.ok(present?.resultCommitted, `the presented card reads the committed canonical result: ${JSON.stringify({
@@ -332,7 +323,6 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
       await saveDelivery(session.deliveryRanges(data), copy);
       assert.deepEqual(readFileSync(copy), LARGE_BYTES);
 
-      // Cancellation after the read and before the write leaves nothing.
       const abort = new AbortController();
       const cancelled = fixture.temp.path("saved/cancelled.md");
       const readReport = session.deliveryRanges(report);
@@ -344,9 +334,6 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
       assert.equal(existsSync(cancelled), false);
       assert.deepEqual(readdirSync(fixture.temp.path("saved")).sort(), ["data set.csv", "large.csv", REPORT].sort(), "no staging left behind");
 
-      // Request-scoped cancellation over the real protocol: the native
-      // request answers exactly once (bytes only if its publication won),
-      // and the connection stays healthy for the next read.
       const owner = new AbortController();
       const racing = session.readDelivery(report, owner.signal).then(
         () => "published",
@@ -356,7 +343,6 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
       assert.ok(["published", "cancelled"].includes(await racing as string));
       assert.deepEqual(Buffer.from((await session.readDelivery(report)).data, "base64"), REPORT_BYTES);
 
-      // Open: native location, verified against this client's own leaf.
       const launches: string[][] = [];
       const opened = await openDelivery(() => session.locateDelivery(report), {
         sharedHost: true,
@@ -449,7 +435,6 @@ describe("committed deliveries through a remote WebSocket App Server", { skip: S
       token: "wrong-transport-token",
     }), (error: unknown) => error instanceof TransportClosedError && error.reason === "handshake_failed");
     const requests = (await provider.requests()).length;
-    // A reconnecting authorized client resumes the same committed history.
     const trusted = await AppServerHost.connectRemote({
       endpoint: server.endpoint,
       token: TRANSPORT_TOKEN,
@@ -465,7 +450,6 @@ describe("committed deliveries through a remote WebSocket App Server", { skip: S
       assert.deepEqual(readFileSync(destination), REPORT_BYTES);
       assert.equal(statSync(destination).mode & 0o777, 0o600, "private to this user, whatever the umask");
       assert.deepEqual(readdirSync(fixture.temp.path(".")).filter((name) => name.startsWith(".rustx-save-")), [], "no staging left behind");
-      // A remote server path is never interpreted as a local one.
       await assert.rejects(openDelivery(() => assert.fail("no location is requested remotely"), {
         sharedHost: trusted.ownership === "owned_child",
         opener: "fake-opener",

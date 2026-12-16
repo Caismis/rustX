@@ -1,6 +1,5 @@
 import type { SourceTarget, WorkflowAnalysisQuery, WorkflowAnalysisReport } from './v96.ts';
 
-/** Wire-default normalization only; scope and type proofs remain native. */
 function queryIdentity(query: WorkflowAnalysisQuery | null | undefined): unknown {
   return query == null ? null : { ...query, search: query.search ?? '', reference: query.reference ?? null,
     consumer: { ...query.consumer, path: query.consumer.path ?? [] } };

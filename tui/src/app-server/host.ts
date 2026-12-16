@@ -70,7 +70,6 @@ import { TransportClosedError } from "./transport.ts";
  * Established by construction, never inferred afterwards.
  */
 export type ProcessOwnership =
-  /** This TUI spawned the App Server and must end it on exit. */
   | "owned_child"
   /** Someone else runs the App Server; this TUI only ever disconnects. */
   | "external";
@@ -113,17 +112,6 @@ export interface AppServerHostComposition {
   child?: AppServerChild;
 }
 
-/**
- * The Session a notification addresses, if it addresses one.
- *
- * Session notifications do not all address a Session through an attachment
- * target: configuration application is scoped by Session, and
- * `session/summaryInvalidated` (Issue #386) is addressed by Session identity
- * alone, because durable Session metadata belongs to the Session rather than
- * to whichever Conversation of it a client displays. A source-scoped
- * notification (`configuration/sourceRepairChanged`, Issue #464) addresses a
- * configuration source and no Session at all.
- */
 function sessionIdOf(notification: Notification): string | undefined {
   switch (notification.method) {
     case "configuration/changed":
@@ -215,7 +203,7 @@ export class AppServerHost {
           if(!this.client.metadataAvailable)continue;
           const id=this.#pendingStatusReads.values().next().value!;
           this.#pendingStatusReads.delete(id);
-          try {await this.#readThreadStatus(id);}catch { /* The exact read owns proof revocation. */ }
+          try {await this.#readThreadStatus(id);}catch {  }
         }
         if(this.#statusUnsynchronized&&!this.client.closed){
           this.#statusUnsynchronized=false;
@@ -298,10 +286,6 @@ export class AppServerHost {
     this.ownership = ownership;
     this.#child = child;
 
-    // One subscription routes every notification. A Session notification names
-    // its full attachment target; each attachment decides whether that target
-    // is its own, so a superseded incarnation cannot reach its replacement.
-    // Source-scoped notices go to the host's source observations instead.
     client.onNotification((notification) => {
       if(notification.method==='thread/status/changed') {
         if(!this.#statusNotifications.observe(notification.params))return;
@@ -337,8 +321,6 @@ export class AppServerHost {
       output: child.stdin,
       label: `stdio ${child.command}`,
     });
-    // A child that dies settles pending requests with the real process cause
-    // rather than a bare EOF — and still only as a process fact.
     void child.wait().then((exit) => {
       transport.reportProcessExit(exit.code, exit.signal, exit.spawnError);
     });
@@ -348,7 +330,6 @@ export class AppServerHost {
       options.signal?.throwIfAborted();
       return new AppServerHost({ client, ownership: "owned_child", child });
     } catch (error) {
-      // The child is ours, so a failed handshake must not leave it running.
       const stderr = child.stderrTail().text.trim();
       child.requestShutdown();
       child.closeStdin();
@@ -376,7 +357,6 @@ export class AppServerHost {
       const client = await AppServerClient.initialize({ transport });
       return new AppServerHost({ client, ownership: "external", endpoint: options.endpoint });
     } catch (error) {
-      // Only this client's socket is closed. The server keeps running.
       transport.close();
       throw error;
     }
@@ -396,10 +376,6 @@ export class AppServerHost {
       }, combined);
     } finally { this.#exports.delete(abort); }
   }
-
-  // -------------------------------------------------------------------------
-  // Configuration source repair observations (Issue #464)
-  // -------------------------------------------------------------------------
 
   /** The App Server authority this connection negotiated; read-only. */
   get authorityId(): string {
@@ -438,7 +414,6 @@ export class AppServerHost {
       const projection = await readSourceRepairFields(result.projection, async (reference, offset) =>
         (await client.call("configuration/sourceValueRead", { target, reference, offset, max_bytes: 65_536 }, "source_value_chunk")).chunk, current);
       const sequence = projection.repair_sequence;
-      // The User is never forgotten, so nothing it held can be newer.
       this.#observeSourceRepair({ target: { kind: "user" }, receipt: projection.user_repair ?? undefined, sequence }, "0");
       if (read !== undefined) this.#observeSourceRepair({ target, receipt: projection.workspace_repair ?? undefined, sequence }, read.forgotten);
       return projection;
@@ -523,10 +498,6 @@ export class AppServerHost {
       : `external App Server at ${this.client.describeTransport()}`;
   }
 
-  // -------------------------------------------------------------------------
-  // Attachment
-  // -------------------------------------------------------------------------
-
   /**
    * Attaches to a Session, or returns the attachment this connection already
    * holds for it.
@@ -564,8 +535,6 @@ export class AppServerHost {
     await this.repairInputReceipts(session);
     void this.#queueThreadStatuses([session.target.conversation_id]);
     session.onClosed(() => {
-      // Residency ended for this attachment. Drop the route so a later attach
-      // installs a fresh one rather than reusing a target the server retired.
       if (this.#sessions.get(sessionId) === session) {
         this.#sessions.delete(sessionId);
         this.#trimThreadStatusCatalog();
@@ -598,7 +567,7 @@ export class AppServerHost {
         }
         if(result.acceptance&&!session.released&&!session.serverClosed&&this.authorityId===authorityId)
           receipts.accepted(authorityId,target.conversation_id,record.inputId,result.acceptance);
-      } catch { /* A failed or absent read proves nothing; keep the operation. */ }
+      } catch {  }
     }
   }
 
@@ -611,8 +580,6 @@ export class AppServerHost {
       this.#sessions.delete(sessionId);
       this.#trimThreadStatusCatalog();
     }
-    // The confirmed target can accept submission intent while its successor
-    // attachment waits for native preparation. Unknown switches never get here.
     onSwitched?.();
     return this.attach(sessionId, nodeId, undefined, threadId);
   }
@@ -638,14 +605,6 @@ export class AppServerHost {
     this.#trimThreadStatusCatalog();
     await session.detach();
   }
-
-  // -------------------------------------------------------------------------
-  // Durable Session catalog
-  //
-  // These address the durable controller and take no attachment target: a
-  // Session can be listed, read, renamed, forked or deleted without being
-  // loaded at all.
-  // -------------------------------------------------------------------------
 
   async listSessions(
     query?: string,
@@ -835,10 +794,6 @@ export class AppServerHost {
     return { revision: read.projection.revision, settings };
   }
 
-  // -------------------------------------------------------------------------
-  // Shutdown
-  // -------------------------------------------------------------------------
-
   /**
    * Ends this TUI's relationship with the App Server, according to ownership.
    *
@@ -853,7 +808,6 @@ export class AppServerHost {
    * one, later — attaches and reads authoritative state.
    */
   shutdown(): Promise<ChildExit | undefined> {
-    // Publish the shared promise before closing transports can call listeners.
     return this.#shutdown ??= Promise.resolve().then(() => this.#settle());
   }
 

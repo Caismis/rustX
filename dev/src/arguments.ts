@@ -100,8 +100,6 @@ export function parseArguments(argv: readonly string[], root: string): Arguments
         if (name === '--execution-ws-listen') remoteWebExecution = true;
       }
       forwarded.push(flag);
-      // Native App Server options are pairs. Preserve opaque values even when
-      // they happen to spell a launcher flag; do not reinterpret native syntax.
       if (mode !== 'tui' && !(mode === 'web' && flag.includes('=')) && i + 1 < input.length) forwarded.push(input[++i]);
     }
   }

@@ -11,7 +11,6 @@ import { workspacePreferencesFile } from './workspace-registry.ts';
 
 export interface WebReady { url: string; endpoint: string; tokenFile: string; hostConfigFile: string; workspaces: string[] }
 
-/** The announced listener address, dialable from this machine. */
 function dialableEndpoint(announced: string): string {
   const url = new URL(announced);
   const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -79,7 +78,6 @@ export class Launcher {
       catch { throw new Error(`Native binary unavailable: ${args.binary}. Run cargo build --bins, or pass --binary /absolute/path/rustx.`); }
       if (args.mode === 'app-server') {
         const native = [...args.forwarded];
-        // Native owns command-only behavior; its only such form is exact --help.
         const commandOnly = native.length === 1 && native[0] === '--help';
         const listen = native.findIndex((argument, index) => index % 2 === 0 && argument === '--listen');
         if (!commandOnly && listen === -1) native.push('--listen', 'stdio');
@@ -91,8 +89,6 @@ export class Launcher {
       const nativeTui = args.mode === 'tui' && isNativeConfigurationCommand(args.forwarded[0]);
       const externalTui = args.mode === 'tui' && !nativeTui && args.forwarded.includes('--connect');
       const tuiHelp = args.mode === 'tui' && args.forwarded.length === 1 && args.forwarded[0] === '--help';
-      // Match Rust's current_exe(): helpers belong beside the resolved
-      // executable. Only the combined Web/TUI compositions need them.
       const binaryDirectory = dirname(realpathSync(args.binary));
       const helpers = ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client'];
       for (const name of externalTui || nativeTui || tuiHelp ? [] : helpers) {
@@ -164,8 +160,6 @@ export class Launcher {
   }
   settle(code: number): Promise<number> {
     if (this.#terminal) return this.#terminal;
-    // Linearization point: synchronous fence BEFORE any cleanup await. Resource
-    // allocation and ownership registration are synchronous, never in flight here.
     this.#abort.abort();
     this.#terminal = Promise.resolve().then(async () => {
       const results = await Promise.allSettled(this.#children.map(child => child.stop()));

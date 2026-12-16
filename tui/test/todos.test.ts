@@ -1,12 +1,3 @@
-/**
- * The task list, derived and drawn.
- *
- * The panel is a pure function of the runtime's own derivation of canonical
- * `todo` results — the snapshot carries it, and a committed result moves it.
- * Every case here drives one of those two paths and asserts what the reader
- * sees. Nothing in the client stores a task, and nothing here simulates one.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -66,7 +57,6 @@ function todoResult(snapshot: TodoSnapshot, summary = "Updated #1"): ToolExecuti
   });
 }
 
-/** The state a client holds after attaching to `todos`, with `messages` loaded. */
 function attached(
   todos: TodoSnapshot | undefined | null,
   messages: MessageBlock[] = [],
@@ -77,7 +67,6 @@ function attached(
   );
 }
 
-/** An attached runtime that composes no Todo extension (Issue #259). */
 function todoDisabled(messages: MessageBlock[] = []): PresentationState {
   return replaceFromSnapshot(
     clientSnapshot({
@@ -95,7 +84,6 @@ function todoDisabled(messages: MessageBlock[] = []): PresentationState {
   );
 }
 
-/** One committed message, folded through the real reducer. */
 function committed(
   state: PresentationState,
   message: MessageBlock,
@@ -121,14 +109,6 @@ describe("the native observed task list", () => {
     assert.deepEqual(progress(latest), { done: 1, total: 2 });
   });
 
-  /**
-   * The regression the transcript scan could not survive.
-   *
-   * A client is seeded with a bounded newest page of transcript. Once enough
-   * messages commit after the last `todo` result, that result is no longer on
-   * the page — and a client that derived the list by scanning what it holds
-   * showed no list at all, while the runtime still had one.
-   */
   it("survives a fresh attach whose transcript page has scrolled past the result", () => {
     const list = snapshotOf([task("Write the parser", { status: "in_progress" })]);
     const since = Array.from({ length: 65 }, (_, index) =>
@@ -218,15 +198,6 @@ describe("the native observed task list", () => {
     );
   });
 
-  /**
-   * Issue #259 regression 12/14 (client half): a runtime that composes no
-   * Todo extension presents no current list, and canonical history it
-   * inherited cannot manufacture one.
-   *
-   * Both directions are proven, because only the pair is the contract: the
-   * historical `todo` result still folds into the transcript and still
-   * renders as a tool message, and it still leaves the panel absent.
-   */
   it("shows no current list for a runtime that composes no Todo extension", () => {
     const historical = snapshotOf([task("Write the parser")]);
     let state = todoDisabled([
@@ -258,7 +229,6 @@ describe("the native observed task list", () => {
       "the historical todo result is still a renderable transcript fact",
     );
 
-    // A newly committed `todo` result cannot install a current list either.
     state = committed(
       state,
       toolMessage(
@@ -275,7 +245,6 @@ describe("the native observed task list", () => {
       "no canonical fact can install a list into a composition that has none",
     );
 
-    // And the same client, attached to a Todo-enabled runtime, does show it.
     assert.deepEqual(selectTodos(attached(historical)), historical);
     assert.equal(isTodoComposed(attached(historical)), true);
   });

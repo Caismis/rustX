@@ -1,14 +1,3 @@
-/**
- * The shared PopupFrame contract, proven structurally.
- *
- * Issue #161: every transient overlay surface — questionnaire, model picker,
- * session/tree/boundary pickers, and the read-only inspection dialogs such as
- * `/status` — is presented inside one boundary owned by PopupFrame. These
- * tests pin the frame's geometry (borders on all four sides, title in the
- * top edge, padding, footer containment, finite body allocation) and prove
- * each migrated surface honours it, including at constrained terminal sizes.
- */
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -26,7 +15,6 @@ import type { QuestionnaireSpecification } from "../src/protocol/app-server.ts";
 import { background, plainText, style } from "../src/ui/theme.ts";
 import { catalogModel, sessionModel } from "./support/fixtures.ts";
 
-/** A minimal PopupContent double with recording hooks. */
 class StubContent implements PopupContent {
   focused = false;
   invalidated = 0;
@@ -84,11 +72,6 @@ function framed(
   return frame.render(width);
 }
 
-/**
- * The containment invariant: both horizontal borders enclose every interior
- * row, the top and bottom edges render, and no row exceeds the outer
- * rectangle in either dimension.
- */
 function assertContained(lines: string[], width: number, budget: number): void {
   assert.ok(lines.length >= 2, "both horizontal borders render");
   assert.ok(
@@ -117,7 +100,6 @@ function assertContained(lines: string[], width: number, budget: number): void {
   }
 }
 
-/** The interior rows of a framed render, borders stripped, plain text. */
 function interior(lines: string[]): string[] {
   return lines
     .map(plainText)
@@ -133,13 +115,9 @@ describe("PopupFrame geometry", () => {
     const plain = lines.map(plainText);
     assert.match(plain[0]!, /^╭─ Stub popup ─+╮$/, "title integrated into the top border");
 
-    // The inner rectangle excludes border cells and keeps at least one cell
-    // of horizontal padding between frame and content.
     const bodyRow = plain.find((line) => line.includes("first body row"))!;
     assert.match(bodyRow, /^│ +first body row +│$/);
 
-    // The footer sits inside the same boundary, below a separator that spans
-    // edge to edge without overwriting it.
     const separator = plain.findIndex((line) => line.startsWith("├"));
     const help = plain.findIndex((line) => line.includes("↑↓ move"));
     assert.ok(separator > 0 && help === separator + 1, "footer below the separator");
@@ -150,16 +128,11 @@ describe("PopupFrame geometry", () => {
   it("allocates the finite body rectangle after border, padding, and footer", () => {
     const content = new StubContent(["row"]);
     framed(content, 40, 20);
-    // 20 budget − 2 borders − 2 vertical padding − 1 separator − 1 footer.
     assert.deepEqual(content.bodyHeights, [14]);
-    // 40 outer − 2 borders − 2 horizontal padding.
     assert.deepEqual(content.widths, [36]);
   });
 
   it("hands the exact finite body rectangle to the content on every render pass", () => {
-    // The strengthened PopupContent contract: there is one layout model, and
-    // every body receives its finite allocation — after border, padding, and
-    // footer — before every render.
     const content = new StubContent(["row"]);
     const frame = new PopupFrame(content);
     frame.setViewportHeight(20);
@@ -313,10 +286,6 @@ describe("PopupFrame delegation", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Representative feature surfaces inside the frame
-// ---------------------------------------------------------------------------
-
 function questionnaire(): QuestionnaireOverlay {
   const specification: QuestionnaireSpecification = {
     questions: [
@@ -383,8 +352,6 @@ describe("framed feature surfaces", () => {
     const frame = new PopupFrame(selector);
     frame.setViewportHeight(30);
 
-    // Feature semantics still belong to the wrapped component through the
-    // frame: navigation moves the highlight, Enter selects, Esc cancels.
     let selected: string | undefined;
     let cancelled = 0;
     selector.onSelect = (model) => {
@@ -424,7 +391,6 @@ describe("framed feature surfaces", () => {
   });
 
   it("contains the status inspection dialog: title, range, body, and help", () => {
-    // `/status` is presented through the shared inspection surface.
     const view = new InspectionView({
       title: "Runtime status",
       body: Array.from({ length: 30 }, (_, index) => `status line ${index}`).join("\n"),
@@ -439,7 +405,6 @@ describe("framed feature surfaces", () => {
     assert.ok(rows.some((line) => line.includes("↑↓ scroll")), "help inside the frame");
     assert.doesNotMatch(plain.join("\n"), /status line 29/, "the body is bounded by the frame");
 
-    // Scrolling stays the feature's own state machine, inside the boundary.
     view.handleInput("[B");
     assertContained(framed(view, 60, 12), 60, 12);
     assert.equal(view.offset, 1);

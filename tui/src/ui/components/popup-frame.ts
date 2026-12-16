@@ -52,9 +52,7 @@ import {
 
 import { background, fillBand, role } from "../theme.ts";
 
-/** Horizontal cells between the frame's side borders and the content. */
 const PAD_X = 1;
-/** Vertical blank rows between the frame's top/bottom edges and the body. */
 const PAD_Y = 1;
 
 /**
@@ -115,8 +113,6 @@ export class PopupFrame implements Component {
   }
 
   set focused(value: boolean) {
-    // pi-tui focuses the frame; the visible focus state (cursor markers,
-    // highlighted search input) belongs to the wrapped component.
     (this.#content as { focused?: boolean }).focused = value;
   }
 
@@ -132,7 +128,6 @@ export class PopupFrame implements Component {
     const frameWidth = Math.max(1, Math.floor(width));
     const budget = Math.max(1, this.#viewportHeight);
 
-    // A surface too narrow for an interior draws only its boundary.
     if (frameWidth <= 2) {
       const glyph = (open: string, close: string) =>
         role.chrome(frameWidth === 1 ? open : `${open}${close}`);
@@ -145,9 +140,6 @@ export class PopupFrame implements Component {
     const padX = frameWidth >= 2 * PAD_X + 3 ? PAD_X : 0;
     const contentWidth = Math.max(1, frameWidth - 2 - 2 * padX);
 
-    // Finite vertical allocation. The budget shrinks gracefully: vertical
-    // padding yields first (below a minimally useful body), then the footer
-    // block, and the body takes whatever rows remain.
     let padY = PAD_Y;
     let footer = this.#content.popupFooter().filter((line) => line.length > 0);
     const footerRows = () => (footer.length > 0 ? footer.length + 1 : 0);
@@ -165,9 +157,6 @@ export class PopupFrame implements Component {
 
     let bodyLines: string[] = [];
     if (bodyHeight > 0) {
-      // The one semantic path: the body lays itself out inside the finite
-      // rectangle it is handed. The slice below is defensive containment
-      // against a misbehaving body, not a viewport mechanism.
       this.#content.setBodyHeight(bodyHeight);
       bodyLines = this.#content
         .render(contentWidth)
@@ -198,7 +187,6 @@ export class PopupFrame implements Component {
   /** The top edge, with the title integrated between the corner glyphs. */
   #topBorder(frameWidth: number): string {
     const title = this.#content.popupTitle().trim();
-    // `╭─ ` + title + ` ─╮`: the title needs at least one trailing dash.
     const titleWidth = Math.min(visibleWidth(title), frameWidth - 7);
     if (titleWidth <= 0) {
       return role.chrome(`╭${dash(frameWidth - 2)}╮`);

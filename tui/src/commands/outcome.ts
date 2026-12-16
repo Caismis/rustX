@@ -5,8 +5,6 @@ import { compactDiagnostic } from "../diagnostic-text.ts";
 import type { SessionTransition } from "../app-server/host.ts";
 
 
-/** Typed presentation intents and the pure parsers and constructors that produce them. */
-
 /** What the dispatcher wants the UI to do next. */
 export type CommandOutcome =
   | { kind: "none" }
@@ -229,9 +227,6 @@ export function focusTransition(
 
 export function failure(error: unknown): CommandOutcome {
   if (error instanceof UncertainOutcomeError) {
-    // The response was lost, which is not evidence that the server refused
-    // the request. Saying "failed" here would be a claim this client cannot
-    // support, and resending would risk doing the work twice.
     return transient(
       "error",
       `${compactDiagnostic(error.message)} · not replayed; reconnect and check the authoritative state. Readback does not establish this request's outcome`,

@@ -1,5 +1,4 @@
 import type { DisplayInteraction } from './interaction-display.ts';
-/** Focus follows the server's publication order; UUID identity never orders work. */
 import type { InteractionRef } from "../protocol/app-server.ts";
 export function interactionRefLabel(interaction: InteractionRef): string {
   return `${interaction.conversation_id}::${interaction.interaction_id}`;

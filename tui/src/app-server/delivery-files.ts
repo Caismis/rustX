@@ -78,7 +78,6 @@ function childPath(directory: string, name: string): string {
   return directory.endsWith(sep) ? directory + name : directory + sep + name;
 }
 
-/** The first range binds the source. Later ranges and the closing probe must agree. */
 async function readRange(
   read: DeliveryRangeReader, offset: number, length: number, signal: AbortSignal,
   bound?: { version: string; bytes: number },
@@ -237,11 +236,6 @@ export interface SaveFiles {
 }
 export const SAVE_FILES: SaveFiles = { open, link, lstat, unlink };
 
-/**
- * Link errors that usually mean this filesystem cannot create a name by a hard
- * link. Once a link is dispatched they still prove nothing (see
- * {@link publish}); they only explain an uncertain outcome.
- */
 const UNSUPPORTED_LINK = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
 
 type Publication =
@@ -329,7 +323,6 @@ export async function saveDelivery(
     }
     signal.throwIfAborted();
     await file.sync();
-    // Each RPC settles independently. Reauthorize the same source after the last write.
     const final = await readRange(read, 0, 1, signal, bound);
     if (final.chunk[0] !== firstByte) throw new DeliveryActionError("The delivered file changed during Save. Try again.");
     signal.throwIfAborted();
@@ -338,8 +331,6 @@ export async function saveDelivery(
     publication = { kind: "refused", error };
   }
   const cleanup = await removeStaged(files, file, staged, destination, identity);
-  // The outcome and the cleanup are decided, and published bytes were synced
-  // before the link, so closing cannot change what this Save did.
   await file.close().catch(() => {});
   if (cleanup.staged !== "removed") effect.residue = true;
   switch (publication.kind) {
@@ -359,7 +350,6 @@ export async function saveDelivery(
   }
 }
 
-/** Finish this chunk, including short writes, before requesting the next. */
 async function writeStaged(file: FileHandle, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
   for (let offset = 0; offset < bytes.length;) {
     signal.throwIfAborted();
@@ -409,8 +399,6 @@ async function publish(
   }
   let failure: { error: unknown } | undefined;
   try {
-    // Admission and dispatch in one synchronous step: no abort can be
-    // observed between them.
     signal?.throwIfAborted();
     effect.committed = true;
     await files.link(staged, destination);
@@ -429,7 +417,6 @@ async function publish(
   return { kind: "uncertain", link: failure, observed };
 }
 
-/** What one lstat of `path` shows about the staged file F, at its instant. */
 type LinkObservation = { kind: "names"; nlink: bigint } | { kind: "other" } | { kind: "uninspectable" };
 async function linkAt(files: SaveFiles, path: string, identity: BigIntStats): Promise<LinkObservation> {
   try {
@@ -563,8 +550,6 @@ export async function openDelivery(
   try {
     local = await lstat(location.path, { bigint: true });
   } catch (error) {
-    // Only a known absence means "not the delivered file"; any other failure
-    // is reported as what it is.
     if (errorCode(error) === "ENOENT") throw new DeliveryActionError("Open is unavailable: the local path is not the delivered file");
     throw withCause(new DeliveryActionError(`Open is unavailable: the local path cannot be inspected (${errorCode(error) ?? "error"})`), error);
   }
@@ -575,9 +560,6 @@ export async function openDelivery(
   ) {
     throw new DeliveryActionError("Open is unavailable: the local path is not the delivered file");
   }
-  // The launch commit, in the same step as the last cancellation check: once
-  // the opener is spawned the request belongs to the OS, and a later
-  // cancellation does not withdraw or misreport it.
   options.signal?.throwIfAborted();
   if (options.effect !== undefined) options.effect.committed = true;
   let status: number | null;

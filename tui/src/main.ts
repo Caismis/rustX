@@ -40,8 +40,6 @@ async function connect(parsed: TuiArguments, signal?: AbortSignal): Promise<AppS
       launch: parsed.mode.launch,
     });
   }
-  // At most one trailing newline, exactly as the server's own token file
-  // contract allows. Nothing else about the value is interpreted here.
   const token = (await readFile(parsed.mode.tokenFile, "utf8")).replace(/\n$/, "");
   signal?.throwIfAborted();
   return AppServerHost.connectRemote({

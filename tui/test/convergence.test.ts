@@ -156,7 +156,6 @@ for (const reset of ['none', 'clear', 'replace', 'empty restore'] as const) {
     const editor = new ComposerEditor(terminal());
     const submitted: Array<{ text: string; commands: boolean }> = [];
     editor.onPrompt = (text, commands) => submitted.push({ text, commands });
-    // Leave Pi's token-end paste decision pending across the explicit restore.
     editor.handleInput('/can');
     editor.handleInput('\x1b[200~cel\x1b[201~');
     editor.restoreDraftText('/cancel', { literal: true });
@@ -246,8 +245,6 @@ test("partial response usage shows observed fields without inventing a total", (
 
 test("T12/T16 native application notifications reject reorder", async () => {
   const h = await harness();
-  // A Session application scope is the Session identity; its authored source
-  // owners are a separate native fact.
   const application = { scope: h.session.sessionId, sources: [{ kind: "user" as const }, { kind: "workspace" as const, directory: "/workspace/A" }], version: "9007199254740993", desired: { input_revision: "input", attempt: "4" },
     units: { execution_policy: { status: "applied" as const }, instructions: { status: "ready" as const } } };
   h.session.applyNotification({ jsonrpc: "2.0", method: "configuration/changed", params: { application:applicationReceipt(application) } });
@@ -306,10 +303,10 @@ test("queued edit submits exact pre-submit whitespace and trailing newlines with
     const h = await harness(snapshot({ inbound: { pending: [item] } }));
     let applied!: () => void;
     const view = new PendingInputView(terminal(), h.session, () => {}, () => applied?.());
-    view.handleInput("\r"); // open the captured observation
+    view.handleInput("\r");
     assert.equal(view.editor.getExpandedText(), text);
     const completion = new Promise<void>(resolve => { applied = resolve; });
-    view.handleInput("\r"); // save without changing a byte
+    view.handleInput("\r");
     const request = await nextRequest(h, "inbound/edit", 0);
     assert(request.method === "inbound/edit");
     const { editId, ...edit } = request.params;
