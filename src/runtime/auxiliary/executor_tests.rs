@@ -1253,7 +1253,11 @@ async fn cancelled_request_start_rollback_refunds_budget_without_failing_durabil
 #[tokio::test(flavor = "current_thread")]
 async fn cancellation_during_shared_start_probes_refunds_budget_without_durability_failure() {
     use crate::durable::sqlite::AuxiliaryStartProbe;
-    for probe in [AuxiliaryStartProbe::Orphan, AuxiliaryStartProbe::StartEvent] {
+    for probe in [
+        AuxiliaryStartProbe::Orphan,
+        AuxiliaryStartProbe::StartEvent,
+        AuxiliaryStartProbe::RequestPosition,
+    ] {
         let fixture = fixture(Script::Complete);
         let _close = CloseScopeOnDrop(fixture.scope.clone());
         let record = fixture.reservation.record.clone();
