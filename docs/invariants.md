@@ -3365,7 +3365,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v94).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v95).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -3592,7 +3592,7 @@ Discovery does not hash or watch package payloads.
   Session creation and client attachment do not start an owner-level elapsed-time timer.
   Native captures the first submission intent's monotonic receipt before any
   MCP-dependent load, attach, claim or readiness wait, then uses checked addition
-  with the resolved positive `mcp_startup_policy.wait_timeout_ms` (default 15,000).
+  with the resolved positive `mcp_startup_policy.wait_timeout_seconds` (default 15 seconds).
   The absolute deadline covers remaining queueing, negotiation, complete listing
   and validation. Joining, handoff, UI reconnect and revalidation cannot reset it;
   subsequent ordinary messages within that initialization do not start another
@@ -4273,7 +4273,7 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   expiry) then supplies the outcome certainty. There is exactly one
   terminal ToolResult per call.
 - **Bash keeps its process through handoff.** The default foreground wait is
-  120 seconds. A positive `timeout` overrides it. The wait ending cannot signal
+  120 seconds. A positive `timeout_seconds` overrides it. The wait ending cannot signal
   or restart the process. If cancellation wins before handoff, the foreground
   owner proves physical settlement through the supervisor.
 - **A deadline never strands batch siblings.** A per-call deadline cancels
@@ -4824,7 +4824,7 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   A transport record size does not limit the total business result.
 - Bash admission requires a process owner and reachable `job_list`, `job_output`,
   and `job_kill`. Completion, cancellation and handoff have one winner.
-  `timeout` measures foreground waiting in seconds, default 120.
+  `timeout_seconds` measures foreground waiting in seconds, default 120.
   `run_in_background` requests immediate handoff. The same process and log
   move to the registry once. Script exit, cancellation and foreground deadlines
   cannot end a transferred Job. Log loss cannot trigger a relaunch.
@@ -8222,7 +8222,7 @@ confirmed `CallStarted`, without waiting for inference or retirement.
   Conversation coordinator.
 - Synchronous `thread/start` admission with `submission: true` captures the
   original monotonic Send receipt before configuration, capacity or runtime
-  loading. One positive `mcp_startup_policy.wait_timeout_ms` (default 15,000 ms,
+  loading. One positive `mcp_startup_policy.wait_timeout_seconds` (default 15 seconds,
   CFG3 whole-object precedence) covers initial preparation. Later waiters and
   reconnects share that deadline.
 - Creation capacity converts into one Loading owner under the catalog publication

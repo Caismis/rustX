@@ -1,5 +1,5 @@
 description: Run two fixed keyed text checks and return both results.
-timeout_ms: 60000
+timeout_seconds: 60
 block:
   input:
     type: object

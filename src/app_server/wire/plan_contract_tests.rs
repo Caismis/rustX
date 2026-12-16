@@ -55,8 +55,7 @@ fn compare(source: &Value, schema: &Value, root: &Value, view: View<'_>) {
         let mut expected = source.clone();
         let mut actual = source.clone();
         assert_eq!(
-            view.convert_wire(&mut actual, encode)
-                .map_err(str::to_owned),
+            view.convert_wire(&mut actual, encode),
             convert(&mut expected, schema, root, encode),
             "source={source} schema={schema} encode={encode}"
         );
@@ -99,6 +98,7 @@ fn audit(schema: &Value, root: &Value, view: View<'_>, seen: &mut HashSet<(usize
         return;
     }
     let expected_unsigned = match schema["format"].as_str() {
+        Some("seconds") => Unsigned::Seconds,
         Some("uint64")
             if schema["maximum"]
                 .as_f64()

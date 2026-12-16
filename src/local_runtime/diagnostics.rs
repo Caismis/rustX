@@ -104,8 +104,14 @@ impl LaunchFailure {
         let mut result = Self::at(
             Some(file.into()),
             failure.path.as_deref().unwrap_or("$"),
-            if failure.path.is_some() {
+            if failure
+                .path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("request_params"))
+            {
                 "invalid request_params JSON string"
+            } else if failure.path.is_some() {
+                "invalid duration in seconds"
             } else if failure.syntax {
                 "malformed TOML"
             } else {

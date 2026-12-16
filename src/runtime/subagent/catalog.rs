@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rustx_execution_protocol::Seconds;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -45,7 +46,7 @@ pub const MAX_SUBAGENT_INSTRUCTIONS_BYTES: usize = 64 * 1024;
 /// for a legitimate repository task, while bounding how long one child can
 /// retain a process, a conversation capacity slot, and any workspace lease.
 /// This is one domain field, not a generic timeout policy framework.
-pub const MAX_SUBAGENT_EXECUTION_DEADLINE_MS: u64 = 24 * 60 * 60 * 1000;
+pub const MAX_SUBAGENT_EXECUTION_DEADLINE: Seconds = Seconds::from_secs(24 * 60 * 60);
 
 pub use rustx_types::runtime::subagent::{
     AgentTaskName, AgentTaskNameError, SubagentName, SubagentNameError,
@@ -86,55 +87,39 @@ impl core::fmt::Display for NamedAgentDefinitionDigest {
 
 /// A validated definition-level whole-lifecycle execution deadline.
 ///
-/// Configuration uses milliseconds at the TOML boundary, but runtime code
+/// Configuration uses seconds at the TOML boundary, but runtime code
 /// receives this typed value only after positivity and the rustX-owned maximum
 /// have been checked. Absolute firing time is derived from the runtime's
 /// monotonic clock only after ownership commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SubagentExecutionDeadline(u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "Seconds", into = "Seconds")]
+pub struct SubagentExecutionDeadline(Seconds);
 
 impl SubagentExecutionDeadline {
-    /// Builds a deadline from a positive, bounded millisecond value.
-    ///
-    /// # Errors
-    ///
-    /// Returns an explicit validation error for zero or a value above the
-    /// rustX-owned maximum.
-    pub fn from_millis(millis: u64) -> Result<Self, SubagentExecutionDeadlineError> {
-        if millis == 0 {
-            return Err(SubagentExecutionDeadlineError::Zero);
-        }
-        if millis > MAX_SUBAGENT_EXECUTION_DEADLINE_MS {
-            return Err(SubagentExecutionDeadlineError::ExceedsMaximum { millis });
-        }
-        Ok(Self(millis))
-    }
-
-    /// The validated duration in milliseconds.
+    /// The validated duration in milliseconds for monotonic-clock arithmetic.
     #[must_use]
-    pub const fn as_millis(self) -> u64 {
-        self.0
+    pub fn as_millis(self) -> u64 {
+        self.0.as_millis()
     }
 }
 
-impl TryFrom<u64> for SubagentExecutionDeadline {
+impl TryFrom<Seconds> for SubagentExecutionDeadline {
     type Error = SubagentExecutionDeadlineError;
 
-    fn try_from(millis: u64) -> Result<Self, Self::Error> {
-        Self::from_millis(millis)
+    fn try_from(seconds: Seconds) -> Result<Self, Self::Error> {
+        if seconds.duration().is_zero() {
+            return Err(SubagentExecutionDeadlineError::Zero);
+        }
+        if seconds > MAX_SUBAGENT_EXECUTION_DEADLINE {
+            return Err(SubagentExecutionDeadlineError::ExceedsMaximum);
+        }
+        Ok(Self(seconds))
     }
 }
 
-impl Serialize for SubagentExecutionDeadline {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u64(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for SubagentExecutionDeadline {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let millis = u64::deserialize(deserializer)?;
-        Self::from_millis(millis).map_err(serde::de::Error::custom)
+impl From<SubagentExecutionDeadline> for Seconds {
+    fn from(deadline: SubagentExecutionDeadline) -> Self {
+        deadline.0
     }
 }
 
@@ -143,20 +128,18 @@ impl<'de> Deserialize<'de> for SubagentExecutionDeadline {
 pub enum SubagentExecutionDeadlineError {
     /// A present deadline must be positive.
     Zero,
-    /// The deadline is above [`MAX_SUBAGENT_EXECUTION_DEADLINE_MS`].
-    ExceedsMaximum {
-        /// The offending millisecond value.
-        millis: u64,
-    },
+    /// The deadline is above [`MAX_SUBAGENT_EXECUTION_DEADLINE`].
+    ExceedsMaximum,
 }
 
 impl core::fmt::Display for SubagentExecutionDeadlineError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Zero => formatter.write_str("must be positive when present"),
-            Self::ExceedsMaximum { millis } => write!(
+            Self::ExceedsMaximum => write!(
                 formatter,
-                "must not exceed {MAX_SUBAGENT_EXECUTION_DEADLINE_MS} milliseconds (found {millis})"
+                "must not exceed {} seconds",
+                MAX_SUBAGENT_EXECUTION_DEADLINE.duration().as_secs()
             ),
         }
     }
@@ -680,7 +663,7 @@ impl AsRef<str> for NamedAgentDefinitionDigest {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE_MS, NamedAgentDefinition,
+        AgentCatalog, MAX_SUBAGENT_EXECUTION_DEADLINE, NamedAgentDefinition,
         NamedAgentDefinitionError, SubagentExecutionDeadline, SubagentExecutionDeadlineError,
         SubagentName, SubagentNameError,
     };
@@ -986,18 +969,23 @@ mod tests {
     #[test]
     fn execution_deadline_is_typed_bounded_and_part_of_definition_semantics() {
         assert_eq!(
-            SubagentExecutionDeadline::from_millis(0),
+            SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_secs(0)),
             Err(SubagentExecutionDeadlineError::Zero)
         );
         assert!(matches!(
-            SubagentExecutionDeadline::from_millis(MAX_SUBAGENT_EXECUTION_DEADLINE_MS + 1),
-            Err(SubagentExecutionDeadlineError::ExceedsMaximum { .. })
+            SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(
+                MAX_SUBAGENT_EXECUTION_DEADLINE.as_millis() + 1
+            )),
+            Err(SubagentExecutionDeadlineError::ExceedsMaximum)
         ));
-        let deadline = SubagentExecutionDeadline::from_millis(30_000).expect("valid deadline");
-        assert_eq!(deadline.as_millis(), 30_000);
+        let deadline = SubagentExecutionDeadline::try_from(
+            rustx_execution_protocol::Seconds::from_millis(30_001),
+        )
+        .expect("valid deadline");
+        assert_eq!(deadline.as_millis(), 30_001);
         assert_eq!(
             serde_json::to_value(deadline).expect("serialize deadline"),
-            serde_json::json!(30_000)
+            serde_json::json!(30.001)
         );
         assert!(serde_json::from_str::<SubagentExecutionDeadline>("0").is_err());
         assert!(serde_json::from_str::<SubagentExecutionDeadline>("\"30s\"").is_err());

@@ -320,7 +320,7 @@ mod tests {
     use super::*;
 
     fn hook() -> &'static str {
-        "phase = 'pre_tool_use'\ndeadline_ms = 1000\n[handler]\ntype = 'command'\nargv = ['true']\n"
+        "phase = 'pre_tool_use'\ndeadline_seconds = 1\n[handler]\ntype = 'command'\nargv = ['true']\n"
     }
 
     fn inline(id: &str) -> HookRule {

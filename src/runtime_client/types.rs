@@ -72,7 +72,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 95 exposes supervised Jobs, Goal activation and whole-list Todo replacements.
 /// Version 96 carries Code Mode directory edits and reset provenance.
 /// Version 97 adds Session handles to Job observations and supervised controls.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 97;
+/// Version 98 expresses timeouts, waits and deadlines in seconds.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 98;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -369,7 +370,7 @@ pub enum RuntimeClientRequest {
         job_id: crate::runtime::identity::JobId,
         #[serde(default)]
         wait: bool,
-        timeout_ms: Option<u64>,
+        timeout_seconds: Option<rustx_execution_protocol::Seconds>,
     },
     JobKill {
         id: RequestId,
@@ -1252,7 +1253,7 @@ mod tests {
     /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 97);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 98);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

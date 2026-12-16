@@ -1,5 +1,5 @@
 description: Rewrite explicit input with one tool-free Auxiliary Call.
-timeout_ms: 60000
+timeout_seconds: 60
 block:
   input:
     type: object

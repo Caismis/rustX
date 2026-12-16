@@ -64,7 +64,7 @@ uv run --frozen fake-provider --scenario tui_multi_session --port 8765
 ```
 
 Before starting the TUI, append `[model_timeout_policy]` with
-`response_start_timeout_ms = 600000` and `stream_idle_timeout_ms = 600000` to
+`response_start_timeout_seconds = 600` and `stream_idle_timeout_seconds = 600` to
 the test User rustx.toml. These finite ten-minute deadlines leave time for
 human gate control; the normal defaults may expire while reading this runbook.
 
@@ -134,7 +134,7 @@ Edit the printed canonical TOML source after a runtime is loaded. Resync preserv
 that Session's adopted binding. **Rescan configuration files** ingests external
 changes; independently valid policy applies automatically and native commits
 prepared context at the Session's safe boundary, with no client adoption.
-To dogfood automatic idle residency, configure `[app_server] idle_grace_ms` before
+To dogfood automatic idle residency, configure `[app_server] idle_grace_seconds` before
 server startup, detach every view/controller of an idle Session, and inspect
 `server/diagnostics` until it reports unloaded. The catalog remains visible and a
 later open cold-resumes history/settings. Automated TTL proof uses the manual

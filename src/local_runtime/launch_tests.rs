@@ -190,10 +190,10 @@ fn cfg237_check_explain_zero_effects_precise_errors_and_authority() {
             Some("block.nodes.summarize.task.2"),
         ),
         (
-            original.replace("timeout_ms: 60000", "timeout_ms: 0"),
+            original.replace("timeout_seconds: 60", "timeout_seconds: 0"),
             config.clone(),
             Validity::Invalid,
-            Some("timeout_ms"),
+            Some("timeout_seconds"),
         ),
         (
             original.replace("type: agent", "type: imaginary"),
@@ -1895,7 +1895,7 @@ async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
                 "healthy": {"exposure": "direct", "selection": [fixture.control.echo()]}
             }
         }},
-        "hooks": [{"id":"required", "phase":"user_prompt_submit", "deadline_ms":1000,
+        "hooks": [{"id":"required", "phase":"user_prompt_submit", "deadline_seconds":1,
             "handler":{"type":"mcp_tool", "server":"offline", "tool":"decide", "arguments":{}}}]
     }));
     let launch = f.resolve();

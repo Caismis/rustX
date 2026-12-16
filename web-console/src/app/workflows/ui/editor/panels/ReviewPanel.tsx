@@ -1,4 +1,3 @@
-import clsx from 'clsx';
 import { useState } from 'react';
 import { IconChevronDownOutline14, IconQuestionOutline14, IconTrashOutline16 } from '../../../../../presentation/primitives/icons';
 import { Tooltip } from '../../../../../presentation/primitives/Tooltip';
@@ -8,16 +7,14 @@ import { encodeField, type ArrayEdit } from '../../../document/fields';
 import { blockAt, nodeAt, type NodeDefinition } from '../../../document/model';
 import { IconPlus } from '../../icons';
 import { PromptCard } from '../forms/PromptCard';
-import { DraftTextField } from '../forms/fields';
+import { DraftTextField, WorkflowSecondsField } from '../forms/fields';
 import { PromptEditor } from '../forms/PromptEditor';
 import { promptText } from '../summary';
 import { InsertVariable, RouteId } from './InferencePanels';
 import { useNode, type PanelProps } from './shared';
 import { editorCss } from '../editorCss';
-import { Input as TextInput } from '@/presentation/primitives/Input';
 
 type Review = Extract<NodeDefinition, { type: 'review' }>;
-const MINUTE = 60_000, HOUR = 60 * MINUTE, MAX_TIMEOUT = 24 * HOUR;
 
 /** As Dify's Human Input panel: the content shown to the person, the
  * actions they may choose, each its own exit, then the timeout. */
@@ -89,26 +86,10 @@ function ReviewActions(props: PanelProps) {
   </section>;
 }
 
-/** As Dify's timeout: a number and its unit. A run lasts at most a day, so
- * the units are hours and minutes. */
 function ReviewTimeout(props: PanelProps) {
-  const tx = useTranslation(), { node, at, update } = useNode(props, 'review');
-  const milliseconds = Number(node.timeout_ms);
-  const [unit, setUnit] = useState(() => milliseconds % HOUR === 0 ? HOUR : MINUTE);
-  const value = Math.max(1, Math.round(milliseconds / unit));
-  const commit = (count: number, per: number) => {
-    const next = Math.min(MAX_TIMEOUT, Math.max(per, Math.round(count) * per));
-    if (Number.isFinite(next) && next !== milliseconds) update(current => ({ ...current, timeout_ms: String(next) }), at('timeout_ms'));
-  };
-  return <section className={clsx(editorCss.group, editorCss.reviewTimeout)}>
-    <h3 className={editorCss.groupHeading}><span className={editorCss.headingText}>{tx('workflows:review.timeout')}</span></h3>
-    <TextInput unstyled className={editorCss.input} type="number" min={1} max={MAX_TIMEOUT / unit} aria-label={tx('workflows:review.timeout')} value={value}
-      onChange={event => { if (event.target.value !== '') commit(Number(event.target.value), unit); }} />
-    <div className={editorCss.typeSwitch} role="radiogroup" aria-label={tx('workflows:review.timeout')}>
-      {([HOUR, MINUTE] as const).map(per => <button key={per} type="button" role="radio" aria-checked={unit === per} className={clsx(unit === per && editorCss.typeSwitchActive)}
-        onClick={() => { setUnit(per); commit(value, per); }}>{tx(per === HOUR ? 'workflows:review.hours' : 'workflows:review.minutes')}</button>)}
-    </div>
-  </section>;
+  const tx = useTranslation(), { node, at } = useNode(props, 'review');
+  return <WorkflowSecondsField label={tx('workflows:review.timeout')} hint={tx('workflows:review.timeout-hint')}
+    value={node.timeout_seconds} address={at('timeout_seconds')} />;
 }
 
 /** As Dify's output variables: the action chosen, then what was shown. */

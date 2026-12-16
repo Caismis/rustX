@@ -1,12 +1,12 @@
 agent_id = "default-agent"
 
 [model_timeout_policy]
-response_start_timeout_ms = 300000
-stream_idle_timeout_ms = 300000
+response_start_timeout_seconds = 300
+stream_idle_timeout_seconds = 300
 
 # One initial selected MCP batch wait, starting at native submission receipt.
 [mcp_startup_policy]
-wait_timeout_ms = 15000
+wait_timeout_seconds = 15
 
 # Runtime child capacity; Workflow static admission remains separate.
 [subagents]

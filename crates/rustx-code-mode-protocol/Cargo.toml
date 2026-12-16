@@ -11,7 +11,7 @@ publish = false
 rustx-bounded-json = { path = "../rustx-bounded-json" }
 rustx-execution-protocol = { path = "../execution-protocol" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 
 [build-dependencies]
 sha2 = "0.10"

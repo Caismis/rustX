@@ -658,7 +658,7 @@ async fn issue552_cancelled_workflow_preserves_snapshot_and_chunk_bounds_reject_
         let mut f = Fixture::with_session_count(None, 1).await;
         let review_with_editor = serde_json::json!({
             "description": "Cancellable review workflow",
-            "timeout_ms": 30_000,
+            "timeout_seconds": 30,
             "block": {
                 "input": { "type": "object", "properties": {}, "additionalProperties": false },
                 "nodes": {
@@ -667,7 +667,7 @@ async fn issue552_cancelled_workflow_preserves_snapshot_and_chunk_bounds_reject_
                         "type": "review",
                         "content": [{ "type": "literal", "value": "Approve?" }],
                         "actions": [{ "id": "approve", "title": "Approve" }],
-                        "timeout_ms": 3_600_000
+                        "timeout_seconds": 3600
                     },
                     "done": {
                         "type": "return",

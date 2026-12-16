@@ -88,6 +88,34 @@ fn presentation_changes_source_bytes_but_not_program_digest_graph_or_model_contr
 }
 
 #[test]
+fn workflow_timeout_round_trips_through_yaml_and_exact_rpc_text() {
+    for (seconds, millis) in [
+        ("0.001", 1),
+        ("0.5", 500),
+        ("1.001", 1001),
+        ("86400", 86_400_000),
+    ] {
+        let mut document = file();
+        document.definition.timeout_seconds = rustx_types::Seconds::from_millis(millis);
+        let bytes = document.canonical_bytes().unwrap();
+        assert_eq!(
+            serde_yaml_ng::from_slice::<WorkflowFileDocument>(&bytes).unwrap(),
+            document
+        );
+        let json = crate::app_server::wire::workflow_document_to_bytes(&document).unwrap();
+        let text = std::str::from_utf8(&json).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).unwrap()["timeout_seconds"],
+            seconds
+        );
+        assert_eq!(
+            crate::app_server::wire::workflow_document_from_json(text).unwrap(),
+            document
+        );
+    }
+}
+
+#[test]
 fn missing_metadata_is_optional_and_unknown_or_duplicate_fields_are_rejected() {
     let document = file();
     assert!(document.editor.is_none());
@@ -97,7 +125,7 @@ fn missing_metadata_is_optional_and_unknown_or_duplicate_fields_are_rejected() {
     let mut text = String::from_utf8(document.canonical_bytes().unwrap()).unwrap();
     text.push_str("editor: {}\neditor: {}\n");
     assert!(serde_yaml_ng::from_str::<WorkflowFileDocument>(&text).is_err());
-    assert_eq!(document.timeout_ms, 600_000);
+    assert_eq!(document.timeout_seconds.as_millis(), 600_000);
 }
 
 #[test]

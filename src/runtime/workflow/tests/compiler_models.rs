@@ -364,7 +364,7 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
     .unwrap();
     compile_test(handled(
         json!({"type":"default_value","text":"fallback"}),
-        Some(json!({"max_retries":3,"interval_ms":60000})),
+        Some(json!({"max_retries":3,"interval_seconds":60})),
         "generate.text",
         None,
     ))
@@ -388,25 +388,25 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
         ),
         handled(
             fail.clone(),
-            Some(json!({"max_retries":0,"interval_ms":100})),
+            Some(json!({"max_retries":0,"interval_seconds":0.1})),
             "generate.text",
             Some("generate.error_message"),
         ),
         handled(
             fail.clone(),
-            Some(json!({"max_retries":11,"interval_ms":100})),
+            Some(json!({"max_retries":11,"interval_seconds":0.1})),
             "generate.text",
             Some("generate.error_message"),
         ),
         handled(
             fail.clone(),
-            Some(json!({"max_retries":1,"interval_ms":99})),
+            Some(json!({"max_retries":1,"interval_seconds":0.099})),
             "generate.text",
             Some("generate.error_message"),
         ),
         handled(
             fail,
-            Some(json!({"max_retries":1,"interval_ms":60001})),
+            Some(json!({"max_retries":1,"interval_seconds":60.001})),
             "generate.text",
             Some("generate.error_message"),
         ),
@@ -443,7 +443,7 @@ fn failure_handling_is_bounded_and_only_the_fail_path_sees_the_error() {
 fn every_retry_counts_toward_the_model_call_bound() {
     let program = compile_test(handled(
         json!({"type":"stop"}),
-        Some(json!({"max_retries":4,"interval_ms":100})),
+        Some(json!({"max_retries":4,"interval_seconds":0.1})),
         "generate.text",
         None,
     ))

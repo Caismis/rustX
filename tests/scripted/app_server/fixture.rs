@@ -369,11 +369,11 @@ impl Fixture {
         let residency = owner.as_ref().map_or(
             RuntimeResidencyPolicy {
                 max_resident_runtimes: None,
-                idle_grace_ms: 300_000,
+                idle_grace: std::time::Duration::from_secs(300),
             },
             |(_, policy)| RuntimeResidencyPolicy {
                 max_resident_runtimes: policy.max_resident_runtimes,
-                idle_grace_ms: policy.idle_grace_ms,
+                idle_grace: policy.idle_grace_seconds.duration(),
             },
         );
         let mut manager = SessionRuntimeManager::new(

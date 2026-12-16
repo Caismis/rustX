@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{
     AGENT_ROUTE_FIELD, MAX_AGENT_ROUTE_DESCRIPTION_BYTES, MAX_LOCAL_BYTES, MAX_RETRIES,
     MAX_REVIEW_ACTIONS, MAX_RUN_ID_COMPONENT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH,
-    MAX_WORKFLOW_BYTES, RETRY_INTERVAL_MS, REVIEW_TIMEOUT_PORT, SubagentName, WorkflowAgentOutput,
+    MAX_WORKFLOW_BYTES, RETRY_INTERVAL, REVIEW_TIMEOUT_PORT, SubagentName, WorkflowAgentOutput,
     WorkflowAgentProgram, WorkflowAgentRoute, WorkflowBlock, WorkflowBlockProgram,
     WorkflowCompilePolicy, WorkflowDefinition, WorkflowEdgeProgram, WorkflowId,
     WorkflowModelErrorStrategy, WorkflowModelMessage, WorkflowModelOutput, WorkflowModelProgram,
@@ -45,11 +45,11 @@ fn compile_program(
         .map_err(|error| WorkflowCompileError::InvalidField(error.reason).at(error.path))?;
     let snapshot_document = document.clone();
     let definition = document.definition;
-    if definition.timeout_ms == 0 || definition.timeout_ms > 86_400_000 {
-        return Err(
-            WorkflowCompileError::InvalidField("timeout_ms must be 1..=86400000".into())
-                .at("timeout_ms"),
-        );
+    if !(1..=86_400_000).contains(&definition.timeout_seconds.as_millis()) {
+        return Err(WorkflowCompileError::InvalidField(
+            "timeout_seconds must be 0.001..=86400".into(),
+        )
+        .at("timeout_seconds"));
     }
     if definition.description.trim().is_empty() {
         return Err(WorkflowCompileError::InvalidField(format!(
@@ -99,7 +99,6 @@ fn compile_program(
         agent_bound,
         model_call_bound,
         retained_bound,
-        timeout_ms: definition.timeout_ms,
         frozen_tools: BTreeMap::new(),
         permissions: definition.permissions,
         snapshot,
@@ -563,8 +562,8 @@ fn compile_block(
                 available_after.insert(node_id.clone(), available_before.clone());
                 WorkflowNodeProgram::Assigner { items: items.clone(), types }
             }
-            WorkflowNodeDefinition::Review { content, actions, timeout_ms } => {
-                validate_review(content, actions, *timeout_ms, &available_before, &node_id)?;
+            WorkflowNodeDefinition::Review { content, actions, timeout_seconds } => {
+                validate_review(content, actions, *timeout_seconds, &available_before, &node_id)?;
                 let exits = actions.iter().map(|action| WorkflowPort::case(&action.id))
                     .chain(std::iter::once(WorkflowPort::case(REVIEW_TIMEOUT_PORT)));
                 if container.is_none() && exits.into_iter().any(|port| !outgoing[&node_id].iter().any(|edge| edge.port == port)) {
@@ -579,7 +578,7 @@ fn compile_block(
                 WorkflowNodeProgram::Review {
                     content: content.clone(),
                     actions: actions.clone(),
-                    timeout_ms: *timeout_ms,
+                    timeout: timeout_seconds.duration(),
                 }
             }
             WorkflowNodeDefinition::Tool {
@@ -1497,7 +1496,7 @@ fn merge_return_schemas(returned: &[Value]) -> Result<Value, WorkflowCompileErro
 fn validate_review(
     content: &[WorkflowValue],
     actions: &[WorkflowReviewAction],
-    timeout_ms: u64,
+    timeout_seconds: rustx_types::Seconds,
     available: &SchemaMap,
     node: &str,
 ) -> Result<(), WorkflowCompileError> {
@@ -1559,11 +1558,11 @@ fn validate_review(
             .at(format!("actions.{index}.title")));
         }
     }
-    if timeout_ms == 0 || timeout_ms > 86_400_000 {
-        return Err(
-            WorkflowCompileError::InvalidField("timeout_ms must be 1..=86400000".into())
-                .at("timeout_ms"),
-        );
+    if !(1..=86_400_000).contains(&timeout_seconds.as_millis()) {
+        return Err(WorkflowCompileError::InvalidField(
+            "timeout_seconds must be 0.001..=86400".into(),
+        )
+        .at("timeout_seconds"));
     }
     Ok(())
 }
@@ -1663,10 +1662,10 @@ fn validate_retry(
 ) -> Result<(), WorkflowCompileError> {
     if let Some(retry) = retry
         && (!(1..=MAX_RETRIES).contains(&retry.max_retries)
-            || !RETRY_INTERVAL_MS.contains(&retry.interval_ms))
+            || !RETRY_INTERVAL.contains(&retry.interval_seconds.duration()))
     {
         return Err(WorkflowCompileError::InvalidField(format!(
-            "{kind} {node:?} retries 1..={MAX_RETRIES} times, 100..=60000 ms apart"
+            "{kind} {node:?} retries 1..={MAX_RETRIES} times, 0.1..=60 seconds apart"
         ))
         .at("retry"));
     }

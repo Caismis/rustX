@@ -1,7 +1,7 @@
 description = "Read-only repository navigation and evidence gathering."
 skills = ["review-guidance"]
 instructions = "You are the read-only navigator for the local-runtime example.\n\nGather concise, file-backed evidence for the parent Agent. Keep investigations within the supplied task and prefer exact paths and test names. Do not edit files,\nrun arbitrary commands, or claim that a check passed without observing it.\n"
-timeout_ms = 3600000
+timeout_seconds = 3600
 
 [tools]
 builtin = { read = "direct", find = "direct", grep = "direct" }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createActor } from 'xstate';
 import { exampleSource } from './workflow-fixtures';
-import type { WorkflowFileDocument } from '../../protocol/app-server/v94';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v95';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import { workflowEditorMachine } from '../src/app/workflows/machines/editor';
@@ -53,6 +53,18 @@ async function openBlockSettings() {
   return { editor, field };
 }
 const saveShortcut = (target: Element) => fireEvent.keyDown(target, { key: 's', ctrlKey: true });
+
+it('keeps an invalid total timeout draft and saves an omitted timeout when cleared', async () => {
+  const editor = await mountSettings();
+  const timeout = screen.getByRole('textbox', { name: 'Total timeout (seconds)' });
+  fireEvent.change(timeout, { target: { value: '1.001' } }); fireEvent.blur(timeout);
+  expect(editor.getSnapshot().context.document!.timeout_seconds).toBe('1.001');
+  fireEvent.change(timeout, { target: { value: '1.0001' } }); saveShortcut(timeout);
+  expect(timeout.getAttribute('aria-invalid')).toBe('true');
+  expect(writes).toHaveLength(0);
+  fireEvent.change(timeout, { target: { value: '' } }); saveShortcut(timeout);
+  expect(editor.getSnapshot().context.document!.timeout_seconds).toBeUndefined();
+});
 
 it('saves the focused field\'s valid text: Ctrl/Cmd+S applies it before writing', async () => {
   const { editor, field } = await openBlockSettings();

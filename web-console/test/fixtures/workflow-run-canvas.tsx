@@ -26,7 +26,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../../protocol/app-server/v94';
+} from '../../../protocol/app-server/v95';
 import type { TraceCache } from '../../src/client/trace';
 import { applyTheme } from '../../src/app/appearance';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -60,7 +60,7 @@ function makeNestedDoc(): WorkflowFileDocument {
             type: 'review',
             content: [{ type: 'literal', value: 'Review result' }],
             actions: [{ id: 'approve', title: 'Approve' }],
-            timeout_ms: '60000',
+            timeout_seconds: '60',
           },
         },
         edges: [

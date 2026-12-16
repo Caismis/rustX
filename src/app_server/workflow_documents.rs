@@ -751,17 +751,24 @@ mod tests {
     #[test]
     fn document_content_preserves_exact_numeric_domains_and_raw_parameter_validation() {
         let mut source = document();
-        source.definition.timeout_ms = 9_007_199_254_740_993;
+        source.definition.timeout_seconds =
+            rustx_execution_protocol::Seconds::from_millis(9_007_199_254_741_500);
         let bytes = super::super::wire::workflow_document_to_bytes(&source).unwrap();
         let json = String::from_utf8(bytes).unwrap();
-        assert!(json.contains("\"timeout_ms\":\"9007199254740993\""));
+        assert!(json.contains("\"timeout_seconds\":\"9007199254741.5\""));
         assert_eq!(
             super::super::wire::workflow_document_from_json(&json).unwrap(),
             source
         );
         assert!(
             super::super::wire::workflow_document_from_json(
-                &json.replace("\"9007199254740993\"", "9007199254740993")
+                &json.replace("\"9007199254741.5\"", "9007199254741.5")
+            )
+            .is_err()
+        );
+        assert!(
+            super::super::wire::workflow_document_from_json(
+                &json.replace("9007199254741.5", "9007199254740.993")
             )
             .is_err()
         );

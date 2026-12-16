@@ -48,7 +48,7 @@ impl WorkflowRuntime {
         node: &WorkflowNodeInstance,
         shown: String,
         actions: &[WorkflowReviewAction],
-        timeout_ms: u64,
+        timeout: std::time::Duration,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<(Value, WorkflowPort), WorkflowRunError> {
         let services = &context.native;
@@ -81,7 +81,7 @@ impl WorkflowRuntime {
         tokio::pin!(request);
         let outcome = tokio::select! {
             outcome = &mut request => outcome,
-            () = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms)) => {
+            () = tokio::time::sleep(timeout) => {
                 deadline.cancel(crate::tools::deadline::ToolCancellationCause::Deadline(
                     crate::tools::deadline::ToolDeadlineKind::Hard,
                 ));

@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Modal } from '../../presentation/primitives/Modal';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { GoalMutation, GoalRef, RuntimeClientGoalSnapshot } from '../../../../protocol/app-server/v94';
+import type { GoalMutation, GoalRef, RuntimeClientGoalSnapshot } from '../../../../protocol/app-server/v95';
 import type { GoalDockState } from '../../bindings/composer-context';
 import type { GoalControlOutcome } from '../../client/contracts';
 import {

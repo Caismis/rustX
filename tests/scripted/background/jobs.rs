@@ -102,7 +102,7 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
         &fixture,
         "job_output",
         serde_json::json!({
-            "job_id": handles[0], "wait": true, "timeout_ms": 1,
+            "job_id": handles[0], "wait": true, "timeout_seconds": 0.001,
         }),
     )
     .await;

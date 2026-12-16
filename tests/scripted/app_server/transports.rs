@@ -842,7 +842,8 @@ async fn adapter_disconnect_cannot_settle_approval_or_questionnaire() {
                 let _ = serving.await.unwrap();
                 assert_eq!(coordinator.pending_count(), 1);
                 assert!(native.idle_epoch().is_err());
-                clock.advance(f.manager.policy().idle_grace_ms + 1);
+                clock
+                    .advance(u64::try_from(f.manager.policy().idle_grace.as_millis()).unwrap() + 1);
                 f.manager.reap_idle();
                 assert_eq!(
                     f.manager.residency(runtime.conversation_id()),
@@ -947,7 +948,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v94, {}",
+                "rustx.app-server.v95, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1234,7 +1235,7 @@ async fn adapter_disconnect_does_not_cancel_server_owned_background_execution() 
                     .is_cancelled()
             );
             assert!(native.idle_epoch().is_err());
-            clock.advance(f.manager.policy().idle_grace_ms + 1);
+            clock.advance(u64::try_from(f.manager.policy().idle_grace.as_millis()).unwrap() + 1);
             f.manager.reap_idle();
             assert_eq!(
                 f.manager.residency(managed.conversation_id()),
@@ -1361,7 +1362,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v94, {}",
+                "rustx.app-server.v95, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()

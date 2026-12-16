@@ -645,7 +645,7 @@ async fn r06_policy_publication_at_same_binding_fences_prepared_selection_resour
             let policy = if shared_capacity {
                 "[subagents]\nmax_concurrent=3\n"
             } else {
-                "[model_timeout_policy]\nresponse_start_timeout_ms=12345\nstream_idle_timeout_ms=23456\n"
+                "[model_timeout_policy]\nresponse_start_timeout_seconds=12.345\nstream_idle_timeout_seconds=23.456\n"
             };
             std::fs::write(path, format!("{existing}\n{policy}")).unwrap();
             f.manager.reconcile_configuration(&SourceTarget::Workspace { directory: f.workspaces[0].clone() }).await.unwrap();
@@ -663,7 +663,7 @@ async fn r06_policy_publication_at_same_binding_fences_prepared_selection_resour
                 assert_eq!(runtime.runtime_resources().revision(), before.revision());
                 assert_eq!(crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap().child_capacity.max_concurrent, 3);
             } else {
-                assert_eq!(crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap().model_timeout.response_start_timeout_ms, 12345);
+                assert_eq!(crate::local_runtime::configuration::settings::EffectiveConfiguration::adopted(&runtime).unwrap().model_timeout.response_start_timeout_seconds.as_millis(), 12345);
             }
             drop(selection_gate);
             let result = pending.await.unwrap();

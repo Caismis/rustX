@@ -2395,8 +2395,12 @@ mod tests {
         variants.push(reinstructed);
 
         let mut deadlined = base.clone();
-        deadlined.execution_deadline =
-            Some(SubagentExecutionDeadline::from_millis(60_000).expect("deadline"));
+        deadlined.execution_deadline = Some(
+            SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(
+                60_000,
+            ))
+            .expect("deadline"),
+        );
         variants.push(deadlined);
 
         let mut with_tool = base.clone();

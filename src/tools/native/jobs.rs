@@ -1,6 +1,5 @@
-use std::num::NonZeroU64;
+use rustx_execution_protocol::Seconds;
 use std::sync::Arc;
-use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -15,7 +14,7 @@ use crate::tools::types::{
     ToolOrigin, ToolReplayPolicy, ToolResultContent,
 };
 
-use super::input::decode;
+use super::input::{decode, default_observation_timeout, positive_timeout};
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, render_list, success_json};
 
@@ -32,20 +31,20 @@ struct OutputInput {
     /// Wait for terminal publication. Defaults to an immediate snapshot.
     #[serde(default)]
     wait: bool,
-    /// Positive observation budget in milliseconds, used only when waiting.
-    #[serde(default = "default_timeout")]
-    timeout_ms: NonZeroU64,
-}
-
-fn default_timeout() -> NonZeroU64 {
-    NonZeroU64::new(30_000).unwrap()
+    /// Positive observation budget in seconds, used only when waiting. Defaults to 30.
+    #[serde(
+        default = "default_observation_timeout",
+        deserialize_with = "positive_timeout"
+    )]
+    #[schemars(range(min = 0.001))]
+    timeout_seconds: Seconds,
 }
 
 impl OutputInput {
     fn deadline(&self) -> Result<Option<tokio::time::Instant>, String> {
         let deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_millis(self.timeout_ms.get()))
-            .ok_or_else(|| "job_output timeout_ms exceeds the clock range".to_owned())?;
+            .checked_add(self.timeout_seconds.duration())
+            .ok_or_else(|| "job_output timeout_seconds exceeds the clock range".to_owned())?;
         Ok(self.wait.then_some(deadline))
     }
 }
@@ -61,7 +60,7 @@ struct KillInput {
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     [
         (NAMES[0], "List the Jobs owned by this Agent and its supervised descendants, including their current status and owner_agent_id.", input_schema::<ListInput>(), super::registration::output_schema::<rustx_types::tools::background::JobList>()),
-        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_ms (default 30000). Timing out leaves the Job running. Completion also notifies the owning conversation.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_types::tools::background::JobOutput>()),
+        (NAMES[1], "Read a repeatable snapshot of Job status and output. Set wait to true to wait for completion for up to timeout_seconds (default 30 seconds). Timing out leaves the Job running. Completion also notifies the owning conversation.", input_schema::<OutputInput>(), super::registration::output_schema::<rustx_types::tools::background::JobOutput>()),
         (NAMES[2], "Stop a Job and wait for physical settlement. Already finished Jobs keep their original outcome. A committed stop continues if this wait is cancelled.", input_schema::<KillInput>(), super::registration::output_schema::<rustx_types::tools::background::JobKill>()),
     ].into_iter().map(|(name, description, input_schema, output_schema)| ToolDefinition {
         output_schema: Some(output_schema.into()),
@@ -176,7 +175,7 @@ async fn observe_job(
     let owner = deadline.and_then(|_| NativeWait::current(id));
     if let Some(wait) = &owner {
         let subject = Observation::Job { id: input.job_id };
-        let record = match wait.observe(input.timeout_ms.get(), subject) {
+        let record = match wait.observe(input.timeout_seconds.duration(), subject) {
             Ok(record) => record,
             Err(error) => return failure(cancellation, error),
         };
@@ -210,26 +209,34 @@ async fn observe_job(
 fn observation_budget_is_positive_and_only_waiting_sets_a_deadline() {
     let id = JobId::FIRST;
     let now: OutputInput = decode("job_output", &serde_json::json!({"job_id": id})).unwrap();
-    assert_eq!(now.timeout_ms.get(), 30_000);
+    assert_eq!(now.timeout_seconds, Seconds::from_secs(30));
     assert!(now.deadline().unwrap().is_none());
     for timeout in [
         serde_json::json!(0),
         serde_json::json!(-1),
-        serde_json::json!(1.5),
+        serde_json::json!(0.0001),
     ] {
         assert!(
             decode::<OutputInput>(
                 "job_output",
-                &serde_json::json!({"job_id": id, "timeout_ms": timeout})
+                &serde_json::json!({"job_id": id, "timeout_seconds": timeout})
             )
             .is_err()
         );
     }
+    assert!(
+        decode::<OutputInput>(
+            "job_output",
+            &serde_json::json!({"job_id": id, "timeout_ms": 1})
+        )
+        .is_err()
+    );
     let wait: OutputInput = decode(
         "job_output",
-        &serde_json::json!({"job_id": id, "wait": true, "timeout_ms": 1}),
+        &serde_json::json!({"job_id": id, "wait": true, "timeout_seconds": 0.001}),
     )
     .unwrap();
+    assert_eq!(wait.timeout_seconds, Seconds::from_millis(1));
     assert!(wait.deadline().unwrap().is_some());
 }
 

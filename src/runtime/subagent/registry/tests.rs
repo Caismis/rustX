@@ -335,8 +335,10 @@ fn start_spec(task: &str) -> SubagentStartSpec {
 
 fn deadline_spec(task: &str, millis: u64) -> SubagentStartSpec {
     let mut spec = start_spec(task);
-    spec.authority.resolved.execution_deadline =
-        Some(SubagentExecutionDeadline::from_millis(millis).expect("valid test deadline"));
+    spec.authority.resolved.execution_deadline = Some(
+        SubagentExecutionDeadline::try_from(rustx_execution_protocol::Seconds::from_millis(millis))
+            .expect("valid test deadline"),
+    );
     spec
 }
 

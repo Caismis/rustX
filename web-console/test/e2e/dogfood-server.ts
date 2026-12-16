@@ -166,11 +166,11 @@ timezone = "UTC"
       : 'plan';
     // The reading fixture builds real text-only history, with no Tool calls.
     // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
-    const streamIdleTimeoutMs = scenario === 'web_timeout_retry' ? 5_000 : 600_000;
+    const streamIdleTimeoutSeconds = scenario === 'web_timeout_retry' ? 5 : 600;
     const mode = scenario === 'web_scripted_tools' ? 'only' : scenario === 'web_reading_surface' ? 'off' : 'on';
     const builtins = scenario === 'web_reading_surface' ? '{}'
       : '{ read = "direct", write = "direct", edit = "direct", find = "direct", ls = "direct", grep = "direct", bash = "direct", present = "direct", ask_user_question = "direct" }';
-    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\ncodemode = "${mode}"\nbuiltin = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
+    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_seconds = 600\nstream_idle_timeout_seconds = ${streamIdleTimeoutSeconds}\n[agent.tools]\ncodemode = "${mode}"\nbuiltin = ${builtins}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + toolSources);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
     if (options.serverPluginImports) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);

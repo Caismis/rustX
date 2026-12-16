@@ -16,7 +16,7 @@ pub struct FrozenHook {
     /// Normalized authored rule; credential bindings remain unresolved references.
     pub authored_rule: Value,
     pub target: Value,
-    pub deadline_ms: u64,
+    pub deadline_seconds: rustx_types::Seconds,
     pub tool_call_id: Option<ToolCallId>,
     pub input: Value,
 }
@@ -27,7 +27,7 @@ pub struct HookOccurrence {
     pub phase: HookPhase,
     pub attempt_id: Option<AttemptId>,
     pub turn_id: Option<TurnId>,
-    pub phase_budget_ms: u64,
+    pub phase_budget_seconds: rustx_types::Seconds,
     pub rules: Vec<FrozenHook>,
 }
 
@@ -42,7 +42,7 @@ pub struct HookFence {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookClaim {
     pub fence: HookFence,
-    pub deadline_ms: u64,
+    pub deadline_seconds: rustx_types::Seconds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

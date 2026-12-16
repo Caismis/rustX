@@ -247,8 +247,8 @@ chat_reasoning_replay = "omit"
 max_resident_runtimes = {max(8, a.sessions)}
 max_external_attachments = 512
 max_connections = 32
-idle_grace_ms = 1000
-shutdown_deadline_ms = 30000
+idle_grace_seconds = 1
+shutdown_deadline_seconds = 30
 ''')
         token = out / 'token'
         token.write_text(TOKEN)

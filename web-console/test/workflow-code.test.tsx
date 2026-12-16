@@ -9,7 +9,7 @@ import { viewId } from '../src/app/workflows/ui/editor/selection';
 import { codeDocument } from './workflow-code-document';
 import { statusSource } from './workflow-fixtures';
 import { WorkflowAnalysisSession } from '../src/app/workflows/document/analysis';
-import type { WorkflowAnalysisReport } from '../../protocol/app-server/v94';
+import type { WorkflowAnalysisReport } from '../../protocol/app-server/v95';
 import { blockAt, type BlockPath, type NodeDefinition, type WorkflowDocument } from '../src/app/workflows/document/model';
 import { chooseCossOption } from './coss-select';
 
@@ -62,7 +62,7 @@ it('confirms removal of referenced output and restores both declaration and read
 
 it('uses declared output types for defaults and exposes an actual failure port',async()=>{
   const {panel,node}=await open();
-  fireEvent.click(panel.getByRole('switch',{name:'Retry on failure'}));expect(node().retry).toEqual({max_retries:3,interval_ms:1000});
+  fireEvent.click(panel.getByRole('switch',{name:'Retry on failure'}));expect(node().retry).toEqual({max_retries:3,interval_seconds:1});
   await act(async()=>fireEvent.click(panel.getByRole('button',{name:'Error handling strategy'})));
   await act(async()=>fireEvent.click(await screen.findByRole('menuitem',{name:/^Default value/})));
   expect(node().on_error).toEqual({type:'default_value',value:{result:'',count:0}});

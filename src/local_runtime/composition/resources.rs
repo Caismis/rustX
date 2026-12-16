@@ -518,7 +518,7 @@ mod tests {
         let source = ToolSourceId::Mcp(server.clone());
         let mut config: CurrentRuntimeConfig = serde_json::from_value(json!({
             "mcpServers":{"private":{"command":"audit","args":["run"]}},
-            "hooks":[{"id":"audit","phase":"stop","deadline_ms":1000,"handler":{
+            "hooks":[{"id":"audit","phase":"stop","deadline_seconds":1000,"handler":{
                 "type":"mcp_tool","server":"private","tool":"decision","arguments":{}
             }}]
         }))

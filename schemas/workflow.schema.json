@@ -1326,7 +1326,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "As Dify's Human Input: asks the person in the conversation which of\nits actions to take. Each action leaves through its own port, and\n`timeout` is taken when nobody answers within `timeout_ms`.",
+          "description": "As Dify's Human Input: asks the person in the conversation which of\nits actions to take. Each action leaves through its own port, and\n`timeout` is taken when nobody answers within `timeout_seconds`.",
           "properties": {
             "actions": {
               "items": {
@@ -1341,10 +1341,11 @@
               },
               "type": "array"
             },
-            "timeout_ms": {
-              "format": "uint64",
+            "timeout_seconds": {
+              "format": "seconds",
               "minimum": 0,
-              "type": "integer"
+              "multipleOf": 0.001,
+              "type": "number"
             },
             "type": {
               "const": "review",
@@ -1355,7 +1356,7 @@
             "type",
             "content",
             "actions",
-            "timeout_ms"
+            "timeout_seconds"
           ],
           "type": "object"
         },
@@ -2023,12 +2024,13 @@
     },
     "WorkflowRetry": {
       "additionalProperties": false,
-      "description": "As Dify's retry on failure: a failed or timed-out Model or Tool call is\nmade again, up to `max_retries` more times, `interval_ms` after the\nprevious one ended.",
+      "description": "As Dify's retry on failure: a failed or timed-out Model or Tool call is\nmade again, up to `max_retries` more times, `interval_seconds` after the\nprevious one ended.",
       "properties": {
-        "interval_ms": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
+        "interval_seconds": {
+          "format": "double",
+          "maximum": 60,
+          "minimum": 0.1,
+          "type": "number"
         },
         "max_retries": {
           "format": "uint32",
@@ -2038,7 +2040,7 @@
       },
       "required": [
         "max_retries",
-        "interval_ms"
+        "interval_seconds"
       ],
       "type": "object"
     },
@@ -2417,12 +2419,13 @@
       ],
       "description": "Source-default three-mode permission object for this workflow Tool."
     },
-    "timeout_ms": {
-      "default": 600000,
+    "timeout_seconds": {
+      "default": 600,
       "description": "Trusted finite total foreground lifetime, including descendant waits.",
-      "format": "uint64",
+      "format": "seconds",
       "minimum": 0,
-      "type": "integer"
+      "multipleOf": 0.001,
+      "type": "number"
     }
   },
   "required": [

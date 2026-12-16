@@ -501,7 +501,7 @@ describe("specialized native renderers", () => {
     const rendered = card({
       toolId: "tool-bash",
       name: "bash",
-      argumentsText: "{\"command\":\"cargo test --all\",\"timeout\":600}",
+      argumentsText: "{\"command\":\"cargo test --all\",\"timeout_seconds\":0.5}",
       lifecycle: settled({
         content: [
           {
@@ -518,7 +518,7 @@ describe("specialized native renderers", () => {
     });
     assert.match(
       rendered,
-      /^✓ Bash \$ cargo test --all \(timeout 600s\) · ok · 2\.8s · exit 0$/m,
+      /^✓ Bash \$ cargo test --all \(foreground wait 0\.5s\) · ok · 2\.8s · exit 0$/m,
     );
     assert.match(rendered, /test result: ok\. 842 passed/);
     assert.ok(!rendered.includes('"command"'));
@@ -1019,7 +1019,7 @@ it('preserves question IDs, skipped answers and the distinction between any and 
     argumentsText: JSON.stringify({ questions: [{ id: 'plan', question: 'Which plan?' }, { id: 'comment', question: 'Comment?' }] }),
     lifecycle: settled({ content: [{ type: 'json', value: { answers: [{ id: 'plan', selected: [] }, { id: 'comment', selected: [], custom: 'later' }] } }] }) }, expanded);
   assert.match(ask, /plan · skipped[\s\S]*comment · later/);
-  assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"timeout_ms":12}' }), /Wait for Agent any Agent/);
+  assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"timeout_seconds":0.012}' }), /Wait for Agent any Agent/);
   assert.match(card({ toolId: 'tool-wait_agent', argumentsText: '{"agent_id":"agent-1"}' }), /Wait for Agent agent-1/);
   for (const reason of ['user_input', 'timed_out', 'agent_completed']) {
     const rendered = card({ toolId: 'tool-wait_agent', argumentsText: '{"agent_id":"agent-1"}',

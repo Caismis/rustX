@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use rustx_execution_protocol::Seconds;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -21,8 +22,8 @@ pub(super) struct BashInput {
     /// Positive seconds to wait in the foreground before the same process becomes a Job.
     /// Defaults to 120. Ignored for immediate background launches.
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
-    #[schemars(range(min = 1))]
-    pub timeout: Option<u64>,
+    #[schemars(range(min = 0.001))]
+    pub timeout_seconds: Option<Seconds>,
     /// Start a Job immediately. Defaults to false. Completion is delivered automatically.
     #[serde(default)]
     pub run_in_background: bool,
@@ -60,14 +61,14 @@ impl BashInput {
             && (wait.is_zero() || std::time::Instant::now().checked_add(wait).is_none())
         {
             return Err(
-                "bash timeout must be a positive, representable number of whole seconds".to_owned(),
+                "bash timeout_seconds must be positive and within the clock range".to_owned(),
             );
         }
         Ok(())
     }
 
     pub(super) fn explicit_timeout(&self) -> Option<Duration> {
-        self.timeout.map(Duration::from_secs)
+        self.timeout_seconds.map(Seconds::duration)
     }
 }
 
@@ -80,16 +81,20 @@ mod tests {
         for timeout in [
             json!(0),
             json!(-1),
-            json!(1.5),
+            json!(1.0001),
             json!(u64::MAX),
             json!(null),
         ] {
-            assert!(BashInput::parse(&json!({"command":"true", "timeout":timeout})).is_err());
+            assert!(
+                BashInput::parse(&json!({"command":"true", "timeout_seconds":timeout})).is_err()
+            );
         }
-        let input = BashInput::parse(&json!({"command":"true", "timeout":7200})).unwrap();
+        assert!(BashInput::parse(&json!({"command":"true","timeout":1})).is_err());
+        let input =
+            BashInput::parse(&json!({"command":"true", "timeout_seconds":7200.001})).unwrap();
         assert_eq!(
             input.explicit_timeout(),
-            Some(std::time::Duration::from_secs(7200))
+            Some(std::time::Duration::from_millis(7_200_001))
         );
         assert!(!input.run_in_background);
     }
@@ -103,7 +108,7 @@ mod tests {
             Some("😀".repeat(160)),
             Some("\u{1b}[2J<script>".to_owned()),
         ] {
-            let mut value = serde_json::json!({"command": command, "timeout": 42});
+            let mut value = serde_json::json!({"command": command, "timeout_seconds": 42});
             if let Some(description) = description {
                 value["description"] = description.into();
             }

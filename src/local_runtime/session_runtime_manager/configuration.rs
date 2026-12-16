@@ -271,17 +271,17 @@ impl SessionRuntimeManager {
     ) -> bool {
         self.environment.configure(&desired.environment_roots);
         let mut actual = self.process_policy.write().expect("process policy");
-        let restart = actual.shutdown_deadline_ms != desired.shutdown_deadline_ms;
+        let restart = actual.shutdown_deadline_seconds != desired.shutdown_deadline_seconds;
         actual
             .environment_roots
             .clone_from(&desired.environment_roots);
         actual.max_connections = desired.max_connections;
         actual.max_external_attachments = desired.max_external_attachments;
         actual.max_resident_runtimes = desired.max_resident_runtimes;
-        actual.idle_grace_ms = desired.idle_grace_ms;
+        actual.idle_grace_seconds = desired.idle_grace_seconds;
         let mut registry = self.registry.0.lock().expect("registry mutex");
         registry.policy.max_resident_runtimes = desired.max_resident_runtimes;
-        registry.policy.idle_grace_ms = desired.idle_grace_ms;
+        registry.policy.idle_grace = desired.idle_grace_seconds.duration();
         restart
     }
 

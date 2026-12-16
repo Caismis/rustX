@@ -284,7 +284,7 @@ fn register(
         cwd: PathBuf::new(),
         program: ProcessProgram::Argv(vec!["/bin/sh".into(), "-c".into(), script.into()]),
         env: [("RUSTX_CONTEXT_TEST".into(), Some(value.into()))].into(),
-        timeout_ms: 15_000,
+        timeout_seconds: rustx_execution_protocol::Seconds::from_secs(15),
         pty: None,
         stdin: ProcessStdin::Streamed,
         capture: true,

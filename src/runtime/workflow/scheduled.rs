@@ -209,7 +209,7 @@ impl ScheduledWorkflowPreparation {
                     .map_err(|_| Error::ContractTooLarge)?,
                 retained_bytes: u32::try_from(program.retained_bound)
                     .map_err(|_| Error::ContractTooLarge)?,
-                timeout_ms: program.timeout_ms,
+                timeout_seconds: program.snapshot.document.definition.timeout_seconds,
             },
             execution_policy: self.policy,
             approval_mode: self.approval_mode,

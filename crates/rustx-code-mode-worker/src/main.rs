@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rquickjs::function::Constructor;
 use rquickjs::{Context, Ctx, Function, Promise, Runtime, Value};
@@ -39,7 +39,7 @@ fn run() -> io::Result<()> {
         code,
         environment,
         fingerprint,
-        timeout_ms,
+        timeout_seconds,
         store,
     }) = input.start()?
     else {
@@ -58,11 +58,15 @@ fn run() -> io::Result<()> {
         }
         let options =
             parse_options(&code).map_err(|error| diagnostic(FailureKind::Syntax, error))?;
-        let timeout = timeout_ms.into_iter().chain(options.timeout_ms).min();
+        let timeout = timeout_seconds
+            .map(rustx_code_mode_protocol::Seconds::duration)
+            .into_iter()
+            .chain(options.timeout)
+            .min();
         let deadline = timeout
-            .map(|ms| {
+            .map(|duration| {
                 Instant::now()
-                    .checked_add(Duration::from_millis(ms))
+                    .checked_add(duration)
                     .ok_or_else(|| diagnostic(FailureKind::Protocol, "invalid worker deadline"))
             })
             .transpose()?;

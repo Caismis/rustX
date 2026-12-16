@@ -16,7 +16,7 @@ async fn queued_edit_hook_checks_native_eligibility_and_deduplicates_requests() 
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("edit-gate.toml"), r#"
 phase = "user_prompt_submit"
-deadline_ms = 5000
+deadline_seconds = 5
 [handler]
 type = "command"
 argv = ["/bin/sh", "-c", '''cat >/dev/null && echo ran >> edit-hook-runs && printf '%s' '{"version":1,"result":{"decision":"deny","reason":"fixture veto"}}' ''']

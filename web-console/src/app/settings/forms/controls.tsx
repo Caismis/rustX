@@ -1,3 +1,5 @@
+import { useId, useState } from 'react';
+import { positiveSeconds } from '../../../../../protocol/app-server/seconds';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,6 +19,32 @@ export function TextField({ label, value, change, required = false, secret = fal
 }) {
   return <label className={fieldLabel}>{label}<Input type={secret ? 'password' : 'text'} value={value ?? ''} required={required}
     onChange={event => change(event.target.value)} autoComplete={secret ? 'new-password' : undefined} /></label>;
+}
+
+export function SecondsField({ label, value, change, required = false, profile = false }: {
+  label: string; value?: string | null; change: (value: string) => void; required?: boolean; profile?: boolean;
+}) {
+  const tx = useTranslation(), errorId = useId();
+  const [editing, setEditing] = useState<{ text: string; value: string }>();
+  const current = value ?? '';
+  const shown = editing?.value === current ? editing.text : current;
+  const max = profile ? 86_400_000n : undefined;
+  const seconds = positiveSeconds(current, max);
+  const invalid = current === '' ? required : !seconds || (seconds.includes('.') && String(Number(seconds)) !== seconds);
+  const error = invalid ? tx(profile ? 'settings:advanced.profile-seconds-invalid' : 'settings:advanced.seconds-invalid') : '';
+  return <div className="min-w-0">
+    <label className={fieldLabel}>{label}
+      <Input inputMode="decimal" value={shown} required={required}
+        ref={input => { input?.setCustomValidity(error); }} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
+        onChange={event => {
+          const text = event.target.value;
+          const next = positiveSeconds(text, max) ?? text;
+          setEditing({ text, value: next });
+          change(next);
+        }} onBlur={() => setEditing(undefined)} />
+    </label>
+    {invalid && <small className={settingsContentCss.error} id={errorId}>{error}</small>}
+  </div>;
 }
 
 export function Names({ label, value, change }: { label: string; value: string[]; change: (value: string[]) => void }) {

@@ -221,7 +221,7 @@ async fn invalid_children_reject_and_bash_failures_keep_typed_job_results() {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Background).await;
         let code = r"
             const command = 'printf unexpected > invalid-start';
-            for (const input of [{arguments:{command}}, {command, timeout:0}]) {
+            for (const input of [{arguments:{command}}, {command, timeout_seconds:0}, {command, timeout:1}]) {
                 const error = await tools.bash(input).then(() => null, e => e.code);
                 if (error !== 'invalid_arguments') throw Error('bad rejection: ' + error);
             }

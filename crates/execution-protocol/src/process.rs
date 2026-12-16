@@ -57,9 +57,9 @@ pub const MAX_PROCESS_DATA_BYTES: usize = 64 * 1024;
 /// inline inputs object, and the exact JSON framing around those two values.
 pub const MAX_IMMUTABLE_STDIN_BYTES: usize = 17 * 1024 * 1024 + br#"{"code":,"inputs":}"#.len();
 
-/// Maximum `timeout_ms` one spec may carry — the product command bound
+/// Maximum `timeout_seconds` one spec may carry — the product command bound
 /// of one hour, never unbounded.
-pub const MAX_PROCESS_TIMEOUT_MS: u64 = 3_600_000;
+pub const MAX_PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Maximum PTY rows or columns — the product terminal bound.
 pub const MAX_PTY_ROWS_COLS: u16 = 1000;
@@ -247,8 +247,9 @@ pub struct ProcessSpec {
     pub program: ProcessProgram,
     /// Authorized environment overrides, sorted; `None` unsets.
     pub env: BTreeMap<String, Option<String>>,
-    /// Wall-clock timeout in milliseconds. Zero means no physical deadline for Agent Bash.
-    pub timeout_ms: u64,
+    /// Wall-clock timeout in seconds. Zero means no physical deadline for Agent Bash.
+    #[serde(deserialize_with = "deserialize_timeout")]
+    pub timeout_seconds: crate::Seconds,
     /// PTY allocation, when the operation is a terminal.
     pub pty: Option<PtySpec>,
     /// Stdin delivery mode.
@@ -267,7 +268,7 @@ impl fmt::Debug for ProcessSpec {
             .field("cwd", &self.cwd)
             .field("program", &self.program)
             .field("env_entries", &self.env.len())
-            .field("timeout_ms", &self.timeout_ms)
+            .field("timeout_seconds", &self.timeout_seconds)
             .field("pty", &self.pty)
             .field("stdin", &self.stdin)
             .field("capture", &self.capture)
@@ -312,8 +313,8 @@ pub enum SpecRefusal {
     /// The registration kind does not authorize the requested program.
     #[error("program is not authorized for this registration kind")]
     ProgramNotAuthorized,
-    /// The timeout exceeds [`MAX_PROCESS_TIMEOUT_MS`], or argv has no deadline.
-    #[error("timeout out of bounds")]
+    /// The timeout exceeds [`MAX_PROCESS_TIMEOUT`], or argv has no deadline.
+    #[error("timeout_seconds out of bounds")]
     InvalidTimeout,
     /// PTY geometry is zero or exceeds [`MAX_PTY_ROWS_COLS`].
     #[error("pty geometry out of bounds")]
@@ -441,7 +442,11 @@ impl ProcessSpec {
                 None => Self::field(&mut hash, 9, b""),
             }
         }
-        Self::field(&mut hash, 10, &self.timeout_ms.to_le_bytes());
+        Self::field(
+            &mut hash,
+            10,
+            &self.timeout_seconds.as_millis().to_le_bytes(),
+        );
         match self.pty {
             Some(pty) => {
                 Self::field(&mut hash, 11, &[1]);
@@ -510,8 +515,9 @@ impl ProcessSpec {
         if self.output_cap > u32::try_from(MAX_PROCESS_OUTPUT_BYTES).unwrap_or(u32::MAX) {
             return Err(SpecRefusal::OutputCapTooLarge);
         }
-        if self.timeout_ms > MAX_PROCESS_TIMEOUT_MS
-            || (self.timeout_ms == 0 && !matches!(self.program, ProcessProgram::Shell { .. }))
+        if self.timeout_seconds.duration() > MAX_PROCESS_TIMEOUT
+            || (self.timeout_seconds.duration().is_zero()
+                && !matches!(self.program, ProcessProgram::Shell { .. }))
         {
             return Err(SpecRefusal::InvalidTimeout);
         }
@@ -1053,6 +1059,13 @@ impl ProcessReply {
     }
 }
 
+fn deserialize_timeout<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::Seconds, D::Error> {
+    crate::Seconds::deserialize_json(deserializer)
+        .map_err(|error| serde::de::Error::custom(format!("timeout_seconds: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1062,7 +1075,7 @@ mod tests {
             cwd: PathBuf::from("sub/dir"),
             program: ProcessProgram::Argv(vec!["/bin/echo".into(), "hi".into()]),
             env: BTreeMap::from([("A".into(), Some("1".into())), ("B".into(), None)]),
-            timeout_ms: 5_000,
+            timeout_seconds: crate::Seconds::from_millis(5_000),
             pty: None,
             stdin: ProcessStdin::Streamed,
             capture: true,
@@ -1155,6 +1168,37 @@ mod tests {
     }
 
     #[test]
+    fn process_timeout_seconds_preserve_the_physical_deadline() {
+        let mut wire = serde_json::to_value(spec()).unwrap();
+        assert_eq!(wire["timeout_seconds"], 5);
+        let raw = wire.to_string().replace(
+            r#""timeout_seconds":5"#,
+            r#""timeout_seconds":0.50000000000000000001"#,
+        );
+        assert!(
+            serde_json::from_str::<ProcessSpec>(&raw)
+                .unwrap_err()
+                .to_string()
+                .contains("timeout_seconds")
+        );
+        for (seconds, millis) in [(0.001, 1), (0.5, 500), (1.001, 1001), (3600.0, 3_600_000)] {
+            wire["timeout_seconds"] = seconds.into();
+            let decoded: ProcessSpec = serde_json::from_value(wire.clone()).unwrap();
+            decoded.validate().unwrap();
+            assert_eq!(decoded.timeout_seconds.as_millis(), millis);
+        }
+        wire["timeout_seconds"] = 3600.001.into();
+        assert!(
+            serde_json::from_value::<ProcessSpec>(wire.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        wire["timeout_ms"] = 5000.into();
+        assert!(serde_json::from_value::<ProcessSpec>(wire).is_err());
+    }
+
+    #[test]
     fn bounds_are_enforced() {
         let mut s = spec();
         s.output_cap = u32::try_from(MAX_PROCESS_OUTPUT_BYTES).unwrap() + 1;
@@ -1174,7 +1218,7 @@ mod tests {
         )]);
         assert_eq!(s.validate(), Err(SpecRefusal::EnvEntryTooLarge));
         let mut s = spec();
-        s.timeout_ms = 0;
+        s.timeout_seconds = crate::Seconds::from_millis(0);
         assert_eq!(s.validate(), Err(SpecRefusal::InvalidTimeout));
         let mut s = spec();
         s.pty = Some(PtySpec { rows: 0, cols: 24 });

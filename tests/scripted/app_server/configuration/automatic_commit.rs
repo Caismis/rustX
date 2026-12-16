@@ -337,8 +337,12 @@ async fn t01_new_attempt_captures_automatic_policy_old_attempt_retains_capture()
             0,
             ConfigMutation::ModelTimeout {
                 authored: Some(crate::local_runtime::authoring::TimeoutLayer {
-                    response_start_timeout_ms: Some(41_000),
-                    stream_idle_timeout_ms: Some(42_000),
+                    response_start_timeout_seconds: Some(
+                        rustx_execution_protocol::Seconds::from_millis(41_000),
+                    ),
+                    stream_idle_timeout_seconds: Some(
+                        rustx_execution_protocol::Seconds::from_millis(42_000),
+                    ),
                 }),
             },
         )
@@ -418,8 +422,12 @@ async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact(
             0,
             ConfigMutation::ModelTimeout {
                 authored: Some(crate::local_runtime::authoring::TimeoutLayer {
-                    response_start_timeout_ms: Some(41_000),
-                    stream_idle_timeout_ms: Some(42_000),
+                    response_start_timeout_seconds: Some(
+                        rustx_execution_protocol::Seconds::from_millis(41_000),
+                    ),
+                    stream_idle_timeout_seconds: Some(
+                        rustx_execution_protocol::Seconds::from_millis(42_000),
+                    ),
                 }),
             },
         )
@@ -441,8 +449,10 @@ async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact(
             0,
             ConfigMutation::ToolDeadline {
                 authored: Some(crate::local_runtime::authoring::ToolDeadlineLayer {
-                    hard_deadline_ms: Some(43_000),
-                    idle_liveness_ms: None,
+                    hard_deadline_seconds: Some(rustx_execution_protocol::Seconds::from_millis(
+                        43_000,
+                    )),
+                    idle_liveness_seconds: None,
                 }),
             },
         )
@@ -459,7 +469,10 @@ async fn timeout_and_deadline_edits_alone_each_record_one_execution_policy_fact(
         fixture.gates[1].release();
         settlement.wait().await;
         let effective = EffectiveConfiguration::adopted(&runtime).unwrap();
-        assert_eq!(effective.tool_deadline.hard_deadline_ms, 43_000);
+        assert_eq!(
+            effective.tool_deadline.hard_deadline_seconds.as_millis(),
+            43_000
+        );
         assert_eq!(Some(effective.model_timeout), timed.model_timeout);
         fixture.close().await;
     })
@@ -3415,8 +3428,12 @@ async fn a_published_policy_after_an_unrecorded_commit_survives_reload() {
             0,
             ConfigMutation::ModelTimeout {
                 authored: Some(crate::local_runtime::authoring::TimeoutLayer {
-                    response_start_timeout_ms: Some(41_000),
-                    stream_idle_timeout_ms: Some(42_000),
+                    response_start_timeout_seconds: Some(
+                        rustx_execution_protocol::Seconds::from_millis(41_000),
+                    ),
+                    stream_idle_timeout_seconds: Some(
+                        rustx_execution_protocol::Seconds::from_millis(42_000),
+                    ),
                 }),
             },
         )
@@ -3425,7 +3442,7 @@ async fn a_published_policy_after_an_unrecorded_commit_survives_reload() {
         let timeout = EffectiveConfiguration::adopted(&runtime)
             .unwrap()
             .model_timeout;
-        assert_eq!(timeout.response_start_timeout_ms, 41_000);
+        assert_eq!(timeout.response_start_timeout_seconds.as_millis(), 41_000);
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
@@ -3783,8 +3800,8 @@ async fn an_unrecorded_commit_behind_an_earlier_durability_failure_stays_uncerta
             0,
             ConfigMutation::ModelTimeout {
                 authored: Some(crate::local_runtime::authoring::TimeoutLayer {
-                    response_start_timeout_ms: Some(41_000),
-                    stream_idle_timeout_ms: Some(42_000),
+                    response_start_timeout_seconds: Some(rustx_execution_protocol::Seconds::from_millis(41_000)),
+                    stream_idle_timeout_seconds: Some(rustx_execution_protocol::Seconds::from_millis(42_000)),
                 }),
             },
         )
@@ -3801,7 +3818,7 @@ async fn an_unrecorded_commit_behind_an_earlier_durability_failure_stays_uncerta
             EffectiveConfiguration::adopted(&runtime)
                 .unwrap()
                 .model_timeout
-                .response_start_timeout_ms,
+                .response_start_timeout_seconds.as_millis(),
             41_000,
             "the timeout is published"
         );

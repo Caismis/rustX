@@ -199,6 +199,7 @@ pub(crate) struct RepairPlan {
 pub(crate) enum Uneditable {
     NotUtf8,
     RemovedContext,
+    ObsoleteDuration(&'static str),
     Syntax {
         line: Option<usize>,
         column: Option<usize>,
@@ -213,6 +214,7 @@ impl Uneditable {
             Self::NotUtf8 => {
                 "rustx.toml is not valid UTF-8; it cannot be repaired automatically".into()
             }
+            Self::ObsoleteDuration(path) => format!("{path} is obsolete; express this duration in seconds with the current field name"),
             Self::RemovedContext => super::super::authoring::REMOVED_CONTEXT_DIAGNOSTIC.into(),
             Self::Syntax { line, column } => format!(
                 "malformed TOML at line {}, column {}; syntax is never repaired automatically",
@@ -275,6 +277,9 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     })?;
     if super::super::authoring::has_removed_context(&document) {
         return Err(Uneditable::RemovedContext);
+    }
+    if let Some(path) = crate::toml_authoring::obsolete_duration_field(document.as_item()) {
+        return Err(Uneditable::ObsoleteDuration(path));
     }
     reject_obsolete_auxiliary_model_fields(&document)?;
     let mut changes = Vec::new();

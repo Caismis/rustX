@@ -1,5 +1,5 @@
 import { randomUuid } from './random.ts';
-import type { UploadDescriptor, UploadPolicy } from './v94.ts';
+import type { UploadDescriptor, UploadPolicy } from './v95.ts';
 
 export function uploadOperationId(): string { return randomUuid().replaceAll('-', ''); }
 

@@ -11,8 +11,7 @@ use crate::runtime::identity::McpServerId;
 use crate::tools::mcp::{McpInvalidationState, McpServerRuntime, OwnedConnect};
 use crate::tools::workspace::Workspace;
 
-const PROBE_TIMEOUT_MS: u64 = 15_000;
-pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(PROBE_TIMEOUT_MS);
+pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Serialize)]
 pub(super) struct ProbePlan {
@@ -42,7 +41,7 @@ pub(super) struct ProbeTarget {
     pub network: bool,
     pub prepare_environment: bool,
     pub resolve_credentials: bool,
-    pub deadline_ms: u64,
+    pub deadline_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -75,7 +74,7 @@ impl ProbePlan {
             use std::fmt::Write;
             let _ = writeln!(
                 output,
-                "{} [{}; {:?}]: process={}, network={}, prepare={}, credentials={}, deadline={}ms",
+                "{} [{}; {:?}]: process={}, network={}, prepare={}, credentials={}, deadline={}s",
                 target.target,
                 target.kind,
                 target.admitted,
@@ -83,7 +82,7 @@ impl ProbePlan {
                 target.network,
                 target.prepare_environment,
                 target.resolve_credentials,
-                target.deadline_ms
+                target.deadline_seconds
             );
         }
         output
@@ -125,7 +124,7 @@ pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePla
         network: false,
         prepare_environment: false,
         resolve_credentials: false,
-        deadline_ms: 0,
+        deadline_seconds: 0,
     }];
     for (id, source) in &launch.config.mcp_servers {
         let admitted = demand
@@ -140,7 +139,7 @@ pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePla
             prepare_environment: false,
             resolve_credentials: admitted
                 && (!source.sensitive_env.is_empty() || !source.sensitive_headers.is_empty()),
-            deadline_ms: PROBE_TIMEOUT_MS,
+            deadline_seconds: PROBE_TIMEOUT.as_secs(),
         });
     }
     for id in launch.managed_python.packages().keys() {
@@ -153,7 +152,7 @@ pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePla
             network: admitted,
             prepare_environment: admitted,
             resolve_credentials: false,
-            deadline_ms: PROBE_TIMEOUT_MS,
+            deadline_seconds: PROBE_TIMEOUT.as_secs(),
         });
     }
     ProbePlan {

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type {
   ExecutionPermissionMode as ApprovalMode,
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, ToolSelectionDocument,
-} from '../../../../../protocol/app-server/v94';
+} from '../../../../../protocol/app-server/v95';
 import { Button } from '@/components/ui/button';
 import { BuiltinFields, DerivedFields, ModeField } from './ToolFields';
 import type { AppServerClient } from '../../../client/app-server';

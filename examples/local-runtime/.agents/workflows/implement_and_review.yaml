@@ -1,6 +1,6 @@
 description: Plan greeting.py, gate implementation on human plan acceptance, then implement and run real
   checks in the shared Session workspace up to three times.
-timeout_ms: 1800000
+timeout_seconds: 1800
 block:
   input:
     type: object
@@ -79,7 +79,7 @@ block:
         title: Approve
       - id: reject
         title: Reject
-      timeout_ms: 600000
+      timeout_seconds: 600
     repair:
       type: loop
       loop_count: 3

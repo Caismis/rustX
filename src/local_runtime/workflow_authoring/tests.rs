@@ -1483,9 +1483,9 @@ fn a_checked_candidate_names_the_revision_its_normalized_commit_takes() {
     let target = workspace(&roots.a);
     let base = roots.create(&target, "review", "seed");
     // As a browser authors it: an ordinary edge without `port`, and no
-    // `timeout_ms`. Native writes both normalized.
+    // `timeout_seconds`. Native writes both normalized.
     let mut candidate: serde_json::Value = serde_json::to_value(definition(AGENT_PROGRAM)).unwrap();
-    candidate.as_object_mut().unwrap().remove("timeout_ms");
+    candidate.as_object_mut().unwrap().remove("timeout_seconds");
     for edge in candidate["block"]["edges"].as_array_mut().unwrap() {
         edge.as_object_mut().unwrap().remove("port");
     }
@@ -1515,7 +1515,7 @@ fn a_checked_candidate_names_the_revision_its_normalized_commit_takes() {
     assert!(
         std::fs::read_to_string(roots.a.join(".agents/workflows/review.yaml"))
             .unwrap()
-            .contains("timeout_ms")
+            .contains("timeout_seconds")
     );
 }
 

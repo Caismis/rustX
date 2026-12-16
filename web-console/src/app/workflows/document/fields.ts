@@ -1,7 +1,7 @@
 import { CommandRejected, replaceNode } from './commands';
 import { blockAt, nodeAt, sameBlockPath, updateBlock, type BlockPath, type WorkflowDocument } from './model';
 import { nodePresentation, putNote, setNodePresentation } from './geometry';
-import type { WorkflowNodePresentation, WorkflowNote } from '../../../../../protocol/app-server/v94';
+import type { WorkflowNodePresentation, WorkflowNote } from '../../../../../protocol/app-server/v95';
 
 /** One component of a field path inside a node or block. A string is a
  * structural property of the native authoring type, `{ key }` an authored
@@ -26,7 +26,7 @@ export interface FieldAddress {
   readonly node?: string;
   readonly path: readonly FieldStep[];
   readonly role: FieldRole;
-  readonly domain?: { readonly kind: 'node_presentation' } | { readonly kind: 'note'; readonly id: string };
+  readonly domain?: { readonly kind: 'workflow' } | { readonly kind: 'node_presentation' } | { readonly kind: 'note'; readonly id: string };
 }
 
 export function nodeField(block: BlockPath, node: string, path: readonly FieldStep[] = [], role: FieldRole = 'value'): FieldAddress {
@@ -53,7 +53,7 @@ export function encodeField(address: FieldAddress): string {
 /** The identity of one of the Workflow's own fields (description,
  * timeout, display), which belong to no block. A display field is named by
  * its native diagnostic path. */
-export function workflowField(name: 'description' | 'timeout_ms' | 'editor.display' | 'editor.display.description'): string {
+export function workflowField(name: 'description' | 'editor.display' | 'editor.display.description'): string {
   return JSON.stringify(['workflow', name]);
 }
 
@@ -67,6 +67,7 @@ function step(at: unknown, component: FieldStep): unknown {
 
 /** The node or block an address is rooted in, or `MISSING`. */
 function root(document: WorkflowDocument, address: FieldAddress): unknown {
+  if (address.domain?.kind === 'workflow') return document;
   const block = blockAt(document, address.block);
   if (!block) return MISSING;
   if (address.domain?.kind === 'note') { const id = address.domain.id; return document.editor?.notes?.find(note => note.id === id && sameBlockPath(note.block, address.block)) ?? MISSING; }
@@ -147,6 +148,7 @@ function setIn(at: unknown, path: readonly FieldStep[], value: unknown, optional
 /** Write `value` at a `value` address of the current document, through
  * the owning node's or block's own replacement. */
 export function setField(document: WorkflowDocument, address: FieldAddress, value: unknown): WorkflowDocument {
+  if (address.domain?.kind === 'workflow') return setIn(document, address.path, value, address.role === 'optional') as WorkflowDocument;
   const block = blockAt(document, address.block);
   if (!block) throw new CommandRejected('missing_node');
   if (address.role === 'literal') {

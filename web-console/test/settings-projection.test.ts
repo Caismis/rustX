@@ -1,7 +1,7 @@
 import { translator } from '../src/locale/translation';
 // @vitest-environment node
 import { expect, it } from 'vitest';
-import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v94';
+import type { Model, Origin, RuntimeLayer, SourceMutation, SourceSettings } from '../../protocol/app-server/v95';
 import {
   applicationOwners, applicationScope, authoredUnit, catalogEntries, catalogIdentities, changeBehavior, changeBehaviorLabel, configAuthoring, documentAuthoring,
   effectiveStateLabel, inheritedResources, observedResult, observedResultLabel, openOwnerLabel, provenanceLabel,
@@ -173,7 +173,7 @@ it('S1-14 a member omitted from a replaced object belongs to that winning object
   // `replace_origin` drops a replaced path's descendants, so native records the
   // container; `record_default_origins` then resolves members from it.
   const timeout: SourceMutation = { kind: 'config', mutation: { unit: 'model_timeout', authored: null } };
-  expect(unitProvenance(resolvedSource({}, { model_timeout_policy: workspace, 'model_timeout_policy.stream_idle_timeout_ms': workspace }), timeout)).toEqual({ state: 'known', origin: workspace });
+  expect(unitProvenance(resolvedSource({}, { model_timeout_policy: workspace, 'model_timeout_policy.stream_idle_timeout_seconds': workspace }), timeout)).toEqual({ state: 'known', origin: workspace });
   const capacity: SourceMutation = { kind: 'config', mutation: { unit: 'capacity', authored: null } };
   expect(unitProvenance(resolvedSource({}, { subagents: user }), capacity)).toEqual({ state: 'known', origin: user });
 });
@@ -182,7 +182,7 @@ it('S1-14 a container whose identities disagree reports mixed origins instead of
   const capacity: SourceMutation = { kind: 'config', mutation: { unit: 'capacity', authored: null } };
   expect(unitProvenance(resolvedSource({}, { 'subagents.max_concurrent': user }), capacity)).toEqual({ state: 'known', origin: user });
   const timeout: SourceMutation = { kind: 'config', mutation: { unit: 'model_timeout', authored: null } };
-  expect(unitProvenance(resolvedSource({}, { 'model_timeout_policy.response_start_timeout_ms': user, 'model_timeout_policy.stream_idle_timeout_ms': workspace }), timeout)).toEqual({ state: 'mixed' });
+  expect(unitProvenance(resolvedSource({}, { 'model_timeout_policy.response_start_timeout_seconds': user, 'model_timeout_policy.stream_idle_timeout_seconds': workspace }), timeout)).toEqual({ state: 'mixed' });
 });
 
 it('S1-01/S1-02 entry ownership is named by the exact target, never by a selector value', () => {
@@ -221,8 +221,8 @@ it('S1-08 native per-unit observations stay independent and never pose as a clas
   expect(observedResult(unitApplication(application, 'provider'))).toEqual({ state: 'failed', diagnostic: 'resource failed' });
   expect(observedResultLabel(translator('en'), observedResult(unitApplication(application, 'process_bindings')))).toBe('Restart pending');
   expect(observedResult(unitApplication(application, 'execution_policy'))).toEqual({ state: 'unavailable' });
-  expect(changeBehaviorLabel(translator('en'), changeBehavior({ max_connections: 'hot', shutdown_deadline_ms: 'restart' }, 'max_connections'))).toBe('Applies immediately');
-  expect(changeBehaviorLabel(translator('en'), changeBehavior({ shutdown_deadline_ms: 'restart' }, 'shutdown_deadline_ms'))).toBe('Requires App Server restart');
+  expect(changeBehaviorLabel(translator('en'), changeBehavior({ max_connections: 'hot', shutdown_deadline_seconds: 'restart' }, 'max_connections'))).toBe('Applies immediately');
+  expect(changeBehaviorLabel(translator('en'), changeBehavior({ shutdown_deadline_seconds: 'restart' }, 'shutdown_deadline_seconds'))).toBe('Requires App Server restart');
 });
 
 it('S1-07 connecting, loading, ready, stale and failed are distinct lifecycle states', () => {

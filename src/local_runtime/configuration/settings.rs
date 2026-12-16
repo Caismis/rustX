@@ -533,7 +533,7 @@ pub(in crate::local_runtime) fn view(
                     ),
                 }
             }
-            // A request_params failure names only its field path, category
+            // A duration or request_params failure names only its field path, category
             // and locations, so it can say why the source cannot be edited.
             // Other parser messages may quote authored text.
             Err(super::super::authoring::RuntimeLayerParseFailure::RemovedContext) => (
@@ -1771,8 +1771,8 @@ impl UserConfigManager {
                 ("max_resident_runtimes", ProcessPolicyImpact::Hot),
                 ("max_connections", ProcessPolicyImpact::Hot),
                 ("max_external_attachments", ProcessPolicyImpact::Hot),
-                ("idle_grace_ms", ProcessPolicyImpact::Hot),
-                ("shutdown_deadline_ms", ProcessPolicyImpact::Restart),
+                ("idle_grace_seconds", ProcessPolicyImpact::Hot),
+                ("shutdown_deadline_seconds", ProcessPolicyImpact::Restart),
             ]
             .into_iter()
             .map(|(key, impact)| (key.into(), impact))
@@ -2303,7 +2303,7 @@ mod mcp_write_tests {
     #[test]
     fn editing_existing_settings_preserves_the_authored_mcp_startup_policy() {
         let mut document: RuntimeLayer =
-            crate::toml_authoring::parse(b"[mcp_startup_policy]\nwait_timeout_ms = 23500\n")
+            crate::toml_authoring::parse(b"[mcp_startup_policy]\nwait_timeout_seconds = 23.5\n")
                 .unwrap();
         apply(
             &mut document,
@@ -2316,8 +2316,8 @@ mod mcp_write_tests {
         let encoded = encode(document).unwrap();
         let reread: RuntimeLayer = crate::toml_authoring::parse(&encoded).unwrap();
         assert_eq!(
-            reread.mcp_startup_policy.unwrap().wait_timeout_ms,
-            Some(23_500)
+            reread.mcp_startup_policy.unwrap().wait_timeout_seconds,
+            Some(rustx_execution_protocol::Seconds::from_millis(23_500))
         );
         assert_eq!(
             reread.agent.unwrap().description.as_deref(),
@@ -2397,7 +2397,7 @@ headers = { Authorization = "private-original" }
     #[test]
     fn hook_documents_survive_private_settings_writes_and_stay_out_of_the_wire_view() {
         let layer: RuntimeLayer = serde_json::from_value(serde_json::json!({
-            "hooks":[{"id":"gate","phase":"pre_tool_use","deadline_ms":1000,"handler":{
+            "hooks":[{"id":"gate","phase":"pre_tool_use","deadline_seconds":1,"handler":{
                 "type":"command","argv":["check"],"env":{"CHECK":"private-test-value"}
             }}],
             "hook_grants":[{"workspace":"/fixture","rule_id":"gate","execution_digest":"e".repeat(64)}]

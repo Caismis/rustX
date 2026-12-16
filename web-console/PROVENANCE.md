@@ -5427,7 +5427,7 @@ The current mandatory contracts are App Server v66 and Runtime Client v81.
 Only the current generated artifacts and strict decoders are retained. Scheduled
 Workflow recovery and execution origins share this generation with live MCP
 readiness. The shared native
-`mcp_startup_policy.wait_timeout_ms` defaults to 15000 and starts at the first
+`mcp_startup_policy.wait_timeout_seconds` defaults to 15 seconds and starts at the first
 accepted native submission intent, before any MCP-dependent attach or load wait.
 The Web first-submission owner records that intent after durable create and
 before attachment, and preserves existing uncertain mutation outcomes. This

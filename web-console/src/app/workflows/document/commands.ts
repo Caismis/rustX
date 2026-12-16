@@ -65,7 +65,7 @@ export function nodeTemplate(kind: NodeKind, id: string = kind): NodeDefinition 
     case 'tool': return { type: 'tool', selector: { origin: 'builtin', name: '' }, arguments: { type: 'object', fields: {} }, result: { type: 'text' } };
     case 'branch': return { type: 'branch', cases: [{ id: 'true', condition: { type: 'and', predicates: [] } }] };
     // As Dify's Human Input: content and actions to write, and a timeout.
-    case 'review': return { type: 'review', content: [], actions: [], timeout_ms: '3600000' };
+    case 'review': return { type: 'review', content: [], actions: [], timeout_seconds: '3600' };
     // As Dify's defaults: ten rounds, sequential, terminate on error, flattened.
     case 'loop': return { type: 'loop', loop_count: 10, body: emptyBody(`${id}_start`) };
     case 'iteration': return { type: 'iteration', iterator: { type: 'reference', path: [] }, output: { type: 'reference', path: [] }, parallel_nums: 10, body: emptyBody(`${id}_start`) };
@@ -267,9 +267,9 @@ export function changeNode(document: WorkflowDocument, path: BlockPath, id: stri
 }
 
 /** Set the Workflow description and total timeout. An omitted timeout uses the native default. */
-export function setWorkflow(document: WorkflowDocument, fields: { description: string; timeout_ms?: string }): WorkflowDocument {
-  const { timeout_ms: _previous, ...rest } = document;
-  return fields.timeout_ms === undefined ? { ...rest, description: fields.description } : { ...rest, description: fields.description, timeout_ms: fields.timeout_ms };
+export function setWorkflow(document: WorkflowDocument, fields: { description: string; timeout_seconds?: string }): WorkflowDocument {
+  const { timeout_seconds: _previous, ...rest } = document;
+  return fields.timeout_seconds === undefined ? { ...rest, description: fields.description } : { ...rest, description: fields.description, timeout_seconds: fields.timeout_seconds };
 }
 
 /** Cases keep stable exit IDs while their order defines IF / ELIF precedence. */

@@ -678,7 +678,7 @@ impl LocalConnection {
         .unwrap_or(u32::MAX);
         let encoded = encode_record(&delegation::DataRequest::Client {
             request: Box::new(request.clone()),
-            remaining_ms,
+            remaining_seconds: rustx_execution_protocol::Seconds::from_millis(remaining_ms.into()),
         })?;
         Ok((encoded, Some(deadline)))
     }

@@ -51,6 +51,21 @@ pub(crate) fn decode<I: DeserializeOwned>(
     tool: &str,
     arguments: &serde_json::Value,
 ) -> Result<I, String> {
-    serde_json::from_value(arguments.clone())
+    serde_path_to_error::deserialize(arguments)
         .map_err(|error| format!("invalid {tool} arguments: {error}"))
+}
+
+pub(super) const fn default_observation_timeout() -> rustx_execution_protocol::Seconds {
+    rustx_execution_protocol::Seconds::from_secs(30)
+}
+
+pub(super) fn positive_timeout<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<rustx_execution_protocol::Seconds, D::Error> {
+    use serde::Deserialize;
+    let seconds = rustx_execution_protocol::Seconds::deserialize(deserializer)?;
+    if seconds.duration().is_zero() {
+        return Err(serde::de::Error::custom("timeout_seconds must be positive"));
+    }
+    Ok(seconds)
 }

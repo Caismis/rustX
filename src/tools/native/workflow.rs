@@ -68,10 +68,7 @@ fn registration(
 
 fn foreground_policy(program: &WorkflowProgram) -> crate::tools::deadline::ForegroundPolicy {
     crate::tools::deadline::ForegroundPolicy::Composite {
-        total: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
-            std::time::Duration::from_millis(program.timeout_ms()),
-            None,
-        ),
+        total: crate::tools::deadline::ToolExecutionDeadlinePolicy::new(program.timeout(), None),
     }
 }
 

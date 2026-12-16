@@ -158,7 +158,7 @@ mod tests {
         let schema = super::generate()["hook.schema.json"].clone();
         let validator = jsonschema::Validator::new(&schema).unwrap();
         let document = json!({
-            "phase": "session_start", "deadline_ms": 10000,
+            "phase": "session_start", "deadline_seconds": 10,
             "handler": {"type": "command", "argv": ["/bin/true"]}
         });
         assert!(validator.is_valid(&document));
@@ -166,7 +166,7 @@ mod tests {
         with_authored_id["id"] = json!("not-file-owned");
         assert!(!validator.is_valid(&with_authored_id));
         let mut zero_deadline = document.clone();
-        zero_deadline["deadline_ms"] = json!(0);
+        zero_deadline["deadline_seconds"] = json!(0);
         assert!(!validator.is_valid(&zero_deadline));
         let mut no_command = document.clone();
         no_command["handler"]["argv"] = json!([]);

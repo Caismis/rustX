@@ -23,7 +23,7 @@ pub struct TransportDiagnostics {
     pub outbound_queue_messages: usize,
     pub outbound_queue_bytes: usize,
     pub in_flight_requests: usize,
-    pub write_deadline_ms: u64,
+    pub write_deadline_seconds: rustx_execution_protocol::Seconds,
 }
 #[derive(Debug)]
 pub struct ConnectionLease {
@@ -85,7 +85,9 @@ impl TransportResources {
             outbound_queue_messages: super::OUTBOUND_MESSAGES,
             outbound_queue_bytes: super::OUTBOUND_QUEUE_BYTES,
             in_flight_requests: super::IN_FLIGHT_REQUESTS,
-            write_deadline_ms: 10_000,
+            write_deadline_seconds: rustx_execution_protocol::Seconds::from_secs(
+                super::WRITE_TIMEOUT.as_secs(),
+            ),
         }
     }
 }

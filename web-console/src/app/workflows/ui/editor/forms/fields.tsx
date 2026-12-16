@@ -1,3 +1,4 @@
+import { positiveSeconds } from '../../../../../../../protocol/app-server/seconds';
 import { useId, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from '../../../../../locale/react';
@@ -46,6 +47,7 @@ export function useFieldError() {
       case undefined: return undefined;
       case 'syntax': return tx('workflows:inspector.json-invalid');
       case 'number': return tx('workflows:inspector.json-number');
+      case 'seconds': return tx('workflows:inspector.seconds-range', { p0: error.min, p1: error.max });
       case 'range': return tx('workflows:inspector.number-range', { p0: error.min, p1: error.max });
       case 'empty': return tx('workflows:inspector.field-empty');
       case 'changed': return tx('workflows:inspector.field-changed');
@@ -130,6 +132,35 @@ export function NumberField({ label, value, address, min = 0, max = Number.MAX_S
   } });
   return <Field label={label} hint={hint} error={describe(field.error)}>{(id, describedBy) => <><TextInput unstyled id={id} data-workflow-field={encodeField(location)} className={editorCss.input} type="text" inputMode="numeric" value={field.text} aria-describedby={describedBy} aria-invalid={!!field.error || undefined}
     onChange={event => field.change(event.target.value)} onBlur={field.apply} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) field.apply(); }} /><ConflictActions field={field} /></>}</Field>;
+}
+
+type WorkflowSecondsProps = { label: string; hint?: string; address: FieldAddress } & (
+  | { retry: true; value: number }
+  | { retry?: false; value?: string | null }
+);
+
+export function WorkflowSecondsField({ label, hint, value, address, retry }: WorkflowSecondsProps) {
+  const describe = useFieldError();
+  const min = retry ? 0.1 : 0.001;
+  const max = retry ? 60 : 86400;
+  const field = useFieldDraft({ address, canonical: value == null ? '' : String(value), command: (document, text) => {
+    const seconds = positiveSeconds(text, BigInt(max) * 1000n);
+    if ((seconds === undefined || Number(seconds) < min) && !(text === '' && address.role === 'optional')) {
+      return { status: 'rejected', error: { kind: 'seconds', min, max } };
+    }
+    const next = retry ? Number(seconds) : seconds;
+    if (next === value) return { status: 'unchanged' };
+    return { status: 'applied', document: setField(document, address, next) };
+  } });
+  return <Field label={label} hint={hint} error={describe(field.error)}>{(id, describedBy) => <>
+    {retry && <input type="range" min={min} max={max} step="0.001" value={value} aria-label={label}
+      onChange={event => { field.change(event.target.value); field.apply(); }} />}
+    <TextInput unstyled id={id} data-workflow-field={encodeField(address)} className={editorCss.input}
+      inputMode="decimal" value={field.text} aria-describedby={describedBy} aria-invalid={!!field.error || undefined}
+      onChange={event => field.change(event.target.value)} onBlur={field.apply}
+      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) field.apply(); }} />
+    <ConflictActions field={field} />
+  </>}</Field>;
 }
 
 export function SelectField<T extends string>({ label, value, options, onChange, hint, disabled, field }: { field?: string; label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void; hint?: ReactNode; disabled?: boolean }) {

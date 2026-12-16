@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import clsx from 'clsx';
-import type { WorkflowVarType } from '../../../../../../../protocol/app-server/v94';
+import type { WorkflowVarType } from '../../../../../../../protocol/app-server/v95';
 import { useTranslation } from '../../../../../locale/react';
 import { IconCheckOutline16, IconCopyOutline16, IconFullscreenOutline16, IconTrashOutline16 } from '../../../../../presentation/primitives/icons';
 import { Modal } from '../../../../../presentation/primitives/Modal';
@@ -105,7 +105,7 @@ function CodeEditor(props:PanelProps) {
 function CodeFailure(props:PanelProps) {
   const tx=useTranslation(),{node,at,update}=useNode(props,'code'),strategy=node.on_error??{type:'stop' as const};
   return <>
-    <RetrySettings retry={node.retry} setRetry={retry=>update(({retry:_,...current})=>retry?{...current,retry}:current,at('retry'))}/>
+    <RetrySettings interval={at('retry', 'interval_seconds')} retry={node.retry} setRetry={retry=>update(({retry:_,...current})=>retry?{...current,retry}:current,at('retry'))}/>
     <ErrorStrategy strategy={strategy.type} choose={type=>props.edit(document=>{
       const owner=blockAt(document,props.block),current=owner&&nodeAt(owner,props.id);if(current?.type!=='code')throw new CommandRejected('missing_node');
       const {on_error:_,...rest}=current;

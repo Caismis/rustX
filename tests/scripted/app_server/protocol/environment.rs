@@ -9,7 +9,7 @@ pub(crate) mod detach;
 pub(crate) mod review;
 
 fn parameters(fixture: &Fixture, command: &[&str]) -> ExecParams {
-    serde_json::from_value(serde_json::json!({"sessionId":fixture.sessions[0].id,"command":command,"cwd":fixture.workspaces[0],"env":{},"processId":null,"tty":false,"streamStdin":false,"streamStdoutStderr":false,"outputBytesCap":null,"timeoutMs":10_000,"size":null})).unwrap()
+    serde_json::from_value(serde_json::json!({"sessionId":fixture.sessions[0].id,"command":command,"cwd":fixture.workspaces[0],"env":{},"processId":null,"tty":false,"streamStdin":false,"streamStdoutStderr":false,"outputBytesCap":null,"timeout_seconds":10,"size":null})).unwrap()
 }
 fn grant(fixture: &Fixture) {
     fixture
@@ -1276,7 +1276,7 @@ pub(crate) async fn output_capacity_and_timeout_scenario() {
     );
     timed.process_id = Some("timed".into());
     timed.stream_stdout_stderr = true;
-    timed.timeout_ms = Some(5000);
+    timed.timeout_seconds = Some(rustx_execution_protocol::Seconds::from_millis(5000));
     let worker = connection.clone();
     let completion =
         tokio::spawn(async move { call(&worker, 2, Method::CommandExec(timed)).await });
@@ -1352,7 +1352,7 @@ pub(crate) async fn host_drain_scenario() {
     );
     params.process_id = Some("draining".into());
     params.stream_stdout_stderr = true;
-    params.timeout_ms = Some(60_000);
+    params.timeout_seconds = Some(rustx_execution_protocol::Seconds::from_millis(60_000));
     let worker = connection.clone();
     let command = tokio::spawn(async move {
         worker

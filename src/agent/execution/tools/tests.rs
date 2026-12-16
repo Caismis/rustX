@@ -704,10 +704,10 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
     );
 }
 
-const OBSERVER_BUDGET_MS: u64 = 5_000;
+const OBSERVER_BUDGET_SECONDS: u64 = 5;
 
 fn mixed_hook_rules() -> crate::local_runtime::authoring::RuntimeLayer {
-    let rule = |id: &str, phase: &str, command: &str| serde_json::json!({"id":id,"phase":phase,"deadline_ms":10000,"handler":{"type":"command","argv":["/bin/sh","-c",command]}});
+    let rule = |id: &str, phase: &str, command: &str| serde_json::json!({"id":id,"phase":phase,"deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",command]}});
     let mut veto = rule(
         "gate",
         "pre_tool_use",
@@ -719,7 +719,7 @@ fn mixed_hook_rules() -> crate::local_runtime::authoring::RuntimeLayer {
         "post_tool_use",
         r#"cat >> observed && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"#,
     );
-    serde_json::from_value(serde_json::json!({"hooks":[veto,post],"phase_budget_ms":{"post_tool_use":OBSERVER_BUDGET_MS}})).unwrap()
+    serde_json::from_value(serde_json::json!({"hooks":[veto,post],"phase_budget_seconds":{"post_tool_use":OBSERVER_BUDGET_SECONDS}})).unwrap()
 }
 
 fn slow_sibling_batch(calls: &[ToolCall; 2]) -> (ToolRegistry, tokio::task::JoinHandle<()>) {
@@ -744,7 +744,11 @@ fn slow_sibling_batch(calls: &[ToolCall; 2]) -> (ToolRegistry, tokio::task::Join
     let worker = tokio::spawn(async move {
         parked.wait_for(|parked| *parked).await.unwrap();
         // The business executor alone outlives the whole observer budget.
-        tokio::time::sleep(std::time::Duration::from_millis(OBSERVER_BUDGET_MS + 1)).await;
+        tokio::time::sleep(
+            std::time::Duration::from_secs(OBSERVER_BUDGET_SECONDS)
+                + std::time::Duration::from_millis(1),
+        )
+        .await;
         release.notify_one();
     });
     (registry, worker)
@@ -878,10 +882,10 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
     );
     let mut tools = (*fixture).clone();
     let config: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({"hooks": [{
-        "id":"gate", "phase":"pre_tool_use", "deadline_ms": 5000,
+        "id":"gate", "phase":"pre_tool_use", "deadline_seconds": 5,
         "handler":{"type":"command", "argv":["/bin/sh", "-c", "cat >/dev/null && touch gate-started && exec sleep 60"]},
     }, {
-        "id":"next", "phase":"pre_tool_use", "deadline_ms": 5000,
+        "id":"next", "phase":"pre_tool_use", "deadline_seconds": 5,
         "handler":{"type":"command", "argv":["/bin/sh", "-c", "touch next-gate-started"]},
     }]})).unwrap();
     tools.hooks = Some(Arc::new(

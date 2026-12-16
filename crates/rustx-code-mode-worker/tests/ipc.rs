@@ -62,7 +62,7 @@ impl Host {
                 start_ms: 1000,
                 seed: 123,
             },
-            timeout_ms: None,
+            timeout_seconds: None,
             store,
         })
         .await;
@@ -675,7 +675,7 @@ async fn runtime_has_no_ambient_io_models_or_deleted_helpers() {
         .await
         .failed(FailureKind::Syntax)
         .await;
-    Host::start("// @options: {\"timeout_ms\":-1}\nawait tools.write({});")
+    Host::start("// @options: {\"timeout_seconds\":-1}\nawait tools.write({});")
         .await
         .failed(FailureKind::Syntax)
         .await;
@@ -684,16 +684,19 @@ async fn runtime_has_no_ambient_io_models_or_deleted_helpers() {
 #[tokio::test]
 async fn explicit_timeout_interrupts_vm_host_wait_and_blocked_output() {
     for body in ["while(true) {}", "while(true) { await Promise.resolve(); }"] {
-        Host::start(&format!("// @options: {{\"timeout_ms\":180}}\n{body}"))
-            .await
-            .failed(FailureKind::DeadlineExceeded)
-            .await;
+        Host::start(&format!(
+            "// @options: {{\"timeout_seconds\":0.180}}\n{body}"
+        ))
+        .await
+        .failed(FailureKind::DeadlineExceeded)
+        .await;
     }
-    let mut host = Host::start("// @options: {\"timeout_ms\":350}\nawait tools.ask({});").await;
+    let mut host =
+        Host::start("// @options: {\"timeout_seconds\":0.350}\nawait tools.ask({});").await;
     let _ = host.request().await;
     host.failed(FailureKind::DeadlineExceeded).await;
     let mut host =
-        Host::start("// @options: {\"timeout_ms\":250}\ntext('x'.repeat(1500000));").await;
+        Host::start("// @options: {\"timeout_seconds\":0.250}\ntext('x'.repeat(1500000));").await;
     let status = timeout(FIXTURE_TIMEOUT, host.child.wait())
         .await
         .expect("worker must exit despite a full pipe")
@@ -847,7 +850,7 @@ async fn incompatible_fingerprint_stops_before_the_script_can_issue_a_call() {
             seed: 1,
         },
         code: "await tools.write({});".into(),
-        timeout_ms: None,
+        timeout_seconds: None,
         store: BTreeMap::new(),
     })
     .await;

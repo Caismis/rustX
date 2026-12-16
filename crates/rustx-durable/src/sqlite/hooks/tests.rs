@@ -11,7 +11,7 @@ fn occurrence() -> HookOccurrence {
         phase: HookPhase::SessionStart,
         attempt_id: None,
         turn_id: None,
-        phase_budget_ms: 100,
+        phase_budget_seconds: rustx_types::Seconds::from_millis(100),
         rules: (0..2)
             .map(|index| FrozenHook {
                 document: None,
@@ -22,7 +22,7 @@ fn occurrence() -> HookOccurrence {
                 authored_rule: serde_json::json!({}),
                 target: json!({"argv":["/bin/true"]}),
                 tool_call_id: None,
-                deadline_ms: 90,
+                deadline_seconds: rustx_types::Seconds::from_millis(90),
                 input: json!({"version":1}),
             })
             .collect(),
@@ -105,7 +105,7 @@ fn restart_preserves_the_first_runnable_instant_at_the_same_ledger_position() {
     else {
         panic!("positive remainder")
     };
-    assert_eq!(claim.deadline_ms, 3);
+    assert_eq!(claim.deadline_seconds.as_millis(), 3);
     store
         .record_hook_result(
             &claim.fence,
@@ -351,7 +351,7 @@ fn live_writer_readiness_budget_ignores_wall_clock_steps() {
     let writer = store();
     writer.initialize(&[]).unwrap();
     let mut plan = occurrence();
-    plan.phase_budget_ms = 10_000;
+    plan.phase_budget_seconds = rustx_types::Seconds::from_secs(10);
     let now = Utc::now();
     writer.reserve_hook_occurrence(&plan, Some(now)).unwrap();
     assert!(

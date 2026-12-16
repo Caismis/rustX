@@ -77,7 +77,8 @@ impl DelegatedWork {
 pub enum DataRequest {
     Client {
         request: Box<ClientRequest>,
-        remaining_ms: u32,
+        #[serde(deserialize_with = "rustx_execution_protocol::Seconds::deserialize_json")]
+        remaining_seconds: rustx_execution_protocol::Seconds,
     },
     BashOutput(std::path::PathBuf),
 }

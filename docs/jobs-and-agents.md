@@ -48,7 +48,7 @@ each Conversation across child Activations.
 A direct foreground call can specify a wait in seconds.
 
 ```json
-{"command":"cargo test","description":"Run the Rust tests","timeout":30}
+{"command":"cargo test","description":"Run the Rust tests","timeout_seconds":30}
 ```
 
 Completion, foreground cancellation, and handoff compete for the same process.
@@ -63,7 +63,7 @@ Use the returned ID on the available route. For example, with script-only Jobs,
 the following script reads a snapshot and waits at most 30 seconds.
 
 ```js
-return await tools.job_output({job_id: "1000", wait: true, timeout_ms: 30000})
+return await tools.job_output({job_id: "1000", wait: true, timeout_seconds: 30})
 ```
 
 Substitute the receipt's ID. Omit `wait` for an immediate snapshot. Repeated
@@ -173,7 +173,7 @@ transaction records each inbox wake and its result, so competing waiters
 cannot report the same input. Replay returns that result without adopting
 any message.
 
-Both waits default to 30,000 ms. A user message can end either wait early.
+Both waits default to 30 seconds. A user message can end either wait early.
 Check `reason` before treating a wakeup as completion. On `user_input`, return
 to process that input. A lost response may refer to a different Activation
 than a new call would capture. An unavailable owner returns a control error.

@@ -227,7 +227,9 @@ async fn start_frame_uses_remaining_parent_budget() {
     let child = child.with_hard_deadline(deadline + Duration::from_secs(1));
     tokio::time::advance(Duration::from_millis(500)).await;
     assert_eq!(
-        u128::from(remaining_ms(child.hard_deadline().unwrap())),
+        remaining_timeout(child.hard_deadline().unwrap())
+            .duration()
+            .as_millis(),
         budget.as_millis() - 500
     );
 }

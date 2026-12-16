@@ -411,12 +411,12 @@ const bashRenderer: ToolPresentationRenderer = {
     }
     const description = text(fields?.["description"]);
     const safeDescription = description?.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
-    const timeout = fields?.["run_in_background"] === true ? undefined : count(fields?.["timeout"]);
+    const timeout = fields?.["run_in_background"] === true ? undefined : count(fields?.["timeout_seconds"]);
     const [first, ...rest] = toLines(command);
     return {
       title: "Bash",
       subject: safeDescription ?? `${role.chrome("$")} ${first ?? ""}${
-        timeout === undefined ? "" : ` ${role.meta(`(timeout ${timeout}s)`)}`
+        timeout === undefined ? "" : ` ${role.meta(`(foreground wait ${timeout}s)`)}`
       }`,
       // The remaining lines of a multiline command are call *detail*: the
       // first line identifies the call, the rest is bounded by the shell.
@@ -748,7 +748,7 @@ const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
           if (!reason) return undefined;
           const summary = [reason, text(payload['agent_id']), text(payload['activation_id']),
             reason === 'agent_completed' ? text(payload['status']) : undefined].filter(Boolean).join(' · ');
-          return { summary: [summary], ...genericResultLines(result) };
+          return { summary: [summary, ...(reason === 'timed_out' ? ['Observation ended. The Agent continues.'] : [])], ...genericResultLines(result) };
         }
         if (name !== 'job_list' && name !== 'job_output' && name !== 'job_kill') return undefined;
         const jobs = name === 'job_list' && Array.isArray(payload['jobs']) ? payload['jobs'] : [payload['job']];
@@ -758,7 +758,7 @@ const RENDERERS: ReadonlyMap<ToolId, ToolPresentationRenderer> = new Map([
           if (!id || !status) return undefined;
           actions.push(`${id} · ${status} · /job-output ${id} · /job-kill ${id}`);
         }
-        if (payload['timed_out'] === true) actions.unshift('Observation timed out.');
+        if (payload['timed_out'] === true) actions.unshift('Observation timed out. The Job continues.');
         return { summary: actions, ...genericResultLines(result) };
       },
     },

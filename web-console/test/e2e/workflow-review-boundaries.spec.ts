@@ -22,13 +22,20 @@ for (const width of [1440, 390]) test(`focused Human Input fields save and follo
     const directory = join(fixture.workspaceA, '.agents/workflows'); mkdirSync(directory, { recursive: true });
     const file = join(directory, 'review_fields.yaml');
     writeFileSync(file, JSON.stringify({ description: 'Focused review fields', block: { input: { type: 'object', properties: {}, additionalProperties: false },
-      nodes: { start: { type: 'start' }, human: { type: 'review', content: [{ type: 'literal', value: 'Choose' }], actions: [{ id: 'approve', title: 'First' }], timeout_ms: 60000 }, done: { type: 'return', outputs: [] } },
+      nodes: { start: { type: 'start' }, human: { type: 'review', content: [{ type: 'literal', value: 'Choose' }], actions: [{ id: 'approve', title: 'First' }], timeout_seconds: 120 }, done: { type: 'return', outputs: [] } },
       edges: [{ from: 'start', to: 'human' }, { from: 'human', to: 'done', port: 'approve' }, { from: 'human', to: 'done', port: 'timeout' }] } }));
     await editor(page, fixture, 'review_fields'); await page.setViewportSize({ width, height: 1000 });
     const human = page.getByRole('region', { name: 'Workflow canvas' }).getByLabel('Human Input node human', { exact: true });
     await expect(human).toBeVisible();
     await human.focus(); await human.press('Enter');
     const panel = page.getByRole('complementary', { name: 'Inspector' });
+    const timeout = panel.getByRole('textbox', { name: 'Review timeout (seconds)' });
+    await expect(timeout).toHaveValue('120');
+    await timeout.fill('0.0001'); await timeout.press('ControlOrMeta+s');
+    await expect(timeout).toHaveAttribute('aria-invalid', 'true');
+    expect(parse(readFileSync(file, 'utf8')).block.nodes.human.timeout_seconds).toBe(120);
+    await timeout.fill('0.5'); await timeout.press('ControlOrMeta+s');
+    await expect.poll(() => parse(readFileSync(file, 'utf8')).block.nodes.human.timeout_seconds).toBe(0.5);
     const title = panel.getByRole('textbox', { name: 'Button text', exact: true });
     await title.fill('Replacement'); await title.press('ControlOrMeta+s');
     await expect.poll(() => parse(readFileSync(file, 'utf8')).block.nodes.human.actions[0].title).toBe('Replacement');
@@ -41,6 +48,8 @@ for (const width of [1440, 390]) test(`focused Human Input fields save and follo
     await expect.poll(() => parse(readFileSync(file, 'utf8')).block.nodes.human.actions[0].id).toBe('renamed');
     expect(parse(readFileSync(file, 'utf8')).block.edges.some((edge: { port?: string }) => edge.port === 'renamed')).toBe(true);
     await expect(page.getByRole('button', { name: 'Save File', exact: true })).toBeDisabled();
+    expect(parse(readFileSync(file, 'utf8')).block.nodes.human.timeout_seconds).toBe(0.5);
+    await expect(timeout).toHaveValue('0.5');
     await page.screenshot({ path: `/tmp/rustx-review-focused-fields-${width}.png` });
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   } finally { await stopDogfoodPage(page, fixture, false); }

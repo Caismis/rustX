@@ -1163,7 +1163,10 @@ impl ResponsesNormalizer {
                     if item["type"] == "function_call"
                         && let Some(text) = item["arguments"].as_str()
                     {
-                        let replay = crate::model::adapter::proposal::replay_arguments(text);
+                        let tool = item["name"]
+                            .as_str()
+                            .and_then(|name| self.tools.resolve(name));
+                        let replay = crate::model::adapter::proposal::replay_arguments(tool, text);
                         if replay != text {
                             item["arguments"] = serde_json::Value::String(replay.to_owned());
                         }

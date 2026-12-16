@@ -286,15 +286,18 @@ mod tests {
     #[test]
     fn validates_first_line_options_without_scanning_string_contents() {
         let defaults = parse("return `\n// @options: bad\n`;").unwrap().options;
-        assert_eq!(defaults.timeout_ms, None);
+        assert_eq!(defaults.timeout, None);
         assert_eq!(defaults.max_output_tokens, 10_000);
         let options = parse(concat!(
-            " \t// @options: {\"max_output_tokens\": 0, \"timeout_ms\": 60000}\r\n",
+            " \t// @options: {\"max_output_tokens\": 0, \"timeout_seconds\": 1.001}\r\n",
             "return await tools.read({});",
         ))
         .unwrap()
         .options;
-        assert_eq!(options.timeout_ms, Some(60_000));
+        assert_eq!(
+            options.timeout,
+            Some(std::time::Duration::from_millis(1001))
+        );
         assert_eq!(options.max_output_tokens, 0);
     }
 
@@ -316,10 +319,11 @@ mod tests {
             "null",
             "[]",
             r#"{"options": {}}"#,
-            r#"{"timeout_ms": null}"#,
-            r#"{"timeout_ms": 0}"#,
-            r#"{"timeout_ms": 2147483648}"#,
-            r#"{"timeout_ms": 1.5}"#,
+            r#"{"timeout_seconds": null}"#,
+            r#"{"timeout_seconds": 0}"#,
+            r#"{"timeout_seconds": 2147483.648}"#,
+            r#"{"timeout_seconds": 1.0001}"#,
+            r#"{"timeout_ms": 1000}"#,
             r#"{"max_output_tokens": -1}"#,
             r#"{"max_output_tokens": 9007199254740992}"#,
             r#"{"max_output_tokens": "2"}"#,

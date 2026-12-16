@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v94.ts';
+import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v95.ts';
 import { ToolSettings } from '../src/commands/tool-settings.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { paramsOf } from './support/app-server-peer.ts';
@@ -26,7 +26,7 @@ function root(): AgentInspection {
 async function editor() {
   const h = await harness();
   const main = root();
-  const profile = { instructions: 'Check the report', description: 'Reviewer', skills: ['layout'], timeout_ms: '321',
+  const profile = { instructions: 'Check the report', description: 'Reviewer', skills: ['layout'], timeout_seconds: '0.321',
     plugins: { todo: { enabled: true, exposure: 'direct' as const } }, tools: { builtin: { edit: 'direct' as const } } };
   const source: SourceSettings = {
     target: { kind: 'workspace', directory: '/work' }, user_resource_root: '/user', runtime_root: '/run',

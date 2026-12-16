@@ -32,7 +32,7 @@ pub(super) fn unit_keys(unit: application::ApplyUnit) -> &'static [&'static str]
         ApplyUnit::ExecutionPolicy => &[
             "hooks",
             "hook_grants",
-            "phase_budget_ms",
+            "phase_budget_seconds",
             "approval_mode",
             "model_timeout_policy",
             "tool_deadline_policy",
@@ -66,7 +66,7 @@ impl IndependentPolicy {
     ) {
         let unchanged = config.hooks == self.config.hooks
             && config.hook_grants == self.config.hook_grants
-            && config.phase_budget_ms == self.config.phase_budget_ms
+            && config.phase_budget_seconds == self.config.phase_budget_seconds
             && config.approval_mode == self.config.approval_mode
             && config.model_timeout_policy == self.config.model_timeout_policy
             && config.tool_deadline_policy == self.config.tool_deadline_policy
@@ -79,11 +79,11 @@ impl IndependentPolicy {
         config.hooks.clone_from(&self.config.hooks);
         config.hook_grants.clone_from(&self.config.hook_grants);
         config
-            .phase_budget_ms
-            .clone_from(&self.config.phase_budget_ms);
+            .phase_budget_seconds
+            .clone_from(&self.config.phase_budget_seconds);
         effective
-            .phase_budget_ms
-            .clone_from(&self.effective.phase_budget_ms);
+            .phase_budget_seconds
+            .clone_from(&self.effective.phase_budget_seconds);
         config.approval_mode = self.config.approval_mode;
         config.model_timeout_policy = self.config.model_timeout_policy;
         config.tool_deadline_policy = self.config.tool_deadline_policy;

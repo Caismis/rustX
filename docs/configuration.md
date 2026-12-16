@@ -121,7 +121,7 @@ format version field.
 | Top-level field | Owner and meaning |
 | --- | --- |
 | `hooks` | Ordered lifecycle rules for a root Conversation |
-| `phase_budget_ms` | Per-occurrence wait budgets keyed by phase |
+| `phase_budget_seconds` | Per-occurrence wait budgets keyed by phase |
 | `hook_grants` | User authorizations for scoped Workspace rules and Workspace-owned MCP transports |
 | `providers` | Independently named Provider definitions |
 | `models` | Independently named Model definitions |
@@ -613,7 +613,7 @@ or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 The host enumerates immediate installation directories and watches their
-manifests. The host reads Workspace plugin directories over Execution Protocol v20.
+manifests. The host reads Workspace plugin directories over Execution Protocol v21.
 Update the Client and Server together. Each page has up to 128 names. The host
 continues after the last name under the same directory revision. A changed
 revision invalidates the scan. A package's parsing budget applies independently
@@ -660,33 +660,37 @@ SDKs are outside this contract. See the [working example](../examples/local-runt
 Context compaction adjusts automatically to the selected model. Remove the obsolete
 `[context]` table, including `reserve_tokens`, `keep_recent_tokens` and
 `summary_output_cap`, from existing configuration files.
-`model_timeout_policy` has positive `response_start_timeout_ms` and
-`stream_idle_timeout_ms`, each defaulting to 300000 ms (five minutes).
-`tool_deadline_policy` has positive `hard_deadline_ms`
-(default 120000) and `idle_liveness_ms`, either `{ mode = "disabled" }` or
-`{ mode = "window", milliseconds = N }`. Meaningful progress can satisfy an
+Timeouts, waits and deadlines use seconds. Whole and fractional values are accepted
+with millisecond precision. For example, `0.001`, `0.5` and `30` request
+one millisecond, half a second and thirty seconds. Out-of-range values and
+values requiring finer precision are rejected. Fractional values must also round-trip
+through numeric storage without changing the decimal value.
+
+`model_timeout_policy` has positive `response_start_timeout_seconds` and
+`stream_idle_timeout_seconds`, each defaulting to 300 seconds.
+`tool_deadline_policy` has positive `hard_deadline_seconds`
+(default 120 seconds) and `idle_liveness_seconds`, either `{ mode = "disabled" }` or
+`{ mode = "window", seconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.
 
-Bash waits in the foreground for 120 seconds by default. A positive integer
-`timeout` replaces that wait in seconds. A process still running at the threshold
+Bash waits in the foreground for 120 seconds by default. Set
+`timeout_seconds` to override the foreground wait. A process still running at the threshold
 continues as a Job. `run_in_background: true` skips the wait. Background Bash
 has no default deadline. Code Mode has no default script timeout. Its optional
-first-line `timeout_ms` bounds only work the script still owns. See
+first-line `timeout_seconds` bounds only work the script still owns. See
 [Jobs and Agents](jobs-and-agents.md).
 
 Initial MCP readiness uses a separate native policy in `rustx.toml`:
 
 ```toml
 [mcp_startup_policy]
-wait_timeout_ms = 15000
+wait_timeout_seconds = 15
 ```
 
-The product default is 15,000 milliseconds. The value must be a positive integer
-whose addition to the native monotonic submission timestamp is representable;
-zero is invalid. User and Workspace use complete-object replacement: a Workspace
-`[mcp_startup_policy]` with no members resets the timeout to the product default,
-rather than inheriting the User member. Omission leaves the lower object in
-force. Provenance belongs to the winning object, including its defaulted member.
+The product default is 15 seconds. The value must be positive and the
+resulting deadline must fit the native monotonic clock. A Workspace
+`[mcp_startup_policy]` replaces the entire User policy. An empty table restores
+the product default. Omitting the table preserves the inherited policy. Provenance belongs to the winning object, including its defaulted member.
 Native source round trips preserve this object even when an editor has no control
 for it.
 
@@ -700,7 +704,7 @@ in `only`. An All Resources helper can negotiate its selected source on demand.
 Without already accepted executable intent, preparation before submission consumes
 none of this budget. Native captures the first submission intent before any
 MCP-dependent load, attach, claim or wait. The deadline is
-`submission_received_at + wait_timeout_ms`. The whole selected batch shares
+`submission_received_at + wait_timeout_seconds`. The whole selected batch shares
 it, including remaining queueing,
 negotiation, all tool pages and validation. Waiters, handoff and reconnect never
 extend it; ordinary later messages sharing that initialization do not incur a
@@ -744,8 +748,8 @@ control and extension tools keep their domain-owned policies.
 
 `app_server` accepts optional positive bounded `max_resident_runtimes` (unset /
 `None` by default so server residency is uncapped; when configured, `1..=256`),
-plus `max_connections` (32), `max_external_attachments` (64), `idle_grace_ms`
-(300000), and `shutdown_deadline_ms` (30000). It is User-authored process policy.
+plus `max_connections` (32), `max_external_attachments` (64), `idle_grace_seconds`
+(300), and `shutdown_deadline_seconds` (30). It is User-authored process policy.
 Workspace authoring is rejected and application cannot rebind the process.
 
 ### Lifecycle hooks
@@ -763,15 +767,15 @@ both formats. A tool phase can select an exact native Tool ID. Rules without
 a selector match every eligible call in that phase.
 
 ```toml
-[phase_budget_ms]
-pre_tool_use = 4000
-post_tool_use = 2500
+[phase_budget_seconds]
+pre_tool_use = 4
+post_tool_use = 2.5
 
 [[hooks]]
 id = "review-bash"
 phase = "pre_tool_use"
 tool_id = "builtin:bash"
-deadline_ms = 2000
+deadline_seconds = 2
 handler = { type = "command", argv = ["/opt/rustx-hooks/review-bash"], cwd = "." }
 ```
 
@@ -779,7 +783,7 @@ This example defines a separate observer in `.agents/hooks/observe-result.toml`.
 
 ```toml
 phase = "post_tool_use"
-deadline_ms = 1000
+deadline_seconds = 1
 [handler]
 type = "mcp_tool"
 server = "audit"
@@ -861,7 +865,7 @@ units; there is no recursive TOML merge.
 | Project guidance | Complete `agent.agents_md` object | `{}` uses inherit=true |
 | Model timeouts | Complete `model_timeout_policy` object | `{}` restores product defaults |
 | Tool deadlines | Complete `tool_deadline_policy` object | `{}` restores product defaults |
-| Initial MCP readiness wait | Complete `mcp_startup_policy` object | `{}` restores the 15,000 ms product default |
+| Initial MCP readiness wait | Complete `mcp_startup_policy` object | `{}` restores the 15-second product default |
 | Runtime child capacity | Complete `subagents` object | `{}` restores product defaults |
 | Environment | One `environment.<variable>` string | Empty string is an authored empty value; `{}` replaces no identities |
 | Process policy | Complete User `app_server` object | Defaults inside that object; Workspace rejected; restart required |
@@ -922,7 +926,7 @@ See [Skill discovery](skill-discovery.md).
 
 Named Agents use complete TOML profiles at `agents/<name>.toml` with description,
 instructions, optional model selection, Native/source Tools, Skills, Plugins,
-project guidance and optional `timeout_ms`. There is no `worktree` table:
+project guidance and optional `timeout_seconds`. There is no `worktree` table:
 every Agent runs in the Session's shared workspace, and an authored `worktree`
 table is refused (#462). See [`agent.schema.json`](../schemas/agent.schema.json).
 There is no Root Tool or Plugin ceiling. Root's explicit `agent.agents` array

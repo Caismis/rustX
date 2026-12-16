@@ -269,13 +269,12 @@ impl NativeWaitStore for SqliteConversationStore {
         &self,
         owner: &WaitOwner,
         mut subject: Observation,
-        timeout_ms: u64,
+        timeout: std::time::Duration,
     ) -> Result<ObservationWait, Error> {
         let key = key(owner)?;
         let id = self.conversation_id.clone();
-        let deadline = i64::try_from(timeout_ms)
+        let deadline = TimeDelta::from_std(timeout)
             .ok()
-            .and_then(TimeDelta::try_milliseconds)
             .and_then(|duration| Utc::now().checked_add_signed(duration))
             .ok_or_else(|| storage("observation deadline out of range"))?;
         self.write_batch(move |tx| {
@@ -286,7 +285,9 @@ impl NativeWaitStore for SqliteConversationStore {
             }
             let wait = ObservationWait {
                 subject,
-                timeout_ms,
+                timeout_seconds: rustx_types::Seconds::from_millis(
+                    u64::try_from(timeout.as_millis()).expect("checked chrono duration"),
+                ),
                 deadline,
                 result: None,
             };
@@ -389,7 +390,7 @@ mod tests {
                         activations: Vec::new(),
                         start: ObservationClaims::default(),
                     },
-                    30_000,
+                    std::time::Duration::from_secs(30),
                 )
                 .unwrap();
             assert!(pending(wait));

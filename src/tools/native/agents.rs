@@ -1,5 +1,5 @@
 //! Thin Agent-domain controls. The registry owns activation arbitration.
-use super::input::decode;
+use super::input::{decode, default_observation_timeout, positive_timeout};
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, success_json};
 use crate::runtime::identity::AgentId;
@@ -15,11 +15,11 @@ use crate::tools::types::{
     ToolDefinition, ToolExecutionPolicy, ToolExecutionResult, ToolInvocation, ToolOrigin,
     ToolReplayPolicy,
 };
+use rustx_execution_protocol::Seconds;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
 
 pub(crate) const NAMES: [&str; 4] = [
     "list_agents",
@@ -38,10 +38,13 @@ struct WaitInput {
     /// a completion notice or user input.
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     agent_id: Option<String>,
-    /// Positive milliseconds. Defaults to 30000. Expiry only releases this wait.
-    #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
-    #[schemars(range(min = 1))]
-    timeout_ms: Option<u64>,
+    /// Positive seconds. Defaults to 30. Expiry only releases this wait.
+    #[serde(
+        default = "default_observation_timeout",
+        deserialize_with = "positive_timeout"
+    )]
+    #[schemars(range(min = 0.001))]
+    timeout_seconds: Seconds,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -170,7 +173,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                 },
                 "required": ["agent_id", "activation_id", "activation_started"]
             })),
-        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. A timeout leaves the child running.", input_schema::<WaitInput>(),
+        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. timeout_seconds defaults to 30 seconds. Expiry leaves the child running.", input_schema::<WaitInput>(),
             json!({
                 "type": "object",
                 "properties": {
@@ -349,9 +352,9 @@ async fn observe_agent(
         Err(error) => return failed_result(error),
     };
     let target = target.as_ref();
-    let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(30_000));
-    if timeout.is_zero() {
-        return failed_result("wait_agent timeout_ms must be a positive integer");
+    let timeout = input.timeout_seconds.duration();
+    if tokio::time::Instant::now().checked_add(timeout).is_none() {
+        return failed_result("wait_agent timeout_seconds exceeds the clock range");
     }
     if let Some(wait) = crate::runtime::wait::NativeWait::current(&invocation.id) {
         return registry
@@ -549,7 +552,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_has_no_cursor_and_wait_accepts_optional_target_and_positive_milliseconds() {
+    fn list_has_no_cursor_and_wait_accepts_optional_target_and_positive_seconds() {
         let definitions = definitions();
         let list = jsonschema::validator_for(&definitions[0].input_schema).unwrap();
         assert!(list.is_valid(&json!({})));
@@ -558,17 +561,20 @@ mod tests {
         let wait = jsonschema::validator_for(&definitions[2].input_schema).unwrap();
         for input in [
             json!({}),
-            json!({"timeout_ms":1}),
+            json!({"timeout_seconds":0.001}),
+            json!({"timeout_seconds":1.001}),
+            json!({"timeout_seconds":0.5}),
             json!({"agent_id":"agent-a"}),
-            json!({"agent_id":"agent-a","timeout_ms":30000}),
+            json!({"agent_id":"agent-a","timeout_seconds":30}),
         ] {
             assert!(wait.is_valid(&input), "{input}");
             assert!(decode::<WaitInput>(NAMES[2], &input).is_ok());
         }
         for input in [
-            json!({"timeout_ms":0}),
-            json!({"timeout_ms":1.5}),
-            json!({"timeout_ms":-1}),
+            json!({"timeout_seconds":0}),
+            json!({"timeout_ms":1}),
+            json!({"timeout_seconds":0.0001}),
+            json!({"timeout_seconds":-1}),
             json!({"agent_id":null}),
             json!({"cursor":"opaque"}),
         ] {

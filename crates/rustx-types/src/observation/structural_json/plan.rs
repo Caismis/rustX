@@ -22,6 +22,7 @@ pub fn take_property_work() -> (usize, usize) {
 pub enum Unsigned {
     Plain,
     Decimal,
+    Seconds,
     Safe,
 }
 
@@ -35,6 +36,7 @@ pub enum WireNumber {
 #[must_use]
 pub fn unsigned(schema: &Value) -> Unsigned {
     match schema["format"].as_str() {
+        Some("seconds") => Unsigned::Seconds,
         Some("uint64")
             if schema["maximum"]
                 .as_f64()
@@ -45,6 +47,21 @@ pub fn unsigned(schema: &Value) -> Unsigned {
         Some("uint" | "uint64") => Unsigned::Safe,
         _ => Unsigned::Plain,
     }
+}
+
+/// Preserve the decimal-text domain of unbounded durations in App Server RPC.
+pub fn convert_seconds(value: &mut Value, encode: bool) -> Result<(), &'static str> {
+    if encode {
+        let seconds: crate::Seconds = serde_json::from_value(value.clone())
+            .map_err(|_| "expected numeric seconds with millisecond precision")?;
+        *value = Value::String(seconds.to_string());
+    } else {
+        let text = value.as_str().ok_or("expected decimal seconds text")?;
+        let seconds: crate::Seconds = text.parse()?;
+        *value =
+            serde_json::to_value(seconds).map_err(|_| "seconds are not exactly representable")?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
@@ -408,7 +425,7 @@ impl<'a> View<'a> {
         }
         tagged
     }
-    pub fn convert_wire(self, value: &mut Value, encode: bool) -> Result<(), &'static str> {
+    pub fn convert_wire(self, value: &mut Value, encode: bool) -> Result<(), String> {
         if value.is_null() {
             return Ok(());
         }
@@ -421,6 +438,9 @@ impl<'a> View<'a> {
             {
                 return Ok(());
             }
+        }
+        if self.unsigned() == Unsigned::Seconds {
+            return convert_seconds(value, encode).map_err(str::to_owned);
         }
         if self.unsigned() == Unsigned::Decimal {
             if encode {
@@ -436,7 +456,7 @@ impl<'a> View<'a> {
                     .parse::<u64>()
                     .map_err(|_| "invalid unsigned decimal domain")?;
                 if number.to_string() != text {
-                    return Err("noncanonical unsigned decimal domain");
+                    return Err("noncanonical unsigned decimal domain".into());
                 }
                 *value = Value::from(number);
             }
@@ -447,7 +467,7 @@ impl<'a> View<'a> {
                 .as_i64()
                 .ok_or("quantity must be a safe JSON integer")?;
             if number.unsigned_abs() > 9_007_199_254_740_991 {
-                return Err("quantity exceeds safe JSON integer range");
+                return Err("quantity exceeds safe JSON integer range".into());
             }
         }
         if let Some(object) = value.as_object_mut() {
@@ -455,7 +475,13 @@ impl<'a> View<'a> {
             while let Some((key, schema)) = self.property(index) {
                 index += 1;
                 if let Some(value) = object.get_mut(key) {
-                    schema.convert_wire(value, encode)?;
+                    schema.convert_wire(value, encode).map_err(|error| {
+                        if schema.unsigned() == Unsigned::Seconds {
+                            format!("{key}: {error}")
+                        } else {
+                            error
+                        }
+                    })?;
                 }
             }
             if let Some(schema) = self.additional() {
@@ -622,6 +648,13 @@ impl<'a> View<'a> {
             .iter()
             .any(|property| property.constant.is_some())
         {
+            return Ok(value);
+        }
+        if node.unsigned == Unsigned::Seconds {
+            let WireNumber::Native(ref mut number) = value else {
+                return Err("expected numeric seconds");
+            };
+            convert_seconds(number, true)?;
             return Ok(value);
         }
         if node.unsigned == Unsigned::Decimal {

@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v94 envelope and method vocabulary.
+//! Rust authority for the App Server v95 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -10,9 +10,36 @@ use crate::runtime::identity::{ConversationId, MessageId};
 use crate::runtime::interaction::InteractionRef;
 use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
+mod job_timeout {
+    use rustx_execution_protocol::Seconds;
+    use serde::{Deserialize, Serialize};
+
+    #[expect(clippy::ref_option, reason = "Serde borrows the entire field")]
+    pub(super) fn serialize<S: serde::Serializer>(
+        value: &Option<Seconds>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value
+            .map(|seconds| seconds.to_string())
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Seconds>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|error| serde::de::Error::custom(format!("timeout_seconds: {error}")))
+            })
+            .transpose()
+    }
+}
+
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 94;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -648,8 +675,9 @@ pub enum Method {
         job_id: crate::runtime::identity::JobId,
         #[serde(default)]
         wait: bool,
-        #[schemars(range(min = 1))]
-        timeout_ms: Option<u64>,
+        #[serde(default, with = "job_timeout")]
+        #[schemars(with = "Option<String>", regex(pattern = super::wire::SECONDS_PATTERN))]
+        timeout_seconds: Option<rustx_execution_protocol::Seconds>,
     },
     /// Await physical settlement. The control lane's job/cancel only records intent.
     #[serde(rename = "job/kill")]

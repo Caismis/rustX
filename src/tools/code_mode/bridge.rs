@@ -1,8 +1,8 @@
+use rustx_execution_protocol::Seconds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
@@ -117,15 +117,17 @@ async fn write_messages(
     Ok(())
 }
 
-fn remaining_ms(deadline: Instant) -> u64 {
-    u64::try_from(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_nanos()
-            .div_ceil(1_000_000),
+fn remaining_timeout(deadline: Instant) -> Seconds {
+    Seconds::from_millis(
+        u64::try_from(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_nanos()
+                .div_ceil(1_000_000),
+        )
+        .unwrap_or(u64::MAX)
+        .max(1),
     )
-    .unwrap_or(u64::MAX)
-    .max(1)
 }
 
 pub(super) trait Controller: Sync {
@@ -169,9 +171,7 @@ fn start_worker(
     }
     let started = Instant::now();
     let options = parse_options(code).map_err(Stop::Failed)?;
-    let script = options
-        .timeout_ms
-        .map(|ms| started + Duration::from_millis(ms));
+    let script = options.timeout.map(|duration| started + duration);
     let deadline = cancellation
         .hard_deadline()
         .into_iter()
@@ -242,7 +242,7 @@ impl Vm {
                 fingerprint: rustx_code_mode_protocol::fingerprint().into(),
                 environment: run.environment,
                 code: run.code.clone(),
-                timeout_ms: deadline.map(remaining_ms),
+                timeout_seconds: deadline.map(remaining_timeout),
                 store: run.store.clone(),
             })
             .expect("new worker queue is empty");

@@ -110,7 +110,7 @@ fn program() -> Arc<WorkflowProgram> {
 
 fn program_definition() -> WorkflowDefinition {
     serde_json::from_value(json!({
-        "description":"fixed verification",  "timeout_ms":100,
+        "description":"fixed verification",  "timeout_seconds":0.1,
         "block": {
             "input":schema(json!({"passed":{"type":"boolean"}}), &["passed"]),
             "nodes": {"workflow_start":{"type":"start"},
@@ -961,7 +961,7 @@ fn authority_rejects_changed_identity_and_unadmitted_selection() {
     );
     let definition = WorkflowDefinition {
         description: "unadmitted".into(),
-        timeout_ms: 100,
+        timeout_seconds: rustx_types::Seconds::from_millis(100),
         permissions: None,
         block: WorkflowBlock {
             input: json!({"type":"object"}),
@@ -1084,7 +1084,7 @@ fn failing_program(failure: &Value) -> Arc<WorkflowProgram> {
     }
     Arc::new(
         compile_test(
-            serde_json::from_value(json!({"description":"flaky check","timeout_ms":60_000,
+            serde_json::from_value(json!({"description":"flaky check","timeout_seconds":60,
                 "block":{"input":schema(json!({}), &[]),"nodes":nodes,"edges":edges}}))
             .unwrap(),
         )
@@ -1124,7 +1124,7 @@ async fn run_flaky(
 /// then a call that still failed stops the run, defaults, or takes `fail`.
 #[tokio::test]
 async fn a_failed_tool_is_retried_as_new_invocations_then_handled() {
-    let retry = json!({"retry":{"max_retries":2,"interval_ms":100}});
+    let retry = json!({"retry":{"max_retries":2,"interval_seconds":0.1}});
     let (value, ids) = run_flaky(2, &retry).await;
     assert_eq!(value.unwrap(), json!({"passed": true}));
     let retries: Vec<u32> = ids
@@ -1214,8 +1214,8 @@ fn tool_failure_handling_is_validated_at_compile() {
         *on_error = serde_json::from_value(failure["on_error"].clone()).unwrap_or_default();
         compile_test(definition)
     };
-    assert!(compile(json!({"retry":{"max_retries":11,"interval_ms":100}})).is_err());
-    assert!(compile(json!({"retry":{"max_retries":1,"interval_ms":50}})).is_err());
+    assert!(compile(json!({"retry":{"max_retries":11,"interval_seconds":0.1}})).is_err());
+    assert!(compile(json!({"retry":{"max_retries":1,"interval_seconds":0.05}})).is_err());
     assert!(compile(json!({"on_error":{"type":"default_value","value":{"passed":"no"}}})).is_err());
     assert!(compile(json!({"on_error":{"type":"default_value","value":{"passed":false}}})).is_ok());
     let error = compile(json!({"on_error":{"type":"fail_branch"}})).unwrap_err();
@@ -1229,7 +1229,11 @@ fn workflow_bash_advertises_foreground_arguments() {
         .find(|tool| tool.name == "bash")
         .expect("Bash is a workflow tool");
     assert!(bash.input_schema["properties"].get("command").is_some());
-    assert!(bash.input_schema["properties"].get("timeout").is_some());
+    assert!(
+        bash.input_schema["properties"]
+            .get("timeout_seconds")
+            .is_some()
+    );
     assert!(
         bash.input_schema["properties"]
             .get("run_in_background")
@@ -1372,7 +1376,7 @@ fn write_program() -> Arc<WorkflowProgram> {
     Arc::new(
         compile_test(
             serde_json::from_value::<WorkflowDefinition>(json!({
-                "description":"write through the admitted client","timeout_ms":100,
+                "description":"write through the admitted client","timeout_seconds":0.1,
                 "block": {
                     "input":schema(json!({}), &[]),
                     "nodes": {"workflow_start":{"type":"start"},

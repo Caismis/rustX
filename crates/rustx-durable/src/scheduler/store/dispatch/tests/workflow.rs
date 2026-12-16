@@ -32,7 +32,7 @@ fn pin() -> PinnedScheduledWorkflow {
             agents: 0,
             model_calls: 0,
             retained_bytes: 1024,
-            timeout_ms: 1000,
+            timeout_seconds: rustx_types::Seconds::from_secs(1),
         },
         execution_policy: InheritedExecutionPolicy::default(),
         approval_mode: ApprovalMode::Automatic,

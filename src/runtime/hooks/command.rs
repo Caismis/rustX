@@ -145,7 +145,7 @@ impl CommandOperation {
                 target: Box::new(target.clone()),
             },
             env: environment,
-            timeout_ms: 1,
+            timeout_seconds: rustx_types::Seconds::from_millis(1),
             pty: None,
             stdin: ProcessStdin::Streamed,
             capture: true,
@@ -453,8 +453,10 @@ impl CommandOperation {
             return failure("hook input exceeds the process input limit").into();
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        self.spec.timeout_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
-        if self.spec.timeout_ms == 0 {
+        self.spec.timeout_seconds = rustx_types::Seconds::from_millis(
+            u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+        );
+        if self.spec.timeout_seconds.duration().is_zero() {
             return HookOutcome::TimedOut.into();
         }
         if self.spec.validate().is_err() {

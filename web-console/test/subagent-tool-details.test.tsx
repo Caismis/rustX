@@ -1,7 +1,7 @@
 import { ToolInspectionContext } from '../src/app/agent/tool-inspection';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v94';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v95';
 import { subagentToolDetails } from '../src/bindings/subagent-tool-details';
 import { Tool } from '../src/app/agent/Tool';
 import { DomainActivity } from '../src/app/agent/DomainActivity';
@@ -63,4 +63,15 @@ it('child delivery metadata remains readable when no child preview authority exi
   const ui = render(<PresentedFileCard file={{ key: 'child-report', name: 'report.md', path: '/child/report.md' }} actions={null}/>);
   expect(ui.getByText('report.md')).toBeTruthy();
   expect((ui.getByRole('button', { name: /report.md/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+it('says the Agent continues after the wait expires', () => {
+  const ui = render(<DomainActivity tool={call('wait_agent', { agent_id: 'child', timeout_seconds: 0.5 }, { agent_id: 'child', reason: 'timed_out' })}/>);
+  fireEvent.click(ui.getByRole('button', { name: /Wait for activation/i }));
+  expect(ui.container.textContent).toMatch(/Agent continues/i);
+});
+
+it('says the Job continues after the wait expires', () => {
+  const ui = render(<DomainActivity tool={call('job_output', { job_id: 'job-1', wait: true, timeout_seconds: 0.5 }, { job: { id: "job-1", kind: "bash", status: 'running' }, timed_out: true })}/>);
+  fireEvent.click(ui.getByRole('button', { name: /Job status/i }));
+  expect(ui.container.textContent).toMatch(/Job continues/i);
 });

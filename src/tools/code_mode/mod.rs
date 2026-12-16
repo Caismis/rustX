@@ -70,7 +70,7 @@ pub(crate) fn registration() -> ToolRegistration {
             id: ToolId::new(TOOL_ID),
             name: NAME.into(),
             output_schema: None,
-            description: "Run an isolated async JavaScript body. Inspect admitted tools with api(), searchTools(query), describeTool(name), describeNamespace(name) and ALL_TOOLS. Invoke await tools.name({...}). Emit text(value), image(value), console.log or return a value. store(key,value) and load(key) share JSON after success. exit() ends the script. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_ms\":60000}. Only the outer elevation_reason requests human approval of the complete script. Failures do not undo external actions.".into(),
+            description: "Run an isolated async JavaScript body. Inspect admitted tools with api(), searchTools(query), describeTool(name), describeNamespace(name) and ALL_TOOLS. Invoke await tools.name({...}). Emit text(value), image(value), console.log or return a value. store(key,value) and load(key) share JSON after success. exit() ends the script. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. The script timeout bounds work the script still owns, including nested calls. Only the outer elevation_reason requests human approval of the complete script. Failures do not undo external actions.".into(),
             input_schema: json!({
                 "type":"object",
                 "properties":{"code":{"type":"string"}},
@@ -131,7 +131,7 @@ impl ToolExecutor for Executor {
                     &context,
                     &mut output,
                     &code,
-                    options.timeout_ms,
+                    options.timeout,
                 ) {
                     Ok(controller) => controller,
                     Err(Stop::Control(reason)) => {

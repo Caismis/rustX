@@ -18,6 +18,7 @@ pub mod events {
     pub mod review;
     pub mod types;
 }
+pub use rustx_execution_protocol::Seconds;
 pub mod display_icon;
 pub mod package_io;
 pub mod plugins;

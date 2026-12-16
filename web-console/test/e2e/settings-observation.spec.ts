@@ -70,9 +70,9 @@ test('publications and an acknowledgement during outstanding convergence reads c
     // (e.g. Connection) can greet the page instead — step back to the list.
     await openSettingsPage(page, 'Advanced');
     const backToAdvanced = settings.getByRole('button', { name: 'Back to Advanced', exact: true });
-    await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (ms)', { exact: true }));
+    await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (seconds)', { exact: true }));
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
-    const field = settings.getByLabel('Response start timeout (ms)', { exact: true });
+    const field = settings.getByLabel('Response start timeout (seconds)', { exact: true });
     const unit = settings.getByRole('form', { name: 'Model timeout', exact: true });
     const save = settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true });
     // The footer Save commits the unit; the staged-draft marker clears when
@@ -94,7 +94,7 @@ test('publications and an acknowledgement during outstanding convergence reads c
     await expect(field).toBeEnabled();
     // First save: acknowledgements flow, authoritative reads are held.
     probe.armReads();
-    await field.fill('19');
+    await field.fill('0.019');
     await save.click();
     await expect.poll(() => probe.readsIssued()).toBeGreaterThan(1);
     await settle();
@@ -132,7 +132,7 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     // Runtime limits live on Advanced; coordination metadata stays internal.
     await openSettingsPage(page, 'Advanced');
     const backToAdvanced = settings.getByRole('button', { name: 'Back to Advanced', exact: true });
-    await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (ms)', { exact: true }));
+    await leaveRetainedDetail(backToAdvanced, settings.getByLabel('Response start timeout (seconds)', { exact: true }));
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
 
     // The write commits natively, but its acknowledgement is held on the wire.
@@ -142,7 +142,7 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     await expect(settings.getByLabel('Maximum concurrent subagents', { exact: true })).toBeEnabled();
     probe.armWrites();
     probe.armReads();
-    await settings.getByLabel('Maximum concurrent subagents', { exact: true }).fill('19');
+    await settings.getByLabel('Maximum concurrent subagents', { exact: true }).fill('0.019');
     await settings.locator('[data-settings-footer]').getByRole('button', { name: 'Save', exact: true }).click();
     await expect.poll(() => probe.heldWrites.length).toBe(1);
     await expect.poll(() => probe.heldReads.length).toBeGreaterThan(0);
@@ -151,23 +151,23 @@ test('a delayed write acknowledgement cannot regress a newer authoritative sourc
     // through native publication and an authoritative read before the
     // acknowledgement arrives.
     const authored = readFileSync(f.settings, 'utf8');
-    expect(authored).toContain('stream_idle_timeout_ms = 600000');
-    writeFileSync(f.settings, authored.replace('stream_idle_timeout_ms = 600000', 'stream_idle_timeout_ms = 600001'));
-    const timeout = settings.getByLabel('Response idle timeout (ms)', { exact: true });
+    expect(authored).toContain('stream_idle_timeout_seconds = 600');
+    writeFileSync(f.settings, authored.replace('stream_idle_timeout_seconds = 600', 'stream_idle_timeout_seconds = 600.001'));
+    const timeout = settings.getByLabel('Response idle timeout (seconds)', { exact: true });
     await remote.client.call('configuration/reconcile', { target: { kind: 'user' } }, 'configuration_receipt');
     const latest = await readSource(remote, { kind: 'user' });
-    expect(latest.user.authored?.model_timeout_policy?.stream_idle_timeout_ms).toBe('600001');
+    expect(latest.user.authored?.model_timeout_policy?.stream_idle_timeout_seconds).toBe('600.001');
     // The held convergence read predates the external edit. Its delivery can
     // change the revision once before the newer publication is observed, so
     // wait for the exact external value rather than any unrelated update.
     probe.releaseReads();
-    await expect(timeout).toHaveValue('600001');
+    await expect(timeout).toHaveValue('600.001');
 
     // The delayed acknowledgement settles only the save outcome. The visible
     // whole projection stays the authoritative one and nothing is replayed.
     probe.releaseWrites();
     await settledSetting(settings.getByRole('form', { name: 'Subagent limits', exact: true }));
-    await expect(timeout).toHaveValue('600001');
+    await expect(timeout).toHaveValue('600.001');
     expect(probe.writes()).toBe(1);
   } finally { await remote.shutdown(); await f.stop(false); }
 });

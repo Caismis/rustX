@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readSourceSettings } from '../../protocol/app-server/source-observation.ts';
-import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v94.ts';
+import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v95.ts';
 import { readWorkflowSource, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
 import { AppServerHost } from '../src/app-server/host.ts';
 import { CommandDispatcher } from '../src/commands/dispatcher.ts';
@@ -202,7 +202,7 @@ it('G06 copies Root and Profile tools once, then saves clear and read-only witho
   const { open, reopen, agents, file } = await editor(t, `description = "Reviewer"
 instructions = "Report regressions"
 skills = ["review-guide"]
-timeout_ms = 120000
+timeout_seconds = 120
 model = { model = "review" }
 permissions = { plan = "deny", automatic = "ask", full_access = "deny" }
 [plugins.todo]
@@ -226,6 +226,7 @@ selection = ["search"]
 `);
   const run = open();
   const initial = await reopen();
+  assert.equal(initial.profile.timeout_seconds, '120');
   assert.equal(initial.profile.model?.model, 'review');
   assert.deepEqual(initial.profile.skills, ['review-guide']);
   assert.equal(initial.profile.permissions?.full_access, 'deny');

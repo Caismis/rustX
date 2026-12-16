@@ -2215,7 +2215,8 @@ async fn run_operation(
         command,
         cwd: cwd_path,
         command_environment: environment,
-        timeout: (spec.timeout_ms != 0).then(|| Duration::from_millis(spec.timeout_ms)),
+        timeout: (!spec.timeout_seconds.duration().is_zero())
+            .then_some(spec.timeout_seconds.duration()),
         cancellation: signal.clone(),
     };
     let invocation = ProgramInvocation {
@@ -2915,7 +2916,7 @@ mod tests {
             cwd: PathBuf::new(),
             program: ProcessProgram::Argv(argv.iter().map(|a| (*a).to_owned()).collect()),
             env: BTreeMap::new(),
-            timeout_ms: 30_000,
+            timeout_seconds: rustx_execution_protocol::Seconds::from_millis(30_000),
             pty: None,
             stdin: ProcessStdin::Closed,
             capture: true,
@@ -3166,7 +3167,7 @@ mod tests {
             .block_on(hold.await_entered());
         assert!(!marker.exists());
         let mut other = specification.clone();
-        other.timeout_ms = 31_000;
+        other.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(31_000);
         assert_eq!(prepare(&other), ProcessReply::Conflict { key: key.clone() });
         hold.release();
         let snapshot = await_settled(&ops, &key);
@@ -4894,7 +4895,7 @@ mod tests {
             conversation: "conv-start-gate".into(),
             live_output: true,
         };
-        bash.timeout_ms = 0;
+        bash.timeout_seconds = rustx_execution_protocol::Seconds::from_millis(0);
         let marker = dir.path().join("shell-start-count");
         assert_eq!(
             register(&ops, &key, &bash),

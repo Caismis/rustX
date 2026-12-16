@@ -1,5 +1,5 @@
 description: Read one explicitly supplied file through the native Read Tool.
-timeout_ms: 30000
+timeout_seconds: 30
 block:
   input:
     type: object

@@ -1,4 +1,5 @@
 //! User-process resource policy. Never part of durable Session selections.
+use rustx_execution_protocol::Seconds;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -18,10 +19,10 @@ pub struct AppServerPolicy {
     pub max_connections: usize,
     #[schemars(range(min = 1, max = 4096))]
     pub max_external_attachments: usize,
-    #[schemars(range(min = 1, max = 86_400_000))]
-    pub idle_grace_ms: u64,
-    #[schemars(range(min = 1, max = 3_600_000))]
-    pub shutdown_deadline_ms: u64,
+    #[schemars(with = "f64", range(min = 0.001, max = 86400), extend("multipleOf" = 0.001))]
+    pub idle_grace_seconds: Seconds,
+    #[schemars(with = "f64", range(min = 0.001, max = 3600), extend("multipleOf" = 0.001))]
+    pub shutdown_deadline_seconds: Seconds,
 }
 impl Default for AppServerPolicy {
     fn default() -> Self {
@@ -30,8 +31,8 @@ impl Default for AppServerPolicy {
             max_resident_runtimes: None,
             max_connections: 32,
             max_external_attachments: 64,
-            idle_grace_ms: 300_000,
-            shutdown_deadline_ms: 30_000,
+            idle_grace_seconds: Seconds::from_secs(300),
+            shutdown_deadline_seconds: Seconds::from_secs(30),
         }
     }
 }
@@ -54,10 +55,16 @@ impl AppServerPolicy {
                 .is_some_and(|limit| !(1..=256).contains(&limit))
             || !(1..=1024).contains(&self.max_connections)
             || !(1..=4096).contains(&self.max_external_attachments)
-            || !(1..=86_400_000).contains(&self.idle_grace_ms)
-            || !(1..=3_600_000).contains(&self.shutdown_deadline_ms)
         {
             return Err("invalid app_server policy: positive bounded resource limits and deadlines required".into());
+        }
+        if !(1..=86_400_000).contains(&self.idle_grace_seconds.as_millis()) {
+            return Err("app_server.idle_grace_seconds must be between 0.001 and 86400".into());
+        }
+        if !(1..=3_600_000).contains(&self.shutdown_deadline_seconds.as_millis()) {
+            return Err(
+                "app_server.shutdown_deadline_seconds must be between 0.001 and 3600".into(),
+            );
         }
         Ok(())
     }
@@ -81,8 +88,8 @@ mod tests {
             "max_resident_runtimes",
             "max_connections",
             "max_external_attachments",
-            "idle_grace_ms",
-            "shutdown_deadline_ms",
+            "idle_grace_seconds",
+            "shutdown_deadline_seconds",
         ] {
             let mut value = serde_json::to_value(AppServerPolicy::default()).unwrap();
             value[field] = 0.into();
@@ -110,10 +117,17 @@ mod tests {
             ("max_resident_runtimes", 256_u64),
             ("max_connections", 1024),
             ("max_external_attachments", 4096),
-            ("idle_grace_ms", 86_400_000),
-            ("shutdown_deadline_ms", 3_600_000),
+            ("idle_grace_seconds", 86_400),
+            ("shutdown_deadline_seconds", 3_600),
         ] {
-            assert_eq!(schema["properties"][field]["minimum"], 1);
+            assert_eq!(
+                schema["properties"][field]["minimum"].as_f64(),
+                Some(if field.ends_with("_seconds") {
+                    0.001
+                } else {
+                    1.0
+                })
+            );
             assert_eq!(schema["properties"][field]["maximum"], max);
             for (number, valid) in [(0, false), (1, true), (max, true), (max + 1, false)] {
                 let mut value = serde_json::to_value(AppServerPolicy::default()).unwrap();

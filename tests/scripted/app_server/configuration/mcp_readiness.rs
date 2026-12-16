@@ -1544,7 +1544,7 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
         // determines whether this controlled wrong-name result completes.
         config.as_table_mut().unwrap().insert(
             "mcp_startup_policy".into(),
-            toml::toml! { wait_timeout_ms = 60_000 }.into(),
+            toml::toml! { wait_timeout_seconds = 60 }.into(),
         );
         std::fs::write(config_path, toml::to_string_pretty(&config).unwrap()).unwrap();
         let session = create(&fixture).await;
@@ -2455,7 +2455,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
         }
         let config = f.workspaces[0].join("rustx.toml");
         let mut document = std::fs::read_to_string(&config).unwrap();
-        document.push_str("\n[mcp_startup_policy]\nwait_timeout_ms = 5000\n");
+        document.push_str("\n[mcp_startup_policy]\nwait_timeout_seconds = 5\n");
         std::fs::write(config, document).unwrap();
         let session = f.sessions[0].clone();
         f.load(0).await.unwrap().unwrap();

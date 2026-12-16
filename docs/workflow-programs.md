@@ -20,8 +20,8 @@ freezes all required capabilities before publication; a block never rediscovers 
 
 ## Authoring and lexical scope
 
-An executable definition contains `description`, `block`, and trusted `timeout_ms`
-(default 600000). There is no `workspace` key; authoring one is refused. The root
+An executable definition contains `description`, `block`, and trusted `timeout_seconds`
+(default 600 seconds). There is no `workspace` key; authoring one is refused. The root
 block contains an `input` JSON Schema (omitted, it is the empty closed object),
 `nodes`, and `edges`. As in Dify, there is no declared output schema: the
 workflow's result is what its Return nodes return (see below). Exactly one node in each block has `type: start`;
@@ -93,7 +93,7 @@ need, for example `[summarize, text]` or `[classify, structured_output, risk]`.
 A call that fails or times out can be retried and then handled, as Dify's
 retry on failure and error handling:
 
-- `retry: {max_retries: 1..=10, interval_ms: 100..=5000}` makes the call again,
+- `retry: {max_retries: 1..=10, interval_seconds: 0.1..=60}` makes the call again,
   each time after the interval. Every retry is one more model call against the
   run's model-call bound.
 - `on_error` decides what a call that still failed does. `{type: stop}`, the
@@ -115,7 +115,7 @@ summarize:
     - {role: system, content: [{type: literal, value: Summarize the document.}]}
     - {role: user, content: [{type: reference, path: [extract, text]}]}
   output: {type: text}
-  retry: {max_retries: 2, interval_ms: 1000}
+  retry: {max_retries: 2, interval_seconds: 1}
   on_error: {type: fail_branch}
 # edges
 - {from: summarize, to: report}
@@ -172,7 +172,7 @@ ownership use the existing authoring authority.
 
 ```yaml
 description: Execute the fixed greeting checker.
-timeout_ms: 600000
+timeout_seconds: 600
 block:
   input: {type: object, properties: {}, additionalProperties: false}
   output: &report
@@ -282,7 +282,7 @@ an `Agent` node resolves its named profile through the same `SubagentResolver`,
 differing only in the typed authority its launch site supplies.
 
 As Dify's tool node, a Tool node may retry and handle failure. `retry:
-{max_retries: 1..=10, interval_ms: 100..=5000}` calls it again after a
+{max_retries: 1..=10, interval_seconds: 0.1..=60}` calls it again after a
 proven-settled `failed` or `timed_out` status; each call is a new invocation
 whose `ToolInvocationId` carries its `retry` ordinal, so it is prepared,
 approved and recorded on its own, and its effects may repeat. `on_error` is
@@ -322,7 +322,7 @@ local commits and all-settle block/run settlement. Executors own physical work,
 cancellation, cleanup and evidence. No graph progresses in an executor.
 
 The outer registration freezes one positive finite hard-only total policy
-(`timeout_ms`, maximum 24 hours). Its immutable deadline starts at the outer
+(`timeout_seconds`, maximum 86400 seconds). Its immutable deadline starts at the outer
 native execution-start frontier, after outer permission approval. All nodes,
 capacity waits and nested permission waits consume it. Steps and progress never
 reset it. Each leaf retains its ordinary frozen hard/eligible idle policy and
@@ -1196,10 +1196,10 @@ Questionnaire or Review, select capabilities, or change workspace authority.
 No Review policy or model/provider interpretation is involved.
 
 A Human Input node, as Dify's, has `type: review`, a `content` template, its
-`actions` and a `timeout_ms`. The person is asked in the conversation with the
+`actions` and a `timeout_seconds`. The person is asked in the conversation with the
 questionnaire: the rendered content is the question and each action's title is
 an option. Each action is an exit of its own, named by its ID, and `timeout` is
-the exit taken when nobody answers within `timeout_ms`:
+the exit taken when nobody answers within `timeout_seconds`:
 
 ```yaml
 review_plan:
@@ -1210,7 +1210,7 @@ review_plan:
   actions:
     - {id: approve, title: Approve}
     - {id: reject, title: Reject}
-  timeout_ms: 600000
+  timeout_seconds: 600
 edges:
   - {from: review_plan, to: repair, port: approve}
   - {from: review_plan, to: rejected_plan, port: reject}

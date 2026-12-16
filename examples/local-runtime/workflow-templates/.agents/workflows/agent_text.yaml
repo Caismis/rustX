@@ -1,5 +1,5 @@
 description: Answer a question with one Agent's final reply as text.
-timeout_ms: 60000
+timeout_seconds: 60
 block:
   input:
     type: object

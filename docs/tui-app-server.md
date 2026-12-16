@@ -1,8 +1,8 @@
 # TUI and App Server configuration
 
-The TUI is a projection/control client of App Server protocol v94. It does not parse
+The TUI is a projection/control client of App Server protocol v95. It does not parse
 TOML, resolve overlays or discover resources. Generated contracts live in
-[`protocol/app-server/v94.ts`](../protocol/app-server/v94.ts).
+[`protocol/app-server/v95.ts`](../protocol/app-server/v95.ts).
 
 Initial MCP preparation is native-owned. Early attachment remains asynchronous
 and the editor stays usable. On the first nonempty submission, the TUI sends
@@ -11,7 +11,7 @@ pending attachment, then forwards the queued content only after attachment and
 intent acknowledgement. Missing node metadata is read without MCP initialization;
 the same node is used for intent and attachment. Native captures and registers the
 receipt synchronously at host admission, before asynchronous catalog lookup, and
-arms the shared initial wait (15,000 ms by default). Without already accepted
+arms the shared initial wait (15 seconds by default). Without already accepted
 executable recovery, preparation before Enter consumes none of that budget.
 Existing durable recovery uses its earlier native entry receipt. Withdrawal does
 not reset the clock. Ready sources add no delay; terminal optional-source failures use the
@@ -185,7 +185,7 @@ control submission until authoritative settlement. Success focuses an existing
 Session or opens the empty selector, without automatically creating a Session.
 Lost deletion responses are never replayed; reconnection inspects native state.
 
-`session/summaryInvalidated` is part of the mandatory v94 vocabulary and is
+`session/summaryInvalidated` is part of the mandatory v95 vocabulary and is
 decoded with its mandatory `catalog_changed` scope and routed by Session identity. The TUI
 holds no cached Session summary — `/resume` reads the catalog afresh every time
 it opens — so the notification is accepted and declined: it is never folded into
@@ -288,7 +288,7 @@ capacity/deletion blockers, committed Return data and a lossless next-page comma
 Workflow displays use native Tool/Scheduled origins; a Scheduled run has no outer
 canonical ToolCall or Human Attempt.
 
-The existing footer, working line and Session selector consume Native v94 Thread
+The existing footer, working line and Session selector consume Native v95 Thread
 status. Selector rows use their active-node Thread identity; the footer uses the
 exact focused attachment. Runtime waits come from Native activeFlags, with
 connection loss and incomplete repair shown as unavailable. Pure status reads and

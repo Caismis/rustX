@@ -39,7 +39,7 @@ imports and plays no part in workspace admission.
 A request example, using the actual mandatory fields:
 
 ```json
-{"jsonrpc":"2.0","id":"exec-1","method":"command/exec","params":{"command":["/usr/bin/printf","%s","literal"],"cwd":"/absolute/workspace","env":{},"processId":"program-1","tty":false,"streamStdin":true,"streamStdoutStderr":true,"outputBytesCap":65536,"timeoutMs":60000,"size":null}}
+{"jsonrpc":"2.0","id":"exec-1","method":"command/exec","params":{"sessionId":"ses_00000000-0000-7000-8000-000000000001","command":["/usr/bin/printf","%s","literal"],"cwd":"/absolute/workspace","env":{},"processId":"program-1","tty":false,"streamStdin":true,"streamStdoutStderr":true,"outputBytesCap":65536,"timeout_seconds":60,"size":null}}
 ```
 
 `tty` implies streaming stdin and output. A caller-supplied `processId` is required

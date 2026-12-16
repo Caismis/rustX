@@ -223,7 +223,7 @@ Attempt, Tab still dispatches `turn/start` after reconnection synchronization;
 Enter uses the current native projection to choose Send or Steer.
 
 Native owns initial MCP readiness, including the submission-triggered absolute
-budget from `[mcp_startup_policy].wait_timeout_ms` (default 15000). An attachment
+budget from `[mcp_startup_policy].wait_timeout_seconds` (default 15 seconds). An attachment
 waiting before submission consumes no such budget. A Direct source must supply
 complete declarations, including every selected name for Exact. Failure or expiry
 rejects initialization before the model request. Native commits successful

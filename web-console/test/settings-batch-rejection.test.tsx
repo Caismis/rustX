@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { Request1 } from '../../protocol/app-server/v94';
+import type { Request1 } from '../../protocol/app-server/v95';
 import { userSettingsTarget } from '../src/app/settings/projection';
 import { openSettingsPage, settingsReady, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
@@ -21,7 +21,7 @@ it('a page save that rejects one unit and commits the next still reports the rej
   render(<SettingsSurface client={s.client} target={userSettingsTarget} host={cfg3Host(s)} />);
   await settingsReady();
   await openSettingsPage('Advanced');
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   fireEvent.change(screen.getByLabelText('Maximum concurrent subagents'), { target: { value: '7' } });
   fireEvent.click(saveButton());
 
@@ -32,6 +32,6 @@ it('a page save that rejects one unit and commits the next still reports the rej
 
   // The settled page still identifies the rejected unit and keeps its draft.
   expect(screen.getByText(/native rejected the timeout/)).toBeTruthy();
-  expect((screen.getByLabelText('Response start timeout (ms)') as HTMLInputElement).value).toBe('19');
+  expect((screen.getByLabelText('Response start timeout (seconds)') as HTMLInputElement).value).toBe('19');
   expect(writes(s)).toHaveLength(2);
 });

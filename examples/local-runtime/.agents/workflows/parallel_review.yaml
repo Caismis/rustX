@@ -1,6 +1,6 @@
 description: Two scoped proposal reviews, including a fixed second quality pass; no
   Git required.
-timeout_ms: 600000
+timeout_seconds: 600
 block:
   input:
     type: object

@@ -65,7 +65,7 @@ block:
         title: Accept
       - id: revise
         title: Revise
-      timeout_ms: 600000
+      timeout_seconds: 600
     success:
       type: return
       outputs:

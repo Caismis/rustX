@@ -412,8 +412,8 @@ impl AppServerHost {
     /// # Panics
     /// Panics if the host mutex is poisoned.
     pub fn begin_drain(&self) {
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_millis(self.policy().shutdown_deadline_ms);
+        let deadline =
+            std::time::Instant::now() + self.policy().shutdown_deadline_seconds.duration();
         self.begin_drain_by(deadline);
     }
 

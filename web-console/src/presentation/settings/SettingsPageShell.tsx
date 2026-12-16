@@ -1,6 +1,6 @@
 import { useTranslation } from '../../locale/react';
 import { useEffect, useRef } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import clsx from 'clsx';
 import { Button } from '@/components/ui/button';
 import {
@@ -158,12 +158,14 @@ export function SettingsPageFooter({
 
 /** A titled group of settings rows separated by clean hairline dividers. */
 export function SettingsGroup({
+  ref,
   title,
   description,
   action,
   plain = false,
   children,
 }: {
+  ref?: Ref<HTMLElement>;
   title?: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
@@ -171,7 +173,7 @@ export function SettingsGroup({
   children: ReactNode;
 }) {
   return (
-    <section className={settingsPageShellCss.group}>
+    <section ref={ref} className={settingsPageShellCss.group}>
       {(title || description || action) && (
         <div className={settingsPageShellCss.groupHead}>
           <div className={settingsPageShellCss.groupCopy}>

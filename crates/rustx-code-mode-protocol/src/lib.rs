@@ -15,7 +15,7 @@ mod wire;
 pub use options::{ScriptOptions, parse_options};
 pub use rustx_execution_protocol::transport::{EncodedRecord as EncodedFrame, MAX_RECORD_BYTES};
 pub use rustx_execution_protocol::{
-    MAX_ENCODED_FRAME_BYTES as MAX_FRAME_BYTES, MAX_RAW_CHUNK_BYTES,
+    MAX_ENCODED_FRAME_BYTES as MAX_FRAME_BYTES, MAX_RAW_CHUNK_BYTES, Seconds,
 };
 pub use wire::{Decoder, EncodedMessage, encode_host, encode_worker, read_host, read_worker};
 
@@ -68,7 +68,7 @@ pub enum HostMessage {
         environment: Environment,
         code: String,
         /// Remaining time at dispatch, if the script or an ancestor set a deadline.
-        timeout_ms: Option<u64>,
+        timeout_seconds: Option<Seconds>,
         store: BTreeMap<String, Value>,
     },
     Reply(Delivery),

@@ -591,7 +591,7 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
         .manager
         .probe(&fixture.sessions[0].active_conversation_id);
     std::fs::write(fixture.workspaces[0].join("rustx.toml"),
-        "approval_mode='full_access'\n[model_timeout_policy]\nresponse_start_timeout_ms=12345\nstream_idle_timeout_ms=23456\n[tool_deadline_policy]\nhard_deadline_ms=34567\n[subagents]\nmax_concurrent=3\n").unwrap();
+        "approval_mode='full_access'\n[model_timeout_policy]\nresponse_start_timeout_seconds=12.345\nstream_idle_timeout_seconds=23.456\n[tool_deadline_policy]\nhard_deadline_seconds=34.567\n[subagents]\nmax_concurrent=3\n").unwrap();
     // Save publishes policy independently; Instructions then explicitly adopt.
     write_guidance(&fixture, "healthy N+1".into()).await;
     settled(&fixture, 0).await;
@@ -616,8 +616,8 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
             .model_timeout_policy
             .as_ref()
             .unwrap()
-            .response_start_timeout_ms,
-        Some(12345)
+            .response_start_timeout_seconds,
+        Some(rustx_execution_protocol::Seconds::from_millis(12345))
     );
     assert_eq!(
         independent
@@ -625,8 +625,8 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
             .tool_deadline_policy
             .as_ref()
             .unwrap()
-            .hard_deadline_ms,
-        Some(34567)
+            .hard_deadline_seconds,
+        Some(rustx_execution_protocol::Seconds::from_millis(34567))
     );
     assert_eq!(
         independent
@@ -685,32 +685,40 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
     assert_eq!(view.approval_mode, crate::runtime::ApprovalMode::FullAccess);
     assert_eq!(adopted.config.approval_mode, view.approval_mode);
     assert_eq!(view.document.approval_mode, Some(view.approval_mode));
-    assert_eq!(view.model_timeout.response_start_timeout_ms, 12345);
+    assert_eq!(
+        view.model_timeout
+            .response_start_timeout_seconds
+            .as_millis(),
+        12345
+    );
     assert_eq!(
         view.document
             .model_timeout_policy
             .as_ref()
             .unwrap()
-            .response_start_timeout_ms,
-        Some(12345)
+            .response_start_timeout_seconds,
+        Some(rustx_execution_protocol::Seconds::from_millis(12345))
     );
-    assert_eq!(view.model_timeout.stream_idle_timeout_ms, 23456);
+    assert_eq!(
+        view.model_timeout.stream_idle_timeout_seconds.as_millis(),
+        23456
+    );
     assert_eq!(
         view.document
             .model_timeout_policy
             .as_ref()
             .unwrap()
-            .stream_idle_timeout_ms,
-        Some(23456)
+            .stream_idle_timeout_seconds,
+        Some(rustx_execution_protocol::Seconds::from_millis(23456))
     );
-    assert_eq!(view.tool_deadline.hard_deadline_ms, 34567);
+    assert_eq!(view.tool_deadline.hard_deadline_seconds.as_millis(), 34567);
     assert_eq!(
         view.document
             .tool_deadline_policy
             .as_ref()
             .unwrap()
-            .hard_deadline_ms,
-        Some(34567)
+            .hard_deadline_seconds,
+        Some(rustx_execution_protocol::Seconds::from_millis(34567))
     );
     assert_eq!(view.child_capacity.max_concurrent, 3);
     assert_eq!(
@@ -719,9 +727,9 @@ async fn t03_t06_t09_t15_t16_healthy_registration_preserves_complete_policy_auth
     );
     for field in [
         "approval_mode",
-        "model_timeout_policy.response_start_timeout_ms",
-        "model_timeout_policy.stream_idle_timeout_ms",
-        "tool_deadline_policy.hard_deadline_ms",
+        "model_timeout_policy.response_start_timeout_seconds",
+        "model_timeout_policy.stream_idle_timeout_seconds",
+        "tool_deadline_policy.hard_deadline_seconds",
         "subagents.max_concurrent",
     ] {
         assert!(
@@ -783,7 +791,9 @@ async fn t06_t09_t16_process_restart_alone_does_not_defer_new_session() {
     let id = &fixture.sessions[0].id;
     fixture.manager.load(id, None).await.unwrap();
     let mut policy = fixture.manager.process_policy();
-    policy.shutdown_deadline_ms += 1;
+    policy.shutdown_deadline_seconds = rustx_execution_protocol::Seconds::from_millis(
+        policy.shutdown_deadline_seconds.as_millis() + 1,
+    );
     write(
         &fixture,
         0,

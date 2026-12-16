@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentInspection, EffectiveToolRoute, ToolSelectionDocument } from '../../../protocol/app-server/v94';
+import type { AgentInspection, EffectiveToolRoute, ToolSelectionDocument } from '../../../protocol/app-server/v95';
 import { en } from '../../src/locale/dictionaries/settings';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { choose, connectRemote, openResourceModule } from './shell-actions';
@@ -246,7 +246,7 @@ test('G06 detached Root and Profile copies, clear and read-only builtins survive
     const { surface, read, open, removeRootGrant, file, github } = await openProfiles(page, fixture, `description = "Independent reviewer"
 instructions = "Keep these instructions."
 skills = ["cad:review"]
-timeout_ms = 30000
+timeout_seconds = 30
 [model]
 model = "fixture/second-model"
 [agents_md]

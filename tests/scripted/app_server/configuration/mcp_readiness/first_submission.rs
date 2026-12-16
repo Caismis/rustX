@@ -133,7 +133,9 @@ async fn submitted_creation_ack_does_not_wait_for_discovery_and_preserves_the_re
         };
         assert_eq!(fixture.manager.diagnostics().loading, 1);
         let deadline = received
-            + std::time::Duration::from_millis(McpStartupPolicyDocument::default().wait_timeout_ms);
+            + McpStartupPolicyDocument::default()
+                .wait_timeout_seconds
+                .duration();
         assert_eq!(flight.startup.deadline().deadline(), Some(deadline));
         assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         if cancel {

@@ -101,10 +101,10 @@ impl RuntimeAttachment {
         &self,
         id: crate::runtime::identity::JobId,
         wait: bool,
-        timeout_ms: Option<u64>,
+        timeout_seconds: Option<rustx_execution_protocol::Seconds>,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
         self.access(false)?
-            .admit_job_output(id, wait, timeout_ms)?
+            .admit_job_output(id, wait, timeout_seconds)?
             .await
     }
 
@@ -644,9 +644,9 @@ impl RuntimeAttachment {
             RuntimeClientRequest::JobOutput {
                 job_id,
                 wait,
-                timeout_ms,
+                timeout_seconds,
                 ..
-            } => Some(self.job_output(*job_id, *wait, *timeout_ms).await),
+            } => Some(self.job_output(*job_id, *wait, *timeout_seconds).await),
             RuntimeClientRequest::JobKill { job_id, reason, .. } => {
                 Some(self.job_kill(*job_id, reason.clone()).await)
             }

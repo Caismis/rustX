@@ -60,8 +60,8 @@ approval_mode = "full_access"
 
 
 [model_timeout_policy]
-response_start_timeout_ms = 300
-stream_idle_timeout_ms = 300
+response_start_timeout_seconds = 0.3
+stream_idle_timeout_seconds = 0.3
 
 
 [subagents]
@@ -211,7 +211,7 @@ async fn a_real_child_reuses_large_skill_resources_without_copying_or_prompt_inj
         })
         .await;
         let root = tempfile::tempdir().unwrap();
-        let session = SESSION_TOML.replace("timeout_ms = 300", "timeout_ms = 30000");
+        let session = SESSION_TOML.replace("timeout_seconds = 0.3", "timeout_seconds = 30");
         let mut process = spawn_parent(
             root.path(),
             &models_json(&server.url("/v1")),

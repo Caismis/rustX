@@ -526,7 +526,7 @@ fn bash_call(call_id: &str) -> ToolCall {
         id: ToolCallId::new(call_id),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
-        arguments: serde_json::json!({ "command": "ls -la\necho done", "timeout": 30 }),
+        arguments: serde_json::json!({ "command": "ls -la\necho done", "timeout_seconds": 30 }),
         arguments_error: None,
     }
 }
@@ -856,7 +856,7 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     // Arguments come from the canonical proposal, exactly as recorded.
     assert_eq!(
         tool.arguments.as_ref().unwrap().value,
-        serde_json::json!({ "command": "ls -la\necho done", "timeout": 30, "description": "List the workspace <safely>" })
+        serde_json::json!({ "command": "ls -la\necho done", "timeout_seconds": 30, "description": "List the workspace <safely>" })
     );
     // The schema comes from the owning request's own frozen catalog.
     let definition = tool.definition.as_ref().expect("historical definition");
@@ -903,7 +903,7 @@ fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_byt
     let store = store("conv_5c27f0d1-93af-7a24-8e01-39d4cb3f1a22");
     start(&store);
     let frozen = request(&store, 0);
-    let raw = b" { \"timeout\": 30.00, \"command\": \"ls\" } \n";
+    let raw = b" { \"timeout_seconds\": 30.00, \"command\": \"ls\" } \n";
     let mut call = bash_call("call-inspect-damaged-request");
     call.arguments = serde_json::from_slice(raw).unwrap();
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);

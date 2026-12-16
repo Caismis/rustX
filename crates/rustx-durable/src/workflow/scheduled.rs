@@ -31,7 +31,7 @@ pub struct ScheduledWorkflowLimits {
     pub agents: u32,
     pub model_calls: u32,
     pub retained_bytes: u32,
-    pub timeout_ms: u64,
+    pub timeout_seconds: rustx_types::Seconds,
 }
 
 /// Provider and endpoint semantics, excluding credential source and value.

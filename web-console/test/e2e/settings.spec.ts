@@ -105,11 +105,49 @@ test('Workspace settings save permissions and features, and keep configuration r
     await enableWorkspaceCustomization(page);
     const timeout = settings.getByRole('form', { name: 'Model timeout', exact: true });
     await expect(timeout).toBeVisible();
-    await expect(timeout.getByLabel('Response start timeout (ms)', { exact: true })).toBeEnabled();
+    await expect(timeout.getByLabel('Response start timeout (seconds)', { exact: true })).toBeEnabled();
     await expect(settings.getByRole('form', { name: 'Repair invalid source', exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally {
     const report = await stopDogfoodPage(page, fixture, false);
     expect(report.requestCount).toBe(0);
   }
+});
+
+test('Advanced saves fractional seconds in Chinese and reloads them in English', async ({ page }) => {
+  const fixture = await startDogfood();
+  try {
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await openSettingsPage(page, 'General');
+    await choose(page.getByRole('region', { name: 'Settings', exact: true }), 'Language', '中文');
+    const settings = page.getByRole('region', { name: '设置', exact: true });
+    await settings.getByRole('tab', { name: '高级', exact: true }).click();
+    const start = settings.getByLabel('首个响应超时（秒）');
+    const idle = settings.getByLabel('响应中断超时（秒）');
+    const save = settings.locator('[data-settings-footer]').getByRole('button', { name: '保存', exact: true });
+    await start.fill('120');
+    await idle.fill('0.0001');
+    await save.click();
+    await expect(idle).toHaveAttribute('aria-invalid', 'true');
+    expect(readFileSync(fixture.settings, 'utf8')).toContain('response_start_timeout_seconds = 600');
+    await idle.fill('0.5'); await save.click();
+    await expect(save).toBeDisabled();
+    await expect.poll(() => readFileSync(fixture.settings, 'utf8')).toContain('stream_idle_timeout_seconds = 0.5');
+
+    await settings.getByRole('tab', { name: '通用设置', exact: true }).click();
+    await choose(settings, '语言', 'English');
+    await page.reload();
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await openSettingsPage(page, 'Advanced');
+    const reloaded = page.getByRole('region', { name: 'Settings', exact: true });
+    await expect(reloaded.getByLabel('Response start timeout (seconds)')).toHaveValue('120');
+    await expect(reloaded.getByLabel('Response idle timeout (seconds)')).toHaveValue('0.5');
+    await reloaded.getByLabel('Response start timeout (seconds)').clear();
+    await savePage(reloaded);
+    const toml = readFileSync(fixture.settings, 'utf8');
+    expect(toml).not.toContain('response_start_timeout_seconds');
+    expect(toml).toContain('stream_idle_timeout_seconds = 0.5');
+  } finally { await stopDogfoodPage(page, fixture, false); }
 });

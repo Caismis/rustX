@@ -51,6 +51,62 @@ pub fn encode_capped_bytes<T: Serialize + ?Sized>(
     Ok(buffer.bytes)
 }
 
+/// Whether one JSON number literal means the same value at every hop.
+///
+/// Authored request parameters travel through rustX, through binary64 JSON
+/// clients such as the browser, and back into native sources. Following the
+/// I-JSON interoperability rule (RFC 7493 §2.2), a number is accepted only when
+/// the value rustX holds and emits is the value its binary64 reading prints:
+/// `9007199254740993` (above 2^53), `2^60` and a decimal with more significant
+/// digits than binary64 carries are refused instead of being silently rounded
+/// by some later hop. The decision compares exact decimal values, so spelling
+/// (`1.50`, `15e-1`, `1.5`) is irrelevant.
+#[must_use]
+pub fn exact_json_number(literal: &str) -> bool {
+    // What rustX holds and emits for this literal.
+    let Ok(number) = serde_json::from_str::<serde_json::Number>(literal) else {
+        return false;
+    };
+    let emitted = number.to_string();
+    // What a binary64 reader holds, printed as its shortest round trip.
+    let Ok(binary) = emitted.parse::<f64>() else {
+        return false;
+    };
+    let value = decimal_value(literal);
+    value == decimal_value(&emitted) && decimal_round_trips(literal, binary)
+}
+
+/// Compare a parsed float with its original decimal digits, including YAML forms.
+#[must_use]
+pub fn decimal_round_trips(literal: &str, binary: f64) -> bool {
+    binary.is_finite()
+        && decimal_value(literal)
+            .is_some_and(|value| Some(value) == decimal_value(&format!("{binary:e}")))
+}
+
+/// The exact value of a decimal literal as `(negative, significant digits,
+/// exponent)`, with zero normalized to one value.
+fn decimal_value(literal: &str) -> Option<(bool, String, i64)> {
+    let (negative, unsigned) = literal
+        .strip_prefix('-')
+        .map_or((false, literal), |rest| (true, rest));
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (unsigned, 0),
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{integer}{fraction}");
+    let leading = digits.trim_start_matches('0');
+    let significant = leading.trim_end_matches('0');
+    if significant.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let exponent = exponent
+        .checked_sub(i64::try_from(fraction.len()).ok()?)?
+        .checked_add(i64::try_from(leading.len() - significant.len()).ok()?)?;
+    Some((negative, significant.to_owned(), exponent))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

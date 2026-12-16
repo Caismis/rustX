@@ -1047,7 +1047,7 @@ pub(crate) async fn queued_capture_discard_hands_off_to_binding_revocation() {
             live_output: true,
         },
         env: std::collections::BTreeMap::new(),
-        timeout_ms: 5000,
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(5000),
         pty: None,
         stdin: ProcessStdin::Closed,
         capture: false,
@@ -1491,7 +1491,7 @@ fn assert_bash_capture_quota_recovered(
             live_output: true,
         },
         env: std::collections::BTreeMap::new(),
-        timeout_ms: 0,
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(0),
         pty: None,
         stdin: ProcessStdin::Closed,
         capture: false,
@@ -1601,7 +1601,7 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
     );
     let mut command = parameters(&fixture, &["/bin/bash", "-c", &script]);
     command.process_id = Some(process.into());
-    command.timeout_ms = Some(60_000);
+    command.timeout_seconds = Some(rustx_execution_protocol::Seconds::from_millis(60_000));
     let interrupted = tokio::spawn({
         let connection = connection.clone();
         async move { rejected(&connection, 1, Method::CommandExec(command)).await }
@@ -2485,7 +2485,7 @@ pub(crate) async fn child_process_registration_is_denied_before_physical_dispatc
             live_output: true,
         },
         env: std::collections::BTreeMap::new(),
-        timeout_ms: 5_000,
+        timeout_seconds: rustx_execution_protocol::Seconds::from_millis(5_000),
         pty: None,
         stdin: ProcessStdin::Closed,
         capture: false,

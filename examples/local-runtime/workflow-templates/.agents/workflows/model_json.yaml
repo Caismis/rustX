@@ -1,5 +1,5 @@
 description: Classify explicit input with one schema-validated Auxiliary Call.
-timeout_ms: 60000
+timeout_seconds: 60
 block:
   input:
     type: object

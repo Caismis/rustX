@@ -56,7 +56,7 @@ test('shows each native node in the Dify-style card and grouped settings panel',
     document.block.nodes.agent = { type: 'agent', profile: 'reviewer', task: [{ type: 'literal', value: 'Research the requested topic' }], output: { type: 'json_schema', schema: { type: 'object', properties: { summary: { type: 'string' } }, additionalProperties: false } } };
     document.block.nodes.model = { type: 'model', model: { mode: 'session' }, messages: [{ role: 'system', content: [{ type: 'literal', value: 'Write a concise summary.' }] }, { role: 'user', content: [{ type: 'literal', value: 'Go.' }] }], output: { type: 'text' } };
     document.block.nodes.tool = { type: 'tool', selector: { origin: 'builtin', name: 'read' }, arguments: { type: 'object', fields: { path: { type: 'reference', path: ['args', 'topic'] }, token: { type: 'literal', value: 'super-secret' } } }, result: { type: 'text' } };
-    document.block.nodes.review = { type: 'review', content: [{ type: 'literal', value: 'Approve ' }, { type: 'reference', path: ['model', 'text'] }], actions: [{ id: 'approve', title: 'Approve' }], timeout_ms: '3600000' };
+    document.block.nodes.review = { type: 'review', content: [{ type: 'literal', value: 'Approve ' }, { type: 'reference', path: ['model', 'text'] }], actions: [{ id: 'approve', title: 'Approve' }], timeout_seconds: '3600' };
     document.block.nodes.loop = { type: 'loop', loop_count: 3, body: { nodes: { loop_start: { type: 'start' } }, edges: [] } };
     document.block.nodes.done = { type: 'return', outputs: [{ variable: 'summary', value_selector: ['model', 'text'] }] };
     document.block.edges = [{ from: 'start', to: 'agent' }, { from: 'agent', to: 'model' }, { from: 'model', to: 'tool' }, { from: 'tool', to: 'review' }, { from: 'review', to: 'loop', port: 'approve' }, { from: 'review', to: 'done', port: 'timeout' }, { from: 'loop', to: 'done' }];
@@ -67,7 +67,7 @@ test('shows each native node in the Dify-style card and grouped settings panel',
     mkdirSync(join(fixture.workspaceA, '.agents/agents'), { recursive: true });
     writeFileSync(join(fixture.workspaceA, '.agents/agents/reviewer.toml'), 'description = "Reviewer"\ninstructions = "Review carefully."\n');
     // The protocol carries u64 as a string; the file holds the integer.
-    writeFileSync(join(directory, 'node_surfaces.yaml'), JSON.stringify(document).replace('"timeout_ms":"3600000"', '"timeout_ms":3600000'));
+    writeFileSync(join(directory, 'node_surfaces.yaml'), JSON.stringify(document).replace('"timeout_seconds":"3600"', '"timeout_seconds":3600'));
     await routeWorkspaceHost(page, fixture); await page.goto('/');
     await connectRemote(page, fixture.endpoint, fixture.token); await openEmptySession(page, fixture, 'Workspace A');
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('button', { name: 'Workflows', exact: true }).click();

@@ -24,7 +24,7 @@ description = "Review changes"
 icon = "lucide:shield-check"
 instructions = "Inspect the diff and report actionable findings."
 skills = ["review-guide"]
-timeout_ms = 120000
+timeout_seconds = 120
 [tools]
 codemode = "on"
 
@@ -71,7 +71,7 @@ inherit = true
 | `description`, `instructions` | Agent prose. Named profiles can include task instructions. Root guidance lives in `AGENTS.md`. |
 | `icon` | Optional named-Agent presentation metadata. The Web Console offers its bundled Lucide icons via Iconify; this does not change routing or execution. |
 | `agents_md` | Whether to include the global and Workspace `AGENTS.md` files. |
-| `timeout_ms` | Named child lifecycle policy only. Root rejects it. Every Agent runs in the shared Session workspace; an authored `worktree` table is refused. |
+| `timeout_seconds` | Optional named child lifecycle deadline, from 0.001 to 86400 seconds. Omission leaves it disabled. Root rejects it. Every Agent runs in the shared Session workspace; an authored `worktree` table is refused. |
 
 Root may delegate to reviewer while lacking reviewer's Grep or external Tools.
 Root grants no implicit access to the child. The example assumes the selected

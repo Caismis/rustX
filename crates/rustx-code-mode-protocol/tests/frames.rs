@@ -105,15 +105,17 @@ fn first_line_options_are_validated_before_admission() {
         parse_options("return 1").unwrap(),
         ScriptOptions {
             max_output_tokens: 10_000,
-            timeout_ms: None
+            timeout: None
         }
     );
     assert_eq!(
-        parse_options("\t// @options: {\"timeout_ms\":60000,\"max_output_tokens\":0}\r\nreturn 1")
-            .unwrap(),
+        parse_options(
+            "\t// @options: {\"timeout_seconds\":2147483.647,\"max_output_tokens\":0}\r\nreturn 1"
+        )
+        .unwrap(),
         ScriptOptions {
             max_output_tokens: 0,
-            timeout_ms: Some(60_000)
+            timeout: Some(std::time::Duration::from_millis(2_147_483_647))
         }
     );
     for invalid in [
@@ -122,9 +124,10 @@ fn first_line_options_are_validated_before_admission() {
         "// @options: {}",
         "// @options: []\nreturn 1",
         "// @options: {oops}\nreturn 1",
-        "// @options: {\"timeout_ms\":0}\nreturn 1",
-        "// @options: {\"timeout_ms\":null}\nreturn 1",
-        "// @options: {\"timeout_ms\":2147483648}\nreturn 1",
+        "// @options: {\"timeout_seconds\":0}\nreturn 1",
+        "// @options: {\"timeout_seconds\":null}\nreturn 1",
+        "// @options: {\"timeout_seconds\":1.00000000000000001}\nreturn 1",
+        "// @options: {\"timeout_seconds\":2147483.648}\nreturn 1",
         "// @options: {\"max_output_tokens\":-1}\nreturn 1",
         "// @options: {\"max_output_tokens\":9007199254740992}\nreturn 1",
         "// @options: {\"other\":42}\nreturn 1",

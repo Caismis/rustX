@@ -280,8 +280,8 @@ output_modalities = ["text"]
 chat_reasoning_replay = "omit"
 [app_server]
 max_resident_runtimes = 8
-idle_grace_ms = 1000
-shutdown_deadline_ms = 30000
+idle_grace_seconds = 1
+shutdown_deadline_seconds = 30
 ''')
         await server.start(workspace)
         result = await server.client.call('thread/start', {'settings': {'cwd': str(workspace)}})

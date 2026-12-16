@@ -81,7 +81,7 @@ fn frozen_rule(frozen: &FrozenHook, phase: HookPhase) -> Option<HookRule> {
         _ => return None,
     };
     (rule.phase == phase
-        && rule.deadline_ms == frozen.deadline_ms
+        && rule.deadline_seconds == frozen.deadline_seconds
         && fingerprint(&rule) == frozen.source_revision
         && rule.validate().is_ok())
     .then_some(rule)
@@ -207,8 +207,13 @@ impl LifecycleHooks {
         };
         let target = match (&rule.handler, &self.scope) {
             (HookHandler::Command { .. }, Some(scope)) => {
-                let until = admission_deadline
-                    .min(Instant::now() + Duration::from_millis(rule.deadline_ms.min(3_600_000)));
+                let until = admission_deadline.min(
+                    Instant::now()
+                        + rule
+                            .deadline_seconds
+                            .duration()
+                            .min(Duration::from_secs(3600)),
+                );
                 match CommandOperation::prepare(scope, &rule.handler, &self.credentials, until)
                     .await
                 {
@@ -314,11 +319,11 @@ impl LifecycleHooks {
         inputs: &[PhaseInput],
     ) -> Option<HookOccurrence> {
         let budget = policy
-            .phase_budget_ms
+            .phase_budget_seconds
             .get(&identity.phase)
             .copied()
-            .unwrap_or(30_000);
-        let admission_deadline = Instant::now() + Duration::from_millis(budget.min(3_600_000));
+            .unwrap_or(rustx_types::Seconds::from_secs(30));
+        let admission_deadline = Instant::now() + budget.duration().min(Duration::from_secs(3600));
         let mut rules = Vec::new();
         for input in inputs {
             for rule in policy.hooks.iter().filter(|r| {
@@ -362,7 +367,7 @@ impl LifecycleHooks {
                     source_revision: revision,
                     authored_rule: serde_json::to_value(rule).expect("serializable hook rule"),
                     target,
-                    deadline_ms: rule.deadline_ms,
+                    deadline_seconds: rule.deadline_seconds,
                     tool_call_id: input.call_id.clone(),
                     input: event,
                 });
@@ -373,7 +378,7 @@ impl LifecycleHooks {
             phase: identity.phase,
             attempt_id: identity.attempt.cloned(),
             turn_id: identity.turn,
-            phase_budget_ms: budget,
+            phase_budget_seconds: budget,
             rules,
         })
     }
@@ -616,8 +621,11 @@ impl LifecycleHooks {
         let (outcome, fence) =
             match store.claim_hook_run(&plan.key, ordinal, owner, Utc::now(), elapsed())? {
                 HookClaimResult::Claimed(claim) => {
-                    let deadline =
-                        claim_time + Duration::from_millis(claim.deadline_ms.min(3_600_000));
+                    let deadline = claim_time
+                        + claim
+                            .deadline_seconds
+                            .duration()
+                            .min(Duration::from_secs(3600));
                     let outcome = self
                         .dispatch(rule, plan.phase, deadline, cancel.clone())
                         .await;
@@ -762,8 +770,8 @@ mod tests {
 
     fn start_policy(budget: u64) -> Arc<CurrentRuntimeConfig> {
         let layer:crate::local_runtime::authoring::RuntimeLayer=serde_json::from_value(json!({
-            "phase_budget_ms":{"session_start":budget},
-            "hooks":[{"id":"open","phase":"session_start","deadline_ms":10000,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo started >> session-starts && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}]
+            "phase_budget_seconds":{"session_start":rustx_types::Seconds::from_millis(budget)},
+            "hooks":[{"id":"open","phase":"session_start","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo started >> session-starts && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}]
         })).unwrap();
         Arc::new(layer.resolve().unwrap())
     }
@@ -790,13 +798,16 @@ mod tests {
             assert!(creation.reserve_start(&id, &db).await.unwrap());
             drop(store);
             let mut changed = (*policy).clone();
-            changed.hooks[0].deadline_ms = 1;
+            changed.hooks[0].deadline_seconds = rustx_types::Seconds::from_millis(1);
             changed.hooks[0].document = Some("/relocated/rustx.toml".into());
             changed.hooks[0].document_revision = Some("new-document".into());
             if let HookHandler::Command { argv, .. } = &mut changed.hooks[0].handler {
                 argv[2] = "touch edited-handler-ran".into();
             }
-            changed.phase_budget_ms.insert(HookPhase::SessionStart, 1);
+            changed.phase_budget_seconds.insert(
+                HookPhase::SessionStart,
+                rustx_types::Seconds::from_millis(1),
+            );
             changed.hook_grants.push(super::super::WorkspaceHookGrant {
                 workspace: workspace.path().into(),
                 rule_id: "unrelated".into(),
@@ -825,8 +836,8 @@ mod tests {
                 .read_hook_occurrence("session-start")
                 .unwrap()
                 .unwrap();
-            assert_eq!(saved.phase_budget_ms, 10000);
-            assert_eq!(saved.rules[0].deadline_ms, 10000);
+            assert_eq!(saved.phase_budget_seconds.as_millis(), 10000);
+            assert_eq!(saved.rules[0].deadline_seconds.as_millis(), 10000);
             assert_eq!(
                 frozen_rule(&saved.rules[0], saved.phase).unwrap(),
                 policy.hooks[0]
@@ -868,7 +879,7 @@ mod tests {
                 workspace.path().into(),
             );
             assert!(hooks.reserve_start(&id, &db).await.unwrap());
-            policy.hooks[0].deadline_ms = 1;
+            policy.hooks[0].deadline_seconds = rustx_types::Seconds::from_millis(1);
             match revoke {
                 "unrelated" => policy.hook_grants.push(super::super::WorkspaceHookGrant {
                     workspace: workspace.path().into(),
@@ -910,7 +921,7 @@ mod tests {
         };
         let digest = grant.execution_digest.clone();
         policy.hook_grants.push(grant.clone());
-        policy.hooks[0].deadline_ms = 1;
+        policy.hooks[0].deadline_seconds = rustx_types::Seconds::from_millis(1);
         assert!(has_command_authority(&policy, &frozen, workspace, &digest));
         policy.hook_grants.push(super::super::WorkspaceHookGrant {
             rule_id: "unrelated".into(),

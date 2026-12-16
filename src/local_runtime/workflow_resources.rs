@@ -277,12 +277,14 @@ pub(super) fn parse_source(
         ))
         .at(path, format!("workflows.{id}")));
     }
-    if !rustx_workflow::workflow_file::yaml_expansion_within_bound(bytes) {
-        let mut failure = RuntimeResourceLoadError::new(
-            "Workflow YAML expansion exceeds the 32 MiB decoder bound",
-        )
-        .at(path, "$")
-        .because(
+    if let Err(reason) = rustx_workflow::workflow_file::check_yaml(bytes) {
+        if matches!(reason, "timeout_seconds" | "interval_seconds") {
+            return Err(RuntimeResourceLoadError::new(format!(
+                "{reason} must be exactly representable with millisecond precision"
+            ))
+            .at(path, reason));
+        }
+        let mut failure = RuntimeResourceLoadError::new(reason).at(path, "$").because(
             "reduce YAML alias expansion; source and normalized document limits are independent",
         );
         failure.inspection.category = Some("workflow_file");

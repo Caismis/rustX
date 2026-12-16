@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, TodoSnapshot, ToolExecutionResult } from '../../protocol/app-server/v94';
+import type { ForegroundToolExecution, TodoSnapshot, ToolExecutionResult } from '../../protocol/app-server/v95';
 
 const text = (value: string): ToolExecutionResult['content'] => [{ type: 'text', text: value }];
 const json = (value: unknown): ToolExecutionResult['content'] => [{ type: 'json', value: value as never }];

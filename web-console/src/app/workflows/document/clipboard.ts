@@ -1,4 +1,5 @@
-import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v94';
+import { positiveSeconds } from '../../../../../protocol/app-server/seconds';
+import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v95';
 import { readJson } from '../../../../shared/json-numbers';
 import { boundedDocument, CommandRejected, freshNodeId, validLocalKey, validNodeId } from './commands';
 import { blockAt, deepNodeCount, edgesOf, sameBlockPath, sameDocument, updateBlock, type Block, type BlockPath, type NodeDefinition, type WorkflowDocument } from './model';
@@ -68,7 +69,7 @@ function output(value: unknown): void {
   const record = object(value);
   if (record.type === 'text') keys(record, ['type']); else if (record.type === 'json_schema') { keys(record, ['type', 'schema']); object(record.schema); } else fail();
 }
-function retry(input: unknown): void { if (input === undefined) return; const at = keys(input, ['max_retries', 'interval_ms']); unsigned(at.max_retries); unsigned(at.interval_ms); }
+function retry(input: unknown): void { if (input === undefined) return; const at = keys(input, ['max_retries', 'interval_seconds']); unsigned(at.max_retries); if (typeof at.interval_seconds !== 'number' || at.interval_seconds < 0.1 || !positiveSeconds(String(at.interval_seconds), 60_000n)) fail(); }
 /** A Tool's or Agent's failure handling: stop, a whole default value, or the fail branch. */
 function valueStrategy(input: unknown): void {
   if (input === undefined) return;
@@ -180,8 +181,8 @@ function node(input: unknown): void {
       for (const item of array(record.outputs)) { const output = keys(item, ['variable', 'value_selector']); text(output.variable); array(output.value_selector).forEach(text); }
       return;
     case 'review': {
-      keys(record, ['type', 'content', 'actions', 'timeout_ms']); array(record.content).forEach(value);
-      if (typeof record.timeout_ms !== 'string' || !/^[1-9]\d*$/.test(record.timeout_ms)) fail();
+      keys(record, ['type', 'content', 'actions', 'timeout_seconds']); array(record.content).forEach(value);
+      if (typeof record.timeout_seconds !== 'string' || positiveSeconds(record.timeout_seconds, 86_400_000n) !== record.timeout_seconds) fail();
       const ids = new Set<string>();
       for (const item of array(record.actions)) {
         const action = keys(item, ['id', 'title']); text(action.id); text(action.title);

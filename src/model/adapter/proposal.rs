@@ -94,11 +94,11 @@ pub(crate) fn resolve_tool_identity(
 /// The `ToolCall` acceptance linearization point.
 ///
 /// The complete argument text of a proposal whose identity is already
-/// resolved is parsed exactly once, here. Empty text means no arguments.
+/// resolved is parsed here. Empty text means no arguments.
 /// Text that is not one JSON object becomes the `{}` placeholder with a
 /// bounded [`ToolCall::arguments_error`] instead of being repaired.
 pub(crate) fn accept_tool_call_arguments(start: &ToolCallStart, arguments: &str) -> ToolCall {
-    let (arguments, arguments_error) = parse_tool_call_arguments(arguments);
+    let (arguments, arguments_error) = parse_tool_call_arguments(Some(&start.tool_id), arguments);
     ToolCall {
         id: start.id.clone(),
         tool_id: start.tool_id.clone(),
@@ -127,18 +127,56 @@ pub(crate) fn accept_tool_call(
 /// The argument text a replay sends for a call whose model text was
 /// `text`: the text itself when it is one JSON object, otherwise the `{}`
 /// placeholder the canonical call holds.
-pub(crate) fn replay_arguments(text: &str) -> &str {
-    if text.trim().is_empty() || parse_tool_call_arguments(text).1.is_some() {
+pub(crate) fn replay_arguments<'a>(tool: Option<&ToolId>, text: &'a str) -> &'a str {
+    if text.trim().is_empty() || parse_tool_call_arguments(tool, text).1.is_some() {
         "{}"
     } else {
         text
     }
 }
 
-fn parse_tool_call_arguments(text: &str) -> (serde_json::Value, Option<String>) {
+fn parse_tool_call_arguments(
+    tool: Option<&ToolId>,
+    text: &str,
+) -> (serde_json::Value, Option<String>) {
     let placeholder = || serde_json::Value::Object(serde_json::Map::new());
     if text.trim().is_empty() {
         return (placeholder(), None);
+    }
+    // Inspect the original decimal before serde_json can round it to a valid timeout.
+    if matches!(
+        tool.map(ToolId::as_str),
+        Some("tool-bash" | "tool-wait_agent" | "tool-job_output")
+    ) {
+        #[derive(serde::Deserialize)]
+        struct TimeoutLiteral<'a> {
+            #[serde(borrow)]
+            timeout_seconds: Option<&'a serde_json::value::RawValue>,
+        }
+        match serde_json::from_str::<TimeoutLiteral>(text) {
+            Ok(input)
+                if input.timeout_seconds.is_some_and(|raw| {
+                    let literal = raw.get();
+                    literal.parse::<u64>().is_err()
+                        && !rustx_bounded_json::exact_json_number(literal)
+                }) =>
+            {
+                return (
+                    placeholder(),
+                    Some(arguments_error(
+                        "timeout_seconds must be an exactly representable number",
+                        text,
+                    )),
+                );
+            }
+            Err(error) => {
+                return (
+                    placeholder(),
+                    Some(arguments_error(&error.to_string(), text)),
+                );
+            }
+            Ok(_) => {}
+        }
     }
     let reason = match serde_json::from_str::<serde_json::Value>(text) {
         Ok(value @ serde_json::Value::Object(_)) => return (value, None),
@@ -219,6 +257,34 @@ mod tests {
         assert_eq!(call.tool_id.as_str(), "tool-write");
         assert_eq!(call.name, "write_file");
         assert_eq!(call.arguments, serde_json::json!({"path": "a.txt"}));
+    }
+
+    #[test]
+    fn native_wait_rejects_raw_timeout_precision_loss_before_numeric_conversion() {
+        let mut start =
+            resolve_tool_identity(Some("call_1"), Some("write_file"), &tools()).unwrap();
+        let raw = r#"{"timeout_seconds":1.00000000000000001}"#;
+        for tool in ["tool-bash", "tool-wait_agent", "tool-job_output"] {
+            start.tool_id = ToolId::new(tool);
+            assert!(
+                accept_tool_call_arguments(&start, raw)
+                    .arguments_error
+                    .unwrap()
+                    .contains("timeout_seconds")
+            );
+            assert_eq!(super::replay_arguments(Some(&start.tool_id), raw), "{}");
+            assert!(
+                accept_tool_call_arguments(&start, r#"{"timeout_seconds":1001e-3}"#)
+                    .arguments_error
+                    .is_none()
+            );
+        }
+        start.tool_id = ToolId::new("mcp-example");
+        assert!(
+            accept_tool_call_arguments(&start, raw)
+                .arguments_error
+                .is_none()
+        );
     }
 
     /// A missing or empty correlation identity is a stream-assembly refusal,

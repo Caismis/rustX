@@ -1093,11 +1093,11 @@ impl WorkflowRuntime {
                     }
                     Ok(None)
                 }
-                WorkflowNodeProgram::Review { content: parts, actions, timeout_ms } => {
+                WorkflowNodeProgram::Review { content: parts, actions, timeout } => {
                     let shown = super::review::render_content(parts, |part| evaluate_value(part, input, &values))?;
                     begin_effect()?;
                     let (value, port) = self
-                        .review(context, &node_instance, shown, actions, *timeout_ms, cancellation)
+                        .review(context, &node_instance, shown, actions, *timeout, cancellation)
                         .await?;
                     selected = port;
                     for successor in block.outgoing[node_id].iter().filter(|edge| edge.port == selected) {
@@ -1194,7 +1194,7 @@ impl WorkflowRuntime {
                                     // under the run lock when charging the retry.
                                     context.check_workflow_deadline(cancellation);
                                     run.budgets.lock().expect("run budgets").check_model_retry(cancellation)?;
-                                    let delay = tokio::time::sleep(std::time::Duration::from_millis(retry.interval_ms.into()));
+                                    let delay = tokio::time::sleep(retry.interval_seconds.duration());
                                     #[cfg(test)]
                                     if let Some(capability) = &context.agent.workflow_model {
                                         capability.frontier(super::model::ModelFrontier::RetryWait).await;
@@ -1297,7 +1297,7 @@ impl WorkflowRuntime {
                             tokio::select! {
                                 biased;
                                 () = cancellation.cancelled() => return Err(WorkflowRunError::from_cancellation(cancellation)),
-                                () = tokio::time::sleep(std::time::Duration::from_millis(retry.interval_ms.into())) => {}
+                                () = tokio::time::sleep(retry.interval_seconds.duration()) => {}
                             }
                             context.check_workflow_deadline(cancellation);
                             if cancellation.is_cancelled() { return Err(WorkflowRunError::from_cancellation(cancellation)); }

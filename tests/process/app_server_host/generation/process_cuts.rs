@@ -230,7 +230,7 @@ if sys.argv[2] == 'stay':
             session_id: session.clone(), command: argv,
             cwd: workspace.display().to_string(), env: std::collections::BTreeMap::new(), process_id: None,
             tty: false, stream_stdin: false, stream_stdout_stderr: false,
-            output_bytes_cap: None, timeout_ms: None, size: None,
+            output_bytes_cap: None, timeout_seconds: None, size: None,
         },
     })));
     let marker = workspace.join("starts");

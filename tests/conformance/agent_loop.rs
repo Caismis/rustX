@@ -323,7 +323,7 @@ impl Driver {
             dependencies,
             RuntimeResidencyPolicy {
                 max_resident_runtimes: None,
-                idle_grace_ms: 300_000,
+                idle_grace: std::time::Duration::from_secs(300),
             },
         )
         .expect("Session runtime owner");

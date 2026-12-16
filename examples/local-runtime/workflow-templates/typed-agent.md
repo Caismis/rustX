@@ -21,7 +21,7 @@ changes none of those lists.
 
 Run `rustx workflow check typed_agent` and `rustx workflow explain typed_agent`.
 The explicit `args.topic` binding enters `summarize`; `return_summary` returns
-the committed typed result. The 60000 ms configured timeout covers the whole
+the committed typed result. The 60-second configured timeout covers the whole
 foreground invocation. The conservative maximum is one Agent run, not a promise
 of one provider request. The Agent Loop may make multiple requests.
 

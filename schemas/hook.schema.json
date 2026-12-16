@@ -96,11 +96,12 @@
   "additionalProperties": false,
   "description": "One standalone hook; its identity is exclusively the source file stem.",
   "properties": {
-    "deadline_ms": {
-      "format": "uint64",
-      "maximum": 9223372036854775807,
-      "minimum": 1,
-      "type": "integer"
+    "deadline_seconds": {
+      "format": "seconds",
+      "maximum": 9223372036854776.0,
+      "minimum": 0.001,
+      "multipleOf": 0.001,
+      "type": "number"
     },
     "handler": {
       "$ref": "#/$defs/HookHandler"
@@ -119,7 +120,7 @@
   "required": [
     "phase",
     "handler",
-    "deadline_ms"
+    "deadline_seconds"
   ],
   "title": "HookFileDocument",
   "type": "object"

@@ -44,7 +44,7 @@ it('opens the 33rd live block and foreground call and retires both on commit', a
   expect(screen.getAllByText('Committed reply')).toHaveLength(1);
   expect(screen.queryByText(/tool_call:32/)).toBeNull();
 });
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v94';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v95';
 
 const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { id: `m-${cursor}`, role: 'assistant', content: [{ type: 'text', text }] } } });
 afterEach(cleanup);

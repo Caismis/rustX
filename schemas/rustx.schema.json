@@ -138,12 +138,13 @@
           "maxItems": 32,
           "type": "array"
         },
-        "idle_grace_ms": {
-          "default": 300000,
-          "format": "uint64",
-          "maximum": 86400000,
-          "minimum": 1,
-          "type": "integer"
+        "idle_grace_seconds": {
+          "default": 300,
+          "format": "double",
+          "maximum": 86400,
+          "minimum": 0.001,
+          "multipleOf": 0.001,
+          "type": "number"
         },
         "max_connections": {
           "default": 32,
@@ -168,12 +169,13 @@
             "integer"
           ]
         },
-        "shutdown_deadline_ms": {
-          "default": 30000,
-          "format": "uint64",
-          "maximum": 3600000,
-          "minimum": 1,
-          "type": "integer"
+        "shutdown_deadline_seconds": {
+          "default": 30,
+          "format": "double",
+          "maximum": 3600,
+          "minimum": 0.001,
+          "multipleOf": 0.001,
+          "type": "number"
         }
       },
       "type": "object"
@@ -594,11 +596,12 @@
     "HookRule": {
       "additionalProperties": false,
       "properties": {
-        "deadline_ms": {
-          "format": "uint64",
-          "maximum": 9223372036854775807,
-          "minimum": 1,
-          "type": "integer"
+        "deadline_seconds": {
+          "format": "seconds",
+          "maximum": 9223372036854776.0,
+          "minimum": 0.001,
+          "multipleOf": 0.001,
+          "type": "number"
         },
         "handler": {
           "$ref": "#/$defs/HookHandler"
@@ -621,7 +624,7 @@
         "id",
         "phase",
         "handler",
-        "deadline_ms"
+        "deadline_seconds"
       ],
       "type": "object"
     },
@@ -643,19 +646,20 @@
         {
           "additionalProperties": false,
           "properties": {
-            "milliseconds": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "mode": {
               "const": "window",
               "type": "string"
+            },
+            "seconds": {
+              "format": "seconds",
+              "minimum": 0,
+              "multipleOf": 0.001,
+              "type": "number"
             }
           },
           "required": [
             "mode",
-            "milliseconds"
+            "seconds"
           ],
           "type": "object"
         }
@@ -698,11 +702,12 @@
     "McpStartupPolicyLayer": {
       "additionalProperties": false,
       "properties": {
-        "wait_timeout_ms": {
-          "format": "uint64",
-          "minimum": 1,
+        "wait_timeout_seconds": {
+          "format": "seconds",
+          "minimum": 0.001,
+          "multipleOf": 0.001,
           "type": [
-            "integer"
+            "number"
           ]
         }
       },
@@ -1246,18 +1251,20 @@
     "TimeoutLayer": {
       "additionalProperties": false,
       "properties": {
-        "response_start_timeout_ms": {
-          "format": "uint64",
+        "response_start_timeout_seconds": {
+          "format": "seconds",
           "minimum": 0,
+          "multipleOf": 0.001,
           "type": [
-            "integer"
+            "number"
           ]
         },
-        "stream_idle_timeout_ms": {
-          "format": "uint64",
+        "stream_idle_timeout_seconds": {
+          "format": "seconds",
           "minimum": 0,
+          "multipleOf": 0.001,
           "type": [
-            "integer"
+            "number"
           ]
         }
       },
@@ -1266,14 +1273,15 @@
     "ToolDeadlineLayer": {
       "additionalProperties": false,
       "properties": {
-        "hard_deadline_ms": {
-          "format": "uint64",
+        "hard_deadline_seconds": {
+          "format": "seconds",
           "minimum": 0,
+          "multipleOf": 0.001,
           "type": [
-            "integer"
+            "number"
           ]
         },
-        "idle_liveness_ms": {
+        "idle_liveness_seconds": {
           "anyOf": [
             {
               "$ref": "#/$defs/IdleLiveness"
@@ -1457,33 +1465,38 @@
         "object"
       ]
     },
-    "phase_budget_ms": {
+    "phase_budget_seconds": {
       "additionalProperties": false,
       "properties": {
         "post_tool_use": {
-          "format": "uint64",
+          "format": "seconds",
           "minimum": 0,
-          "type": "integer"
+          "multipleOf": 0.001,
+          "type": "number"
         },
         "pre_tool_use": {
-          "format": "uint64",
+          "format": "seconds",
           "minimum": 0,
-          "type": "integer"
+          "multipleOf": 0.001,
+          "type": "number"
         },
         "session_start": {
-          "format": "uint64",
+          "format": "seconds",
           "minimum": 0,
-          "type": "integer"
+          "multipleOf": 0.001,
+          "type": "number"
         },
         "stop": {
-          "format": "uint64",
+          "format": "seconds",
           "minimum": 0,
-          "type": "integer"
+          "multipleOf": 0.001,
+          "type": "number"
         },
         "user_prompt_submit": {
-          "format": "uint64",
+          "format": "seconds",
           "minimum": 0,
-          "type": "integer"
+          "multipleOf": 0.001,
+          "type": "number"
         }
       },
       "type": [

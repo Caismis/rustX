@@ -8,7 +8,7 @@ import { boundedSettings } from "./fixture";
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v94';
+import type { ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v95';
 import { waitForSettingsRevision, openSettingsPage, observedRevision, settingsReady, SettingsSurface } from './settings-harness';
 import { RpcFailure } from '../src/client/errors';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -94,7 +94,7 @@ async function saveHeldWrite(s: Server, native: Native) {
   // The App Server process policy is a User-only advanced unit.
   fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   await savePage(s);
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2'; native.application = native.applied('1', 'preparing');
@@ -189,7 +189,7 @@ it('S6 a publication arriving during an outstanding convergence read still drive
   const native = new Native(); native.application = native.applied('1', 'applied');
   const s = await open(native); // settles at application 1
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   await savePage(s);
   const [write] = sent(s, 'configuration/sourceWrite');
   // Native commits the write and republishes application 2, still preparing.
@@ -223,7 +223,7 @@ it('S7 an equal-version acknowledgement cannot regress a newer authoritative aut
   const native = new Native(); native.application = native.applied('7', 'applied');
   const s = await open(native);
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   // An explicit authoritative read is outstanding before the save starts.
   fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
   await waitFor(() => expect(sent(s, 'configuration/sourcesRead').length).toBe(2));
@@ -260,7 +260,7 @@ it('S8 a write acknowledgement cannot cancel an outstanding newer-authority read
   const native = new Native(); native.application = native.applied('1', 'applied');
   const s = await open(native);
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   // Native publishes application 2; the convergence read starts and is frozen.
   native.application = native.applied('2', 'preparing');
   await publish(s, native.applied('2', 'preparing'));
@@ -350,7 +350,7 @@ it('S10 target replacement fences stale reads, acknowledgements and the stale wo
   await openSettingsPage('Advanced');
   await waitForSettingsRevision('user-1');
   s.held.add('configuration/sourceWrite'); s.held.add('configuration/sourcesRead');
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   await savePage(s);
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2'; native.application = native.applied('2', 'preparing');
@@ -394,7 +394,7 @@ it('S11 a superseded convergence worker transfers a publication that arrived beh
   const r1 = sent(s, 'configuration/sourcesRead')[1];
   s.commit(r1);
   // Step 3: deliver the successful sourceWrite acknowledgement.
-  fireEvent.change(screen.getByLabelText('Response start timeout (ms)'), { target: { value: '19' } });
+  fireEvent.change(screen.getByLabelText('Response start timeout (seconds)'), { target: { value: '19' } });
   await savePage(s);
   const [write] = sent(s, 'configuration/sourceWrite');
   native.revision = 'user-2';

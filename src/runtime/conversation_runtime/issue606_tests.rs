@@ -1330,14 +1330,14 @@ async fn scheduled_fixture_with(
         workflow_id.clone(),
         serde_json::from_value(if tool.is_some() {
             serde_json::json!({
-                "description":"Native scheduled tool run","timeout_ms":20000,
+                "description":"Native scheduled tool run","timeout_seconds":20,
                 "block":{"input":{"type":"object","properties":{"task":{"type":"string","default":"review"}},"additionalProperties":false},
                 "nodes":{"workflow_start":{"type":"start"},"work":{"type":"tool","selector":{"origin":"builtin","name":"check"},"arguments":{"type":"literal","value":{}},"result":{"type":"json","schema":empty_schema}},"done":{"type":"return","outputs":[]}},
                 "edges":[{"from":"workflow_start","to":"work"},{"from":"work","to":"done"}]}
             })
         } else {
             serde_json::json!({
-                "description":"Native scheduled run","timeout_ms":1000,
+                "description":"Native scheduled run","timeout_seconds":1,
                 "block":{"input":{"type":"object","properties":{"answer":{"type":"string","default":"native durable return"}},"additionalProperties":false},
                 "nodes":{"workflow_start":{"type":"start"},"done":{"type":"return","outputs":[{"variable":"answer","value_selector":["args","answer"]}]}},
                 "edges":[{"from":"workflow_start","to":"done"}]}

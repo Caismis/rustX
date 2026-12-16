@@ -124,6 +124,19 @@ describe('atomic insertion and bounded clipboard', () => {
     expect(fragmentOwnsField([], ['loop'], [], nodeField([{ node: 'other' }], 'loop', ['input']))).toBe(false);
   });
 
+  it('only accepts current seconds fields in pasted review nodes and retry policies', () => {
+    const fragment = JSON.parse(copyFragment(fixture(), 'owner', [], ['done']));
+    const review = { type: 'review', content: [], actions: [] };
+    const tool = { type: 'tool', selector: { origin: 'builtin', name: 'read' }, arguments: { type: 'literal', value: {} }, result: { type: 'text' } };
+    const read = (node: unknown) => parseFragment(JSON.stringify({ ...fragment, nodes: { done: node } }));
+    expect(() => read({ ...review, timeout_seconds: '0.5' })).not.toThrow();
+    expect(() => read({ ...review, timeout_ms: '500' })).toThrow('invalid_fragment');
+    expect(() => read({ ...review, timeout_seconds: '0.5', timeout_ms: '500' })).toThrow('invalid_fragment');
+    expect(() => read({ ...review, timeout_seconds: '0.5001' })).toThrow('invalid_fragment');
+    expect(() => read({ ...tool, retry: { max_retries: 1, interval_seconds: 1.001 } })).not.toThrow();
+    expect(() => read({ ...tool, retry: { max_retries: 1, interval_ms: 1001 } })).toThrow('invalid_fragment');
+  });
+
   it('rejects malformed shapes, runtime payloads, non-finite or oversized geometry and rounded JSON before mutation', () => {
     const fragment = JSON.parse(copyFragment(fixture(), 'owner', [], ['done']));
     const invalid = [

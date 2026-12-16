@@ -1,3 +1,4 @@
+import { positiveSeconds } from '../../../protocol/app-server/seconds.ts';
 import { traceFieldKey } from '../../../protocol/app-server/trace-identity.ts';
 import { attemptIdentityField, attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
@@ -70,12 +71,12 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v94.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v94.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v95.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v95.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  #livePage?: { page: import('../../../protocol/app-server/v94.ts').CheckpointPage; view: object; offset: number };
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v94.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v94.ts').CheckpointPage>();
+  #livePage?: { page: import('../../../protocol/app-server/v95.ts').CheckpointPage; view: object; offset: number };
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v95.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v95.ts').CheckpointPage>();
   #toolSettings = new ToolSettings();
   #jobRead?: object;
   readonly #jobPages = new WeakMap<AppServerSession, { activeOnly: boolean; cursor: string }>();
@@ -513,12 +514,13 @@ export class CommandDispatcher {
           return inspect('Jobs', `${rows}\nReturned ${listing.returned} of ${listing.matched} Jobs (limit ${listing.limit}). ${more}${activeOnly ? " Active at first page, current states shown." : ""}`);
         }
         case '/job-output': {
-          const match = /^(\S+)(?:\s+(wait)(?:\s+(\d+))?)?$/.exec(argument);
-          if (!match?.[1] || match[3] && (!/^[1-9]\d{0,19}$/.test(match[3]) || BigInt(match[3]) > 18446744073709551615n)) return usage('/job-output <job-id> [wait [timeout-ms]]');
-          const log = await session.jobOutput(match[1], Boolean(match[2]), match[3]);
+          const match = /^(\S+)(?:\s+(wait)(?:\s+(\S+))?)?$/.exec(argument);
+          const timeout = match?.[3] === undefined ? undefined : positiveSeconds(match[3]);
+          if (!match?.[1] || (match[3] !== undefined && timeout === undefined)) return usage('/job-output <job-id> [wait [timeout-seconds]]');
+          const log = await session.jobOutput(match[1], Boolean(match[2]), timeout);
           if (!readCurrent()) return { kind: 'none' };
           return inspect(`Job ${log.job.id}`, [`${log.job.owner_agent_id} · ${log.job.status} · ${log.job.label}`, log.job.detail,
-            log.timed_out && 'Observation timed out.', log.truncated && 'Output truncated.', log.full_output_path ?? log.job.full_output_path,
+            log.timed_out && 'Observation timed out. The Job continues.', log.truncated && 'Output truncated.', log.full_output_path ?? log.job.full_output_path,
             log.full_output_error, log.output || '(no output)'].filter(Boolean).join('\n'));
         }
         case '/job-kill': {
@@ -697,7 +699,7 @@ export class CommandDispatcher {
     const owner = words.shift() ?? "user";
     const { host, session } = this.#context;
     const client = host.client;
-    let target: import("../../../protocol/app-server/v94.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v95.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
     else if (owner === "workspace" && (words[0] === "source-policy" || words[0] === "tools")) {
@@ -711,7 +713,7 @@ export class CommandDispatcher {
     const readSource = async () => materializeSource((await client.call('configuration/sourcesRead', { target }, 'source_settings')).projection,
       async (reference, offset) => (await client.call('configuration/sourceValueRead', { target, reference, offset, max_bytes: 65_536 }, 'source_value_chunk')).chunk,
       () => true);
-    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v94.ts').SourceMutation) => {
+    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v95.ts').SourceMutation) => {
       const result = await client.call('configuration/sourceWrite', { target, expected_revision, mutation }, 'sources_written');
       return result.revision;
     };
@@ -744,10 +746,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v94.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v95.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v94.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v95.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

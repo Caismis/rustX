@@ -5,9 +5,9 @@
 //! A published generation is immutable and contains policy, model bindings,
 //! Agent profiles, resource catalogs, and prepared finite source demand.
 
+use rustx_execution_protocol::Seconds;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,8 @@ pub struct CurrentRuntimeConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_grants: Vec<crate::runtime::hooks::WorkspaceHookGrant>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub phase_budget_ms: BTreeMap<rustx_types::hooks::HookPhase, u64>,
+    #[serde(rename = "phase_budget_seconds")]
+    pub phase_budget_seconds: BTreeMap<rustx_types::hooks::HookPhase, Seconds>,
     /// The agent executed by attempts of this conversation.
     #[serde(default = "default_agent_id")]
     pub agent_id: AgentId,
@@ -137,9 +138,9 @@ macro_rules! agent_profile_document {
             #[schemars(with = "Option<super::authoring::ModelLayer>")]
             pub model: Option<SessionModelConfig>,
             /// The optional maximum wall-clock duration of the complete child
-            /// lifecycle, in milliseconds. The model cannot override or extend it.
+            /// lifecycle, in seconds. The model cannot override or extend it.
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            pub timeout_ms: Option<u64>,
+            pub timeout_seconds: Option<Seconds>,
             /// The exact source-qualified capability selection.
             #[serde(default)]
             pub tools: ToolSelectionDocument,
@@ -179,15 +180,15 @@ macro_rules! agent_profile_document {
                 })
             }
 
-            /// Converts the TOML millisecond field into the validated runtime type.
+            /// Converts the TOML seconds field into the validated runtime type.
             ///
             /// # Errors
             /// Returns the explicit zero/maximum validation detail.
             pub fn execution_deadline(&self) -> Result<Option<SubagentExecutionDeadline>, String> {
-                self.timeout_ms
-                    .map(SubagentExecutionDeadline::from_millis)
+                self.timeout_seconds
+                    .map(SubagentExecutionDeadline::try_from)
                     .transpose()
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| format!("timeout_seconds: {error}"))
             }
         }
     };
@@ -271,27 +272,29 @@ impl Default for AgentProjectInstructionsDocument {
 
 /// The resolved native model request timeout policy.
 ///
-/// Milliseconds keep the configuration human-readable while the runtime
+/// Seconds keep the configuration human-readable while the runtime
 /// receives a typed [`ModelTimeoutPolicy`] containing only finite
-/// [`Duration`] values.
+/// [`std::time::Duration`] values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 #[derive(schemars::JsonSchema)]
 pub struct ModelTimeoutPolicyDocument {
     /// Maximum time to observe the first generation progress.
-    pub response_start_timeout_ms: u64,
+    #[serde(rename = "response_start_timeout_seconds")]
+    pub response_start_timeout_seconds: Seconds,
     /// Maximum time between generation/liveness events after generation has
     /// begun.
-    pub stream_idle_timeout_ms: u64,
+    #[serde(rename = "stream_idle_timeout_seconds")]
+    pub stream_idle_timeout_seconds: Seconds,
 }
 
 impl Default for ModelTimeoutPolicyDocument {
     fn default() -> Self {
         Self {
-            response_start_timeout_ms: u64::try_from(DEFAULT_RESPONSE_START_TIMEOUT.as_millis())
-                .expect("the default response-start timeout fits in milliseconds"),
-            stream_idle_timeout_ms: u64::try_from(DEFAULT_STREAM_IDLE_TIMEOUT.as_millis())
-                .expect("the default stream-idle timeout fits in milliseconds"),
+            response_start_timeout_seconds: Seconds::from_secs(
+                DEFAULT_RESPONSE_START_TIMEOUT.as_secs(),
+            ),
+            stream_idle_timeout_seconds: Seconds::from_secs(DEFAULT_STREAM_IDLE_TIMEOUT.as_secs()),
         }
     }
 }
@@ -304,17 +307,19 @@ impl ModelTimeoutPolicyDocument {
     /// Returns an error when either configured deadline is zero.
     #[must_use = "the validated policy must be used by runtime composition"]
     pub fn to_policy(self) -> Result<ModelTimeoutPolicy, String> {
-        if self.response_start_timeout_ms == 0 {
+        if self.response_start_timeout_seconds.duration().is_zero() {
             return Err(
-                "model_timeout_policy.response_start_timeout_ms must be positive".to_owned(),
+                "model_timeout_policy.response_start_timeout_seconds must be positive".to_owned(),
             );
         }
-        if self.stream_idle_timeout_ms == 0 {
-            return Err("model_timeout_policy.stream_idle_timeout_ms must be positive".to_owned());
+        if self.stream_idle_timeout_seconds.duration().is_zero() {
+            return Err(
+                "model_timeout_policy.stream_idle_timeout_seconds must be positive".to_owned(),
+            );
         }
         Ok(ModelTimeoutPolicy::new(
-            Duration::from_millis(self.response_start_timeout_ms),
-            Duration::from_millis(self.stream_idle_timeout_ms),
+            self.response_start_timeout_seconds.duration(),
+            self.stream_idle_timeout_seconds.duration(),
         ))
     }
 }
@@ -322,10 +327,10 @@ impl ModelTimeoutPolicyDocument {
 /// The current-runtime document of the tool execution-liveness deadline
 /// policy (Issue #204).
 ///
-/// Milliseconds keep the configuration human-readable while the runtime
+/// Seconds keep the configuration human-readable while the runtime
 /// receives a typed
 /// [`ToolExecutionDeadlinePolicy`](crate::tools::deadline::ToolExecutionDeadlinePolicy)
-/// containing only finite [`Duration`] values.
+/// containing only finite [`std::time::Duration`] values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 #[derive(schemars::JsonSchema)]
@@ -333,23 +338,24 @@ pub struct ToolDeadlinePolicyDocument {
     /// The total maximum execution lifetime of one admitted foreground Tool
     /// call, measured from its executor-start frontier. Progress never
     /// extends it.
-    pub hard_deadline_ms: u64,
+    #[serde(rename = "hard_deadline_seconds")]
+    pub hard_deadline_seconds: Seconds,
     /// The optional idle-liveness window: the maximum time one started
     /// execution may go without meaningful executor progress evidence.
     /// Omitted means no idle watchdog. The window applies only to
     /// executions whose executor declares meaningful progress capability;
     /// all other executions run under the hard deadline only.
-    pub idle_liveness_ms: Option<u64>,
+    #[serde(rename = "idle_liveness_seconds")]
+    pub idle_liveness_seconds: Option<Seconds>,
 }
 
 impl Default for ToolDeadlinePolicyDocument {
     fn default() -> Self {
         Self {
-            hard_deadline_ms: u64::try_from(
-                crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE.as_millis(),
-            )
-            .expect("the default tool hard deadline fits in milliseconds"),
-            idle_liveness_ms: None,
+            hard_deadline_seconds: Seconds::from_secs(
+                crate::tools::deadline::DEFAULT_TOOL_HARD_DEADLINE.as_secs(),
+            ),
+            idle_liveness_seconds: None,
         }
     }
 }
@@ -363,17 +369,17 @@ impl ToolDeadlinePolicyDocument {
     /// window is zero.
     #[must_use = "the validated policy must be used by runtime composition"]
     pub fn to_policy(self) -> Result<crate::tools::deadline::ToolExecutionDeadlinePolicy, String> {
-        if self.hard_deadline_ms == 0 {
-            return Err("tool_deadline_policy.hard_deadline_ms must be positive".to_owned());
+        if self.hard_deadline_seconds.duration().is_zero() {
+            return Err("tool_deadline_policy.hard_deadline_seconds must be positive".to_owned());
         }
-        if let Some(idle) = self.idle_liveness_ms
-            && idle == 0
+        if let Some(idle) = self.idle_liveness_seconds
+            && idle.duration().is_zero()
         {
-            return Err("tool_deadline_policy.idle_liveness_ms must be positive".to_owned());
+            return Err("tool_deadline_policy.idle_liveness_seconds must be positive".to_owned());
         }
         Ok(crate::tools::deadline::ToolExecutionDeadlinePolicy::new(
-            Duration::from_millis(self.hard_deadline_ms),
-            self.idle_liveness_ms.map(Duration::from_millis),
+            self.hard_deadline_seconds.duration(),
+            self.idle_liveness_seconds.map(Seconds::duration),
         ))
     }
 }
@@ -384,15 +390,16 @@ impl ToolDeadlinePolicyDocument {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct McpStartupPolicyDocument {
-    /// Milliseconds after the first native submission receipt.
-    #[schemars(range(min = 1))]
-    pub wait_timeout_ms: u64,
+    /// Seconds after the first native submission receipt.
+    #[schemars(range(min = 0.001))]
+    #[serde(rename = "wait_timeout_seconds")]
+    pub wait_timeout_seconds: Seconds,
 }
 
 impl Default for McpStartupPolicyDocument {
     fn default() -> Self {
         Self {
-            wait_timeout_ms: 15_000,
+            wait_timeout_seconds: Seconds::from_secs(15),
         }
     }
 }
@@ -406,13 +413,14 @@ impl McpStartupPolicyDocument {
         self,
         received_at: tokio::time::Instant,
     ) -> Result<tokio::time::Instant, String> {
-        if self.wait_timeout_ms == 0 {
-            return Err("mcp_startup_policy.wait_timeout_ms must be positive".to_owned());
+        if self.wait_timeout_seconds.duration().is_zero() {
+            return Err("mcp_startup_policy.wait_timeout_seconds must be positive".to_owned());
         }
         received_at
-            .checked_add(Duration::from_millis(self.wait_timeout_ms))
+            .checked_add(self.wait_timeout_seconds.duration())
             .ok_or_else(|| {
-                "mcp_startup_policy.wait_timeout_ms exceeds the monotonic clock range".to_owned()
+                "mcp_startup_policy.wait_timeout_seconds exceeds the monotonic clock range"
+                    .to_owned()
             })
     }
 }
@@ -450,7 +458,7 @@ impl CurrentRuntimeConfig {
             hook_workspace: None,
             hooks: Vec::new(),
             hook_grants: Vec::new(),
-            phase_budget_ms: BTreeMap::new(),
+            phase_budget_seconds: BTreeMap::new(),
             mcp_startup_policy: McpStartupPolicyDocument::default(),
             mcp_servers: BTreeMap::default(),
             plugin_packages: BTreeMap::new(),
@@ -546,9 +554,9 @@ impl CurrentRuntimeConfig {
         self.agent
             .lower()
             .map_err(|detail| at("agent", "invalid root Agent profile")(invalid(detail)))?;
-        if self.agent.timeout_ms.is_some() {
+        if self.agent.timeout_seconds.is_some() {
             return Err(at(
-                "agent.timeout_ms",
+                "agent.timeout_seconds",
                 "the root Agent cannot declare a child lifecycle deadline",
             )(invalid(
                 "root scope cannot declare a child lifecycle deadline".into(),

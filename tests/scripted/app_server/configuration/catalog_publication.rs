@@ -966,7 +966,7 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             .insert("max_output_tokens".into(), 1024.into());
         document.as_table_mut().unwrap().insert(
             "app_server".into(),
-            toml::toml! { shutdown_deadline_ms = 12_345 }.into(),
+            toml::toml! { shutdown_deadline_seconds = 12.345 }.into(),
         );
         std::fs::write(&path, toml::to_string(&document).unwrap()).unwrap();
         let workspace = SourceTarget::Workspace {
@@ -1047,8 +1047,8 @@ async fn issue459_catalog_publication_metadata_names_what_was_published() {
             old.authored.effective.app_server
         );
         assert_eq!(
-            fixture.manager.process_policy().shutdown_deadline_ms,
-            process.shutdown_deadline_ms
+            fixture.manager.process_policy().shutdown_deadline_seconds,
+            process.shutdown_deadline_seconds
         );
         // The retained binding carries the same facts, so a reload composes
         // exactly this generation's metadata.

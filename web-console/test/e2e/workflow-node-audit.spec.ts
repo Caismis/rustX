@@ -80,7 +80,7 @@ function auditDocument(): WorkflowDocument {
       type: 'review',
       content: [{ type: 'literal', value: 'Approve this result?' }],
       actions: [{ id: 'approve', title: 'Approve' }],
-      timeout_ms: '3600000',
+      timeout_seconds: '3600',
     },
     template: {
       type: 'template',
@@ -193,7 +193,7 @@ for (const width of [1440, 390])
         const directory = join(fixture.workspaceA, '.agents/workflows');
         mkdirSync(directory, { recursive: true });
         const file = join(directory, 'all_nodes.yaml');
-        writeFileSync(file, JSON.stringify(auditDocument()).replace('"timeout_ms":"3600000"', '"timeout_ms":3600000'));
+        writeFileSync(file, JSON.stringify(auditDocument()).replace('"timeout_seconds":"3600"', '"timeout_seconds":3600'));
         mkdirSync(join(fixture.workspaceA, '.agents/agents'), { recursive: true });
         writeFileSync(
           join(fixture.workspaceA, '.agents/agents/reviewer.toml'),

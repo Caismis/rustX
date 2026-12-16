@@ -657,7 +657,7 @@ function main() {
         let plane = workflow_test_plane(1);
         let definition = code_definition(
             script,
-            json!({"code_language":language,"retry":{"max_retries":1,"interval_ms":100}}),
+            json!({"code_language":language,"retry":{"max_retries":1,"interval_seconds":0.1}}),
         );
         let runtime = workflow_runtime(&plane);
         let (_, cancellation) = workflow_cancellation();
@@ -761,7 +761,7 @@ function main() {
         let plane = workflow_test_plane(1);
         let definition = code_definition(
             script,
-            json!({"code_language":language,"retry":{"max_retries":1,"interval_ms":100}}),
+            json!({"code_language":language,"retry":{"max_retries":1,"interval_seconds":0.1}}),
         );
         let runtime = workflow_runtime(&plane);
         let (_, cancellation) = workflow_cancellation();
@@ -884,7 +884,7 @@ async fn implement_check_repair_runs_in_the_shared_session_workspace() {
     let mut children = [stage_workflow_child(&plane), stage_workflow_child(&plane)];
     let (context, _execution) = bash_context(&plane, None);
     let passed = schema(json!({"passed":{"type":"boolean"}}), &["passed"]);
-    let definition = serde_json::from_value(json!({"description":"shared implement/check","timeout_ms":600_000,"block":{
+    let definition = serde_json::from_value(json!({"description":"shared implement/check","timeout_seconds":600,"block":{
         "input":passed,"nodes": {"workflow_start":{"type":"start"},
             "repair":{"type":"loop","loop_count":3,
                 "loop_variables":[{"label":"passed","var_type":"boolean","value":{"type":"literal","value":false}}],
@@ -975,9 +975,9 @@ async fn explicit_review_branch_gates_implementation() {
         let workspace = plane.dir.path().join("workspace");
         let (owner, _audit, mut published) = owner(&plane);
         let (context, _execution) = bash_context(&plane, Some(owner.clone()));
-        let definition = serde_json::from_value(json!({"description":"gated implementation","timeout_ms":600_000,"block":{
+        let definition = serde_json::from_value(json!({"description":"gated implementation","timeout_seconds":600,"block":{
             "input":schema(json!({"summary":{"type":"string"}}), &["summary"]),"nodes": {"workflow_start":{"type":"start"},
-                "review":review_node(3_600_000),
+                "review":review_node(3600.0),
                 "implement":implement_node(),
                 "implemented":returns("review", &["action"]),
                 "rejected":returns("review", &["action"])
@@ -1051,11 +1051,11 @@ async fn rejection_after_a_write_never_rolls_it_back() {
     let (owner, _audit, mut published) = owner(&plane);
     let (context, _execution) = bash_context(&plane, Some(owner.clone()));
     let mut child = stage_workflow_child(&plane);
-    let definition = serde_json::from_value(json!({"description":"post-write review","timeout_ms":600_000,"block":{
+    let definition = serde_json::from_value(json!({"description":"post-write review","timeout_seconds":600,"block":{
         "input":schema(json!({"changed":{"type":"string"}}), &["changed"]),
         "nodes": {"workflow_start":{"type":"start"},
             "implement":implement_node(),
-            "review":review_node(3_600_000),
+            "review":review_node(3600.0),
             "done":returns("review", &["action", "content"])
         },"edges": [{"from":"workflow_start","to":"implement"},{"from":"implement","to":"review"},{"from":"review","to":"done","port":"yes"},
             {"from":"review","to":"done","port":"no"},{"from":"review","to":"done","port":"timeout"}],}}))
@@ -1107,11 +1107,11 @@ async fn pending_review_does_not_block_an_independent_parallel_branch() {
     let workspace = plane.dir.path().join("workspace");
     let (owner, _audit, mut published) = owner(&plane);
     let (context, _execution) = bash_context(&plane, Some(owner.clone()));
-    let definition = serde_json::from_value(json!({"description":"parallel review","timeout_ms":600_000,"block":{
+    let definition = serde_json::from_value(json!({"description":"parallel review","timeout_seconds":600,"block":{
         "input":schema(json!({"summary":{"type":"string"}}), &["summary"]),
         "nodes": {
             "workflow_start":{"type":"start"},
-            "review":review_node(3_600_000),
+            "review":review_node(3600.0),
             "write":{"type":"tool","selector":{"origin":"builtin","name":"bash"},
                 "arguments":{"type":"literal","value":{"command":format!("printf independent > {IMPLEMENT_FILE}")}},
                 "result":{"type":"json","schema":check_report()}},
