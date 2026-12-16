@@ -31,10 +31,8 @@ test('durable Agent detail remains selected through interruption and resume; Job
   await expect(job.getByText(/Process settled/)).toBeVisible();
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
-  await page.screenshot({ path: '/tmp/rustx-411-web-activity-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: '/tmp/rustx-411-web-activity-mobile.png', fullPage: true });
 });
 
 
@@ -65,10 +63,8 @@ test('image row previews managed bytes and Bash description expands to authorita
   await expect(thumbnail).toBeFocused();
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
-  await page.screenshot({ path: '/tmp/rustx-412-tools-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: '/tmp/rustx-412-tools-mobile.png', fullPage: true });
 
   await page.goto(`${fixtureOrigin}/test/fixtures/activity.html?image-trace`);
   const result = page.getByRole('tabpanel');
@@ -107,8 +103,6 @@ test('header Jobs regroup on native settlement, clear ended output and remain re
   await section.getByRole('button', { name: 'Finished 1', exact: true }).click();
   await section.getByRole('region', { name: 'Job Task 1' }).getByRole('button', { expanded: false }).click();
   await expect(section.getByText('Final output job-0')).toBeVisible();
-  await panel.screenshot({ path: '/tmp/rustx-background-jobs-panel.png' });
-  await page.screenshot({ path: '/tmp/rustx-background-jobs-desktop.png' });
   await section.getByRole('region', { name: 'Job Task 1' }).getByRole('button', { expanded: true }).focus();
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
@@ -121,7 +115,6 @@ test('header Jobs regroup on native settlement, clear ended output and remain re
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(panel).toBeInViewport();
   expect(await panel.evaluate(element => { const r = element.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })).toBe(true);
-  await page.screenshot({ path: '/tmp/rustx-background-jobs-mobile.png' });
   await section.getByRole('button', { name: 'Clear finished jobs' }).click();
   await expect(trigger).toBeVisible();
   const preview = section.locator('[data-jobs-section]');
@@ -158,7 +151,6 @@ test('Chat distinguishes background acceptance, recorded failure and command cop
   await notice.getByRole('button', { expanded: false }).click();
   await expect(notice.getByText('Build output failed verification')).toBeVisible();
   await expect(notice).not.toContainText('Background execution');
-  await page.screenshot({ path: '/tmp/rustx-background-chat.png' });
   expect(errors).toEqual([]);
 });
 
@@ -221,7 +213,6 @@ test('dark task menu stays within a narrow viewport', async ({ page }) => {
   await expect(panel.locator('[data-terminal] [data-state]')).toHaveCount(0);
   await expect(panel).toBeInViewport();
   expect(await panel.evaluate(element => { const r = element.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })).toBe(true);
-  await page.screenshot({ path: '/tmp/rustx-background-jobs-dark-mobile.png' });
 });
 
 test('DSH task rows show command-copy output, exclusive expansion and two-press stopping', async ({ page, context }) => {
@@ -243,7 +234,6 @@ test('DSH task rows show command-copy output, exclusive expansion and two-press 
   await expect(panel.getByRole('button', { name: /^(状态|等待作业|取消作业)$/ })).toHaveCount(0);
   await panel.getByRole('button', { name: '复制', exact: true }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('printf authoritative-command');
-  await panel.screenshot({ path: '/tmp/rustx-dsh-task-running.png' });
   await panel.getByRole('button', { name: '停止任务 printf authoritative-command' }).click();
   await expect(panel.getByRole('button', { name: '再次点击确认停止' })).toHaveText('确认停止');
   await expect(panel.getByRole('region', { name: '作业 Build' })).toHaveAttribute('data-job-state', 'running');
@@ -251,7 +241,6 @@ test('DSH task rows show command-copy output, exclusive expansion and two-press 
   await expect(panel.getByRole('button', { name: '已结束 1', exact: true })).toHaveAttribute('aria-expanded', 'true');
   await expect(panel).toContainText('Process settled');
   await expect(panel.getByRole('button', { name: /^停止任务 / })).toHaveCount(0);
-  await panel.screenshot({ path: '/tmp/rustx-dsh-task-settled.png' });
   await page.evaluate(() => window.activityFixture.jobs(3));
   const rows = panel.locator('[data-job-id]');
   await rows.nth(0).getByRole('button', { expanded: false }).click();
@@ -263,7 +252,6 @@ test('DSH task rows show command-copy output, exclusive expansion and two-press 
   // Floating UI repositions after the resize observer runs. Observe the
   // settled geometry rather than racing that frame with an immediate read.
   await expect.poll(() => panel.evaluate(element => { const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight; })).toBe(true);
-  await page.screenshot({ path: '/tmp/rustx-dsh-tasks-mobile.png' });
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
