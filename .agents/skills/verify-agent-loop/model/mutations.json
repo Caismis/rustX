@@ -1,0 +1,14 @@
+[
+  ["NoStartAfterCancel", "CommitRequestStart ==\n    /\\ s.phase = \"Prepare\"\n    /\\ ~s.cancelled", "CommitRequestStart ==\n    /\\ s.phase = \"Prepare\""],
+  ["DispatchHasStart", "DispatchProvider ==\n    /\\ s.phase = \"StartCommitted\"", "DispatchProvider ==\n    /\\ s.phase \\in {\"StartCommitted\", \"Prepare\"}"],
+  ["RetryBudget", "s.spent[kind] < Limit[kind]", "s.spent[kind] <= Limit[kind]"],
+  ["OrderedToolResults", "!.canonical = <<1, 2>>]", "!.canonical = <<2, 1>>]"],
+  ["BatchBeforeContinuation", "/\\ s.ready = Calls\n    /\\ s' = [s EXCEPT !.phase = \"PostTools\"", "/\\ s' = [s EXCEPT !.phase = \"PostTools\""],
+  ["MalformedLimitSettles", "IF nextStreak >= MalformedLimit", "IF nextStreak > MalformedLimit"],
+  ["OneTerminal", "!.terminalEvents = IF s.outcome = \"Completed\" THEN @ ELSE @ + 1", "!.terminalEvents = @ + 1"],
+  ["ToolBatchSettles", "CommitToolBatch ==\n    /\\ s.phase = \"Tools\"", "CommitToolBatch ==\n    /\\ s.phase = \"Tools\"\n    /\\ ~s.cancelled"],
+  ["CancellationSettles", "{\"Between\", \"Prepare\", \"Running\", \"TextReady\", \"PostTools\"}", "{\"Prepare\", \"Running\", \"TextReady\", \"PostTools\"}"],
+  ["LogicalStepSettles", "DispatchProvider ==\n    /\\ s.phase = \"StartCommitted\"", "DispatchProvider ==\n    /\\ s.phase = \"StartCommitted\"\n    /\\ s.cancelled"],
+  ["TerminalChoicePersists", "!.startsAtCancel = s.starts]", "!.startsAtCancel = s.starts,\n                      !.outcome = IF @ = \"Completed\" THEN \"Cancelled\" ELSE @]"],
+  ["lean:request_accounting", "| .overflow => { spent with overflow := spent.overflow + 1 }", "| .overflow => spent"]
+]

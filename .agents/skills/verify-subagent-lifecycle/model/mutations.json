@@ -1,0 +1,47 @@
+[
+  [
+    "TypeOK",
+    "target' = last",
+    "target' = MaxActivation + 1"
+  ],
+  [
+    "StartRequiresOwnership",
+    "/\\ phase[a] = \"starting\"",
+    "/\\ phase[a] \\in {\"starting\", \"committing\"}"
+  ],
+  [
+    "CancelledGateSkipsDelegate",
+    "started' = IF a \\in cancelled THEN started ELSE started \\cup {a}",
+    "started' = started \\cup {a}"
+  ],
+  [
+    "InterruptKeepsCapturedActivation",
+    "LET recipient == target IN",
+    "LET recipient == last IN"
+  ],
+  [
+    "ResumeRequiresRelease",
+    "/\\ last \\in released",
+    "/\\ (last \\in released \\/ phase[last] \\in Recovering)"
+  ],
+  [
+    "ReleaseRequiresExactProof",
+    "/\\ a \\in nativeProof",
+    "/\\ TRUE"
+  ],
+  [
+    "DrainClosesAdmission",
+    "Reserve ==\n  /\\ drainCut = 0",
+    "Reserve ==\n  /\\ TRUE"
+  ],
+  [
+    "lean:release_requires_native_proof",
+    "(proof : before.nativeProof id) :",
+    "(proof : ∃ candidate, before.nativeProof candidate) :"
+  ],
+  [
+    "lean:reservation_preserves_exact_release",
+    "(release : before.released prior) :",
+    "(release : ∃ candidate, before.released candidate) :"
+  ]
+]

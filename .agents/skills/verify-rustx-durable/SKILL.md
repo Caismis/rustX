@@ -1,11 +1,11 @@
 ---
 name: verify-rustx-durable
-description: "Formally verify atomic final model settlement (SqliteConversationStore::settle_model_turn_native) in crates/rustx-durable using TLA+ / TLC and /statechart. Reach for this skill whenever modifying final settlement transactions, publication terminal/canonical ordering, pending steering adoption at turn boundaries, stop-hook reservations, or crash/reopen recovery."
+description: "Formally verify atomic final model settlement (SqliteConversationStore::settle_model_turn_native) in crates/rustx-durable and Code Mode replay using TLA+, TLC, Lean and /statechart. Reach for this skill whenever modifying final settlement transactions, publication terminal/canonical ordering, pending steering adoption at turn boundaries, stop-hook reservations, or crash/reopen recovery."
 ---
 
 # Verify `rustx-durable` Final Settlement
 
-This skill checks the transaction atomicity, ordering (`C => U => P`), terminal uniqueness, boundary exclusivity, and crash/reopen retry safety of `SqliteConversationStore::settle_model_turn_native` using TLA+ and TLC.
+This skill checks the transaction atomicity, ordering (`C => U => P`), terminal uniqueness, boundary exclusivity, and crash/reopen retry safety of `SqliteConversationStore::settle_model_turn_native` using TLA+, TLC and Lean.
 
 ## Coverage & Sync Record
 
@@ -77,6 +77,10 @@ diff "$base/artifacts/chart.mmd" "$out/chart.mmd"
 diff "$base/artifacts/report.md" "$out/report.md"
 ```
 
+Use Java, TLC and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` if the jar is outside `~/.cache/tla/tla2tools.jar` or Lean is outside PATH. Run `python3 test-support/verify_lifecycles.py --formal-only` for all eight models.
+
+[FinalSettlement.lean](model/FinalSettlement.lean) projects a transaction to its committed branch or no durable change. Across arbitrary lists of retries the first committed boundary survives, and the terminal count is one exactly for the terminal branch. This assumes atomic commit and rollback. [CodeModeReplay.lean](model/CodeModeReplay.lean) checks arbitrary finite sequences of checkpoints, dispatches, stops and reopens. Dispatch never passes the committed frontier and the start count stays fixed after a stop. It assumes durable cursors survive reopen and checkpoints advance monotonically. TLC covers the intermediate states and worker interleavings within its bounds.
+
 Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` to check both models and their negative controls. The recovery mutation rewrites an adopted boundary to tools during reopen. `CommittedBoundaryPersists` requires every committed boundary to survive reopening and duplicate retries. The other settlement mutations clear staged P while writing U, force the staged boundary to tools, or force the committed boundary to tools. TLC must reject the first with `StagedOrder` and each of the others with `BranchAgreement`. The choice of branch abstracts the inbox, hook and tool guards. These checks do not prove the Rust code chose the correct branch.
 
 Run the paired Rust behavior regressions:
@@ -104,6 +108,6 @@ Use `/maintain-formal-verification-skill` to keep `FinalSettlement.tla`, `artifa
 
 ## Code Mode replay and parking
 
-Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` from the repository root. The runner uses Java and `~/.cache/tla/tla2tools.jar` in a temporary directory. It checks `FinalSettlement` and `CodeModeReplay` with their matching configs, then changes one guard or update per run. Each change must trigger its named property. A parse error, a stale mutation or an unrelated violation fails verification.
+Run `python3 .agents/skills/verify-rustx-durable/model/check_models.py` from the repository root. The runner checks proofs and models in a temporary directory. It checks `FinalSettlement` and `CodeModeReplay` with their matching configs, then changes one guard or update per run. Each change must trigger its named property. A parse error, a stale mutation or an unrelated violation fails verification.
 
 The replay model covers the tool batch after the assistant requests tools. It does not change the model settlement transaction or its sync record above. The replay sync record and measured results live in [the replay report](artifacts/replay.md). Update the correspondence and rerun the checks when the worker loop, script journal, native wait arbitration or canonical batch transaction changes.

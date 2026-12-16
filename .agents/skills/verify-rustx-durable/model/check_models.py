@@ -1,12 +1,13 @@
 """Check the bounded settlement and replay models and require each mutation to fail its own property."""
 
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
-MODEL = Path(__file__).parent
-JAR = Path.home() / ".cache/tla/tla2tools.jar"
+MODEL = Path(__file__).resolve().parent
+sys.path.insert(0, str(MODEL.parents[3] / "test-support"))
+from formal_checks import check_lean, check_tlc, check_versions
+
 REPLAY_MUTATIONS = [
     ("CommittedFrontier", "s.started < s.frontier", "TRUE"),
     ("AcknowledgedCause", "!.ack = s.seen", "!.ack = 0"),
@@ -54,58 +55,38 @@ SETTLEMENT_MUTATIONS = [
 ]
 
 
-def check(name, source, config, expected=None):
-    with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, f"{name}.tla").write_text(source)
-        Path(tmp, f"{name}.cfg").write_text(config)
-        run = subprocess.run(
-            [
-                "java",
-                "-XX:+UseParallelGC",
-                "-jar",
-                str(JAR),
-                "-workers",
-                "1",
-                name,
-            ],
-            cwd=tmp,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-    if expected is None:
-        if run.returncode or "No error has been found" not in run.stdout:
-            sys.exit(run.stdout)
-        print(
-            next(
-                line
-                for line in run.stdout.splitlines()
-                if line[:1].isdigit() and "states generated" in line
-            )
-        )
-    else:
-        errors = [line for line in run.stdout.splitlines() if "violated" in line]
-        if run.returncode == 0 or not any(expected in line for line in errors):
-            sys.exit(run.stdout)
-        print(f"Rejected {expected} mutant")
+LEAN_MUTATIONS = {
+    "FinalSettlement": [
+        ("committed_boundary_survives", "| _, _ => s", "| _, _ => ⟨none, 0⟩"),
+        ("terminal_count_matches_boundary", "b = .terminal then", "b = .tools then"),
+    ],
+    "CodeModeReplay": [
+        ("dispatch_requires_checkpoint", "s.started < s.frontier", "s.started ≤ s.frontier"),
+        ("no_start_after_stop", "(live : s.atStop = none) (ready", "(live : True) (ready"),
+    ],
+}
 
 
 def verify(name, mutations, end):
     print(name)
     source = (MODEL / f"{name}.tla").read_text()
     config = (MODEL / f"{name}.cfg").read_text()
-    check(name, source, config)
-    for prop, original, broken in mutations:
-        if source.partition(end)[0].count(original) != 1:
-            sys.exit(f"Stale {prop} mutation: {original}")
-        focused = "\n".join(
-            line
-            for line in config.splitlines()
-            if not line.startswith(("PROPERTY ", "INVARIANT "))
-            or line.endswith(" " + prop)
-        )
-        check(name, source.replace(original, broken, 1), focused, prop)
+    lean = (MODEL / f"{name}.lean").read_text()
+    with tempfile.TemporaryDirectory() as path:
+        tmp = Path(path)
+        check_tlc(tmp, name, source, config)
+        check_lean(tmp, name, lean)
+        for prop, original, broken in mutations:
+            if source.partition(end)[0].count(original) != 1:
+                sys.exit(f"Stale {prop} mutation: {original}")
+            check_tlc(tmp, name, source.replace(original, broken, 1), config, prop)
+        for theorem, original, broken in LEAN_MUTATIONS[name]:
+            if lean.count(original) != 1:
+                sys.exit(f"Stale {theorem} mutation: {original}")
+            check_lean(tmp, name, lean.replace(original, broken), theorem)
+
 
 if __name__ == "__main__":
+    check_versions()
     verify("FinalSettlement", SETTLEMENT_MUTATIONS, "Fairness ==")
     verify("CodeModeReplay", REPLAY_MUTATIONS, "Progress ==")
