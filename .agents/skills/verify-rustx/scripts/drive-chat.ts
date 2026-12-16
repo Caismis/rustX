@@ -1,6 +1,7 @@
 #!/usr/bin/env -S node --experimental-transform-types
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { chooseWorkspace, connectRemote } from '../../../../web-console/test/e2e/shell-actions.ts';
 import { createRequire } from 'node:module';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -54,33 +55,9 @@ try {
   await page.waitForSelector('[data-harness-frame]', { timeout: 20_000 });
   steps.push({ step: 'open-ui', detail: `loaded ${state.webUrl}` });
 
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const settings = page.getByRole('region', { name: 'Settings', exact: true });
-  await settings.waitFor({ state: 'visible', timeout: 15_000 });
-  const advancedTab = page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { name: 'Advanced', exact: true });
-  await advancedTab.click();
-  const connRegion = settings.getByRole('region', { name: 'Connection Settings', exact: true });
-  if (!(await connRegion.isVisible())) {
-    await settings.getByRole('button', { name: 'Connection', exact: true }).click();
-    await connRegion.waitFor({ state: 'visible', timeout: 10_000 });
-  }
-  const mode = page.getByLabel('Connection mode');
-  if (!(await mode.textContent())?.includes('Remote')) {
-    await mode.click();
-    await page.getByRole('option', { name: /Remote/ }).click();
-  }
-  await page.getByLabel('WebSocket endpoint').fill(state.endpoint);
-  await page.getByLabel('Access token').fill(token);
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await page.locator('.connection-status', { hasText: 'Connected' }).waitFor({ state: 'visible', timeout: 15_000 });
+  await connectRemote(page, state.endpoint, token);
   steps.push({ step: 'connect-remote', detail: `connected to ${state.endpoint}` });
-
-  await page.getByRole('button', { name: 'Home', exact: true }).click();
-  await page.getByRole('button', { name: 'Select Workspace Workspace A', exact: true }).waitFor({ state: 'visible', timeout: 15_000 });
-
-  await page.locator('#home-sidebar button[aria-label="New Conversation"]').click();
-  await page.getByRole('button', { name: 'Choose Workspace', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Workspace A', exact: true }).click();
+  await chooseWorkspace(page, 'Workspace A');
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Write the native report file and summarize it.');
   await page.screenshot({ path: join(evidenceDir, '01-action-draft.png') });
@@ -93,35 +70,26 @@ try {
   if (!sessionId) throw new Error('Expected active session ID in sidebar after first submit');
   steps.push({ step: 'settled-reply', detail: `sessionId=${sessionId}, final reply visible` });
 
-  const turnProcess = page.locator('[data-turn-process][aria-expanded]').first();
-  if ((await turnProcess.count()) > 0 && (await turnProcess.getAttribute('aria-expanded')) === 'false') {
-    await turnProcess.click();
+  async function inspectWrite() {
+    const processButton = page.getByRole('button', { name: /^Took/ });
+    if (await processButton.getAttribute('aria-expanded') === 'false') await processButton.click();
+    const step = page.locator('[data-step-process] > button[aria-expanded]').first();
+    if (await step.getAttribute('aria-expanded') === 'false') await step.click();
+    const call = page.locator('[data-tool-call-id="large-write"]');
+    await call.getByRole('button', { name: /^write/ }).click();
+    await call.getByText('Native write report').waitFor({ state: 'visible' });
   }
+  await inspectWrite();
   await page.screenshot({ path: join(evidenceDir, '02-final-chat-state.png') });
   const ariaSnapshot = await page.locator('#session-view').ariaSnapshot();
   writeFileSync(join(evidenceDir, '02-final-chat.aria.txt'), ariaSnapshot + '\n', 'utf8');
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-harness-frame]', { timeout: 20_000 });
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await settings.waitFor({ state: 'visible', timeout: 15_000 });
-  await page.getByRole('tablist', { name: 'Settings pages', exact: true }).getByRole('tab', { name: 'Advanced', exact: true }).click();
-  if (!(await connRegion.isVisible())) {
-    await settings.getByRole('button', { name: 'Connection', exact: true }).click();
-    await connRegion.waitFor({ state: 'visible', timeout: 10_000 });
-  }
-  const modeReload = page.getByLabel('Connection mode');
-  if (!(await modeReload.textContent())?.includes('Remote')) {
-    await modeReload.click();
-    await page.getByRole('option', { name: /Remote/ }).click();
-  }
-  await page.getByLabel('WebSocket endpoint').fill(state.endpoint);
-  await page.getByLabel('Access token').fill(token);
-  await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await page.locator('.connection-status', { hasText: 'Connected' }).waitFor({ state: 'visible', timeout: 15_000 });
-  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await connectRemote(page, state.endpoint, token);
   await page.locator(`button[data-session-id="${sessionId}"]`).click();
   await page.getByText('Large write finished.', { exact: true }).waitFor({ state: 'visible', timeout: 20_000 });
+  await inspectWrite();
   await page.screenshot({ path: join(evidenceDir, '03-reloaded-history.png') });
   steps.push({ step: 'reload-history', detail: `reopened session ${sessionId} and confirmed persisted reply` });
 
@@ -134,6 +102,9 @@ try {
   const writtenText = writtenExists ? readFileSync(writtenFile, 'utf8') : '';
   const writtenLines = writtenText ? writtenText.trim().split('\n').length : 0;
 
+  const expectedText = '# Native write report\n\n' + Array.from({ length: 300 },
+    (_, i) => `Row ${i}: preserve original content 水 and native tool identity.`).join('\n');
+
   const catalogPath = join(state.runtimeRoot, 'sessions/catalog.json');
   const catalog = existsSync(catalogPath) ? JSON.parse(readFileSync(catalogPath, 'utf8')) : null;
   const sessionDir = join(state.runtimeRoot, 'sessions');
@@ -145,7 +116,7 @@ try {
     writtenExists,
     writtenBytes: writtenExists ? statSync(writtenFile).size : 0,
     writtenLines,
-    containsExpectedRow299: writtenText.includes('Row 299: preserve original content 水 and native tool identity.'),
+    matchesExpectedReport: writtenText === expectedText,
     catalogHasSession: Boolean(catalog?.sessions?.[sessionId]),
     sessionStorageEntries: dbFiles,
     providerRequestCount: Array.isArray(providerReport.requests) ? providerReport.requests.length : 0,
@@ -153,8 +124,8 @@ try {
   };
   writeFileSync(join(evidenceDir, 'side-effects.json'), JSON.stringify(sideEffects, null, 2) + '\n', 'utf8');
 
-  if (!sideEffects.writtenExists || !sideEffects.containsExpectedRow299) {
-    throw new Error(`Expected native write tool output missing in ${writtenFile}`);
+  if (!sideEffects.writtenExists || !sideEffects.matchesExpectedReport) {
+    throw new Error(`Missing or incorrect native write output in ${writtenFile}`);
   }
   if (!sideEffects.catalogHasSession) {
     throw new Error(`Expected session ${sessionId} in ${catalogPath}`);

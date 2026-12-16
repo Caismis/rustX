@@ -13,6 +13,8 @@ import {
   type ProcessIdentity,
 } from './teardown.ts';
 
+import { hasFixtureWorkspaces, readCatalog } from './catalog.ts';
+
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const webDir = resolve(repoRoot, 'web-console');
 
@@ -78,20 +80,9 @@ async function waitForHttpAndHost(webUrl: string, timeoutMs = 30_000) {
       const htmlRes = await fetch(webUrl);
       const html = await htmlRes.text();
       if (htmlRes.ok && html.includes('<title>rustX</title>')) {
-        const hostRes = await fetch(`${webUrl}/product-host/list`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-        });
-        if (hostRes.ok) {
-          const catalog = await hostRes.json() as { workspaces?: { displayName: string }[] };
-          if (Array.isArray(catalog.workspaces) && catalog.workspaces.length >= 2) {
-            return catalog;
-          }
-          lastError = `workspace catalog incomplete: ${JSON.stringify(catalog)}`;
-        } else {
-          lastError = `product-host/list returned ${hostRes.status}`;
-        }
+        const catalog = await readCatalog(webUrl);
+        if (hasFixtureWorkspaces(catalog)) return catalog;
+        lastError = `workspace catalog incomplete: ${JSON.stringify(catalog)}`;
       } else {
         lastError = `web root status ${htmlRes.status}`;
       }

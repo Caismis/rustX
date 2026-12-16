@@ -4,7 +4,7 @@ This directory is the maintained feature map for verifying user-facing behavior 
 
 ## Baseline preconditions
 
-- Build prerequisites completed (`cargo build --bins --locked`, `uv sync --frozen` in `test-support/fake-provider`, `pnpm --dir web-console build`).
+- Build prerequisites completed (`cargo build --workspace --bins --locked`, `uv sync --frozen` in `test-support/fake-provider`, `pnpm --dir web-console build`).
 - Instance launched via `.agents/skills/verify-rustx/scripts/launch.ts` with a unique `--run-id`, ephemeral ports, and disposable temporary directories.
 - `.agents/skills/verify-rustx/scripts/doctor.ts --state <state.json>` exits `0` with all six checks green.
 - Never drive a user's personal `~/rustx` instance or a server started outside this verification run.
@@ -16,24 +16,14 @@ This directory is the maintained feature map for verifying user-facing behavior 
 - Never use `page.waitForTimeout` to guess readiness; wait on visible accessible state or provider control gates (`providerControl/observations/await`).
 - Always run `scripts/cleanup.ts` after driving (pass or fail) and confirm proof files survive under `artifacts/verify-rustx/<run-id>/`.
 
-## Proof and coverage status
+## Live coverage at `9b57644a5`
 
-Each feature recipe records whether it was executed live in the current verification wave or documented as a ready-to-drive recipe grounded in existing E2E selectors:
-
-| Feature | File | Current status |
+| Feature | Verified in an isolated stack | Separate coverage |
 | --- | --- | --- |
-| 1. Chat flow | [`chat-flow.md`](./chat-flow.md) | **Executed live** via `scripts/drive-chat.ts` (`web_large_write`) |
-| 2. Workflow visual editor | [`workflow-editor.md`](./workflow-editor.md) | Recipe documented (grounded in `web-console/test/e2e/workflow-editor.spec.ts`) |
-| 3. CAD / document preview | [`cad-document-preview.md`](./cad-document-preview.md) | Recipe documented (grounded in `web-console/test/e2e/workbench.spec.ts`, `native-step.spec.ts`) |
-| 4. Settings / Hooks configuration | [`settings-hooks.md`](./settings-hooks.md) | Recipe documented (grounded in `web-console/test/e2e/settings.spec.ts`, `accessibility.spec.ts`) |
-| 5. Background jobs | [`background-jobs.md`](./background-jobs.md) | Recipe documented (grounded in `web-console/test/e2e/bash-promotion.spec.ts`, `console.spec.ts`, `stop.spec.ts`) |
+| [Chat flow](./chat-flow.md) | `web_large_write` checked all 300 rows and expanded the write before and after reload | Uploads and forks |
+| [Workflow visual editor](./workflow-editor.md) | Edited the node title and checked the saved YAML | Reopen and conflicting edits |
+| [CAD and document preview](./cad-document-preview.md) | Rendered Markdown and a full STEP canvas | Native helper parity and malformed files |
+| [Settings and Hooks](./settings-hooks.md) | Saved workspace guidance, checked disk and reload, opened User Hooks | Configured hook rules |
+| [Background jobs](./background-jobs.md) | Reconnected while streaming, stopped six attempts including a running tool, sent a new turn | 120-second Bash promotion |
 
-Do not mark a documented-only feature as verified until its full `Launch -> Doctor -> Drive -> Evidence -> Cleanup` loop has been executed and its proof artifacts inspected.
-
-## Features
-
-- [Chat flow](./chat-flow.md): create a conversation in a workspace, submit a prompt, observe streaming and native tool execution, and verify durable history after reload.
-- [Workflow visual editor](./workflow-editor.md): navigate to Workflows, open or author nodes and edges, configure the Inspector, save, and reload from disk.
-- [CAD and document preview](./cad-document-preview.md): open the right-side Workbench, pick workspace files (text, documents, STEP/CAD), verify rendering interactions, and observe failure states.
-- [Settings and Hooks configuration](./settings-hooks.md): navigate Global/Workspace Settings and Hooks catalog, read/edit/save config units, and verify persistence after reopening.
-- [Background jobs](./background-jobs.md): observe running background jobs, stop an active turn cleanly, disconnect/reconnect without replaying cancelled attempts, and re-observe active job state.
+Use `web_config_repair` for the three zero-request checks. Replace its deliberately invalid Workspace A TOML with a comment before testing clean edits. Use a fresh fixture for each scripted conversation. Only record live coverage after doctor, driving, artifact inspection and cleanup succeed.

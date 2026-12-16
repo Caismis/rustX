@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hasFixtureWorkspaces } from './catalog.ts';
 import { launchInstance } from './launch.ts';
 import {
   captureProcessIdentity,
@@ -14,6 +15,14 @@ import {
 } from './teardown.ts';
 
 const scriptsDir = import.meta.dirname;
+
+test('fixture readiness requires an authority and both distinct workspace names', () => {
+  const a = { displayName: 'Workspace A' };
+  const b = { displayName: 'Workspace B' };
+  assert.equal(hasFixtureWorkspaces({ workspaces: [a, b] }), false);
+  assert.equal(hasFixtureWorkspaces({ authorityId: 'host', workspaces: [a, a] }), false);
+  assert.equal(hasFixtureWorkspaces({ authorityId: 'host', workspaces: [b, a] }), true);
+});
 
 function spawnSleeper(tag: string) {
   const child = spawn(
