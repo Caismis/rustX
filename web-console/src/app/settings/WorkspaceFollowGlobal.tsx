@@ -119,6 +119,7 @@ export function WorkspaceFollowGlobal({
 
   if (scope !== 'workspace') return <>{children}</>;
 
+  const clearing = page?.moduleResetPending === true && page.saving;
   const following = !customized || (page?.moduleResetPending === true && !conflict);
   const description = following
     ? hasOverrides
@@ -137,6 +138,9 @@ export function WorkspaceFollowGlobal({
             <Switch
               aria-label={tx('settings:workspace.follow-global.title')}
               checked={following}
+              readOnly={clearing}
+              aria-disabled={clearing || undefined}
+              className="aria-disabled:cursor-wait aria-disabled:opacity-64"
               onCheckedChange={nextFollow => {
                 if (nextFollow) {
                   if ((hasOverrides && authoredRemovals.length > 0) || hasUnitDraft) { setConfirmingReset(true); return; }

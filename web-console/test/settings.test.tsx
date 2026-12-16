@@ -708,8 +708,11 @@ it('WorkspaceFollowGlobal shows inherited values read-only with their native sou
 
 it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after confirmation', async () => {
   let rev = 1;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
   const subject = cfg3Client(async (op, source) => {
     if (op.method !== 'configuration/sourceWrite' || op.params.mutation.kind !== 'config') return;
+    if (rev === 1) await held;
     const m = op.params.mutation.mutation;
     const ws = source.workspace!;
     if (m.unit === 'approval' && m.authored === null) delete ws.authored!.approval_mode;
@@ -729,11 +732,18 @@ it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after
 
   followGlobalSettings();
   fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+  await waitFor(() => expect(sourceWrites(subject)).toHaveLength(1));
+  expect(toggle().getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  expect(sourceWrites(subject)).toHaveLength(1);
+  release();
   await waitFor(() => expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(2));
   const writes = subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').map(([op]) => op);
   expect(writes[0]).toMatchObject({ params: { expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit: 'approval', authored: null } } } });
   expect(writes[1]).toMatchObject({ params: { expected_revision: 'workspace-2', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: null } } } });
   await waitForSettingsSave();
+  expect(toggle().getAttribute('aria-disabled')).not.toBe('true');
   expect(toggle().getAttribute('aria-checked')).toBe('true');
   expect(within(screen.getByRole('form', { name: 'Built-in tools' })).getByRole('combobox', { name: 'Exposure for bash' }).getAttribute('data-value')).toBe('disabled');
 });

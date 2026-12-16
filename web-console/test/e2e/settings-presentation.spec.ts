@@ -593,6 +593,10 @@ test('toggling Follow global settings commits the restore of inheritance while t
   await page.keyboard.press('Space');
   await settings.getByRole('button', { name: 'Clear workspace overrides', exact: true }).click();
   await expect(follow).toBeChecked();
+  await expect(follow).toBeDisabled();
+  await expect(follow).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(follow).toBeChecked();
   await expect(unit).toHaveCount(0);
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   await expect.poll(writes).toBe(1);
@@ -600,6 +604,7 @@ test('toggling Follow global settings commits the restore of inheritance while t
   await releaseWrites(page);
   await expect(follow).toBeChecked();
   await expect(unit).toHaveAttribute('data-authored', 'absent');
+  await expect(follow).toBeEnabled();
   await expect(unit.getByRole('switch')).toBeDisabled();
   expect(await keyboard(page)).toEqual({ body: false, disabled: false, settings: true, rendered: true, connected: true });
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
