@@ -10,6 +10,11 @@ export function stepRootCases(cube: string) {
     `#1010 = GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(${items}),#1345);`);
   return {
     complete: model(second),
+    // AP203 associated documents must be rejected before OCCT transfers roots,
+    // even if the main STEP file also contains a complete solid.
+    external: model(`#2001 = DOCUMENT_TYPE('cad model');
+#2002 = DOCUMENT('external','other.step','',#2001);
+#2003 = PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS('design','',#6,#9,(#2002));`),
     metadata: model(second.replace(declaration, '')),
     partial: model(second.replace(declaration, '#1003 = SHAPE_DEFINITION_REPRESENTATION(#1004,$);')),
     wire: model(`${wireframe('#1011,#2001')}\n#2001 = GEOMETRIC_CURVE_SET('',(#2002));\n#2002 = POLYLINE('',(#1012,#1025));`),
