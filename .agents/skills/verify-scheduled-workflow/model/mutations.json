@@ -1,0 +1,8 @@
+[
+  ["StableDelivery", "THEN 1 ELSE starts", "THEN 1 ELSE starts + 1"],
+  ["NoReplay", "phase = \"accepted\"", "phase \\in {\"accepted\", \"unknown\"}"],
+  ["ProofBeforeSettlement", "\"unknown\"} /\\ ~owned", "\"unknown\"}"],
+  ["DeletionBlocked", "phase = \"settled\" /\\ ~deleted", "phase \\in {\"unknown\", \"settled\"} /\\ ~deleted"],
+  ["lean:stable_retry", "some id => some id", "some _ => some candidate"],
+  ["lean:missing_proof", "(finished || unknown) && pending == 0", "(finished && pending == 0) || unknown"]
+]

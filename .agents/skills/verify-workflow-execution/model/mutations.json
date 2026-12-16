@@ -1,0 +1,9 @@
+[
+  ["Capacity", "Cardinality(live) < 2", "Cardinality(live) <= 2"],
+  ["ClosedAdmission", "winner = \"open\" /\\ n", "winner # \"success\" /\\ n"],
+  ["DrainBeforeReport", "winner # \"open\" /\\ live = {}", "winner # \"open\""],
+  ["SingleTerminal", "reports = 0 /\\ reports'", "reports <= 1 /\\ reports'"],
+  ["EventuallyTerminal", "WF_vars(Next)", "WF_vars(Complete)"],
+  ["lean:first_wins", "then proposal else current", "then proposal else proposal"],
+  ["lean:publish_once", "live = 0 ∧ reports", "live ≤ 1 ∧ reports"]
+]
