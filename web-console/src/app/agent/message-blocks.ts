@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v96';
+import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v97';
 import { messageDescriptor } from '../../../../protocol/app-server/message-descriptor';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, messageSource, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { STRUCTURED_BYTES } from '../../client/content-text';
@@ -28,6 +28,7 @@ function messageHistoryCut(source: Source, locator: CanonicalContentLocator) {
 
 /** Continue the canonical message, using the same bounded pages as Trace. */
 export async function readMessageBlocks(source: Source, request: Request, current: () => boolean, view?: CollectionView) {
+  if (request.locator.type === 'by_workflow_delivery') throw Error('A Workflow delivery has no message blocks.');
   const key = request.locator.type === 'by_message_id' ? `message:${request.locator.message_id}` : `ledger:${request.locator.position}`;
   const domain = `messages.${key}.blocks`;
   const history = messageHistoryCut(source, request.locator);

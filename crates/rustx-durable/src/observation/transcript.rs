@@ -199,6 +199,14 @@ pub enum RuntimeClientTranscriptItem {
         /// Bounded durable settlement.
         settlement: InteractionSettlement,
     },
+    /// One journal-backed manifest. Its position in the run is fixed at commit.
+    WorkflowDelivery {
+        #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
+        sequence: u64,
+        invocation: rustx_types::tools::types::ToolInvocationId,
+        after_nodes: usize,
+        head: crate::observation::delivery::RuntimeClientDeliveryHead,
+    },
     /// A Session configuration commit between Attempts. It is presentation
     /// of a native fact, never canonical conversation content.
     ConfigurationApplied {
@@ -363,6 +371,7 @@ fn transcript_entry_view(
                 settlement: audit.settlement,
             }
         }
+        crate::TranscriptItem::WorkflowDelivery { event } => workflow_delivery_view(event)?,
         crate::TranscriptItem::ConfigurationApplied { event } => configuration_applied_view(event)?,
     };
     Ok(RuntimeClientTranscriptEntry {
@@ -378,6 +387,28 @@ fn transcript_entry_view(
         item,
     })
 }
+/// Project only the first bounded file page. The full manifest stays in the journal.
+pub fn workflow_delivery_view(
+    event: rustx_types::events::types::RuntimeEventEnvelope,
+) -> Result<RuntimeClientTranscriptItem, String> {
+    let rustx_types::events::types::RuntimeEvent::WorkflowDeliveryCommitted {
+        invocation,
+        after_nodes,
+        files,
+    } = event.event
+    else {
+        return Err("expected a committed Workflow delivery".into());
+    };
+    let head = crate::sqlite::observation_delivery::workflow_head(event.sequence, &files)
+        .map_err(|error| error.to_string())?;
+    Ok(RuntimeClientTranscriptItem::WorkflowDelivery {
+        sequence: event.sequence,
+        invocation,
+        after_nodes,
+        head,
+    })
+}
+
 /// The client item of one durable Session-level configuration change fact.
 pub fn configuration_applied_view(
     event: rustx_types::events::types::RuntimeEventEnvelope,

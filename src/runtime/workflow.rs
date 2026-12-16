@@ -545,6 +545,7 @@ pub struct WorkflowRun {
     model_invocations: BTreeMap<Vec<String>, crate::model::ResolvedModelInvocation>,
     run_id: WorkflowRunId,
     budgets: Arc<std::sync::Mutex<execution::RunBudgets>>,
+    admitted_nodes: std::sync::Mutex<usize>,
     effects: Option<Arc<scheduled::effects::ScheduledEffects>>,
     terminal: Option<WorkflowTerminalState>,
     tools: BTreeMap<
@@ -574,6 +575,7 @@ impl WorkflowRun {
             model_invocations: BTreeMap::new(),
             run_id,
             budgets: Arc::new(std::sync::Mutex::new(budgets)),
+            admitted_nodes: std::sync::Mutex::new(0),
             effects: None,
             terminal: None,
             tools: BTreeMap::new(),

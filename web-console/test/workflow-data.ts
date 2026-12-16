@@ -1,4 +1,4 @@
-import type { ReviewSpecification, WorkflowRunView } from '../../protocol/app-server/v96';
+import type { ReviewSpecification, WorkflowRunView } from '../../protocol/app-server/v97';
 export function workflowRun(): WorkflowRunView {
   const id = { conversation_id: 'conversation-A', origin: {type:'tool' as const,attempt_id:'attempt-1'}, invocation: '1' };
   const block = { run: id, definition: { workflow_id: 'file_checkup', blocks: [] }, invocations: [] };
@@ -6,7 +6,7 @@ export function workflowRun(): WorkflowRunView {
     state: { type: 'waiting', reason: 'review' }, steps_consumed: 9, steps_max: 10, agents_consumed: 2, model_calls_consumed: 0, omitted_instances: 0,
     instances: [
       { block, kind: 'block', state: { type: 'waiting', reason: 'review' } },
-      ...(['read', 'triage', 'analyze', 'gate'] as const).map((node, index) => ({ block, node, visit: 1,
+      ...(['read', 'triage', 'analyze', 'gate'] as const).map((node, index) => ({ block, node, visit: 1, admission: index + 1,
         kind: (['tool', 'branch', 'model', 'review'] as const)[index],
         state: index < 3 ? { type: 'settled' as const, outcome: 'completed' as const } : { type: 'waiting' as const, reason: 'review' as const },
       })),

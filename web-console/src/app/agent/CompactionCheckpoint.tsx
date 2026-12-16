@@ -1,4 +1,4 @@
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v96';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v97';
 import { useTranslation } from '../../locale/react';
 import { CompactionMessage } from '../../presentation/agent/Message';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';

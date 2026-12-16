@@ -1,10 +1,12 @@
-import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v96.ts';
+import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v97.ts';
 
 /** Closed native identities are independent of JSON object property order. */
 export function canonicalLocatorKey(locator: CanonicalContentLocator): string {
-  return JSON.stringify(locator.type === 'by_message_id'
-    ? ['by_message_id', locator.message_id]
-    : ['by_ledger_position', locator.position]);
+  switch (locator.type) {
+    case 'by_message_id': return JSON.stringify([locator.type, locator.message_id]);
+    case 'by_ledger_position': return JSON.stringify([locator.type, locator.position]);
+    case 'by_workflow_delivery': return JSON.stringify([locator.type, locator.sequence]);
+  }
 }
 
 /** Every content source a message, audit or live publication owns. */

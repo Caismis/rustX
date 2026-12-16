@@ -12,6 +12,7 @@ mod identity_tests;
 mod identity_write_tests;
 #[cfg(test)]
 mod tests;
+mod workflow_delivery;
 
 use super::sqlite_error;
 
@@ -243,6 +244,13 @@ impl JournalStore for SqliteConversationStore {
             process_death::reach("after:workflow_start");
         }
         Ok(persisted)
+    }
+    fn commit_workflow_delivery(
+        &self,
+        event: RuntimeEventEnvelope,
+        cancelled: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
+        workflow_delivery::commit(self, event, cancelled)
     }
     fn append_compaction_admission(
         &self,
@@ -1125,13 +1133,8 @@ pub fn enrich_event_transcript(
         observation_event::attach_transcript(transaction, event.sequence, cursor)
     })?
     .is_some();
-    let kind = match event.event {
-        RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. } => {
-            "interaction_event"
-        }
-        RuntimeEvent::ConfigurationApplied { .. } => "configuration_event",
-        _ => "attempt_terminal",
-    };
+    let kind = event_insert::transcript_kind(&event.event)
+        .ok_or_else(|| storage("event transcript cursor has no native reference kind"))?;
     let header = optional_display_layout(transaction, || {
         observation::index::index_native_event(transaction, kind, event, cursor)
     })?
@@ -1636,6 +1639,7 @@ pub fn requires_specialized_transition(event: &RuntimeEvent) -> bool {
             | RuntimeEvent::SubagentTerminalPublished { .. }
             | RuntimeEvent::SubagentTerminalSettled { .. }
             | RuntimeEvent::WorkflowStarted { .. }
+            | RuntimeEvent::WorkflowDeliveryCommitted { .. }
             | RuntimeEvent::WorkflowAgentOutputCommitted { .. }
             | RuntimeEvent::InteractionRequested { .. }
             | RuntimeEvent::InteractionSettled { .. }

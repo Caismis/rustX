@@ -1308,7 +1308,7 @@ mod observation_turn;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod observation_delivery;
 #[cfg(not(any(test, feature = "test-hooks")))]
-mod observation_delivery;
+pub(crate) mod observation_delivery;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod observation_event;
 #[cfg(not(any(test, feature = "test-hooks")))]

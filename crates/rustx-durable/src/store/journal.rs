@@ -53,7 +53,7 @@ pub trait JournalStore: Send + Sync + 'static {
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
     /// Appends one standalone execution fact after validating every durable
     /// reference and lifecycle terminal rule. Canonical-message,
-    /// compaction-completion, request-start, workflow-start, and
+    /// compaction-completion, request-start, workflow-start, workflow-delivery, and
     /// background-publication facts must use their specialized combined
     /// transition; this method rejects them so a reference event cannot be
     /// split from its durable authority.
@@ -73,6 +73,13 @@ pub trait JournalStore: Send + Sync + 'static {
         &self,
         event: RuntimeEventEnvelope,
         snapshot: &crate::workflow::snapshot::WorkflowRunDefinitionSnapshot,
+    ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
+    /// Commits a sealed Workflow delivery and its transcript entry once per
+    /// invocation. An exact retry returns the original fact even after cancellation.
+    fn commit_workflow_delivery(
+        &self,
+        event: RuntimeEventEnvelope,
+        cancelled: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
     /// Atomically admit a proactive Compaction Started fact and its initial
     /// operation status; neither fact may be visible without the other.

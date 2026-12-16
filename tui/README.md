@@ -1262,10 +1262,12 @@ See [archive format and transport](../docs/session-archive.md).
 
 A `present` call renders as a `Present` card with the declared paths. After the
 canonical Tool result commits, the card lists the delivered files in their
-committed order. `/files` lists the committed deliveries of the focused Session,
+committed order. Each committed Workflow delivery appears at its own transcript
+position with the originating node and visit. Repeated deliveries of the same
+path keep separate snapshots. `/files` lists the committed deliveries of the focused Session,
 newest first, one bounded history page at a time (`Load older history`). Each entry
 shows the filename, type, description, original path and Conversation, its
-`message#i/n` address, and whether Save and Open are available. Press Enter for
+`message#i/n` or `Workflow sequence#i/n` address, and whether Save and Open are available. Press Enter for
 actions, or `s`/`o` directly. Escape cancels a running action. No file action sends
 a model request.
 

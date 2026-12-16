@@ -1,6 +1,6 @@
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useRef, useState } from 'react';
-import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v96';
+import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v97';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { PagedOriginal, readContentText } from '../../client/content-text';
@@ -12,6 +12,7 @@ import { childHistoryReadCut, observationSourceIdentity, useContentSource, useOb
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;
 /** One native occurrence, including calls excluded by an inline header's byte budget. */
 export async function readToolOccurrence(source: Source, locator: CanonicalContentLocator, blockIndex: number, current: () => boolean, frozen = false) {
+  if (locator.type === 'by_workflow_delivery') throw Error('A Workflow delivery has no Tool descriptor.');
   const key = locator.type === 'by_message_id' ? `message:${locator.message_id}` : `ledger:${locator.position}`;
   const domain = `messages.${key}.tools`;
   const page = await readMessageObservation(source, domain, blockIndex, 1, current, frozen);

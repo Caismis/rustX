@@ -39,6 +39,105 @@ async fn settle(host: &RuntimeClientHost) {
         });
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_delivery_refreshes_live_transcript_and_replays_without_a_turn_boundary() {
+    for scheduled in [false, true] {
+        assert_workflow_delivery(scheduled).await;
+    }
+}
+
+async fn assert_workflow_delivery(scheduled: bool) {
+    use crate::observation::transcript::RuntimeClientTranscriptItem;
+    use crate::runtime::workflow::WorkflowRunOrigin;
+    use rustx_types::events::types::workflow_delivery_event_id;
+    use rustx_types::tools::session_files::{
+        DeliverySnapshot, SessionFileReference, SessionFileScope,
+    };
+    use rustx_types::tools::types::ToolInvocationId;
+
+    let (_adapter, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
+    let inner = fixture.host.weak_inner().upgrade().unwrap();
+    let owner = fixture.runtime.tool_runtime().workflows();
+    let mut node = crate::runtime::workflow::test_instance("delivery", "present");
+    node.block.run.conversation_id = inner.conversation_id.clone();
+    if scheduled {
+        node.block.run.origin = WorkflowRunOrigin::Scheduled {
+            start_id: format!("swf_{:064x}", 1).try_into().unwrap(),
+        };
+    }
+    let start = append(
+        &inner,
+        RuntimeEvent::WorkflowStarted {
+            tool_call_id: None,
+            workflow_id: node.block.definition.workflow_id.clone(),
+            run_id: node.block.run.clone(),
+        },
+        1,
+    );
+    owner.publish_committed(start);
+    settle(&fixture.host).await;
+    let (attachment, _) = fixture
+        .host
+        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .unwrap();
+    let before = fixture.host.checkpoint().unwrap();
+    let live = attachment.subscribe_events(before.cursor).unwrap();
+    let attempt_id = node.block.run.origin.attempt_id().cloned();
+    let invocation = ToolInvocationId::Workflow {
+        node: Box::new(node),
+        retry: 1,
+    };
+    let file = SessionFileReference {
+        scope: SessionFileScope {
+            conversation_id: inner.conversation_id.clone(),
+            device: "1".into(),
+            inode: "2".into(),
+        },
+        snapshot: Some(Box::new(DeliverySnapshot {
+            artifact_id: crate::runtime::identity::ArtifactId::new("artifact_1"),
+            invocation: invocation.clone(),
+        })),
+        path: "report.txt".into(),
+        name: "report.txt".into(),
+        description: None,
+        mime_type: "text/plain".into(),
+    };
+    let delivery = RuntimeEventEnvelope {
+        event_id: workflow_delivery_event_id(&invocation),
+        sequence: 0,
+        conversation_id: inner.conversation_id.clone(),
+        attempt_id,
+        turn_id: None,
+        timestamp: chrono::DateTime::UNIX_EPOCH,
+        tool_occurrence: None,
+        observation: None,
+        event: RuntimeEvent::WorkflowDeliveryCommitted {
+            invocation: invocation.clone(),
+            after_nodes: 3,
+            files: vec![file.clone()],
+        },
+    };
+    let saved = inner
+        .store
+        .commit_workflow_delivery(delivery, Box::new(|| false))
+        .unwrap();
+    owner.publish_committed(saved.sequence);
+    let refreshed = |record: &RuntimeClientProtocolEvent| {
+        matches!(record.event.as_ref(), RuntimeClientEvent::ReadDomainsUpdated { transcript, .. }
+            if transcript.entries.iter().any(|entry| matches!(&entry.item,
+                RuntimeClientTranscriptItem::WorkflowDelivery { sequence, .. } if *sequence == saved.sequence)))
+    };
+    let received = receive_until(&live, refreshed).await;
+    let replay = attachment.subscribe_events(before.cursor).unwrap();
+    assert_eq!(receive_until(&replay, refreshed).await, received);
+    let after = fixture.host.checkpoint().unwrap();
+    assert_eq!(after.snapshot.transcript.entries.len(), 1);
+    assert!(matches!(&after.snapshot.transcript.entries[0].item,
+        RuntimeClientTranscriptItem::WorkflowDelivery { sequence, invocation: id, after_nodes: 3, head }
+            if *sequence == saved.sequence && id == &invocation && head.items[0].file.as_ref() == Some(&file)));
+    fixture.runtime.shutdown().await.unwrap();
+}
+
 fn read(
     inner: &super::super::ClientInner,
     cut: &crate::observation::cut::CheckpointReadCut,

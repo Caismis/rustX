@@ -1,4 +1,4 @@
-import type { AbortedDraftProvenance, ModelStepKey, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v96';
+import type { AbortedDraftProvenance, ModelStepKey, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v97';
 
 export function modelStepKey(step: ModelStepKey) {
   return JSON.stringify([step.conversation_id, step.attempt_id, step.step_id]);

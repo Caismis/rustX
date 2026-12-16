@@ -65,10 +65,15 @@ pub enum PublicationContentComponent {
     Payload,
     BlockMetadata,
 }
-/// Finite identity in the existing canonical Ledger, never a new source authority.
+/// A message address or a committed Workflow manifest. Only delivery readers
+/// may dereference the latter, under the owning Conversation's journal cut.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CanonicalContentLocator {
+    ByWorkflowDelivery {
+        #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
+        sequence: u64,
+    },
     ByMessageId {
         message_id: MessageId,
     },
@@ -81,6 +86,9 @@ impl CanonicalContentLocator {
     #[must_use]
     pub fn key(&self) -> std::borrow::Cow<'_, str> {
         match self {
+            Self::ByWorkflowDelivery { sequence } => {
+                std::borrow::Cow::Owned(format!("workflow.journal:{sequence}"))
+            }
             Self::ByMessageId { message_id } => {
                 std::borrow::Cow::Owned(format!("message:{}", message_id.as_str()))
             }

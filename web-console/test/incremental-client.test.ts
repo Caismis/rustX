@@ -5,7 +5,9 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from './fixture';
 import { tracePage, traceRecord } from './trace-fixture';
-import type { RuntimeClientEvent } from '../../protocol/app-server/v96';
+import type { RuntimeClientEvent, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v97';
+import { deliveryHead, deliveryItemKey } from '../../protocol/app-server/delivery-observation';
+import { sameCanonicalLocator } from '../../protocol/app-server/projection';
 const servers: Server[] = [];
 const create = async () => { const s = new Server(); servers.push(s); await s.attached('A'); expect(s.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);expect(s.requests.filter(row=>row.request.method==='session/subscribe')).toHaveLength(1);s.requests.splice(0,s.requests.length,...s.requests.filter(row=>!['session/checkpoint','session/subscribe'].includes(row.request.method))); return s; };
 afterEach(() => { for (const s of servers) s.client.disconnect(); servers.length = 0; });
@@ -15,6 +17,42 @@ function emit(s: Server, cursor: string, event: RuntimeClientEvent) {
 const started: RuntimeClientEvent = { type: 'attempt_started', attempt_id: 'attempt' };
 const open: RuntimeClientEvent = { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' };
 const delta = (base=0): RuntimeClientEvent => contentAdvance({attempt_id:'attempt',message_id:'message',block_index:0,kind:'text',delta:'x'}, base, base + 1);
+it('publishes a scheduled workflow delivery once through the live transcript without an attempt', async () => {
+  const s = await create();
+  const locator = { type: 'by_workflow_delivery', sequence: 7 } as const;
+  const domain = 'workflow.journal:7.deliveries';
+  const item = { index: 0, locator, metadata_deferred: true, encoded_bytes: '2048', metadata_domain: `${domain}.0.metadata` };
+  const entry = {
+    cursor: '4',
+    item: {
+      type: 'workflow_delivery', sequence: 7, after_nodes: 3,
+      invocation: { caller: 'workflow', retry: 1, node: { node: 'present', visit: 0, block: {
+        definition: { workflow_id: 'delivery', blocks: [] }, invocations: [0],
+        run: { conversation_id: s.target('A').conversation_id, invocation: '1', origin: { type: 'scheduled', start_id: `swf_${'a'.repeat(64)}` } },
+      } } },
+      head: { domain, total: '1', items: [item] },
+    },
+  } satisfies RuntimeClientTranscriptEntry;
+  const empty = { slots: [], values: [] };
+  const event = {
+    type: 'projection_delta',
+    metadata: { base_cursor: '0', read_cut: { conversation_id: s.target('A').conversation_id, revision: '1', through: '7' } },
+    events: [{ type: 'read_domains_patched', transcript: {
+      page: {}, content: empty, collections: empty, deferred_entries: empty, entries: { slots: [0], values: [entry] },
+    } }],
+  } satisfies RuntimeClientEvent;
+  emit(s, '1', event);
+  emit(s, '1', event);
+  expect(s.client.getSnapshot().views.A.snapshot?.transcript.entries).toEqual([entry]);
+  expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(0);
+  expect(deliveryHead(entry.item.head)).toEqual(entry.item.head);
+  expect(sameCanonicalLocator(locator, { ...locator })).toBe(true);
+  for (const other of [{ ...locator, sequence: 8 }, { type: 'by_ledger_position', position: 7 }] as const) {
+    expect(sameCanonicalLocator(locator, other)).toBe(false);
+    expect(deliveryItemKey(item)).not.toBe(deliveryItemKey({ ...item, locator: other }));
+  }
+  expect(() => deliveryHead({ ...entry.item.head, items: [{ ...item, locator: { ...locator, sequence: 0 } }] })).toThrow();
+});
 it('production client consumes 100 contiguous deltas once with zero snapshot RPCs', async () => {
   const s = await create(); emit(s, '1', started); emit(s, '2', open);
   for (let cursor = 3; cursor <= 102; cursor++) { emit(s, String(cursor), delta(cursor - 3)); emit(s, String(cursor), delta(cursor - 3)); }

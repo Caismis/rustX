@@ -73,6 +73,9 @@ pub enum WorkflowState {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct WorkflowInstanceView {
+    /// One-based run admission order. Block rows have no ordinal. Retained
+    /// nodes keep their position when earlier finished nodes are evicted.
+    pub admission: Option<usize>,
     pub block: WorkflowBlockInstance,
     pub node: Option<String>,
     pub visit: Option<u32>,
@@ -95,6 +98,7 @@ pub struct WorkflowInstanceView {
 impl WorkflowInstanceView {
     fn new(block: WorkflowBlockInstance, node: Option<String>, kind: WorkflowNodeKind) -> Self {
         Self {
+            admission: None,
             block,
             visit: node.as_ref().map(|_| 0),
             node,

@@ -1,14 +1,13 @@
-//! Positive successful-C delivery descriptors and selected original metadata.
 use super::RuntimeClientError;
 use crate::durable::ConversationStore;
 use crate::observation::content::CanonicalContentLocator;
 use crate::observation::cut::CheckpointReadCut;
 use crate::runtime_client::checkpoint::{CheckpointValueChunk, CheckpointValueRepresentation};
-pub(crate) fn selection(domain: &str) -> Option<(u64, Option<u64>)> {
+pub(crate) fn selection(domain: &str) -> Option<(CanonicalContentLocator, Option<u64>)> {
     if domain.len() > 256 {
         return None;
     }
-    let source = domain.strip_prefix("messages.ledger:")?;
+    let (prefix, source) = domain.split_once(':')?;
     let (position, tail) = source.split_once(".deliveries")?;
     let position = position.parse::<u64>().ok().filter(|value| {
         *value > 0 && *value <= crate::observation::content::CONTENT_SAFE_INTEGER_MAX
@@ -23,12 +22,17 @@ pub(crate) fn selection(domain: &str) -> Option<(u64, Option<u64>)> {
                 .ok()?,
         )
     };
-    let canonical = if let Some(index) = index {
-        format!("messages.ledger:{position}.deliveries.{index}.metadata")
-    } else {
-        format!("messages.ledger:{position}.deliveries")
+    let locator = match prefix {
+        "messages.ledger" => CanonicalContentLocator::ByLedgerPosition { position },
+        "workflow.journal" => CanonicalContentLocator::ByWorkflowDelivery { sequence: position },
+        _ => return None,
     };
-    (domain == canonical).then_some((position, index))
+    let canonical = if let Some(index) = index {
+        format!("{prefix}:{position}.deliveries.{index}.metadata")
+    } else {
+        format!("{prefix}:{position}.deliveries")
+    };
+    (domain == canonical).then_some((locator, index))
 }
 fn native_cut<'a>(
     store: &dyn ConversationStore,
@@ -56,7 +60,7 @@ pub(crate) fn value_read(
     max_bytes: u32,
 ) -> Result<CheckpointValueChunk, RuntimeClientError> {
     use base64::Engine as _;
-    let (position, Some(index)) =
+    let (locator, Some(index)) =
         selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
             message: "invalid selected delivery domain".into(),
         })?
@@ -72,13 +76,7 @@ pub(crate) fn value_read(
     }
     let native = native_cut(store, cut)?;
     let chunk = store
-        .observation_delivery_read(
-            native,
-            &CanonicalContentLocator::ByLedgerPosition { position },
-            index,
-            offset,
-            max_bytes,
-        )
+        .observation_delivery_read(native, &locator, index, offset, max_bytes)
         .map_err(RuntimeClientError::observation_store_error)?;
     Ok(CheckpointValueChunk {
         representation: CheckpointValueRepresentation::CanonicalJsonV1,
@@ -99,7 +97,7 @@ pub(crate) fn page(
     offset: u64,
     limit: usize,
 ) -> Result<super::checkpoint::CheckpointPage, RuntimeClientError> {
-    let (position, None) = selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
+    let (locator, None) = selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
         message: "invalid delivery collection".into(),
     })?
     else {
@@ -109,12 +107,7 @@ pub(crate) fn page(
     };
     let native = native_cut(store, cut)?;
     let head = store
-        .observation_deliveries(
-            native,
-            &CanonicalContentLocator::ByLedgerPosition { position },
-            offset,
-            limit,
-        )
+        .observation_deliveries(native, &locator, offset, limit)
         .map_err(RuntimeClientError::observation_store_error)?;
     let loaded = u64::try_from(head.items.len()).expect("bounded delivery head");
     let items = head
@@ -125,7 +118,12 @@ pub(crate) fn page(
             key: None,
             content: Vec::new(),
             offset: item.index,
-            identity: format!("delivery:{position}:{}", item.index),
+            identity: match locator {
+                CanonicalContentLocator::ByLedgerPosition { position } => {
+                    format!("delivery:{position}:{}", item.index)
+                }
+                _ => format!("delivery:{}:{}", locator.key(), item.index),
+            },
             value: crate::observation::bounded::structural_value(item),
             deferred: item.metadata_deferred,
         })
@@ -145,4 +143,39 @@ pub(crate) fn page(
         }],
         items,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_delivery_domains_keep_their_journal_owner() {
+        let locator = CanonicalContentLocator::ByWorkflowDelivery { sequence: 7 };
+        assert_eq!(
+            selection("workflow.journal:7.deliveries"),
+            Some((locator.clone(), None))
+        );
+        assert_eq!(
+            selection("workflow.journal:7.deliveries.8.metadata"),
+            Some((locator, Some(8)))
+        );
+        assert_eq!(
+            selection("messages.ledger:7.deliveries.8.metadata"),
+            Some((
+                CanonicalContentLocator::ByLedgerPosition { position: 7 },
+                Some(8)
+            ))
+        );
+        for invalid in [
+            "workflow.journal:0.deliveries",
+            "workflow.journal:07.deliveries",
+            "workflow.journal:9007199254740992.deliveries",
+            "workflow.journal:7.deliveries.08.metadata",
+            "workflow.journal:7.deliveries.8",
+            "workflow.ledger:7.deliveries",
+        ] {
+            assert_eq!(selection(invalid), None, "{invalid}");
+        }
+    }
 }

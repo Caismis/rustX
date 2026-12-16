@@ -75,6 +75,7 @@ pub fn canonical_position(
     #[cfg(any(test, feature = "test-hooks"))]
     record_canonical_lookup();
     let position = match locator {
+        CanonicalContentLocator::ByWorkflowDelivery { .. } => return Err(invalid()),
         CanonicalContentLocator::ByMessageId { message_id } => connection
             .query_row_cached(
                 "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
