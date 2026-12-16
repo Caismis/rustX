@@ -12,6 +12,7 @@ import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-
 import { readGeometrySource } from '../src/client/geometry-source';
 import { importGlb } from '../src/app/components/documents/geometry/glb';
 import { disposeScene, modelScene } from '../src/app/components/documents/geometry/scene-resources';
+import { createStructure } from '../src/app/components/documents/geometry/structure';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import type { WorkbenchCall } from '../shared/workspaces/workbench';
 import { stepRootCases } from './geometry-step-fixtures';
@@ -225,16 +226,68 @@ it.runIf(process.platform === 'linux' && !!nativeExecutable)('requires real OCCT
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it.runIf(process.platform === 'linux' && !!nativeExecutable)('preserves geometry and assembly color assignments against the pinned WASM STEP path', async () => {
+// WASM bakes STEP placements into millimeter vertices. GLB can share local
+// geometry and choose different diagonals on planar faces. Compare world
+// vertices, triangle counts and surface area independently of index order.
+function compareGeometry(wasm: Mesh, native: Mesh, label: string) {
+  const a = wasm.geometry, b = native.geometry;
+  const positions = a.getAttribute('position'), other = b.getAttribute('position');
+  const count = a.index?.count ?? positions.count;
+  expect(other.count, `${label} vertices`).toBe(positions.count);
+  expect(b.index?.count ?? other.count, `${label} triangle corners`).toBe(count);
+  const surface = (mesh: Mesh, scale: number) => {
+    const geometry = mesh.geometry, points = geometry.getAttribute('position');
+    const vertices = Array.from({ length: points.count }, (_, i) => new Vector3().fromBufferAttribute(points, i)
+      .applyMatrix4(mesh.matrixWorld).multiplyScalar(scale));
+    const vertex = (i: number) => vertices[geometry.index?.getX(i) ?? i];
+    const u = new Vector3(), v = new Vector3();
+    let area = 0;
+    for (let i = 0; i < count; i += 3) {
+      u.subVectors(vertex(i + 1), vertex(i));
+      v.subVectors(vertex(i + 2), vertex(i));
+      area += u.cross(v).length() / 2;
+    }
+    return { area, vertices: vertices.sort((a, b) => a.x - b.x) };
+  };
+  const expected = surface(wasm, .001), actual = surface(native, 1);
+  expect(Math.abs(expected.area - actual.area), `${label} surface area`).toBeLessThan(expected.area * 1e-5);
+  // Rounding to a grid splits arbitrarily close points across cell boundaries.
+  // Match within one micrometer, consuming each vertex at most once.
+  const tolerance = 1e-6, used = new Set<number>();
+  let start = 0;
+  for (const point of expected.vertices) {
+    while (start < other.count && actual.vertices[start].x < point.x - tolerance) start++;
+    let match = -1, best = tolerance ** 2;
+    for (let i = start; i < other.count && actual.vertices[i].x <= point.x + tolerance; i++) {
+      if (used.has(i)) continue;
+      const distance = actual.vertices[i].distanceToSquared(point);
+      if (distance < best) { match = i; best = distance; }
+    }
+    if (match < 0) throw new Error(`${label} missing world vertex at ${point.toArray()} m`);
+    used.add(match);
+  }
+}
+
+it.runIf(process.platform === 'linux' && !!nativeExecutable)('preserves STEP occurrence hierarchy, full-detail geometry and assembly colors against pinned WASM', async () => {
   const { importCad } = await import('../src/app/components/documents/geometry/cad');
   const module = await WebAssembly.compile(await readFile(new URL('../node_modules/occt-import-js/dist/occt-import-js.wasm', import.meta.url)));
   const root = await mkdtemp(join(tmpdir(), 'rustx-step-parity-'));
-  const compareScene = (scene: Object3D, meters: number) => {
-    const occurrences: string[] = [], colorAssignments: string[] = [];
+  const compareScene = (scene: Object3D, meters: number, primitives?: ReadonlySet<Object3D>) => {
+    const structure = createStructure(scene, new Vector3(), undefined, primitives);
+    const names = new Map(structure.parts.map(part => [part.id, part.name]));
+    const meshes: Mesh[] = [], paths: string[][] = [], occurrences: string[] = [], colorAssignments: string[] = [];
     let triangles = 0;
     scene.updateMatrixWorld(true);
     scene.traverse(item => {
       if (!(item instanceof Mesh)) return;
+      meshes.push(item);
+      const path: string[] = [];
+      for (let node: Object3D | null = item; node; node = node.parent) {
+        const name = names.get(structure.occurrenceIds.get(node)!);
+        // WASM may wrap a mesh in a single group of the same product name.
+        if (name && !(node === item.parent && node.children.length === 1 && name === path[0])) path.unshift(name);
+      }
+      paths.push(path);
       triangles += (item.geometry.index?.count ?? item.geometry.getAttribute('position').count) / 3;
       const bounds = item.geometry.boundingBox!.clone().applyMatrix4(item.matrixWorld);
       const placement = [...bounds.min.toArray(), ...bounds.max.toArray()].map(value => Math.round(value * meters * 1e6)).join(',');
@@ -244,12 +297,16 @@ it.runIf(process.platform === 'linux' && !!nativeExecutable)('preserves geometry
         .map(material => material.color.toArray().map(value => Math.round(value * 1000)).join(','));
       colorAssignments.push(`${placement}: ${colors.sort().join(' | ')}`);
     });
-    return { triangles, occurrences: occurrences.sort(), colorAssignments: colorAssignments.sort() };
+    return { meshes, paths, triangles, occurrences: occurrences.sort(), colorAssignments: colorAssignments.sort() };
   };
   try {
-    const assemblies = ['mounting-bracket.step', 'bracket-array.step', 'instance-colors.step'];
-    for (const name of ['cube.step', 'cube-inch.step', 'pole-sphere.step', ...assemblies]) {
-      const source = await readFile(new URL(`./fixtures/geometry/${name}`, import.meta.url));
+    const assemblies = ['mounting-bracket.step', 'bracket-array.step', 'instance-colors.step', 'lod-assembly.step', 'curved-100.step'];
+    const waveDirectory = process.env.RUSTX_STEP_WAVE_DIR;
+    const waves = waveDirectory ? ['wave-4.step', 'large-step.step', 'wave-12.step'] : [];
+    for (const name of ['cube.step', 'cube-inch.step', 'pole-sphere.step', ...assemblies, ...waves]) {
+      const source = await readFile(waveDirectory && waves.includes(name)
+        ? join(waveDirectory, name)
+        : new URL(`./fixtures/geometry/${name}`, import.meta.url));
       await writeFile(join(root, name), source);
       const wasm = modelScene(await importCad(Uint8Array.from(source), 'step', module));
       try {
@@ -267,7 +324,17 @@ it.runIf(process.platform === 'linux' && !!nativeExecutable)('preserves geometry
           try {
             expect(native.bounds.min.distanceTo(min), `${name} min, ${threads} threads`).toBeLessThan(tolerance);
             expect(native.bounds.max.distanceTo(max), `${name} max, ${threads} threads`).toBeLessThan(tolerance);
-            const actual = compareScene(native.scene, 1);
+            const actual = compareScene(native.scene, 1, native.materialPrimitives);
+            const label = `${name}, ${threads} threads`;
+            expect(actual.meshes, `${label} mesh count`).toHaveLength(expected.meshes.length);
+            // GLB labels instances by occurrence, WASM labels them by product.
+            const paths = expected.paths.map((path, index) => {
+              if (name === 'instance-colors.step') return [path[0], ['Inherited red', 'Override blue'][index]];
+              if (name === 'bracket-array.step') return [path[0], `Bracket ${Math.floor(index / 12) + 1}`, path[2]];
+              return path;
+            });
+            expect(actual.paths, `${label} occurrence paths`).toEqual(paths);
+            actual.meshes.forEach((mesh, index) => compareGeometry(expected.meshes[index], mesh, `${label} ${paths[index].join('/')}`));
             expect(actual.triangles, `${name} triangles, ${threads} threads`).toBe(expected.triangles);
             expect(actual.occurrences, `${name} occurrence bounds, ${threads} threads`).toEqual(expected.occurrences);
             if (assemblies.includes(name))
@@ -281,4 +348,4 @@ it.runIf(process.platform === 'linux' && !!nativeExecutable)('preserves geometry
       } finally { disposeScene([wasm.scene]); }
     }
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 30_000);
+}, process.env.RUSTX_STEP_WAVE_DIR ? 180_000 : 30_000);

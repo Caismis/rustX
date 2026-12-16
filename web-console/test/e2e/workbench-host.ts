@@ -36,6 +36,7 @@ export function workbenchFixture(): Plugin {
       copyFileSync(new URL('../fixtures/geometry/cube-inch.step', import.meta.url), join(root, 'inch.stp'));
       writeFileSync(join(root, 'malformed.step'), 'malformed');
       const roots = stepRootCases(cube);
+      writeFileSync(join(root, 'external.step'), roots.external);
       writeFileSync(join(root, 'partial-model.step'), roots.partial);
       writeFileSync(join(root, 'empty-wire.step'), roots.emptyWire);
     }
