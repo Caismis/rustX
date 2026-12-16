@@ -370,7 +370,6 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
     await input.fill('Line one'); await input.press('Shift+Enter'); await page.keyboard.type('Line two');
     await expect(input).toHaveValue('Line one\nLine two'); await expect(primary).toHaveAccessibleName(names.steer);
     await input.focus(); await expect(input).toBeFocused();
-    await page.screenshot({ path: `/tmp/rustx-439-${locale}-${theme}-${width}.png` });
     await page.getByRole('button', { name: names.commands, exact: true }).click();
     await expect(page.getByRole('listbox')).toBeVisible(); await input.press('Escape');
     await expect(page.getByRole('listbox')).toHaveCount(0);

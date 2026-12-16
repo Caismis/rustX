@@ -52,7 +52,6 @@ for (const kind of ['descriptor-denied', 'descriptor-denied-inline']) test(`auxi
   expect(await gap(header, tool)).toBeGreaterThanOrEqual(0);
   expect(await gap(tool, answer)).toBeGreaterThanOrEqual(0);
   await expect(page.locator('[data-approval-record]')).toHaveCount(0);
-  await page.screenshot({ path: `/tmp/rustx-${kind}-expanded.png` });
   await header.click();
   await expect(header).toHaveAttribute('aria-expanded', 'false');
   await expect(tool).toBeHidden();
@@ -118,7 +117,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       const retainedCard = await cards.first().elementHandle();
       const clearance = async () => Promise.all([0, 1].map(index => gap(headers.nth(index), cards.nth(index))));
       await headers.first().scrollIntoViewIfNeeded();
-      await page.screenshot({ path: `/tmp/rustx-${kind}-${width}-${theme}.png` });
       expect(await clearance()).toEqual([16, 16]);
       for (const index of [0, 1]) {
         const toggle = cards.nth(index).locator('[data-disclosure-row]'); await toggle.press('Enter');
@@ -136,7 +134,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       const processClearance = () => Promise.all(summaries.map((summary, index) => gap(summary, cards.nth(index))));
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await headers.first().scrollIntoViewIfNeeded();
-      await page.screenshot({ path: `/tmp/rustx-${kind}-${width}-${theme}-open.png` });
       expect(await processClearance()).toEqual([4, 4]);
       for (const [index, summary] of summaries.entries()) {
         await summary.press('Enter');
@@ -150,7 +147,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     } else if (kind === 'workflow') {
       const tool = page.locator('[data-tool-call-id="spacing-bash"]'), cards = page.locator('[data-workflow-run-id]');
       await expect(tool).toBeVisible(); await expect(cards).toHaveCount(2);
-      await page.screenshot({ path: `/tmp/rustx-chat-spacing-${kind}-${width}-${theme}.png` });
       expect(await gap(tool, cards.first())).toBe(4);
       const toggle = tool.locator('[data-disclosure-row]'); await toggle.press('Enter');
       await expect(tool).toContainText('/workspace/A');
@@ -159,7 +155,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     } else if (kind.startsWith('descriptor')) {
       const header = page.locator('[data-turn-process]'), answer = page.locator('[data-canonical-locator] [data-assistant-message]'), tail = page.locator('[data-turn-tail]');
       await expect(page.getByRole('heading', { name: 'Canonical answer' })).toBeVisible();
-      await page.screenshot({ path: `/tmp/rustx-chat-spacing-${kind}-${width}-${theme}.png` });
       expect(await gap(page.getByRole('article', { name: 'Your message' }), header)).toBe(16);
       if (kind === 'descriptor-tools') {
         const tool = page.locator('[data-tool-call-id="spacing-deferred-bash"]');
@@ -180,7 +175,6 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
       await page.evaluate(() => window.chatFlowFixture.settle());
       const process = page.locator('[data-turn-process]'); await process.press('Enter');
       expect(await gap(process, statuses.last())).toBeGreaterThanOrEqual(16);
-      await page.screenshot({ path: `/tmp/rustx-chat-spacing-${kind}-${width}-${theme}.png` });
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
