@@ -5093,7 +5093,7 @@
     {
       "upstream": "packages/client/ui-primitives/src/JsonTree.tsx",
       "destination": "web-console/src/presentation/primitives/JsonTree.tsx",
-      "treatment": "imported read-only JSON inspector; rustX adapts its import paths and gives React 19 refs explicit initial values. No Harness runtime is introduced. #393: no longer passes the removed Menu portal prop. #393 repair: copy menus take the render site's scrolling container as their focus owner. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts.",
+      "treatment": "imported read-only JSON inspector; rustX adapts its import paths and gives React 19 refs explicit initial values and uses native buttons for keyboard expansion. No Harness runtime is introduced. #393: no longer passes the removed Menu portal prop. #393 repair: copy menus take the render site's scrolling container as their focus owner. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts.",
       "upstream_sha256": "dbae1610448f4fe0e52f02357776ee78e1cc86497d4dc4a48e71d2216b8a943c",
       "retained_dependencies": [
         "./Menu",
@@ -5113,7 +5113,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "28debaf007b171b447a6979ff85dee34d3ac092f42ac577b2f3478346109603a"
+      "local_sha256": "bc4c9f7957a2afb572daa13540d5967ac8c2700c702a95e3ea75c7a7c5579d94"
     },
     {
       "upstream": "packages/client/ui-primitives/src/LinkIcon.tsx",

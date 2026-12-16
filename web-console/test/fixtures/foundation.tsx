@@ -1,3 +1,5 @@
+import { JsonTree } from '../../src/presentation/primitives/JsonTree';
+import { jsonLabels } from '../../src/app/trajectory/json-labels';
 import { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RunningStatus, PausedStatus } from '../../src/presentation/agent/RunningStatus';
@@ -57,6 +59,7 @@ function Fixture() {
     <Modal closeLabel="Close dialog" open={modal} onClose={() => setModal(false)} title="Example dialog" footer={<Button onClick={() => setModal(false)}>Done</Button>}><Input aria-label="Dialog value" /></Modal>
     <DisclosureRow icon={null} title="Expand details" expandable open={expanded} expandOnRowClick onToggle={() => setExpanded(value => !value)}><p>Expanded content</p></DisclosureRow>
     <Button>Outside target</Button>
+    <JsonTree label="Inspector" data={{ first: { id: 1 }, second: { id: 2 } }} labels={jsonLabels(tx)} copyable={false} />
     {/* A scrolling pane whose menu trigger can be scrolled out of its
         clipping region while the menu is open. The host names where the
         keyboard continues then: the pane's header, outside the pane and never

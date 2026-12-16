@@ -15,7 +15,8 @@ for (const file of [theme, fonts, 'presentation/theme/reset.css']) {
   });
 }
 
-export function designViolations(file: string, source: string): string[] {
+export function designViolations(path: string, source: string): string[] {
+  const file = path.replaceAll('\\', '/');
   if (file.startsWith('presentation/markdown/vendor/')) return [];
   const errors: string[] = [];
   const report = (line: number, message: string) => errors.push(`src/${file}:${line} ${message}`);
@@ -63,8 +64,12 @@ export function designViolations(file: string, source: string): string[] {
         if (name === 'data-ds-dark-theme') report(line(), 'Inherit the body theme from app/appearance.ts.');
         const value = attr.initializer && ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
         if (name === 'role' && value && ts.isStringLiteralLike(value) && value.text === 'button' && (tag === 'div' || tag === 'span')) {
-          const has = (key: string) => node.attributes.properties.some(prop => ts.isJsxAttribute(prop) && prop.name.getText(tree) === key);
-          if (!has('tabIndex') || !(has('onKeyDown') || has('onKeyUp'))) {
+          const attribute = (key: string) => node.attributes.properties.find((prop): prop is ts.JsxAttribute =>
+            ts.isJsxAttribute(prop) && prop.name.getText(tree) === key)?.initializer;
+          const index = attribute('tabIndex');
+          const stop = index && ts.isJsxExpression(index) ? index.expression : index;
+          if ((!stop || !(ts.isNumericLiteral(stop) || ts.isStringLiteralLike(stop)) || stop.text !== '0')
+            || !(attribute('onKeyDown') || attribute('onKeyUp'))) {
             report(line(), 'Use components/ui/button. Custom button roles need a tab stop and keyboard activation.');
           }
         }

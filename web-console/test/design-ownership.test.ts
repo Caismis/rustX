@@ -27,13 +27,18 @@ it.each([
   ['app/page.tsx', '<div data-ds-dark-theme />', true],
   ['app/page.tsx', '<div role="button" onClick={save} />', true],
   ['app/page.tsx', '<span role="button" tabIndex={0} onClick={save} />', true],
-  ['app/page.tsx', '<span role="button" tabIndex={index} onKeyDown={activate} onClick={save} />', false],
+  ['app/page.tsx', '<span role="button" tabIndex={-1} onKeyDown={activate} onClick={save} />', true],
+  ['app/page.tsx', '<span role="button" tabIndex="-1" onKeyDown={activate} onClick={save} />', true],
+  ['app/page.tsx', '<span role="button" tabIndex={index} onKeyDown={activate} onClick={save} />', true],
+  ['presentation/primitives/JsonTree.tsx', '<button type="button" tabIndex={current ? 0 : -1} />', false],
+  ['app/page.tsx', '<span role="button" tabIndex={0} onKeyDown={activate} onClick={save} />', false],
   ['app/page.tsx', '<Button onClick={save}>Save</Button>', false],
   ['app/page.tsx', '<dialog open />', true],
   ['app/page.tsx', '<div role="dialog" aria-modal={true} />', true],
   ['app/page.tsx', '<div role="dialog" aria-modal="false" />', false],
   ['app/page.tsx', '<Modal open title="Details" />', false],
 ] as const)('recognizes ownership in %s with %s', (file, source, violation) => {
+  expect(designViolations(file.replaceAll('/', '\\'), source)).toEqual(designViolations(file, source));
   expect(designViolations(file, source).length > 0).toBe(violation);
 });
 

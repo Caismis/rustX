@@ -77,3 +77,18 @@ test('waiting stays still and reduced motion preserves the work label', { tag: '
   await expect(working.getByRole('status')).toHaveText(/Deep diving/i);
   await expect(working.locator('svg')).toBeVisible();
 });
+
+test('JSON tree has one tab stop and responds to Enter and Space', { tag: '@presentation' }, async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/foundation.html`);
+  const expanders = page.locator('[data-json-expander]');
+  await expect(expanders).toHaveCount(2);
+  await page.getByRole('button', { name: 'Outside target' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(expanders.first()).toBeFocused();
+  await expect(expanders.last()).toHaveAttribute('tabindex', '-1');
+  await page.keyboard.press('Enter');
+  await expect(expanders.first()).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Space');
+  await expect(expanders.first()).toHaveAttribute('aria-expanded', 'false');
+  await expect(expanders.first()).toBeFocused();
+});
