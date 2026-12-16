@@ -101,7 +101,7 @@ export function DisclosureRow({
           </span>
         )}
         <TextShimmer active={running} className="flex-auto min-w-0">
-        <TextShimmer className="shrink-0 max-w-full truncate font-normal">{title}</TextShimmer>
+        <TextShimmer className="min-w-0 truncate font-normal">{title}</TextShimmer>
         {(keepContentWhenOpen || !open) && collapsedContent}
         </TextShimmer>
       </div>

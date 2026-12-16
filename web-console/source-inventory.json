@@ -803,7 +803,7 @@
         "DSH child Session navigation and controller",
         "DSH Remote interaction settlement"
       ],
-      "local_sha256": "dfdb80084dc11633d6b88cc84656138db37a6b894c92309dc84785ed791a309c",
+      "local_sha256": "3e0fcdd6925fefee03823689006d8150980deb5df7038684e2dd97f08acc880d",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workflow-run/src/client/WorkflowRunPanel.tsx",
@@ -4986,7 +4986,7 @@
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "excluded_dependencies": [],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "dc037a7410a982c08e5092ade6368f7cb9d9b674d231273ae88663577fd380df",
+      "local_sha256": "eaff604289ba4b2db1e06d8376527c136ed21e1a86f84774d4b40fc7d59a786d",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-primitives/src/DisclosureRow.tsx",

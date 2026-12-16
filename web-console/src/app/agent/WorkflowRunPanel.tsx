@@ -109,7 +109,7 @@ export function WorkflowRunPanel({ run, pending = [] }: { run: WorkflowRunView; 
  {tx('workflows:run-canvas.open')}
  </button>}
  summary={<>
- <span className={blockCss.separator} aria-hidden="true"/><span className={blockCss.summary}>
+ <span className={blockCss.separator} aria-hidden="true"/><span className="flex-none max-w-[40%] truncate">
  <span className={children.length ? "max-[560px]:hidden" : undefined}>{tx('common:workflow.nodes', { count: nodes.length })}{children.length > 0 && ' · '}</span>
  {children.length > 0 && tx(run.omitted_instances > 0 ? 'common:subagents.count-at-least' : 'common:subagents.count', { count: children.length })}
  </span>
