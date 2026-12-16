@@ -42,14 +42,14 @@ export const UnitReset = createContext(0);
  * A Settings or resource detail page owns ONE visible commit: every
  * `useUnitEditing` on the page registers here, every field edit stays a draft,
  * and the fixed page footer is the only place the batch is saved or
- * abandoned. Reset/restore gestures are staged exactly like drafts — they
- * preview the fallback value and send nothing until Save.
+ * abandoned. A confirmed workspace reset submits a separate batch immediately.
+ * Only a definitive rejection keeps a removal eligible for retry.
  *
  * Saves run strictly sequentially: the Settings authority admits one source
  * mutation at a time (`admitsSourceMutation`), and `adoptProjection` rebases
  * sibling `rustx.toml` units after each commit, so submitting unit n+1 only
- * after unit n settles keeps every CAS fence exact. A conflict or rejection
- * pauses the queue and surfaces in the footer with adopt-latest / retry. */
+ * after unit n settles keeps every CAS fence exact. Each refusal stays
+ * attached to its own unit while independent submissions continue. */
 export interface PageTransaction {
   readonly dirty: boolean;
   readonly saving: boolean;
@@ -58,18 +58,15 @@ export interface PageTransaction {
   readonly generation: number;
   readonly savePage: () => void;
   readonly cancelPage: () => void;
-  readonly setModuleReset: (mutations: readonly SourceMutation[] | undefined) => void;
+  readonly resetModule: (mutations: readonly SourceMutation[]) => void;
+  readonly resetFailures: readonly ResetFailure[];
+  readonly resetReady: boolean;
   readonly moduleResetPending: boolean;
   readonly discardDrafts: () => void;
   /** A paused save: this unit's submission was refused. `adopt` accepts the
    * authoritative revision (discarding the intent); `retry` rebases the kept
    * intent on the reviewed revision and resubmits it. */
   readonly conflict?: { identity: string; adopt(): void; retry(): void };
-  /** The last page-Save batch left module-reset mutations refused (rejected or
-   * unknown outcome). The staged mutations stay pending; `retryModuleReset`
-   * rebases them on the observed revision and saves again, `abandonModuleReset`
-   * releases the intent and reports abandonment to the staging control. */
-  readonly moduleResetError?: { kind: 'rejected' | 'uncertain'; detail?: string };
   readonly retryModuleReset: () => void;
   readonly abandonModuleReset: () => void;
   /** Internal: a `useUnitEditing` result registers its live handle. */
@@ -105,6 +102,13 @@ export interface PageUnitHandle {
   current: { readonly draft: boolean; submit(remove?: boolean): void; discard(): void; review(): void };
 }
 
+type ResetItem = { kind: 'mutation'; id: string; mutation: SourceMutation; selector: RevisionSelector };
+type ResetFailure = { id: string; label: string } & (
+  | { kind: 'uncertain' }
+  | { kind: 'conflict' }
+  | { kind: 'rejected'; detail: string; retry: ResetItem }
+);
+
 const PageTransactionContext = createContext<PageTransaction | null>(null);
 
 export function usePageTransaction(): PageTransaction | null {
@@ -120,18 +124,9 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   const handles = useRef(new Map<string, Set<PageUnitHandle>>());
   const detached = useRef(new Map<string, PageUnitHandle>());
   const detachedSubs = useRef(new Map<string, { unsubscribe(): void }>());
-  const [moduleReset, setModuleResetState] = useState<readonly SourceMutation[]>();
-  const moduleResetRef = useRef<readonly SourceMutation[] | undefined>(undefined);
-  const stageModuleReset = useCallback((mutations: readonly SourceMutation[] | undefined) => {
-    const next = mutations && mutations.length > 0 ? mutations : undefined;
-    moduleResetRef.current = next;
-    setModuleResetState(next);
-  }, []);
-  const resetFailuresRef = useRef<SourceMutation[]>([]);
-  const [moduleResetError, setModuleResetError] = useState<PageTransaction['moduleResetError']>();
-  const [queue, setQueue] = useState<
-    ({ kind: 'unit'; id: string } | { kind: 'mutation'; id: string; mutation: SourceMutation; selector: RevisionSelector })[]
-  >([]);
+  const [resetFailures, setResetFailures] = useState<ResetFailure[]>([]);
+  const resetReady = useSelector(actor, target => admitsSourceMutation(target.context));
+  const [queue, setQueue] = useState<({ kind: 'unit'; id: string } | ResetItem)[]>([]);
   const dispatchedRef = useRef(new Set<string>());
   const [conflict, setConflict] = useState<PageTransaction['conflict']>();
   const [generation, setGeneration] = useState(0);
@@ -168,7 +163,8 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     setDraftFlags(current => current.get(identity) === hasDraft ? current : new Map(current).set(identity, hasDraft));
   }, []);
   const anyDraft = [...draftFlags.values()].some(Boolean);
-  const dirty = anyDraft || !!moduleReset?.length || localDirty;
+  const moduleResetPending = resetFailures.length > 0 || queue.some(item => item.kind === 'mutation');
+  const dirty = anyDraft || moduleResetPending || localDirty;
   const saving = queue.length > 0 || localSaving;
 
   const submitItem = useCallback((item: (typeof queue)[number]) => {
@@ -179,21 +175,24 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
       liveHandle(item.id)?.current.submit(false);
       return;
     }
-    actor.send({ type: 'UNIT.DISCARD', identity: item.id });
     const obs = ctx.observation ?? ctx.staleObservation;
     const rev = obs ? selectedRevision(obs, item.selector) : '';
     actor.send({ type: 'UNIT.SUBMIT', identity: item.id, selector: item.selector, revision: rev, mutation: item.mutation });
   }, [actor, liveHandle]);
 
-  const finishSave = useCallback(() => {
+  const discardDrafts = useCallback(() => {
+    for (const handle of [...[...handles.current.values()].flatMap(set => [...set]), ...detached.current.values()]) handle.current.discard();
+    localCancelRef.current?.();
+    setGeneration(generation => generation + 1);
+  }, []);
+
+  const finishSave = useCallback((reset = false) => {
     const failed = saveFailedRef.current;
     saveFailedRef.current = false;
     saveActiveRef.current = false;
-    const refused = resetFailuresRef.current;
-    resetFailuresRef.current = [];
-    if (refused.length) stageModuleReset(refused);
     dispatchedRef.current.clear();
     if (!failed) {
+      if (reset) { discardDrafts(); return; }
       const pending = localSaveRef.current?.();
       if (pending && typeof (pending as Promise<void>).then === 'function') {
         setLocalSaving(true);
@@ -201,11 +200,11 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
       }
       onAllSavedRef.current?.();
     }
-  }, [stageModuleReset]);
+  }, [discardDrafts]);
 
   // The save queue advances one unit at a time: submit, wait for the unit's
   // own settle (or its transaction retiring after a definitive commit), then
-  // the next. A refusal pauses the whole batch and reports in the footer.
+  // the next. Refusals are recorded before advancing to independent units.
   const head = queue[0];
   const headStatus = useSelector(actor, target => {
     if (!head) return 'idle' as const;
@@ -225,68 +224,43 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     const [item, ...rest] = queueRef.current;
     if (!item) return;
 
-    if (headStatus === 'settled') {
-      dispatchedRef.current.delete(item.id);
-      setQueue(rest);
-      if (rest.length) submitItem(rest[0]); else finishSave();
-    } else if (headStatus === 'waiting' && barrierFree) {
-      submitItem(item);
-    } else if (headStatus === 'conflict' || headStatus === 'rejected' || headStatus === 'uncertain') {
-      dispatchedRef.current.delete(item.id);
+    if (headStatus === 'waiting' && barrierFree) submitItem(item);
+    if (headStatus === 'waiting' || headStatus === 'idle' || headStatus === 'pending') return;
+    dispatchedRef.current.delete(item.id);
+    if (headStatus !== 'settled') {
       saveFailedRef.current = true;
-      if (item.kind === 'mutation' && headStatus !== 'conflict') {
-        resetFailuresRef.current.push(item.mutation);
+      if (item.kind === 'mutation') {
         const outcome = unitOutcome(actor.getSnapshot(), item.id);
-        setModuleResetError({ kind: headStatus, detail: outcome.kind === 'rejected' ? outcome.detail : undefined });
+        const { id, selector } = item;
+        const label = selector.kind === 'config' ? [selector.unit, selector.entry].filter(Boolean).join(' · ') : selector.kind;
+        const failure: ResetFailure = outcome.kind === 'rejected'
+          ? { id, label, kind: 'rejected', detail: outcome.detail, retry: item }
+          : { id, label, kind: headStatus === 'conflict' ? 'conflict' : 'uncertain' };
+        setResetFailures(previous => [...previous, failure]);
+        actor.send({ type: 'UNIT.DISCARD', identity: id });
+      } else if (headStatus === 'conflict') {
+        const handle = liveHandle(item.id);
+        offerConflict(handle ? {
+          identity: item.id,
+          adopt: () => { handle.current.discard(); dismissConflict(); },
+          retry: () => { handle.current.review(); handle.current.submit(false); dismissConflict(); },
+        } : { identity: item.id, adopt: dismissConflict, retry: dismissConflict });
       }
-      if (headStatus === 'conflict') {
-        if (item.kind === 'unit') {
-          const handle = liveHandle(item.id);
-          offerConflict(handle ? {
-            identity: item.id,
-            adopt: () => { handle.current.discard(); dismissConflict(); },
-            retry: () => { handle.current.review(); handle.current.submit(false); dismissConflict(); },
-          } : { identity: item.id, adopt: dismissConflict, retry: dismissConflict });
-        } else {
-          offerConflict({
-            identity: item.id,
-            adopt: () => {
-              actor.send({ type: 'UNIT.DISCARD', identity: item.id });
-              stageModuleReset(undefined);
-              setConflict(undefined);
-            },
-            retry: () => {
-              dismissConflict();
-              setQueue(current => [item, ...current]);
-              submitItem(item);
-            },
-          });
-        }
-      }
-      setQueue(rest);
-      if (rest.length) submitItem(rest[0]); else finishSave();
     }
-  }, [actor, headStatus, barrierFree, submitItem, finishSave, liveHandle, offerConflict, dismissConflict, stageModuleReset]);
+    setQueue(rest);
+    if (rest.length) submitItem(rest[0]); else finishSave(item.kind === 'mutation');
+  }, [actor, headStatus, barrierFree, submitItem, finishSave, liveHandle, offerConflict, dismissConflict]);
 
   const savePage = useCallback(() => {
-    if (saveActiveRef.current || localSavingRef.current) return;
+    if (moduleResetPending || saveActiveRef.current || localSavingRef.current) return;
     if (localBeforeSaveRef.current?.() === false) return;
-    resetFailuresRef.current = [];
     saveFailedRef.current = false;
     saveActiveRef.current = true;
-    setModuleResetError(undefined);
     const units = actor.getSnapshot().context.units;
     const items: (typeof queue)[number][] = [];
     for (const identity of handles.current.keys()) {
       const ref = units[identity];
       if (ref && ref.getSnapshot().context.draft !== undefined) items.push({ kind: 'unit', id: identity });
-    }
-    const stagedReset = moduleResetRef.current;
-    if (stagedReset?.length) {
-      stagedReset.forEach(mutation => {
-        items.push({ kind: 'mutation', id: JSON.stringify(mutation), mutation, selector: revisionSelector(mutation) });
-      });
-      stageModuleReset(undefined);
     }
     dispatchedRef.current.clear();
     pendingConflictsRef.current = [];
@@ -295,28 +269,17 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
     if (!items.length) { finishSave(); return; }
     setQueue(items);
     submitItem(items[0]);
-  }, [actor, submitItem, finishSave, stageModuleReset]);
-
-  const discardDrafts = useCallback(() => {
-    for (const handle of [...[...handles.current.values()].flatMap(set => [...set]), ...detached.current.values()]) handle.current.discard();
-    localCancelRef.current?.();
-    setGeneration(generation => generation + 1);
-  }, []);
+  }, [actor, submitItem, finishSave, moduleResetPending]);
 
   const cancelPage = useCallback(() => {
     discardDrafts();
     dispatchedRef.current.clear();
-    for (const mutation of [...(moduleResetRef.current ?? []), ...resetFailuresRef.current]) {
-      actor.send({ type: 'UNIT.DISCARD', identity: JSON.stringify(mutation) });
-    }
-    resetFailuresRef.current = [];
+    setResetFailures([]);
     setQueue([]);
     saveActiveRef.current = false;
     pendingConflictsRef.current = [];
     setConflict(undefined);
-    setModuleResetError(undefined);
-    stageModuleReset(undefined);
-  }, [actor, discardDrafts, stageModuleReset]);
+  }, [discardDrafts]);
 
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -403,28 +366,42 @@ export function PageTransactionProvider({ children, onAllSaved }: { children: Re
   }, []);
   const [footerLeading, setFooterLeading] = useState<ReactNode>();
 
+  // A confirmed reset owns its own batch. Page Save never consumes removals.
+  const startReset = useCallback((items: ResetItem[], remaining: ResetFailure[]) => {
+    if (!items.length || saveActiveRef.current || localSavingRef.current || !admitsSourceMutation(actor.getSnapshot().context)) return;
+    saveActiveRef.current = true;
+    saveFailedRef.current = remaining.length > 0;
+    pendingConflictsRef.current = [];
+    setConflict(undefined);
+    setResetFailures(remaining);
+    setQueue(items);
+    submitItem(items[0]);
+  }, [actor, submitItem]);
+
+  const resetModule = useCallback((mutations: readonly SourceMutation[]) => {
+    if (moduleResetPending) return;
+    // A reset must not replace the editor's draft before the batch succeeds.
+    startReset(mutations.map(mutation => ({
+      kind: 'mutation', id: 'reset:' + JSON.stringify(mutation), mutation, selector: revisionSelector(mutation),
+    })), []);
+  }, [moduleResetPending, startReset]);
+
   const retryModuleReset = useCallback(() => {
-    setModuleResetError(undefined);
-    savePage();
-  }, [savePage]);
+    startReset(resetFailures.flatMap(failure => failure.kind === 'rejected' ? [failure.retry] : []),
+      resetFailures.filter(failure => failure.kind !== 'rejected'));
+  }, [resetFailures, startReset]);
 
   const abandonModuleReset = useCallback(() => {
-    for (const mutation of [...(moduleResetRef.current ?? []), ...resetFailuresRef.current]) {
-      actor.send({ type: 'UNIT.DISCARD', identity: JSON.stringify(mutation) });
-    }
-    resetFailuresRef.current = [];
-    setModuleResetError(undefined);
-    stageModuleReset(undefined);
-  }, [actor, stageModuleReset]);
+    if (!saveActiveRef.current && admitsSourceMutation(actor.getSnapshot().context)) setResetFailures([]);
+  }, [actor]);
 
-  const moduleResetPending = Boolean(moduleReset?.length) || queue.some(item => item.kind === 'mutation');
   const transaction: PageTransaction = useMemo(() => ({
-    dirty, saving, generation, setModuleReset: stageModuleReset, moduleResetPending, discardDrafts,
-    savePage, cancelPage, conflict, moduleResetError, retryModuleReset, abandonModuleReset,
+    dirty, saving, generation, resetModule, moduleResetPending, discardDrafts,
+    savePage, cancelPage, conflict, resetFailures, resetReady, retryModuleReset, abandonModuleReset,
     register, reportDraft, setLocal: setLocalEntry,
     footerLeading, setFooterLeading,
-  }), [dirty, saving, generation, stageModuleReset, moduleResetPending, discardDrafts, savePage, cancelPage,
-    conflict, moduleResetError, retryModuleReset, abandonModuleReset, register, reportDraft, setLocalEntry, footerLeading]);
+  }), [dirty, saving, generation, resetModule, moduleResetPending, discardDrafts, savePage, cancelPage,
+    conflict, resetFailures, resetReady, retryModuleReset, abandonModuleReset, register, reportDraft, setLocalEntry, footerLeading]);
   return <PageTransactionContext.Provider value={transaction}>{children}</PageTransactionContext.Provider>;
 }
 
@@ -439,7 +416,7 @@ export function PageTransactionFooter({ leading, status, cancelAlwaysEnabled = f
   if (!page) return null;
   const conflict = page.conflict;
   const footerLeading = leading || page.footerLeading ? <>{leading}{page.footerLeading}</> : undefined;
-  return <SettingsPageFooter dirty={page.dirty} cancelEnabled={cancelAlwaysEnabled} saving={page.saving} leading={footerLeading}
+  return <SettingsPageFooter dirty={page.dirty && !page.moduleResetPending} cancelEnabled={cancelAlwaysEnabled || page.moduleResetPending} saving={page.saving} leading={footerLeading}
     status={conflict ? <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-destructive-foreground">
       {tx('settings:unsaved.save-conflict')}
       <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
