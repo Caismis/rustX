@@ -67,8 +67,9 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
     reportCatalogState.current?.({ status: catalogStatus, authority: catalogAuthority, clientAuthority });
   }, [catalogAuthority, catalogStatus, clientAuthority]);
   const listed = effective?.skills ?? [];
-  const skills = scope === 'workspace' && global && !global.error
-    ? [...listed.filter(skill => skill.provenance.source === 'workspace'), ...global.skills]
+  const globalRows = scope === 'workspace' && global && !global.error ? global.skills : undefined;
+  const skills = globalRows
+    ? [...listed.filter(skill => skill.provenance.source === 'workspace'), ...globalRows]
     : listed;
   const descriptors = new Map(skills.map(skill => [rowKey(skill.provenance.source, skill.catalog.name), skill]));
   const skillNames = sourceReading ? undefined : defaultEnabledSkillNames(effective);
@@ -98,6 +99,7 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
   const renderCard = (row: typeof matches[number]) => {
     const key = rowKey(row.owner, row.name);
     const skill = descriptors.get(key);
+    const fromGlobalList = row.owner === 'user' && globalRows !== undefined;
     const display = skill?.display;
     const operationRevision = skill?.operation_revision;
     const name = display?.authored.display_name ?? row.name;
@@ -131,7 +133,8 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
       diagnostic={row.diagnostics[0]} onOpen={() => setPreview({ key, identity: skillPreviewIdentity(skill) })} controls={controls}>
       {active && preview?.key === key && <SkillPreview identity={preview.identity} client={client} name={row.name} title={name} display={display}
         scope={row.owner === 'user' ? tx('resources:scope.global') : workspaceLabel ?? tx('resources:scope.workspace')}
-        target={row.owner === 'user' ? userTarget : target} executionSession={row.owner === 'workspace' ? executionSession : undefined}
+        target={fromGlobalList ? userTarget : target} executionSession={fromGlobalList ? undefined : executionSession}
+        observation={skill?.operation_revision ? undefined : fromGlobalList ? globalRows : effective?.skills}
         controls={<fieldset disabled={bodyDisabled} className="flex min-w-0 flex-wrap items-center justify-end gap-1 border-0 m-0 p-0">{controls}</fieldset>}
         close={() => setPreview(undefined)} />}
     </CatalogItem>;

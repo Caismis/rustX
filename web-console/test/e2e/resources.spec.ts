@@ -1027,3 +1027,26 @@ test('skill preview keeps long instructions scrollable and copies the full path 
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(join(root, 'code-review/SKILL.md'));
   } finally { await fixture.stop(false); }
 });
+
+test('an open standalone skill reloads a changed body after the catalog refreshes', async ({page}) => {
+  const fixture = await startDogfood();
+  try {
+    const root = join(fixture.directory, 'home/rustx/.agents/skills');
+    mkdirSync(root, {recursive: true});
+    const file = join(root, 'guide.md');
+    const header = '---\nname: guide\ndescription: Standalone guide.\n---\n';
+    writeFileSync(file, header + 'First instructions.');
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    const skills = await openResourceModule(page, 'skills', 'Global');
+    await skills.getByRole('button', {name: 'guide', exact: true}).click();
+    const preview = page.getByRole('dialog', {name: 'guide', exact: true});
+    await expect(preview).toContainText('First instructions.');
+    writeFileSync(file, header + 'Fresh instructions.');
+    await preview.getByRole('switch').click();
+    await expect(preview).toContainText('Fresh instructions.', {timeout: 5000});
+    await expect(preview).not.toContainText('First instructions.');
+    await expect(preview.getByRole('switch')).not.toBeChecked();
+  } finally { await fixture.stop(false); }
+});

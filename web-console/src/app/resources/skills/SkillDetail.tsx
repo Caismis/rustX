@@ -52,10 +52,14 @@ export function skillPreviewIdentity(skill?: SkillDescriptor) {
     provenance.plugin, metadata_revision, operation_revision, display?.revision]);
 }
 
-function useSkillContent({ client, target, executionSession, name }: SkillRead, expected?: string) {
+// A standalone file has no package revision. Each completed list publishes a
+// new array, even when the frontmatter is identical and only the body changed.
+type CatalogObservation = readonly SkillDescriptor[];
+
+function useSkillContent({ client, target, executionSession, name }: SkillRead, expected?: string, observation?: CatalogObservation) {
   const tx = useTranslation();
   const [changed, setChanged] = useState(false);
-  const [content, setContent] = useState<{ text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
+  const [content, setContent] = useState<{ observation?: CatalogObservation; text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
   const [error, setError] = useState('');
   const directory = target.kind === 'workspace' ? target.directory : undefined;
   useEffect(() => {
@@ -79,23 +83,23 @@ function useSkillContent({ client, target, executionSession, name }: SkillRead, 
         revision = content.revision;
         if (content.next_offset == null) {
           const { location, description } = content.skill.catalog;
-          setContent({ text: splitFrontmatter(text)?.body ?? text, path: location, description, owner: content.skill.provenance.source, plugin: content.skill.provenance.plugin });
+          setContent({ observation, text: splitFrontmatter(text)?.body ?? text, path: location, description, owner: content.skill.provenance.source, plugin: content.skill.provenance.plugin });
           return;
         }
         offset = content.next_offset;
       } while (current());
     })().catch(error => { if (current()) setError(String(error)); });
     return () => { alive = false; };
-  }, [client, directory, executionSession, name, expected]);
+  }, [client, directory, executionSession, name, expected, observation]);
 
-  return { content, error: changed ? tx('resources:skills.preview-changed') : error };
+  return { content: content?.observation === observation ? content : undefined, error: changed ? tx('resources:skills.preview-changed') : error };
 }
 
-export function SkillPreview({ identity, title, scope, display, controls, close, ...read }: SkillRead & {
-  identity: string; title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
+export function SkillPreview({ identity, observation, title, scope, display, controls, close, ...read }: SkillRead & {
+  identity: string; observation?: CatalogObservation; title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
 }) {
   const tx = useTranslation();
-  const { content, error } = useSkillContent(read, identity);
+  const { content, error } = useSkillContent(read, identity, observation);
   const { copied, onCopy } = useCopyFeedback(content?.path ?? '');
   const copyLabel = tx(copied ? 'trajectory:copied' : 'trajectory:copy.copy-path');
   return <Modal open headless title={title} onClose={close} className="w-[min(580px,100%)]! gap-4! rounded-2xl! p-4! sm:p-6!">
