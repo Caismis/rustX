@@ -1250,13 +1250,29 @@ pub enum Method {
         model: crate::model::catalog::ModelRef,
         source: crate::local_runtime::model_probe::ModelProbeSource,
     },
-    /// Read a redacted Workspace MCP document from its authenticated Client.
     #[serde(rename = "hooks/list")]
     HooksList {
         target: crate::local_runtime::configuration::settings::SourceTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         execution_session: Option<crate::local_runtime::session::SessionId>,
     },
+    #[serde(rename = "hooks/read")]
+    HooksRead {
+        id: String,
+        target: crate::local_runtime::configuration::settings::SourceTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_session: Option<crate::local_runtime::session::SessionId>,
+    },
+    #[serde(rename = "hooks/write")]
+    HooksWrite {
+        id: String,
+        expected_revision: String,
+        action: crate::runtime::hooks::HookAction,
+        target: crate::local_runtime::configuration::settings::SourceTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_session: Option<crate::local_runtime::session::SessionId>,
+    },
+    /// Read a redacted Workspace MCP document from its authenticated Client.
     #[serde(rename = "mcp/sourceRead")]
     McpSourceRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1594,6 +1610,7 @@ impl Method {
             | Self::ConversationWorkflowRunSnapshotChunk { .. }
             | Self::ConversationWorkflowTraceNode { .. }
             | Self::HooksList { .. }
+            | Self::HooksRead { .. }
             | Self::McpSourceRead { .. }
             | Self::McpProbe { .. }
             | Self::SettingsRead { .. }
@@ -1621,6 +1638,7 @@ impl Method {
             | Self::DeliveryCancel { .. }
             | Self::SessionUploadPrepare { .. }
             | Self::SessionSwitchNode { .. }
+            | Self::HooksWrite { .. }
             | Self::ModelProbe { .. }
             | Self::ModelSet { .. }
             | Self::ModelSelect { .. }
@@ -2279,6 +2297,12 @@ pub enum MethodResult {
     ModelProbe {
         outcome: crate::local_runtime::model_probe::ModelProbeOutcome,
     },
+    HookDetail {
+        rule: crate::runtime::hooks::HookRule,
+        revision: String,
+        grant: Option<crate::runtime::hooks::WorkspaceHookGrant>,
+    },
+    HookWritten,
     HookCatalog { rules:Vec<crate::runtime::hooks::CatalogRule> },
     McpSource {
         authority: WorkspaceCatalogAuthority,

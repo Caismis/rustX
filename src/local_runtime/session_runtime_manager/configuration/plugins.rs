@@ -169,7 +169,7 @@ impl SessionRuntimeManager {
         if membership && let Ok((revision, document)) = result {
             return Ok(self.publish_membership(&mut application, target, revision, document));
         }
-        self.finish_plugin_transaction(
+        self.finish_source_transaction(
             target,
             endpoint.is_some(),
             application,
@@ -381,7 +381,7 @@ impl SessionRuntimeManager {
                 .and_then(|inventory| inventory.directory_revision)
                 .ok_or(SettingsError::Committed)
         });
-        self.finish_plugin_transaction(
+        self.finish_source_transaction(
             target,
             endpoint.is_some(),
             application.unwrap_or_else(|| self.applications.lock()),
@@ -390,7 +390,7 @@ impl SessionRuntimeManager {
         .map(|receipt| (receipt, diagnostics))
     }
 
-    pub(super) fn finish_plugin_transaction(
+    pub(super) fn finish_source_transaction(
         &self,
         target: &SourceTarget,
         bound_source: bool,
@@ -603,7 +603,7 @@ impl SessionRuntimeManager {
                 session.view.settings_revision
             });
             if force || release_changed {
-                self.finish_plugin_transaction(
+                self.finish_source_transaction(
                     &source,
                     source_endpoint.is_some(),
                     self.applications.lock(),
@@ -634,7 +634,7 @@ impl SessionRuntimeManager {
                 )?;
             }
             if force || release_changed {
-                self.finish_plugin_transaction(
+                self.finish_source_transaction(
                     &source,
                     source_endpoint.is_some(),
                     self.applications.lock(),

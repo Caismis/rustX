@@ -841,6 +841,29 @@ mod tests {
     }
 
     #[test]
+    fn hook_editor_preserves_fractional_deadlines_and_literal_mcp_arguments() {
+        use crate::app_server::protocol::{Request, Response};
+        let rule = serde_json::json!({
+            "id":"audit","enabled":false,"phase":"stop","deadline_seconds":"1.125",
+            "handler":{"type":"mcp_tool","server":"audit","tool":"record",
+                "arguments":{"deadline_seconds":12,"value":"001"}}
+        });
+        let save = serde_json::json!({
+            "jsonrpc":"2.0","id":"save","method":"hooks/write",
+            "params":{"target":{"kind":"user"},"id":"audit","expected_revision":"",
+                "action":{"kind":"save","rule":rule}}
+        });
+        let request: Request = serde_json::from_value(save.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), save);
+        let detail = serde_json::json!({
+            "jsonrpc":"2.0","id":"read","result":{"type":"hook_detail",
+                "rule":rule,"revision":"v1","grant":null}
+        });
+        let response: Response = serde_json::from_value(detail.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), detail);
+    }
+
+    #[test]
     fn command_timeout_precision_is_checked_before_json_rounding() {
         let request = |value: &str| {
             format!(

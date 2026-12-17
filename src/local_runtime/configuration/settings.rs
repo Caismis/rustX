@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod hook_editor;
 mod transfer;
 pub use transfer::{ResourceTransfer, TransferOperation, TransferRejection};
 
@@ -1451,6 +1452,7 @@ impl UserConfigManager {
                         Some(catalog),
                         crate::runtime::hooks::HookHandler::McpTool { server, .. },
                     ) = (&user_mcp, &rule.handler)
+                        && rule.enabled
                         && !catalog.definitions.get(server).is_some_and(Result::is_ok)
                     {
                         row.status = crate::runtime::hooks::CatalogStatus::HandlerUnavailable;

@@ -88,7 +88,28 @@ fn has_scoped_rule(policy: &CurrentRuntimeConfig, frozen: &HookRule) -> bool {
     policy
         .hooks
         .iter()
-        .any(|rule| rule.workspace == frozen.workspace && rule.id == frozen.id)
+        .any(|rule| rule.enabled && rule.workspace == frozen.workspace && rule.id == frozen.id)
+}
+
+fn command_digest(operation: &CommandOperation, rule: &HookRule) -> String {
+    fingerprint(&(&operation.target, rule.workspace, rule))
+}
+
+pub(crate) async fn inspect_command_digest(
+    scope: &SessionExecutionScope,
+    credentials: &CredentialSnapshot,
+    workspace: &std::path::Path,
+    rule: &HookRule,
+) -> Option<String> {
+    let deadline = Instant::now()
+        + rule
+            .deadline_seconds
+            .duration()
+            .min(Duration::from_secs(3600));
+    let operation = CommandOperation::prepare(scope, &rule.handler, credentials, deadline)
+        .await
+        .ok()?;
+    (operation.target.workspace == workspace).then(|| command_digest(&operation, rule))
 }
 
 fn has_command_authority(
@@ -215,7 +236,7 @@ impl LifecycleHooks {
                     .await
                 {
                     Ok(operation) => {
-                        let digest = fingerprint(&(&operation.target, rule.workspace, rule));
+                        let digest = command_digest(&operation, rule);
                         if grant.is_some_and(|grant| {
                             grant.execution_digest != digest
                                 || grant.workspace != operation.target.workspace
@@ -324,7 +345,8 @@ impl LifecycleHooks {
         let mut rules = Vec::new();
         for input in inputs {
             for rule in policy.hooks.iter().filter(|r| {
-                r.phase == identity.phase
+                r.enabled
+                    && r.phase == identity.phase
                     && r.matches_tool(input.tool_id.as_ref(), input.builtin_name.as_deref())
             }) {
                 let revision = fingerprint(rule);
@@ -444,7 +466,7 @@ impl LifecycleHooks {
                 Ok(op) => op,
                 Err(outcome) => return outcome.into(),
             };
-        let actual = fingerprint(&(&operation.target, authored.workspace, &authored));
+        let actual = command_digest(&operation, &authored);
         let expected = rule.target["digest"]
             .as_str()
             .or_else(|| rule.target["grant_digest"].as_str());
@@ -855,15 +877,14 @@ mod tests {
             let client = ExecutionFixture::new(workspace.path());
             let mut policy = (*start_policy(10000)).clone();
             policy.hooks[0].workspace = true;
-            let operation = CommandOperation::prepare(
+            let digest = inspect_command_digest(
                 &client.scope,
-                &policy.hooks[0].handler,
                 &CredentialSnapshot::default(),
-                Instant::now() + Duration::from_secs(10),
+                workspace.path(),
+                &policy.hooks[0],
             )
             .await
             .unwrap();
-            let digest = fingerprint(&(&operation.target, true, &policy.hooks[0]));
             policy.hook_grants.push(super::super::WorkspaceHookGrant {
                 workspace: workspace.path().into(),
                 rule_id: "open".into(),
@@ -947,6 +968,11 @@ mod tests {
             None,
             workspace.path().into(),
         );
+        let mut disabled = (*policy).clone();
+        disabled.hooks[0].enabled = false;
+        creation.publish(Arc::new(disabled));
+        assert!(!creation.reserve_start(&id, &db).await.unwrap());
+        creation.publish(policy.clone());
         assert!(creation.reserve_start(&id, &db).await.unwrap());
         assert!(!workspace.path().join("session-starts").exists());
         store

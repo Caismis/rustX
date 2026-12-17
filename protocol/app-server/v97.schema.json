@@ -11894,6 +11894,50 @@
         {
           "type": "object",
           "properties": {
+            "rule": {
+              "$ref": "#/$defs/HookRule"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "grant": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkspaceHookGrant"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "hook_detail"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "rule",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "hook_written"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "rules": {
               "type": "array",
               "items": {
@@ -31734,6 +31778,9 @@
     "HookRule": {
       "type": "object",
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
@@ -33022,6 +33069,12 @@
     "CatalogRule": {
       "type": "object",
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        },
         "id": {
           "type": "string"
         },
@@ -33053,6 +33106,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "revision",
         "id",
         "phase",
         "handler",
@@ -33071,6 +33125,7 @@
     "CatalogStatus": {
       "type": "string",
       "enum": [
+        "disabled",
         "active",
         "missing_grant",
         "verification_required",
@@ -44145,7 +44200,6 @@
           ]
         },
         {
-          "description": "Read a redacted Workspace MCP document from its authenticated Client.",
           "type": "object",
           "properties": {
             "method": {
@@ -44181,6 +44235,93 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "hooks/read"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "hooks/write"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "expected_revision": {
+                  "type": "string"
+                },
+                "action": {
+                  "$ref": "#/$defs/HookAction"
+                },
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "expected_revision",
+                "action",
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "Read a redacted Workspace MCP document from its authenticated Client.",
           "type": "object",
           "properties": {
             "method": {
@@ -46307,6 +46448,74 @@
       "additionalProperties": false,
       "required": [
         "user_revision"
+      ]
+    },
+    "HookAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "rule": {
+              "$ref": "#/$defs/HookRule"
+            },
+            "kind": {
+              "type": "string",
+              "const": "save"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "delete"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "set_enabled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "enabled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "$ref": "#/$defs/WorkspaceHookGrant"
+            },
+            "kind": {
+              "type": "string",
+              "const": "authorize"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
       ]
     },
     "OauthAction": {
