@@ -200,7 +200,12 @@ impl UserConfigManager {
         };
         if let Some(rule) = &mut source.rule {
             rule.workspace = workspace;
-            rule.document = Some(source.path.clone());
+            rule.document = Some(if !workspace && source.inline.is_none() {
+                super::super::capture::normalize_missing(&source.path)
+                    .map_err(|_| SettingsError::Invalid)?
+            } else {
+                source.path.clone()
+            });
             rule.document_revision = Some(source.revision.clone());
         }
         Ok(source)
@@ -216,7 +221,7 @@ impl UserConfigManager {
             .hook_source(target, bound, id)?
             .rule
             .ok_or(SettingsError::Invalid)?;
-        let revision = rule.catalog(target, &[]).revision;
+        let revision = rule.editor_revision();
         Ok((rule, revision))
     }
 
@@ -232,7 +237,7 @@ impl UserConfigManager {
         let actual = source
             .rule
             .as_ref()
-            .map_or_else(String::new, |rule| rule.catalog(target, &[]).revision);
+            .map_or_else(String::new, HookRule::editor_revision);
         if actual != expected_revision {
             return Err(conflict(target, expected_revision, actual));
         }
@@ -351,6 +356,50 @@ mod tests {
             .write_hook(&target, None, "gate", &revision, HookAction::Delete)
             .unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn hook_editor_rejects_stale_writes_after_identical_source_moves() {
+        let (_root, manager) = fixture();
+        let target = SourceTarget::User;
+        let save = || HookAction::Save { rule: rule() };
+        manager
+            .write_hook(&target, None, "gate", "", save())
+            .unwrap();
+        let (file_rule, file_revision) = manager.read_hook(&target, None, "gate").unwrap();
+        let file = file_rule.document.as_ref().unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        let config = manager.config_path(&target);
+        let inline = encode(RuntimeLayer {
+            hooks: Some(vec![rule()]),
+            ..Default::default()
+        })
+        .unwrap();
+        let check = |stale: &str| {
+            for action in [save(), HookAction::Delete] {
+                assert!(matches!(
+                    manager.write_hook(&target, None, "gate", stale, action),
+                    Err(SettingsError::Conflict { .. })
+                ));
+            }
+        };
+        std::fs::remove_file(file).unwrap();
+        std::fs::write(&config, &inline).unwrap();
+        check(&file_revision);
+        assert_eq!(std::fs::read(&config).unwrap(), inline);
+        let (inline_rule, inline_revision) = manager.read_hook(&target, None, "gate").unwrap();
+        assert_eq!(
+            manager.hook_catalog(&target, None).unwrap().0[0].revision,
+            inline_revision
+        );
+        assert_eq!(
+            crate::runtime::hooks::lifecycle::fingerprint(&file_rule),
+            crate::runtime::hooks::lifecycle::fingerprint(&inline_rule)
+        );
+        std::fs::remove_file(config).unwrap();
+        std::fs::write(file, &bytes).unwrap();
+        check(&inline_revision);
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
     }
 
     #[test]

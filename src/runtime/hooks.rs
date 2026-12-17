@@ -174,6 +174,14 @@ pub struct CatalogRule {
 }
 
 impl HookRule {
+    pub(crate) fn editor_revision(&self) -> String {
+        let source = self
+            .document
+            .as_ref()
+            .map(|path| path.as_os_str().as_encoded_bytes());
+        lifecycle::fingerprint(&(source, self))
+    }
+
     pub(crate) fn catalog(
         &self,
         target: &crate::local_runtime::configuration::settings::SourceTarget,
@@ -199,7 +207,7 @@ impl HookRule {
         };
         CatalogRule {
             enabled: self.enabled,
-            revision: lifecycle::fingerprint(self),
+            revision: self.editor_revision(),
             id: self.id.clone(),
             phase: self.phase,
             handler,

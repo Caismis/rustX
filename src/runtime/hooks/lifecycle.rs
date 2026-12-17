@@ -165,7 +165,7 @@ impl LifecycleHooks {
         self.verified.write().expect("hook authorization").insert(
             scoped_id(rule),
             VerifiedTarget {
-                rule_revision: fingerprint(rule),
+                rule_revision: rule.editor_revision(),
                 grant_revision: fingerprint(&policy.hook_grants),
                 binding,
                 status,

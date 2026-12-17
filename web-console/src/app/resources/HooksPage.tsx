@@ -32,7 +32,7 @@ type Dialog =
 type StatusFilter = 'all' | 'active' | 'disabled';
 
 function switchedOn(row: CatalogRule) {
-  return row.status === 'active' || row.status === 'verification_required' || row.status === 'handler_unavailable';
+  return row.enabled ?? true;
 }
 
 export function HooksPage({ client, session }: Props) {
@@ -173,9 +173,7 @@ export function HooksPage({ client, session }: Props) {
     }
   }
   function toggle(row: CatalogRule) {
-    if (row.source === 'workspace' && ['missing_grant', 'target_changed'].includes(row.status)) {
-      void open(row, 'authorize');
-    } else void write(row.id, row.revision, { kind: 'set_enabled', enabled: !switchedOn(row) });
+    void write(row.id, row.revision, { kind: 'set_enabled', enabled: !switchedOn(row) });
   }
   const feedback = error && (
     <Alert variant="error" role="alert">
@@ -335,7 +333,7 @@ export function HooksPage({ client, session }: Props) {
                               <FileTextIcon />
                               {tx('resources:hooks.view')}
                             </MenuItem>
-                            {rule.status === 'verification_required' && (
+                            {rule.source === 'workspace' && switchedOn(rule) && rule.status !== 'active' && (
                               <MenuItem onClick={() => void open(rule, 'authorize')}>{tx('resources:hooks.review')}</MenuItem>
                             )}
                             <MenuSeparator />

@@ -37,8 +37,8 @@ it('drops a previous Session catalog reply and issues only read requests when op
   await act(async () => pending.get('second')!(result('second-rule')));
   const rule = screen.getByRole('button', { name: 'second-rule' });
   expect(rule).toBeTruthy();
-  expect(screen.getByRole('switch', { name: 'second-rule' }).getAttribute('aria-checked')).toBe('false');
-  expect(screen.getByText('Disabled · User grant required')).toBeTruthy();
+  expect(screen.getByRole('switch', { name: 'second-rule' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByText('Approval required')).toBeTruthy();
   expect(subject.request.mock.calls.every(([request]) => request.method === 'hooks/list')).toBe(true);
 });
 
@@ -107,7 +107,7 @@ it('retains arguments and both handler drafts after a rejected create', async ()
   expect(screen.getByDisplayValue('audit')).toBeTruthy();
 });
 
-it('requires explicit authorization and waits for the refreshed catalog before showing activation', async () => {
+it('reviews workspace authorization from the menu independently of the switch', async () => {
   const grant = { workspace: '/project', rule_id: 'verify', execution_digest: 'digest' };
   const subject = cfg3Client(async (operation) => {
     if (operation.method === 'hooks/list')
@@ -135,8 +135,9 @@ it('requires explicit authorization and waits for the refreshed catalog before s
     return { type: 'hook_written' };
   });
   render(<HooksPage client={subject.client} session={{ id: 'first', cwd: '/project' }} />);
-  fireEvent.click(await screen.findByRole('switch'));
-  const confirm = await screen.findByRole('button', { name: 'Allow and enable' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Actions for verify' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Review authorization' }));
+  const confirm = await screen.findByRole('button', { name: 'Allow' });
   expect(subject.request.mock.calls).toHaveLength(2);
   fireEvent.click(confirm);
   await waitFor(() => expect(subject.request.mock.calls).toHaveLength(4));
@@ -144,7 +145,7 @@ it('requires explicit authorization and waits for the refreshed catalog before s
     method: 'hooks/write',
     params: { id: 'verify', execution_session: 'first', expected_revision: 'v1', action: { kind: 'authorize', grant } },
   });
-  expect((await screen.findByRole('switch')).getAttribute('aria-checked')).toBe('false');
+  expect((await screen.findByRole('switch')).getAttribute('aria-checked')).toBe('true');
 });
 
 it('drops a delayed detail even after switching away and back to the original workspace', async () => {
@@ -185,7 +186,7 @@ it('drops a delayed detail even after switching away and back to the original wo
   expect(await screen.findByRole('button', { name: 'verify' })).toBeTruthy();
 });
 
-it('disables a granted rule that still needs invocation-time verification', async () => {
+it.each(['missing_grant', 'target_changed', 'verification_required'] as const)('pauses a %s rule without granting access', async (status) => {
   const subject = cfg3Client(async (operation) => {
     if (operation.method === 'hooks/write') return { type: 'hook_written' };
     return {
@@ -198,7 +199,7 @@ it('disables a granted rule that still needs invocation-time verification', asyn
           source: 'workspace',
           source_file: '/project/review.hook.toml',
           revision: 'v1',
-          status: 'verification_required',
+          status,
         },
       ],
     };
