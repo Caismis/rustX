@@ -941,3 +941,56 @@ fn plugin_invalid_exclusion_records_do_not_replace_settings() {
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 }
+
+#[test]
+fn plugin_session_pin_keeps_policy_during_workspace_pause() {
+    let f = Fixture::new();
+    let (manager, mut input) = f.request.session_input(&f.host).unwrap();
+    install_mcp_plugin(
+        &f.host.home_directory.join("rustx/.agents"),
+        "kit",
+        &["one", "two"],
+    );
+    configuration(
+        &f,
+        json!({"kit":{"enabled":true,"disabled_resources":["skill:review"],
+        "mcp":{"two":{"tools":{"inspect":{"permissions":{"plan":"deny","automatic":"ask","full_access":"allow"}}}}}}}),
+    );
+    let initial = manager.resolve_session(&input).unwrap();
+    let global = initial.plugin_bindings.enabled().next().unwrap();
+    assert!(global.mcp["two"].tools.contains_key("inspect"));
+    input.authoring.session_resources = Some(SessionResources {
+        plugins: BTreeMap::from([(
+            key("kit"),
+            SessionPluginOverride::Bind((&global.provenance.reference).into()),
+        )]),
+        ..SessionResources::default()
+    });
+    for paused in [false, true, false] {
+        let mut disabled = vec!["mcp:one"];
+        if paused {
+            disabled.push("package");
+        }
+        f.project(json!({"plugin_packages":{"kit":{"disabled_resources":disabled}}}));
+        let live = manager.resolve_session(&input).unwrap();
+        let pinned = live.plugin_bindings.enabled().next().unwrap();
+        assert_eq!(pinned.mcp, global.mcp);
+        assert!(pinned.disabled_resources.contains("skill:review"));
+        assert!(
+            !live
+                .inspection
+                .definitions
+                .iter()
+                .any(|d| d.name == "kit:review")
+        );
+        assert!(
+            !live
+                .plugin_mcp_servers
+                .contains_key(&crate::tools::mcp::plugin_registration("kit", "one"))
+        );
+        assert!(
+            live.plugin_mcp_servers
+                .contains_key(&crate::tools::mcp::plugin_registration("kit", "two"))
+        );
+    }
+}
