@@ -165,6 +165,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const [mcpFocus, setMcpFocus] = useState<McpFocus>();
   const [resourceFocus, setResourceFocus] = useState<string>();
   const [newAgent, setNewAgent] = useState<{ draft: AgentDraft; origins?: Map<string, string> }>();
+  const [policySlot, setPolicySlot] = useState<HTMLDivElement | null>(null);
   const [skillFocused, setSkillFocused] = useState(false);
   const owner = `${transport.endpoint}|${transport.authorityRevision}`;
   const directory = observation?.target.kind === 'workspace' ? observation.target.directory : undefined;
@@ -433,6 +434,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           <ResourceScopeControls tab={tab} setTab={value => { resetScope(); setTab(value); }} workspaces={workspaces}
             workspace={workspace} pick={id => { resetScope(); setWorkspace(id); }} />
           <div className={catalogCss.controlsRight}>
+            {module === 'skills' && <div ref={setPolicySlot} className="min-w-0" />}
             <CatalogViewSwitch view={view} onChange={setView} />
           </div>
         </div>}
@@ -441,7 +443,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           : sessionCandidate && module === 'skills' ? <SettingsActorContext value={actor}>
             <SourceContext value={authoringConfirmed ? source : undefined}>
               {!skillFocused && authoringConfirmed && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}
-              <ResourceBrowser key={visible ? browserKey : undefined} active={visible} client={client} source={source} target={{ kind: 'workspace', directory: sessionCandidate.cwd }} scope="workspace" revision={revision}
+              <ResourceBrowser policySlot={policySlot} key={visible ? browserKey : undefined} active={visible} client={client} source={source} target={{ kind: 'workspace', directory: sessionCandidate.cwd }} scope="workspace" revision={revision}
                 query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName} executionSession={sessionCandidate.id}
                 openPlugin={openPlugin} bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
                 onCatalogState={observeSkills} onFocusChange={setSkillFocused} bodyDisabled={authoringConfirmed && !!source && !editable} />
@@ -454,7 +456,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
           ) : !available ? <p className={catalogCss.state} role="status">{tx(workspaceId ? 'resources:scope.unavailable' : workspaces.length ? 'resources:scope.required' : 'resources:scope.empty')}</p> : <>
             {!skillFocused && [readError, maintenanceError, convergenceError].filter(Boolean).map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}
             {!source ? <CatalogListSkeleton label={tx('resources:loading')} /> : <SettingsActorContext value={actor}><SourceContext value={source}>
-              {module === 'skills' ? <ResourceBrowser key={workspaceSkills && visible ? browserKey : undefined} active={visible} client={client}
+              {module === 'skills' ? <ResourceBrowser policySlot={policySlot} key={workspaceSkills && visible ? browserKey : undefined} active={visible} client={client}
                 source={source} target={source.target} scope={scope} revision={revision}
                 query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
                 openPlugin={openPlugin} bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
