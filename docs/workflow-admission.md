@@ -27,3 +27,10 @@ Workflow retains its existing language and progression/value/budget/settlement
 owners. The outer Tool is foreground-only and sequential. Cancellation, native
 candidate identity, human Review, bounded loops, terminal uniqueness and durable
 recovery remain unchanged. See [offline authoring](workflow-authoring.md).
+
+### Agent entry checks
+
+Plan denies unelevated Agent entry when either side requires the native
+default. In Automatic, the default requires Auxiliary review. If the other
+side also requires human approval, the runtime rejects entry because a
+single permission cannot enforce both checks.

@@ -370,8 +370,9 @@ it.each([false, true])('keeps independent resource reads when clearing the last 
     tools: [{ name: missing ? 'other' : 'measure', description: 'Measure a drawing', input_schema: { type: 'object' }, result: { type: 'text' as const } }] }] }));
   const reads = new ToolCatalogReads();
   const catalog = reads.scope('user', load);
-  const { writes: write } = await renderEditor(<AgentEditor source={source} target={userSettingsTarget} onClose={noop}
+  const mount = () => renderEditor(<AgentEditor source={source} target={userSettingsTarget} onClose={noop}
     models={[]} profiles={{}} name="reviewer" mcpCatalog={(_, name, owner) => catalog.source(name, owner)} />, { source, context: source });
+  const { writes: write, view } = await mount();
   fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
   const card = within(screen.getByRole('region', { name: id }));
   expect(load).not.toHaveBeenCalled();
@@ -384,9 +385,22 @@ it.each([false, true])('keeps independent resource reads when clearing the last 
   fireEvent.click(screen.getAllByRole('button', { name: /^Save$/ }).find(button => button.closest('[data-settings-footer]'))!);
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { tools: { sources: {
     [id]: missing
-      ? { exposure: 'code_mode', resources: true, selection: ['measure'], tool_exposure: { measure: 'disabled' }, resume_code_tools: ['measure'] }
+      ? { exposure: 'code_mode', resources: true, selection: ['measure'], tool_exposure: { measure: 'disabled' } }
       : { exposure: 'disabled', resume_code_mode: true, selection: ['measure'] },
   } } } }, 'agent-r1'));
+  if (missing) {
+    const saved = write.mock.calls[0][0];
+    if (saved.kind !== 'agent' || !saved.authored) throw new Error('Expected saved agent');
+    view.unmount();
+    source.agents[0].source.authored = saved.authored;
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
+    const reopened = within(screen.getByRole('region', { name: id }));
+    fireEvent.click(reopened.getByRole('button', { name: id }));
+    expect(reopened.getByRole('switch', { name: 'Read resources' }).getAttribute('aria-checked')).toBe('true');
+    expect(reopened.queryByText('measure')).toBeNull();
+    expect(reopened.queryByRole('button', { name: /Remove .*measure/ })).toBeNull();
+  }
 });
 
 it('replaces default model intent on the Models page', async () => {

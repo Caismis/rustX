@@ -482,7 +482,7 @@ Agent can also call it from code. With `code_mode`, only scripts can call it.
 An Agent with Code Mode off cannot call a `code_mode` Workflow. An Agent in
 code-only mode calls either kind from code.
 
-New files record the chosen mode explicitly. Servers before App Server v99
+New files record the chosen mode explicitly. Servers before App Server v98
 reject either value as an unknown field. Restore older files before rollback
 and disable script-only workflows until their restrictions can be enforced.
 

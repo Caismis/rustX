@@ -63,7 +63,11 @@ export function Server({ item, panel, rules, setRules, query }: {
   const exactDraft = !rules && choosingExact && policy.selection === 'all';
   const exact = policy.selection === 'all' ? [] : policy.selection;
   const toolRules = rules?.mcp_tools?.[id];
-  const names = new Set([...listed?.map(tool => tool.name) ?? [], ...exact, ...Object.keys(policy.tool_exposure ?? {}), ...Object.keys(toolRules ?? {})]);
+  // A resource-only Exact grant retains a disabled name to keep the selection nonempty.
+  // Only the live catalog can bring that tool back as an unchecked option.
+  const configured = policy.selection === 'all' ? Object.keys(policy.tool_exposure ?? {})
+    : exact.filter(name => policy.tool_exposure?.[name] !== 'disabled' || policy.resume_code_tools?.includes(name));
+  const names = new Set([...listed?.map(tool => tool.name) ?? [], ...configured, ...Object.keys(toolRules ?? {})]);
   const search = rules && !matches(query, id) ? query : '';
   const visible = [...names].filter(name => matches(search, name));
   if (search && !visible.length) return null;
@@ -108,7 +112,10 @@ export function Server({ item, panel, rules, setRules, query }: {
     const resume_code_tools = policy.resume_code_tools?.filter(tool => tool !== name);
     if (policy.selection === 'all') return save({ ...policy, tool_exposure, resume_code_tools });
     const [first, ...others] = exact.filter(tool => tool !== name);
-    if (!first) return policy.resources ? toggle(name, false) : removePolicy();
+    if (!first) {
+      if (!policy.resources) return removePolicy();
+      return save({ ...policy, resume_code_tools, tool_exposure: setKey(tool_exposure, name, 'disabled') });
+    }
     save({ ...policy, tool_exposure, resume_code_tools, selection: [first, ...others] });
   };
   const active = on(policy.exposure);

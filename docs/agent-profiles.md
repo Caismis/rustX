@@ -201,12 +201,27 @@ not sandbox the shared Workspace.
 ## Upgrading agent profiles
 
 Before upgrading to App Server v99, back up the User and Workspace agent
-files and their corresponding `rustx.toml` files. In `exceptions.native`,
-`exceptions.mcp`, `exceptions.mcp_tools.<server>` and `exceptions.plugins`,
-replace `true` with `"direct"` and `false` with `"disabled"`. Choose
-`"code_mode"` for grants that must only be callable by scripts. Skill and
-hook exceptions remain booleans. Review these choices before starting the
-new Server. It rejects the old boolean tool and plugin exceptions.
+files and their corresponding `rustx.toml` files. Record each agent's effective
+routes in every workspace that uses it. The new Server rejects Boolean values
+in `exceptions.native`, `exceptions.mcp`, `exceptions.mcp_tools.<server>` and
+`exceptions.plugins`. Skill and hook exceptions remain booleans.
+
+Replace `false` with `"disabled"`. For `true`, keep `"code_mode"` if the old
+grant allowed only scripts. Use `"direct"` only where direct calls were already
+available. If the route depends on the workspace, remove redundant exceptions
+to keep following the parent. Leave uncertain grants disabled until reviewed.
+
+For example, a Hybrid child inherited script-only access to Read and the
+`docs` MCP server. Its old `true` exceptions kept those restrictions. Preserve
+both routes with the following settings.
+
+```toml
+[exceptions.native]
+read = "code_mode"
+
+[exceptions.mcp]
+docs = "code_mode"
+```
 
 To roll back, stop the Server and restore the matching configuration backup
 and clients together. Older builds cannot express script-only exceptions or

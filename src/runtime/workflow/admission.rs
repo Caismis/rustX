@@ -15,7 +15,7 @@ pub(super) fn effective_agent_entry_resource_permissions(
 ) -> Option<ResourcePermissionSet> {
     use crate::runtime::permission::{
         BuiltinPermissionAction, BuiltinToolKind, ExecutionPermissionMode as Mode,
-        ResourcePermissionValue::{Default, Deny},
+        ResourcePermissionValue::{Ask, Default, Deny},
         builtin_action_for, stricter_resource_permission,
     };
     let Some(node) = node else { return profile };
@@ -23,14 +23,15 @@ pub(super) fn effective_agent_entry_resource_permissions(
     let restrict = |mode| {
         let baseline = profile.for_mode(mode);
         let requested = node.for_mode(mode);
-        // Workflow Agent entry never supplies an elevation reason.
-        if (baseline == Default || requested == Default)
-            && builtin_action_for(BuiltinToolKind::ExternalOrDelegated, mode)
-                == BuiltinPermissionAction::Elevate
-        {
-            Deny
-        } else {
-            stricter_resource_permission(baseline, requested)
+        let ((Default, other) | (other, Default)) = (baseline, requested) else {
+            return stricter_resource_permission(baseline, requested);
+        };
+        match builtin_action_for(BuiltinToolKind::ExternalOrDelegated, mode) {
+            // Workflow Agent entry never supplies an elevation reason.
+            BuiltinPermissionAction::Elevate => Deny,
+            // A single permission cannot require both Auxiliary review and human approval.
+            BuiltinPermissionAction::Review if other == Ask => Deny,
+            _ => stricter_resource_permission(baseline, requested),
         }
     };
     Some(ResourcePermissionSet {
@@ -384,6 +385,21 @@ mod tests {
             assert_eq!(decision(Mode::Plan), Decision::Deny);
             assert_eq!(decision(Mode::Automatic), Decision::Review);
             assert_eq!(decision(Mode::FullAccess), Decision::Ask);
+        }
+    }
+
+    #[test]
+    fn automatic_entry_rejects_incompatible_review_and_approval_requirements() {
+        use crate::runtime::permission::ResourcePermissionValue::{Ask, Deny};
+        let review = ResourcePermissionSet::default();
+        let approval = ResourcePermissionSet {
+            automatic: Ask,
+            ..review
+        };
+        for (node, profile) in [(review, approval), (approval, review)] {
+            let combined =
+                effective_agent_entry_resource_permissions(Some(node), Some(profile)).unwrap();
+            assert_eq!(combined.automatic, Deny);
         }
     }
 
