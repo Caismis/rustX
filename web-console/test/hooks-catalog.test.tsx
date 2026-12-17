@@ -80,13 +80,17 @@ it('retains arguments and both handler drafts after a rejected create', async ()
   fill('Name', 'review');
   fill('Command', './review');
   click('Add argument');
-  fill('Argument 1', 'a b');
+  fill('Argument 1', 'echo one\necho two');
   click('MCP tool');
   fill('MCP server', 'audit');
   fill('Tool', 'record');
   fill('Arguments (JSON object)', '[]');
   click('Save');
   expect(screen.getByRole('alert').textContent).toContain('JSON object');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Arguments (JSON object)' }), { target: { value: '{"account":9007199254740993}' } });
+  click('Save');
+  expect(screen.getByRole('alert').textContent).toContain('precision');
+  expect(subject.request.mock.calls.some(([request]) => request.method === 'hooks/write')).toBe(false);
   click('Local command');
   click('Save');
   await screen.findByText(/Change failed/);
@@ -95,10 +99,10 @@ it('retains arguments and both handler drafts after a rejected create', async ()
     params: {
       expected_revision: '',
       target: { kind: 'user' },
-      action: { kind: 'save', rule: { id: 'review', handler: { type: 'command', argv: ['./review', 'a b'] } } },
+      action: { kind: 'save', rule: { id: 'review', handler: { type: 'command', argv: ['./review', 'echo one\necho two'] } } },
     },
   });
-  expect(screen.getByDisplayValue('a b')).toBeTruthy();
+  expect((screen.getByLabelText('Argument 1') as HTMLTextAreaElement).value).toBe('echo one\necho two');
   click('MCP tool');
   expect(screen.getByDisplayValue('audit')).toBeTruthy();
 });

@@ -13,23 +13,17 @@ import { catalogCss } from '../../presentation/catalog/catalogCss';
 import { useTranslation } from '../../locale/react';
 import type { CatalogScope } from '../../client/tool-catalog';
 import { useCatalogRead } from '../tool-catalog';
+import { parseRequestParams } from '../settings/forms/request-params';
 import { useNavigationGuard } from '../settings/forms/guard';
 
 const phases: HookPhase[] = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop'];
 const field = 'grid min-w-0 gap-1.5 text-sm font-medium';
 const pair = 'grid min-w-0 gap-4 @md:grid-cols-2';
-function object(text: string): Record<string, unknown> | undefined {
-  try {
-    const value = JSON.parse(text);
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-  } catch {
-    return undefined;
-  }
-}
 function bindings(text: string, sensitive: boolean): Record<string, string> | undefined {
-  const values = object(text);
+  const parsed = parseRequestParams(text);
+  if (!parsed.ok) return undefined;
+  const values = parsed.value;
   if (
-    values &&
     Object.entries(values).every(
       ([name, value]) =>
         /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && typeof value === 'string' && (!sensitive || /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value)),
@@ -94,7 +88,7 @@ export function HookEditor({
   }));
   const next = useRef(draft.args.length);
   const [advanced, setAdvanced] = useState(false);
-  const [problem, setProblem] = useState<string>();
+  const [problem, setProblem] = useState<{ name: string; reason?: string }>();
   function update(change: Partial<typeof draft>) {
     setDirty(true);
     setDraft({ ...draft, ...change });
@@ -109,8 +103,8 @@ export function HookEditor({
   const command = draft.method === 'command';
   const tools = draft.phase === 'pre_tool_use' || draft.phase === 'post_tool_use';
   function submit(form: HTMLFormElement) {
-    function reject(name: string) {
-      setProblem(name);
+    function reject(name: string, reason?: string) {
+      setProblem({ name, reason });
       if (name !== 'arguments') setAdvanced(true);
       requestAnimationFrame(() => form.querySelector<HTMLElement>(`[name="${name}"]`)?.focus());
     }
@@ -124,9 +118,9 @@ export function HookEditor({
       tool_id: tools && draft.tool ? draft.tool : undefined,
     };
     if (!command) {
-      const args = object(draft.arguments);
-      if (!args) return reject('arguments');
-      save({ ...base, handler: { type: 'mcp_tool', server: draft.server, tool: draft.remoteTool, arguments: args } });
+      const args = parseRequestParams(draft.arguments);
+      if (!args.ok) return reject('arguments', args.error.kind);
+      save({ ...base, handler: { type: 'mcp_tool', server: draft.server, tool: draft.remoteTool, arguments: args.value } });
       return;
     }
     const env = bindings(draft.env, false);
@@ -151,7 +145,7 @@ export function HookEditor({
         <Input
           className="font-mono"
           name={name}
-          aria-invalid={problem === name}
+          aria-invalid={problem?.name === name}
           list={
             name === 'tool' ? 'hook-tools' : name === 'server' ? 'hook-servers' : name === 'remoteTool' ? 'hook-targets' : undefined
           }
@@ -164,7 +158,7 @@ export function HookEditor({
           {...(name === 'timeout' ? { type: 'number', min: '0.001', step: '0.001' } : {})}
           onChange={(e) => update({ [name]: e.target.value })}
         />
-        {name === 'timeout' && problem === name && (
+        {name === 'timeout' && problem?.name === name && (
           <span role="alert" className="text-destructive-foreground">
             {tx('resources:hooks.invalidTimeout')}
           </span>
@@ -173,20 +167,30 @@ export function HookEditor({
     );
   }
   function area(name: 'arguments' | 'env' | 'refs') {
+    const reason = problem?.reason;
     return (
       <label className={field}>
         {tx(`resources:hooks.${name}`)}
         <Textarea
+          aria-label={tx(`resources:hooks.${name}`)}
           name={name}
           rows={3}
           controlClassName="font-mono"
           value={draft[name]}
-          aria-invalid={problem === name}
+          aria-invalid={problem?.name === name}
           onChange={(e) => update({ [name]: e.target.value })}
         />
-        {problem === name && (
+        {problem?.name === name && (
           <span role="alert" className="text-destructive-foreground">
-            {tx(name === 'arguments' ? 'resources:hooks.invalid' : 'resources:hooks.bindings')}
+            {tx(
+              reason === 'inexact_number'
+                ? 'resources:hooks.inexact'
+                : reason === 'duplicate_key'
+                  ? 'resources:hooks.duplicate'
+                  : name === 'arguments'
+                    ? 'resources:hooks.invalid'
+                    : 'resources:hooks.bindings',
+            )}
           </span>
         )}
       </label>
@@ -259,8 +263,9 @@ export function HookEditor({
               {input('program', './scripts/review-bash')}
               {draft.args.map(({ value, key }, i) => (
                 <div key={key} className="flex items-center gap-2">
-                  <Input
-                    className="font-mono"
+                  <Textarea
+                    rows={1}
+                    className="min-h-8 font-mono max-sm:min-h-9"
                     aria-label={tx('resources:hooks.arg', { p0: String(i + 1) })}
                     value={value}
                     onChange={(e) => update({ args: draft.args.map((a) => (a.key === key ? { key, value: e.target.value } : a)) })}
