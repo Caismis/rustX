@@ -17,6 +17,100 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentResourceChoices {
+    pub hooks: Vec<AgentHookChoice>,
+    pub plugins: Vec<AgentPluginChoice>,
+    pub skills: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHookChoice {
+    pub id: String,
+    pub enabled: bool,
+    pub workspace: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentPluginChoice {
+    pub binding: String,
+    pub enabled: bool,
+    pub workspace: bool,
+    pub skills: Vec<String>,
+    pub mcp: Vec<String>,
+    pub hooks: Vec<String>,
+}
+impl AgentResourceChoices {
+    pub(crate) fn collect(
+        config: &super::super::config::CurrentRuntimeConfig,
+        bindings: &super::super::plugin_resources::PluginBindingSet,
+        inventory: &crate::runtime::capability_inspection::CapabilityInspection,
+    ) -> Self {
+        let hooks = super::super::agent_resources::selection::child_hooks(config)
+            .map(|rule| AgentHookChoice {
+                id: crate::runtime::hooks::lifecycle::scoped_id(rule),
+                workspace: rule.workspace,
+                enabled: rule.enabled,
+            })
+            .collect();
+        let main = inventory.main.as_ref();
+        let skills = main
+            .into_iter()
+            .flat_map(|agent| &agent.skills)
+            .filter(|skill| skill.plugin.is_none())
+            .map(|skill| skill.name.clone())
+            .collect();
+        let plugins = bindings
+            .enabled()
+            .map(|plugin| {
+                let provenance = &plugin.provenance;
+                let selected_skill = main.is_some_and(|agent| {
+                    agent
+                        .skills
+                        .iter()
+                        .any(|skill| skill.plugin.as_ref() == Some(provenance))
+                });
+                let selected_server = plugin.descriptor.servers.iter().any(|server| {
+                    let id = crate::tools::mcp::plugin_registration(
+                        &provenance.reference.name,
+                        &server.raw_server,
+                    );
+                    config
+                        .agent
+                        .tools
+                        .sources
+                        .get(&crate::capabilities::ToolSourceId::Mcp(id))
+                        .is_some_and(SourcePolicyDocument::is_enabled)
+                });
+                AgentPluginChoice {
+                    binding: provenance.binding.to_string(),
+                    workspace: provenance.reference.source.scope
+                        == rustx_types::plugins::PluginSourceScope::Workspace,
+                    enabled: selected_skill || selected_server,
+                    skills: plugin
+                        .descriptor
+                        .skills
+                        .iter()
+                        .map(|skill| {
+                            format!("{}:{}", provenance.reference.name, skill.frontmatter.name)
+                        })
+                        .collect(),
+                    mcp: plugin
+                        .descriptor
+                        .servers
+                        .iter()
+                        .map(|server| server.raw_server.clone())
+                        .collect(),
+                    hooks: Vec::new(),
+                }
+            })
+            .collect();
+        Self {
+            hooks,
+            plugins,
+            skills,
+        }
+    }
+}
+
 mod hook_editor;
 mod transfer;
 pub use transfer::{ResourceTransfer, TransferOperation, TransferRejection};
@@ -165,6 +259,8 @@ pub struct McpWrite {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SourceSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_resources: Option<AgentResourceChoices>,
     pub target: SourceTarget,
     pub process_policy_impacts: BTreeMap<String, ProcessPolicyImpact>,
     pub process_bindings: Option<super::super::app_server_policy::AppServerPolicy>,
@@ -1646,22 +1742,24 @@ impl UserConfigManager {
         );
         let mut inventory =
             self.authoring_inventory(target, skills, &plugin_catalogs, &plugin_bindings);
-        if let Some(config) = resolved
+        let agent_resources = resolved
             .as_ref()
             .ok()
             .and_then(|layer| layer.clone().resolve().ok())
-        {
-            self.inspect_authoring_profiles(
-                target,
-                config,
-                &plugin_catalogs,
-                &plugin_bindings,
-                &mut inventory,
-            );
-        }
+            .map(|config| {
+                self.inspect_authoring_profiles(
+                    target,
+                    config.clone(),
+                    &plugin_catalogs,
+                    &plugin_bindings,
+                    &mut inventory,
+                );
+                AgentResourceChoices::collect(&config, &plugin_bindings, &inventory)
+            });
         let prospective_resources = Some(inventory);
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
         let result = SourceSettings {
+            agent_resources,
             target: target.clone(),
             process_policy_impacts: [
                 ("environment_roots", ProcessPolicyImpact::Hot),

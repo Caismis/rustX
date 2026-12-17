@@ -255,6 +255,7 @@ mod tests {
                     execution_deadline: None,
                     tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: true,
                     permissions: None,
                     extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -272,6 +273,7 @@ mod tests {
                     execution_deadline: None,
                     tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: true,
                     permissions: None,
                     extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -497,6 +499,7 @@ chat_reasoning_replay = "omit"
                     ..Default::default()
                 },
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: false,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
                 workflows: std::collections::BTreeSet::default(),

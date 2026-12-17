@@ -1077,29 +1077,7 @@ impl UserConfigManager {
         let bound_instructions = workspace_endpoint
             .map(|endpoint| BoundInstructions::read(endpoint, &locations.workspace, observed))
             .transpose()?;
-        let agents = super::super::agent_resources::load(
-            definitions_workspace,
-            &agent_root,
-            bound_definitions.as_ref(),
-        )
-        .map_err(LaunchFailure::resource)?;
         let session_resources = request.authoring.session_resources.as_ref();
-        let (subagents, role_sources) = match session_resources {
-            Some(resources) => super::super::agent_resources::apply_session(agents, resources)
-                .map_err(LaunchFailure::resource)?,
-            None => agents,
-        };
-        revisions.extend(
-            role_sources
-                .values()
-                .map(|source| (source.selected.clone(), source.revision.clone())),
-        );
-        for source in role_sources.values() {
-            if let (Some(path), Some(revision)) = (&source.overridden, &source.overridden_revision)
-            {
-                revisions.insert(path.clone(), revision.clone());
-            }
-        }
         let selected = config.agent.workflows.clone();
         let mut workflows = if let Some(previous) = retained.membership {
             let root = locations.workspace.join(".agents/workflows");
@@ -1213,6 +1191,36 @@ impl UserConfigManager {
             }
         }
         let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
+        let context = super::super::agent_resources::selection::ResourceContext {
+            config: &config,
+            skills: &skills,
+            plugin_servers: &plugin_mcp_servers,
+        };
+        let agents = super::super::agent_resources::load_scoped(
+            definitions_workspace,
+            &agent_root,
+            bound_definitions.as_ref(),
+            Some(&context),
+        )
+        .map_err(LaunchFailure::resource)?;
+        let (subagents, role_sources) = match session_resources {
+            Some(resources) => {
+                super::super::agent_resources::apply_session(agents, resources, &context)
+                    .map_err(LaunchFailure::resource)?
+            }
+            None => agents,
+        };
+        revisions.extend(
+            role_sources
+                .values()
+                .map(|source| (source.selected.clone(), source.revision.clone())),
+        );
+        for source in role_sources.values() {
+            if let (Some(path), Some(revision)) = (&source.overridden, &source.overridden_revision)
+            {
+                revisions.insert(path.clone(), revision.clone());
+            }
+        }
         for name in &config.agent.agents {
             if let Some(error) = subagents.invalid().get(name) {
                 return Err(LaunchFailure::resource(error.clone()));

@@ -32701,6 +32701,14 @@
             }
           }
         },
+        "tools": {
+          "$ref": "#/$defs/ToolSelectionDocument",
+          "default": {
+            "mode": "hybrid",
+            "native": {},
+            "sources": {}
+          }
+        },
         "description": {
           "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
           "type": "string"
@@ -32727,15 +32735,6 @@
             "null"
           ],
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "tools": {
-          "description": "The exact source-qualified capability selection.",
-          "$ref": "#/$defs/ToolSelectionDocument",
-          "default": {
-            "mode": "hybrid",
-            "native": {},
-            "sources": {}
-          }
         },
         "skills": {
           "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
@@ -33960,7 +33959,8 @@
         "agents",
         "user_models",
         "workspace_models",
-        "resolved_models"
+        "resolved_models",
+        "agent_resources"
       ]
     },
     "SourcePageItem": {
@@ -34101,6 +34101,16 @@
     "SourceSettings": {
       "type": "object",
       "properties": {
+        "agent_resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentResourceChoices"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "target": {
           "$ref": "#/$defs/SourceTarget"
         },
@@ -34290,6 +34300,93 @@
         "runtime_root",
         "user_mcp",
         "agents"
+      ]
+    },
+    "AgentResourceChoices": {
+      "type": "object",
+      "properties": {
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentHookChoice"
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentPluginChoice"
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "hooks",
+        "plugins",
+        "skills"
+      ]
+    },
+    "AgentHookChoice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "workspace"
+      ]
+    },
+    "AgentPluginChoice": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": "boolean"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "binding",
+        "enabled",
+        "workspace",
+        "skills",
+        "mcp",
+        "hooks"
       ]
     },
     "ProcessPolicyImpact": {
@@ -34742,6 +34839,38 @@
       "description": "A complete named Agent resource profile.",
       "type": "object",
       "properties": {
+        "inherit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentInheritance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exceptions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentExceptions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "icon": {
           "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
           "type": [
@@ -34751,12 +34880,12 @@
           "maxLength": 128
         },
         "context": {
-          "$ref": "#/$defs/AgentContextDocument",
-          "default": {
-            "time": {
-              "enabled": false
-            }
-          }
+          "$ref": "#/$defs/ContextLayer",
+          "default": {}
+        },
+        "tools": {
+          "$ref": "#/$defs/ToolsLayer",
+          "default": {}
         },
         "description": {
           "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
@@ -34784,15 +34913,6 @@
             "null"
           ],
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "tools": {
-          "description": "The exact source-qualified capability selection.",
-          "$ref": "#/$defs/ToolSelectionDocument",
-          "default": {
-            "mode": "hybrid",
-            "native": {},
-            "sources": {}
-          }
         },
         "skills": {
           "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
@@ -34822,6 +34942,83 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentInheritance": {
+      "type": "object",
+      "properties": {
+        "native": {
+          "type": "boolean",
+          "default": false
+        },
+        "mcp": {
+          "type": "boolean",
+          "default": false
+        },
+        "skills": {
+          "type": "boolean",
+          "default": false
+        },
+        "hooks": {
+          "type": "boolean",
+          "default": false
+        },
+        "plugins": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentExceptions": {
+      "type": "object",
+      "properties": {
+        "native": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "skills": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "hooks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "plugins": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "mcp_tools": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "default": {}
         }
       },
       "additionalProperties": false

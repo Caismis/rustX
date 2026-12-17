@@ -71,6 +71,7 @@ pub struct AgentProfile {
     pub skills: AgentSkillSelection,
     pub extensions: NativeAgentExtensions,
     pub workflows: BTreeSet<WorkflowId>,
+    pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     /// Source-default three-mode permission object for Agent control tools.
     pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
@@ -180,6 +181,7 @@ pub struct ResolvedAgentProfile {
     pub extensions: NativeAgentExtensions,
     pub agents: BTreeSet<SubagentName>,
     pub workflows: BTreeSet<WorkflowId>,
+    pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     pub diagnostics: Vec<AgentProfileDiagnostic>,
 }
@@ -189,6 +191,8 @@ pub struct ResolvedAgentProfile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrozenAgentSelection {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hooks: BTreeMap<String, String>,
     pub tools: ToolSelectionDocument,
     pub routes: ToolRouteProjection,
     pub diagnostics: Vec<AgentProfileDiagnostic>,
@@ -236,6 +240,7 @@ impl ResolvedAgentProfile {
 
     pub(crate) fn frozen_selection(&self) -> FrozenAgentSelection {
         FrozenAgentSelection {
+            hooks: self.hooks.clone(),
             tools: self.tool_selection.clone(),
             routes: self.routes.clone(),
             diagnostics: self
@@ -520,6 +525,7 @@ pub fn resolve_agent_profile(
         extensions,
         agents: BTreeSet::new(),
         workflows,
+        hooks: profile.hooks.clone(),
         inherit_project_instructions: profile.inherit_project_instructions,
         diagnostics,
     }
@@ -641,11 +647,13 @@ mod tests {
     }
     fn profile(names: &[&str]) -> AgentProfile {
         (NamedAgentProfileDocument {
-            tools: ToolSelectionDocument {
-                native: names
-                    .iter()
-                    .map(|name| ((*name).into(), SourceExposure::Direct))
-                    .collect(),
+            tools: crate::local_runtime::authoring::ToolsLayer {
+                native: Some(
+                    names
+                        .iter()
+                        .map(|name| ((*name).into(), SourceExposure::Direct))
+                        .collect(),
+                ),
                 ..Default::default()
             },
             ..Default::default()

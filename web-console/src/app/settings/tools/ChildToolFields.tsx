@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { NamedAgentProfileDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v97';
+import type { AgentContextDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v97';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { Choice, Toggle } from '../primitives/aria';
@@ -13,7 +13,7 @@ function childSelection({ native, mode, sources }: ToolSelectionDocument): ToolS
   return structuredClone({ native: allowed, mode, sources });
 }
 
-export function ChildToolFields({ resources, profile, value, change }: {
+export function ChildToolActions({ resources, profile, value, change }: {
   resources?: Pick<WorkflowAgentChoices, 'main' | 'agents'> | null; profile?: string; value: ToolSelectionDocument;
   change: (next: ToolSelectionDocument) => void;
 }) {
@@ -26,7 +26,7 @@ export function ChildToolFields({ resources, profile, value, change }: {
   const [selected, setSelected] = useState('');
   const from = choices.has(selected) ? selected : choices.keys().next().value;
   const copy = from === undefined ? undefined : choices.get(from);
-  const cleared: ToolSelectionDocument = { mode: value.mode ?? 'hybrid', native: {}, sources: {} };
+  const cleared: ToolSelectionDocument = { mode: value.mode, native: {}, sources: {} };
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-end gap-2">
       {copy && <>
@@ -40,12 +40,19 @@ export function ChildToolFields({ resources, profile, value, change }: {
       })}>{tx('settings:tools-page.preset')}</Button>
     </div>
     <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.copy-help')}</p>
+  </div>;
+}
+
+export function ChildToolFields(props: Parameters<typeof ChildToolActions>[0]) {
+  const { value, change } = props;
+  return <div className="grid min-w-0 gap-3">
+    <ChildToolActions {...props} />
     <ModeField value={value.mode ?? 'hybrid'} change={mode => change({ ...value, mode })} />
     <NativeFields mode={value.mode ?? 'hybrid'} value={value.native ?? {}} change={native => change({ ...value, native })} />
   </div>;
 }
 
-type Context = NonNullable<NamedAgentProfileDocument['context']>;
+type Context = AgentContextDocument;
 export function ContextFields({ value, change }: { value: Context; change: (next: Context) => void }) {
   const tx = useTranslation();
   return <>

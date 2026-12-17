@@ -555,6 +555,7 @@ mod tests {
                         ..Default::default()
                     },
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: false,
                     extensions: crate::extensions::NativeAgentExtensions::none(),
                     workflows: std::collections::BTreeSet::default(),

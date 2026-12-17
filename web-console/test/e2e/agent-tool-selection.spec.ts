@@ -11,8 +11,9 @@ const readers = { read: 'direct', grep: 'direct', find: 'direct', ls: 'direct' }
 const githubTools = ['get_issue', 'get_diff', 'list_commits'];
 const cad = 'plugin:cad:tools';
 const button = (scope: Locator, name: string) => scope.getByRole('button', { name, exact: true });
+const toggle = (scope: Locator, name: string) => scope.getByRole('switch', { name, exact: true });
 const combo = (scope: Locator, name: string) => scope.getByRole('combobox', { name, exact: true });
-const tab = (scope: Locator, name: string) => scope.getByRole('tab', { name, exact: true });
+const options = (scope: Locator) => scope.getByText('Tool options', { exact: true });
 
 async function openProfiles(page: Page, fixture: Awaited<ReturnType<typeof startDogfood>>, reviewer: string, donor?: string) {
   const agents = join(fixture.workspaceA, '.agents');
@@ -63,11 +64,12 @@ get_diff = "direct"
     return { authored, root: resources.main, child: resources.agents.reviewer, profiles: resources.agents };
   };
   const open = async (name = 'reviewer') => {
-    const local = surface.getByRole('group', { name: 'Custom subagents', exact: true });
+    const local = surface.getByRole('group', { name: 'Workspace', exact: true });
     await button(local.getByRole('listitem', { name, exact: true }), name).click();
     await expect(surface.getByRole('form', { name: `Agent ${name}`, exact: true })).toBeVisible();
   };
   const removeRootGrant = async () => {
+    await button(surface, 'reviewer').click();
     await button(surface, 'Subagents').click();
     const mcp = await openResourceModule(page, 'mcp', 'Workspace A');
     await button(mcp, 'Actions for github').first().click();
@@ -83,7 +85,7 @@ get_diff = "direct"
 
 async function checkEffective(surface: Locator, { routes }: AgentInspection) {
   const details = surface.locator('details').filter({ has: surface.page().locator('summary', {
-    hasText: 'Effective Tools · Saved settings for the next admission',
+    hasText: 'Available tools',
   }) });
   await details.locator('summary').click();
   await expect(details.getByText(en['tools-page.boundary'], { exact: true })).toBeVisible();
@@ -160,20 +162,21 @@ enabled = true
     await open('broken');
     const broken = surface.getByRole('form', { name: 'Agent broken', exact: true });
     await expect(broken).toHaveAttribute('data-authored-value', 'unparsed');
-    await expect(broken.getByLabel('System prompt', { exact: true })).toHaveValue('');
+    await expect(broken.getByLabel('Instructions', { exact: true })).toHaveValue('');
     await button(surface, 'Subagents').click();
     const { authored: original, profiles } = await read();
     expect(profiles).not.toHaveProperty('broken');
     expect(profiles.reviewer.source).toBe(file);
-    const tools = tab(surface, 'Tools & skills');
+    const tools = button(surface, 'Resources');
     const githubFields = surface.getByRole('region', { name: 'github', exact: true });
     await open();
     await tools.click();
+    await button(githubFields, 'github').click();
     await button(githubFields, 'Remove source policy').click();
     await button(surface, 'Save').click();
     await open();
     await tools.click();
-    await expect(combo(githubFields, 'reviewer exposure for github')).toHaveText('Disabled');
+    await expect(toggle(githubFields, 'github')).not.toBeChecked();
     const rootOnly = await read();
     expect(rootOnly.root.tool_selection.sources?.github).toEqual({
       exposure: 'code_mode', selection: ['get_issue', 'get_diff'], tool_exposure: { get_diff: 'direct' },
@@ -185,12 +188,12 @@ enabled = true
     await removeRootGrant();
     await open();
     await tools.click();
-    await choose(githubFields, 'reviewer exposure for github', 'Code Mode');
-    await button(githubFields, 'Tool selection for github').click();
+    await button(githubFields, 'github').click();
+    await choose(githubFields, 'Exposure for github', 'Code Mode');
     await choose(githubFields, 'Selection', 'Selected tools');
     for (const name of githubTools) {
-      await githubFields.getByLabel('Raw tool name', { exact: true }).fill(name);
-      await button(githubFields, 'Select tool').click();
+      await githubFields.getByLabel('Tool name', { exact: true }).fill(name);
+      await button(githubFields, 'Add tool').click();
     }
     await choose(githubFields, 'Exposure for get_diff', 'Direct');
     await button(surface, 'Save').click();
@@ -206,22 +209,22 @@ enabled = true
       },
     });
     expect(readFileSync(file, 'utf8')).toContain('get_diff = "direct"');
-    await expect(surface.getByLabel('Description', { exact: true })).toHaveValue('Code reviewer');
-    await expect(surface.getByLabel('System prompt', { exact: true })).toHaveValue('Review the changes and report actionable findings.');
-    await tab(surface, 'Advanced').click();
-    await expect(surface.getByRole('switch', { name: 'Time contributor' })).toBeChecked();
+    await expect(surface.getByLabel('When to use', { exact: true })).toHaveValue('Code reviewer');
+    await expect(surface.getByLabel('Instructions', { exact: true })).toHaveValue('Review the changes and report actionable findings.');
+    await button(surface, 'Advanced').click();
+    await expect(combo(surface, 'Current time')).toHaveAttribute('data-value', 'on');
+    await button(surface, 'reviewer').click();
     await tools.click();
+    await options(surface).click();
     await expect(combo(surface, 'Tool mode')).toHaveAttribute('data-value', 'hybrid');
     for (const name of Object.keys(readers)) await expect(combo(surface, `Exposure for ${name}`)).toHaveText('Direct');
     for (const name of ['bash', 'write', 'edit', 'present']) {
-      await expect(combo(surface, `Exposure for ${name}`)).toHaveText('Disabled');
+      await expect(toggle(surface, name)).not.toBeChecked();
     }
-    await button(githubFields, 'Tool selection for github').click();
-    for (const name of githubTools) await expect(githubFields.getByRole('checkbox', { name, exact: true })).toBeChecked();
+    await button(githubFields, 'github').click();
+    for (const name of githubTools) await expect(toggle(githubFields, 'github · ' + name)).toBeChecked();
     await expect(combo(githubFields, 'Exposure for get_diff')).toHaveText('Direct');
     await expect(combo(githubFields, 'Exposure for get_issue')).toHaveText('Inherit (Code Mode)');
-    await button(surface, `Tool selection for ${cad}`).click();
-    await expect(surface.getByRole('checkbox', { name: 'search', exact: true })).toBeChecked();
     expect(saved.root.routes.sources).not.toHaveProperty('github');
     expect(saved.child.routes.sources.github.tools.get_diff).toMatchObject({
       configured: 'direct', permissions: { plan: 'deny', automatic: 'ask', full_access: 'allow' },
@@ -261,7 +264,7 @@ exposure = "code_mode"
 selection = ["search"]
 `);
     const initial = await read();
-    const tools = tab(surface, 'Tools & skills');
+    const tools = button(surface, 'Resources');
     const verify = async (selection: ToolSelectionDocument) => {
       await open();
       const { authored, child } = await read();
@@ -270,27 +273,28 @@ selection = ["search"]
       expect(child).toMatchObject({ agents: [], workflows: [], agent_controls: [] });
       expect(readFileSync(file, 'utf8')).not.toMatch(/^(?:agents|workflows|approval_mode|permissions|credentials) =|^\[(?:permissions|plugin_packages|plugins\.goal|plugins\.scheduler|mcp_servers)\b/m);
       await expect(combo(surface, 'Model')).toHaveAttribute('data-value', 'fixture/second-model');
-      await expect(surface.getByLabel('System prompt', { exact: true })).toHaveValue('Keep these instructions.');
-      await tab(surface, 'Advanced').click();
+      await expect(surface.getByLabel('Instructions', { exact: true })).toHaveValue('Keep these instructions.');
+      await button(surface, 'Advanced').click();
       await expect(surface.getByRole('switch', { name: /Goal|Scheduler/ })).toHaveCount(0);
-      await expect(surface.getByRole('switch', { name: 'Time contributor', exact: true })).toBeChecked();
+      await expect(combo(surface, 'Current time')).toHaveAttribute('data-value', 'on');
+      await button(surface, 'reviewer').click();
       await tools.click();
-      await expect(surface.getByRole('checkbox', { name: 'cad:review', exact: true })).toBeChecked();
+      await options(surface).click();
       await expect(combo(surface, 'Agent controls')).toHaveCount(0);
       await expect(combo(surface, 'Tool mode')).toHaveAttribute('data-value', selection.mode ?? 'hybrid');
-      for (const name of ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'ask_user_question', 'present']) {
+      for (const name of ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'ask_user_question', 'present', 'todo']) {
         const exposure = selection.native?.[name];
-        await expect(combo(surface, `Exposure for ${name}`)).toHaveAttribute('data-value', exposure ?? 'disabled');
+        if (exposure && exposure !== 'disabled') await expect(combo(surface, `Exposure for ${name}`)).toHaveAttribute('data-value', exposure);
+        else await expect(toggle(surface, name)).not.toBeChecked();
       }
-      for (const name of ['github', cad]) {
-        await expect(combo(surface, `reviewer exposure for ${name}`)).toHaveAttribute('data-value', selection.sources?.[name]?.exposure ?? 'disabled');
-      }
+      await button(surface, 'github').click();
+      await expect(combo(surface, 'Exposure for github')).toHaveAttribute('data-value', selection.sources?.github?.exposure ?? 'disabled');
       expect(child.routes.native.codemode).toMatchObject({ direct: 'allowed', script: 'wrapper_recursion' });
-      await expect(combo(surface, 'Exposure for todo')).toHaveAttribute('data-value', selection.native?.todo ?? 'disabled');
       await checkEffective(surface, child);
     };
     await open();
     await tools.click();
+    await options(surface).click();
     await expect(surface.getByText(en['tools-page.copy-help'], { exact: true })).toBeVisible();
     await expect(combo(surface, 'Copy tools from')).toHaveText('Root Agent');
     await button(surface, 'Copy tools').click();
@@ -314,9 +318,11 @@ selection = ["search"]
       sources: { [cad]: { exposure: 'code_mode', selection: ['search'] } },
     });
     await verify(copiedProfile);
+    await button(surface, 'reviewer').click();
     await button(surface, 'Subagents').click();
     await open('donor');
     await tools.click();
+    await options(surface).click();
     await button(surface, 'Clear tools').click();
     await button(surface, 'Save').click();
     await verify(copiedProfile);
@@ -326,11 +332,90 @@ selection = ["search"]
     await button(surface, 'Save').click();
     const cleared = { mode: 'code_only', native: {}, sources: {} } as const;
     await verify(cleared);
-    await choose(surface, 'reviewer exposure for github', 'Code Mode');
-    await choose(surface, 'Exposure for bash', 'Direct');
+    await choose(surface, 'Exposure for github', 'Code Mode');
+    await toggle(surface, 'bash').click();
     await button(surface, 'Read-only builtins').click();
     await button(surface, 'Save').click();
     await verify({ ...cleared, native: readers });
     expect(github.counts).toMatchObject({ probes: 0, initializations: 0 });
+  } finally { expect((await stopDogfoodPage(page, fixture, false)).requestCount).toBe(0); }
+});
+
+test('Inherited grants persist as exceptions and plugin contents stay read-only', async ({ page }) => {
+  const fixture = await startDogfood();
+  try {
+    const { surface, read, open } = await openProfiles(page, fixture, `description = "Code reviewer"
+[inherit]
+native = true
+mcp = true
+skills = true
+plugins = true
+hooks = true
+`);
+    await open();
+    await button(surface, 'Resources').click();
+    await button(surface, 'Add Plugins exception').click();
+    const plugins = page.getByRole('dialog', { name: 'Plugins exceptions' });
+    await plugins.getByRole('button', { name: /cad/ }).click();
+    await expect(plugins).toContainText('review');
+    await expect(plugins.getByRole('switch')).toHaveCount(0);
+    await expect(plugins.getByRole('combobox')).toHaveCount(1);
+    await choose(plugins, 'cad', 'Always off');
+    await button(plugins, 'Done').click();
+    await button(surface, 'Add MCP servers exception').click();
+    const servers = page.getByRole('dialog', { name: 'MCP servers exceptions' });
+    await expect(servers.getByText(cad, { exact: true })).toHaveCount(0);
+    await choose(servers, 'github', 'Always off');
+    await button(servers, 'Done').click();
+    await button(surface, 'Save').click();
+    await open();
+    const { authored, child } = await read();
+    expect(authored.exceptions).toMatchObject({ mcp: { github: false }, plugins: { cad: false } });
+    expect(child.tool_selection.sources ?? {}).not.toHaveProperty('github');
+    expect(child.skills.some(skill => skill.plugin?.binding === 'cad')).toBe(false);
+    await button(surface, 'Resources').click();
+    await button(surface, 'Restore inheritance for github').click();
+    await button(surface, 'Restore inheritance for cad').click();
+    await button(surface, 'Save').click();
+    await open();
+    const restored = await read();
+    expect(restored.child.tool_selection.sources?.github).toEqual(restored.root.tool_selection.sources?.github);
+    expect(restored.child.skills.some(skill => skill.plugin?.binding === 'cad')).toBe(true);
+  } finally { expect((await stopDogfoodPage(page, fixture, false)).requestCount).toBe(0); }
+});
+
+test('Tool mode and time override the main agent independently and can follow it again', async ({ page }) => {
+  const fixture = await startDogfood();
+  try {
+    const { surface, read, open } = await openProfiles(page, fixture, '[inherit]\nnative=true\nmcp=true');
+    await open();
+    await button(surface, 'Resources').click();
+    await expect(combo(surface, 'Tool mode')).toHaveAttribute('data-value', 'inherit');
+    await choose(surface, 'Tool mode', 'Direct');
+    await button(surface, 'reviewer').click();
+    await button(surface, 'Advanced').click();
+    await expect(combo(surface, 'Current time')).toHaveAttribute('data-value', 'inherit');
+    await expect(combo(surface, 'Time zone')).toHaveCount(0);
+    await choose(surface, 'Current time', 'On');
+    await choose(surface, 'Time zone', 'Asia/Shanghai');
+    await button(surface, 'Save').click();
+    await open();
+    const saved = await read();
+    expect(saved.child.tool_selection.mode).toBe('direct');
+    expect(saved.authored.context?.time).toEqual({ enabled: true, timezone: 'Asia/Shanghai' });
+    await button(surface, 'Advanced').click();
+    await expect(combo(surface, 'Time zone')).toHaveText('Asia/Shanghai');
+    await choose(surface, 'Current time', 'Off');
+    await expect(combo(surface, 'Time zone')).toHaveCount(0);
+    await choose(surface, 'Current time', 'Inherit from main agent');
+    await button(surface, 'reviewer').click();
+    await button(surface, 'Resources').click();
+    await choose(surface, 'Tool mode', 'Inherit from main agent');
+    await button(surface, 'Save').click();
+    await open();
+    const restored = await read();
+    expect(restored.authored.context?.time).toBeUndefined();
+    expect(restored.authored.tools?.mode).toBeUndefined();
+    expect(restored.child.tool_selection.mode).toBe(restored.root.tool_selection.mode);
   } finally { expect((await stopDogfoodPage(page, fixture, false)).requestCount).toBe(0); }
 });

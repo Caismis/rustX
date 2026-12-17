@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
-import { act, cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { MethodResult, SourceSettings } from '../../protocol/app-server/v97';
+import { AgentResources } from '../src/app/resources/subagents/AgentResources';
 import { ResourceBrowser } from '../src/app/resources/shared/ResourceBrowser';
 import { useSkillCatalog } from '../src/app/resources/skills/useSkillCatalog';
 import { cfg3Source } from './cfg3-data';
@@ -169,4 +170,41 @@ it('still edits an exact selection and none while the catalog is pending', async
   await waitFor(() => expect(inherited.lists()).toBe(2));
   await chooseOption('Skill access', 'Use global settings');
   await waitFor(() => expect(inheritedEditor.writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'skills', authored: null } }, 'rev-2'));
+});
+
+it('detaches inherited skills only after the new catalog arrives', async () => {
+  const subject = gatedClient();
+  const first = userSource('1');
+  const next = userSource('2');
+  first.agent_resources = { hooks: [], plugins: [], skills: ['a'] };
+  next.agent_resources = { hooks: [], plugins: [], skills: ['a', 'new'] };
+  let patch: unknown;
+  const editor = (source: SourceSettings) => <AgentResources source={source} scope="user" active disabled={false}
+    client={subject.client} value={{ inherit: { skills: true } }} change={value => { patch = value; }} />;
+  const page = render(editor(first));
+  const toggle = () => screen.getByRole('switch', { name: 'Skills inherit from main agent' });
+  await waitFor(() => expect(toggle().hasAttribute('data-disabled')).toBe(false));
+  page.rerender(editor(next));
+  expect(toggle().hasAttribute('data-disabled')).toBe(true);
+  await act(async () => subject.releaseSecond(skillPage(['a', 'new'])));
+  fireEvent.click(toggle());
+  expect(patch).toMatchObject({ skills: ['a', 'new'] });
+});
+
+it('keeps all standalone skills when the plugin snapshot cannot be completed', async () => {
+  const subject = cfg3Client(async operation => {
+    if (operation.method === 'skills/list') throw new Error('catalog unavailable');
+  });
+  const source = userSource('failed');
+  source.agent_resources = { hooks: [], skills: ['standalone'], plugins: [
+    { binding: 'cad', workspace: false, enabled: true, skills: ['cad:draw'], mcp: ['docs'], hooks: [] },
+  ] };
+  let patch: unknown;
+  render(<AgentResources source={source} scope="user" active disabled={false} client={subject.client}
+    value={{ inherit: { plugins: true }, skills: 'all' }} change={value => { patch = value; }} />);
+  await screen.findAllByText('Could not load skills.');
+  const toggle = screen.getByRole('switch', { name: 'Plugins inherit from main agent' });
+  expect(toggle.hasAttribute('data-disabled')).toBe(true);
+  fireEvent.click(toggle);
+  expect(patch).toBeUndefined();
 });

@@ -342,7 +342,7 @@ async fn cancellation_reaps_the_installed_worker_before_turn_settlement() {
 
     use super::rpc;
 
-    bounded(async {
+    bounded(Box::pin(async {
         let mcp = McpFixture::default();
         let started = mcp.slow_started.clone();
         let cancelled = mcp.cancel_observed.clone();
@@ -419,7 +419,7 @@ async fn cancellation_reaps_the_installed_worker_before_turn_settlement() {
             "{recovered}"
         );
         run.shutdown().await;
-    })
+    }))
     .await;
 }
 

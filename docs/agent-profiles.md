@@ -59,16 +59,66 @@ inherit = true
 | Dimension | Owner and meaning |
 | --- | --- |
 | `model` | Root default or independent named selection. Omitted named selection inherits the invoking Attempt's complete frozen model. |
+| `tools.mode` | Omit to follow Root. Set `direct`, `hybrid` or `code_only` to override the calling mode independently of tool selection. |
 | `tools.native` | Complete map of native names to `direct`, `code_mode`, or `disabled`. Omitted Named selections grant none. |
 | `tools.sources` | Complete policies keyed by MCP identity or `python:<package>`. Exposure is `direct`, `code_mode` or `disabled`. Selection is `"all"` or a nonempty array of raw Tool names. An enabled All policy with an admitted binding also grants Resources. |
 | `skills` | `"all"`, exact names, or `[]`, for both Root and named Agents; Root defaults to all, named Agents to none. Prompt visibility only. |
-| `context.time` | Optional time injection and timezone. Todo reminders follow the native Todo grant. |
+| `context.time` | Omit to follow Root’s Agent Status time setting and timezone. An explicit table replaces both. Set `enabled = false` to turn time off. When enabled, an omitted timezone means UTC. |
 | `agents` | Root-only delegation allowlist. A nonempty list composes the five Agent controls automatically. |
 | `workflows` | Root-only invocation allowlist. Child runtimes cannot invoke workflows or delegate another Agent. The child editor exposes neither capability. |
 | `description`, `instructions` | Agent prose. Named profiles can include task instructions. Root guidance lives in `AGENTS.md`. |
 | `icon` | Optional named-Agent presentation metadata. The Web Console offers its bundled Lucide icons via Iconify; this does not change routing or execution. |
 | `agents_md` | Whether to include the global and Workspace `AGENTS.md` files. |
 | `timeout_seconds` | Optional named child lifecycle deadline, from 0.001 to 86400 seconds. Omission leaves it disabled. Root rejects it. Every Agent runs in the shared Session workspace; an authored `worktree` table is refused. |
+
+## Resource inheritance
+
+Tool mode and current time follow Root by default, even when the profile
+selects its own tools. Remove `tools.mode` or the entire `context.time` table
+to restore that default. A running child keeps the settings it started with.
+
+Each named profile can follow Root separately for native tools, standalone MCP
+servers, skills, hooks and plugins. The Web Console starts new profiles with
+all five switches on. In TOML, an omitted switch leaves that group independent.
+
+```toml
+description = "Review a pull request"
+hooks = ["user:lint"]
+
+[inherit]
+native = true
+mcp = true
+skills = true
+hooks = false
+plugins = true
+
+[exceptions.native]
+edit = false
+grep = true
+
+[exceptions.mcp_tools.github]
+merge = false
+
+[exceptions.plugins]
+cad = false
+```
+
+In an inherited group, `true` always selects the item and `false` excludes it.
+Remove the entry to follow Root again. An exclusion in `exceptions.mcp` takes
+priority over per-tool exceptions. Enabling one tool on an unselected server
+grants only that tool. Execution policies and approvals still apply.
+
+Independent groups use `tools.native`, `tools.sources`, `skills`, `hooks` and
+`plugins`. Hook IDs include their owner, such as `workspace:lint`. The child can
+run enabled pre-tool, post-tool and stop hooks. The parent checks their grants.
+A plugin switch selects a binding by name. The plugin contributes its MCP
+servers and skills. It cannot grant delegation or workflow invocation.
+
+User profiles select user resources. Workspace profiles can also select project
+resources. When a workspace definition shadows a user resource, the user
+profile cannot use the workspace replacement.
+
+## Admission
 
 Root may delegate to reviewer while lacking reviewer's Grep or external Tools.
 Root grants no implicit access to the child. The example assumes the selected

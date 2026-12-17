@@ -96,7 +96,7 @@ oxc = { version = "0.162", features = ["semantic"] }
 grep-regex = "0.1.14"
 rustx-search = { path = "crates/search" }
 nix = { version = "0.31.3", features = ["signal", "process", "fs", "dir", "inotify", "event", "user", "poll", "socket", "resource", "term", "uio"] }
-rustix = { version = "1.1.4", features = ["fs", "termios", "pty"] }
+rustix = { version = "1.1.4", features = ["fs", "termios", "pty", "time"] }
 libc = "0.2"
 serde_yaml_ng = "0.10.0"
 serde_path_to_error = "0.1"

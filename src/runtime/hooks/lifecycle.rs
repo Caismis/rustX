@@ -30,6 +30,7 @@ pub(crate) struct LifecycleHooks {
     credentials: CredentialSnapshot,
     scope: Option<SessionExecutionScope>,
     workspace: std::path::PathBuf,
+    pub(crate) parent: Option<crate::runtime::subagent::ipc::jobs::Client>,
 }
 
 pub(crate) struct PhaseInput {
@@ -62,7 +63,7 @@ pub(crate) fn fingerprint(value: &impl serde::Serialize) -> String {
     )
 }
 
-fn scoped_id(rule: &HookRule) -> String {
+pub(crate) fn scoped_id(rule: &HookRule) -> String {
     format!(
         "{}:{}",
         if rule.workspace { "workspace" } else { "user" },
@@ -106,9 +107,15 @@ pub(crate) async fn inspect_command_digest(
             .deadline_seconds
             .duration()
             .min(Duration::from_secs(3600));
-    let operation = CommandOperation::prepare(scope, &rule.handler, credentials, deadline)
-        .await
-        .ok()?;
+    let operation = CommandOperation::prepare(
+        scope,
+        &rule.handler,
+        credentials,
+        deadline,
+        CancellationSignal::new(),
+    )
+    .await
+    .ok()?;
     (operation.target.workspace == workspace).then(|| command_digest(&operation, rule))
 }
 
@@ -135,6 +142,7 @@ impl LifecycleHooks {
         workspace: std::path::PathBuf,
     ) -> Self {
         Self {
+            parent: None,
             verified: RwLock::default(),
             policy: Arc::new(RwLock::new(policy)),
             credentials,
@@ -205,14 +213,18 @@ impl LifecycleHooks {
         }
     }
 
-    async fn freeze_target(
+    pub(crate) async fn freeze_target(
         &self,
         policy: &CurrentRuntimeConfig,
         rule: &HookRule,
         phase: HookPhase,
         admission_deadline: Instant,
+        cancel: CancellationSignal,
     ) -> Option<Value> {
         let scoped = scoped_id(rule);
+        if let Some(parent) = &self.parent {
+            return parent.freeze_hook(scoped, admission_deadline).await;
+        }
         let Some(grant) = (!rule.workspace).then_some(None).or_else(|| {
             policy
                 .hook_grants
@@ -232,8 +244,14 @@ impl LifecycleHooks {
                             .duration()
                             .min(Duration::from_secs(3600)),
                 );
-                match CommandOperation::prepare(scope, &rule.handler, &self.credentials, until)
-                    .await
+                match CommandOperation::prepare(
+                    scope,
+                    &rule.handler,
+                    &self.credentials,
+                    until,
+                    cancel,
+                )
+                .await
                 {
                     Ok(operation) => {
                         let digest = command_digest(&operation, rule);
@@ -352,7 +370,13 @@ impl LifecycleHooks {
                 let revision = fingerprint(rule);
                 let scoped = scoped_id(rule);
                 let Some(target) = self
-                    .freeze_target(policy, rule, identity.phase, admission_deadline)
+                    .freeze_target(
+                        policy,
+                        rule,
+                        identity.phase,
+                        admission_deadline,
+                        CancellationSignal::new(),
+                    )
                     .await
                 else {
                     continue;
@@ -402,7 +426,7 @@ impl LifecycleHooks {
         })
     }
 
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         rule: &FrozenHook,
         phase: HookPhase,
@@ -414,6 +438,9 @@ impl LifecycleHooks {
                 detail: detail.into(),
             })
         };
+        if let Some(parent) = &self.parent {
+            return parent.run_hook(rule, deadline, cancel).await;
+        }
         if rule.input.get("omitted").is_some() {
             return fail("hook input exceeds the allowed size");
         }
@@ -444,7 +471,8 @@ impl LifecycleHooks {
             let bindings = self.bindings.get().cloned();
             let authorized: super::DispatchAuthority = Arc::new(move || {
                 let current = policy_owner.read().expect("hook authority").clone();
-                has_scoped_rule(&current, &frozen)
+                Instant::now() < deadline
+                    && has_scoped_rule(&current, &frozen)
                     && super::mcp::McpHook::resolve(bindings.as_ref(), &current, &frozen)
                         .is_ok_and(|mcp| mcp.target() == target)
             });
@@ -459,13 +487,18 @@ impl LifecycleHooks {
         if !deferred && rule.target["digest"].as_str().is_none() {
             return fail("hook target unavailable at admission");
         }
-        let operation =
-            match CommandOperation::prepare(scope, &authored.handler, &self.credentials, deadline)
-                .await
-            {
-                Ok(op) => op,
-                Err(outcome) => return outcome.into(),
-            };
+        let operation = match CommandOperation::prepare(
+            scope,
+            &authored.handler,
+            &self.credentials,
+            deadline,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(op) => op,
+            Err(outcome) => return outcome.into(),
+        };
         let actual = command_digest(&operation, &authored);
         let expected = rule.target["digest"]
             .as_str()
@@ -481,7 +514,8 @@ impl LifecycleHooks {
         let workspace = self.workspace.clone();
         let authorized: super::DispatchAuthority = Arc::new(move || {
             let current = policy_owner.read().expect("hook authority").clone();
-            has_command_authority(&current, &authored, &workspace, &actual)
+            Instant::now() < deadline
+                && has_command_authority(&current, &authored, &workspace, &actual)
         });
         operation
             .run(

@@ -1,25 +1,12 @@
 import { useId, useState, type ReactNode } from 'react';
 import { ChevronDownIcon, SearchIcon } from 'lucide-react';
-import type { McpIcon, SourceScope } from '../../../../../protocol/app-server/v97';
+import type { McpIcon } from '../../../../../protocol/app-server/v97';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { subagentsCss } from './subagentsCss';
-
-export function resourceScopes(scope: SourceScope): readonly SourceScope[] {
-  return scope === 'workspace' ? ['workspace', 'user'] : ['user'];
-}
-
-export function ScopedChoices({ owner, children }: { owner: SourceScope; children: ReactNode }) {
-  const tx = useTranslation();
-  const label = tx(owner === 'workspace' ? 'resources:scope.workspace' : 'resources:scope.global');
-  return <section aria-label={label} className={subagentsCss.scopedChoices}>
-    <span className={subagentsCss.scopeHeading}>{label}</span>
-    {children}
-  </section>;
-}
 
 type ResourceOption = { name: string; description?: string; icons?: McpIcon[] };
 

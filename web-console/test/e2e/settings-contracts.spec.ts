@@ -48,8 +48,8 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       else {
         surface=await openResourceModule(page,'subagents','Workspace A');
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
-        await surface.getByRole('tab', { name: 'Advanced', exact: true }).click();
-        await expect(surface.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
+        await surface.getByRole('button', { name: 'Advanced', exact: true }).click();
+        await expect(surface.getByRole('heading', { name: 'Advanced', exact: true })).toBeVisible();
       }
       const title = owner === 'Root' ? 'Default model' : 'Agent optional';
       const form = surface.getByRole('form', { name: title, exact: true });
@@ -57,7 +57,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
         if (owner === 'Root') await savePage(surface);
         else {
           await surface.getByRole('button', { name: 'Save', exact: true }).click();
-          await expect(surface.getByRole('button', { name: 'optional', exact: true })).toBeVisible({ timeout: 15_000 });
+          await expect(surface.getByRole('listitem', { name: 'optional', exact: true })).toBeVisible({ timeout: 15_000 });
         }
       };
       if (owner === 'Root') {
@@ -73,11 +73,12 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
         continue;
       }
       await choose(form, 'Auxiliary model', 'summary-b');
-      await form.getByRole('tab', { name: 'Profile', exact: true }).click();
-      await expect(form.getByLabel('Description', { exact: true })).toHaveValue('');
-      await expect(form.getByLabel('System prompt', { exact: true })).toHaveValue('');
-      await form.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
-      await choose(form, 'Exposure for read', 'Direct');
+      await surface.getByRole('button', { name: 'optional', exact: true }).click();
+      await expect(form.getByLabel('When to use', { exact: true })).toHaveValue('');
+      await expect(form.getByLabel('Instructions', { exact: true })).toHaveValue('');
+      await form.getByRole('button', { name: 'Resources', exact: true }).click();
+      const read = form.getByRole('switch', { name: 'read', exact: true });
+      if (!await read.isChecked()) await read.click();
       await save();
       const sourceFile = join(fixture.workspaceA, '.agents/agents/optional.toml');
       const preserved = readFileSync(sourceFile, 'utf8');
@@ -87,8 +88,8 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
       expect(preserved).toMatch(/request_params = '\{"temperature":0\.2\}'/);
       const reopen = async () => {
         await surface.getByRole('button', { name: 'optional', exact: true }).click();
-        await form.getByRole('tab', { name: 'Advanced', exact: true }).click();
-        await expect(form.getByRole('heading', { name: 'Advanced options', exact: true })).toBeVisible();
+        await form.getByRole('button', { name: 'Advanced', exact: true }).click();
+        await expect(surface.getByRole('heading', { name: 'Advanced', exact: true })).toBeVisible();
       };
       await reopen();
       const nested = form.getByRole('group', { name: 'Auxiliary model settings', exact: true });

@@ -874,7 +874,7 @@ selection = ["run_python", "inspect_dataframe"]
             SourcePolicyDocument::DIRECT_ALL
         );
         assert_eq!(
-            named.tools.sources[&source],
+            named.tools.sources.as_ref().unwrap()[&source],
             SourcePolicyDocument::DIRECT_ALL
         );
     }

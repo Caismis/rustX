@@ -289,6 +289,7 @@ mod tests {
                 execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::Exact(skills),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions,

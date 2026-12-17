@@ -6,8 +6,9 @@ exists before selection; a higher malformed duplicate shadows the lower source.
 Unused invalid definitions produce bounded ordered diagnostics. Admission of a
 selected invalid profile fails with its typed diagnostic.
 
-Root controls delegation through `agent.agents`. The child profile independently
-selects Native Tools, external sources, Skills and closed Plugins. Missing child
+Root controls delegation through `agent.agents`. The child profile selects
+native tools, standalone MCP servers, skills, hooks and plugins independently
+or [inherits each group](agent-profiles.md#resource-inheritance) from Root. Missing child
 model selection inherits the invoking Attempt's frozen effective model. Child
 resolution never rereads current files, and preparation materializes only finite
 admitted demand. Exact model/Tool/source/Skill bindings freeze before child
@@ -18,8 +19,13 @@ only selected catalog metadata, dependency declarations, versions and effective
 source locations. It prepares those declared dependencies using the existing
 environment owner, installs the frozen catalog directly, and reads live bodies
 and assets through ordinary Tools. No file list, whole-package hash or package
-copy crosses initialization. IPC v38 and profile digest v8 describe this single
-contract; see [Skill discovery](skill-discovery.md).
+copy crosses initialization. See [Skill discovery](skill-discovery.md).
+
+The profile digest includes selected hook IDs and rule fingerprints. Before a
+child starts, the parent checks them against the session policy. A changed or
+missing rule blocks startup. The child tracks hook claims and asks the parent
+to run handlers through the private job channel. The parent retains credentials
+and checks the admitted tool identity and hook grants.
 
 ## Invocation overrides and frozen child contracts
 

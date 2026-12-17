@@ -494,6 +494,7 @@ pub struct SubagentRegistry {
     resume_activity: Arc<std::sync::atomic::AtomicUsize>,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,
     config: SubagentRegistryConfig,
+    pub(crate) hooks: Option<Arc<crate::runtime::hooks::lifecycle::LifecycleHooks>>,
     pub(super) execution_scope:
         Option<crate::local_runtime::session_runtime_manager::SessionExecutionScope>,
     identities: Arc<dyn crate::runtime::identity::UuidV7Generator>,
@@ -526,6 +527,7 @@ impl SubagentRegistry {
         Self {
             recovery_reconciliation: tokio::sync::watch::Sender::new(true),
             config,
+            hooks: None,
             execution_scope: None,
             identities: Arc::new(crate::runtime::identity::SystemUuidV7Generator),
             state: Arc::new(Mutex::new(RegistryState {
@@ -744,6 +746,7 @@ impl SubagentRegistry {
         Self {
             recovery_reconciliation: self.recovery_reconciliation.clone(),
             config: self.config.clone(),
+            hooks: self.hooks.clone(),
             execution_scope: self.execution_scope.clone(),
             identities: Arc::clone(&self.identities),
             state: Arc::clone(&self.state),

@@ -1,7 +1,9 @@
+pub(crate) mod selection;
 use super::config::NamedAgentProfileDocument;
 use super::resource_directory::BoundDefinitions;
 use crate::runtime::resources::RuntimeResourceLoadError;
 use crate::runtime::subagent::{AgentCatalog, NamedAgentDefinition, SubagentName};
+use selection::ResourceContext;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,11 +67,20 @@ pub(crate) fn load_authorized(
     load(workspace, user_root, None)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) fn load(
     workspace: Option<&Path>,
     user_root: &Path,
     bound: Option<&BoundDefinitions<'_>>,
+) -> Result<(AgentCatalog, BTreeMap<SubagentName, AgentSource>), RuntimeResourceLoadError> {
+    load_scoped(workspace, user_root, bound, None)
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn load_scoped(
+    workspace: Option<&Path>,
+    user_root: &Path,
+    bound: Option<&BoundDefinitions<'_>>,
+    resources: Option<&ResourceContext<'_>>,
 ) -> Result<(AgentCatalog, BTreeMap<SubagentName, AgentSource>), RuntimeResourceLoadError> {
     let mut diagnostics = Vec::new();
     let mut users =
@@ -127,7 +138,11 @@ pub(super) fn load(
                 error(e)
                     .because("canonical Agent TOML violates its strict typed authoring contract")
             })?;
-            let profile = agent.lower().map_err(error)?;
+            let profile = match resources {
+                Some(context) => context.resolve(&agent, project_exists),
+                None => agent.lower(),
+            }
+            .map_err(error)?;
             NamedAgentDefinition::new(name.clone(), profile, path.clone())
                 .map_err(|e| error(e.to_string()))
         })();
@@ -164,6 +179,7 @@ pub(super) fn load(
 pub(super) fn apply_session(
     (catalog, mut sources): (AgentCatalog, BTreeMap<SubagentName, AgentSource>),
     authored: &super::session_inputs::SessionResources,
+    context: &ResourceContext<'_>,
 ) -> Result<(AgentCatalog, BTreeMap<SubagentName, AgentSource>), RuntimeResourceLoadError> {
     let mut definitions: Vec<_> = catalog
         .definitions()
@@ -180,7 +196,7 @@ pub(super) fn apply_session(
                 .because("invalid Session Agent TOML")
         };
         let document = parse(contents).map_err(failure)?;
-        let profile = document.lower().map_err(failure)?;
+        let profile = context.resolve(&document, true).map_err(failure)?;
         definitions.push(
             NamedAgentDefinition::new(name.clone(), profile, source.clone())
                 .map_err(|error| failure(error.to_string()))?,

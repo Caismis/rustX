@@ -612,7 +612,26 @@ impl LocalConversationCore {
                 detail: format!("{error:?}"),
             })?;
 
-            if let Some(client) = &preparation.job_client {
+            if !spec.resolved.selection.hooks.is_empty() {
+                let client = preparation.job_client.as_ref().ok_or_else(|| {
+                    LocalRuntimeError::ToolRuntime {
+                        detail: "child hook channel unavailable".into(),
+                    }
+                })?;
+                let mut policy = crate::local_runtime::config::CurrentRuntimeConfig::defaults(None);
+                client.configure_hooks(&mut policy);
+                let mut hooks = crate::runtime::hooks::lifecycle::LifecycleHooks::new(
+                    Arc::new(policy),
+                    crate::credentials::CredentialSnapshot::default(),
+                    None,
+                    spec.workspace.clone(),
+                );
+                hooks.parent = Some(client.clone());
+                tool_runtime.hooks = Some(Arc::new(hooks));
+            }
+            if let Some(client) = &preparation.job_client
+                && spec.has_bash()
+            {
                 tool_runtime
                     .background()
                     .install_child_job_client(client.clone());

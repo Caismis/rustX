@@ -526,8 +526,8 @@ it('S1-15 global MCP and named Agent cards are reachable from the Workspace and 
   await openResourceModule('subagents');
   await openResourceRow('reviewer');
   const reviewer = within(screen.getByRole('form', { name: 'Agent reviewer' }));
-  expect((reviewer.getByLabelText('Description') as HTMLInputElement).value).toBe('Global reviewer');
-  expect((reviewer.getByLabelText('Description') as HTMLInputElement).matches(':disabled')).toBe(false);
+  expect((reviewer.getByLabelText('When to use') as HTMLInputElement).value).toBe('Global reviewer');
+  expect((reviewer.getByLabelText('When to use') as HTMLInputElement).matches(':disabled')).toBe(false);
   expect(writes(s)).toHaveLength(0);
 });
 
