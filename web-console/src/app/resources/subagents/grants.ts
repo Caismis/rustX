@@ -9,7 +9,7 @@ export type Item = {
   root: boolean;
   policy?: Policy;
   exposure?: Policy['exposure'];
-  parts?: { kind: 'skills' | 'mcp' | 'hooks'; name: string; sourceId?: string; root?: boolean; individual?: boolean }[];
+  parts?: { kind: 'skills' | 'mcp' | 'hooks'; name: string; sourceId?: string; policy?: Policy; root?: boolean; individual?: boolean }[];
   missing?: boolean;
   defaultSkill?: boolean;
 };
@@ -34,12 +34,17 @@ export function selected(profile: Profile, group: Group, item: Item) {
   return ids === 'all' ? !!item.defaultSkill : !!ids?.includes(item.id);
 }
 
-export function configured(profile: Profile, group: Group) {
+export function configured(profile: Profile, group: Group, options: Item[]) {
   if (profile.inherit?.[group]) {
     const ids = Object.keys(profile.exceptions?.[group] ?? {});
     return group === 'mcp' ? [...new Set([...ids, ...Object.keys(profile.exceptions?.mcp_tools ?? {})])] : ids;
   }
   if (group === 'mcp') return Object.keys(profile.tools?.sources ?? {}).filter(id => !id.startsWith('python:') && !id.startsWith('plugin:'));
+  if (group === 'plugins') {
+    const known = new Set(options.flatMap(item => item.parts?.map(part => part.sourceId) ?? []));
+    const missing = Object.keys(profile.tools?.sources ?? {}).filter(id => id.startsWith('plugin:') && !known.has(id));
+    return [...profile.plugins ?? [], ...missing];
+  }
   if (group === 'native') return Object.keys(profile.tools?.native ?? {});
   const ids = profile[group];
   return ids === 'all' ? [] : ids ?? [];
@@ -64,15 +69,16 @@ export function clearPluginParts(profile: Profile, items: Item[]): Partial<Profi
   return patch;
 }
 
-export function toggleInheritance(profile: Profile, group: Group, items: Item[], inherit: boolean): Partial<Profile> {
+export function toggleInheritance(profile: Profile, group: Group, items: Item[], inherit: boolean, defaultSkills: string[] = []): Partial<Profile> {
   const exceptions = { ...profile.exceptions };
   const rules = exceptions[group];
   const tools = { ...profile.tools };
+  const direct = tools.mode === 'direct';
   const changes: Partial<Profile> = { inherit: { ...profile.inherit, [group]: inherit } };
   const enabled = (item: Item) => rules && Object.hasOwn(rules, item.id) ? rules[item.id] : item.root;
   if (group === 'native') {
     if (inherit) delete tools.native;
-    else tools.native = Object.fromEntries(items.filter(enabled).map(item => [item.id, item.exposure === 'code_mode' ? 'code_mode' : 'direct']));
+    else tools.native = Object.fromEntries(items.filter(enabled).map(item => [item.id, item.exposure === 'code_mode' && !(direct && rules?.[item.id]) ? 'code_mode' : 'direct']));
     changes.tools = tools;
   } else if (group === 'mcp') {
     const sources = new Map(Object.entries(tools.sources ?? {}).filter(([id]) => id.startsWith('python:') || id.startsWith('plugin:')));
@@ -84,13 +90,14 @@ export function toggleInheritance(profile: Profile, group: Group, items: Item[],
       const explicitlyOff = rules?.[item.id] === false;
       const fromTool = !enabled(item) && first && !explicitlyOff;
       const policy: Policy = fromTool ? { selection: [first, ...rest], exposure: 'direct' } : { selection: 'all', ...item.policy,
-        exposure: enabled(item) ? item.policy?.exposure === 'code_mode' ? 'code_mode' : 'direct' : 'disabled' };
+        exposure: enabled(item) ? item.policy?.exposure === 'code_mode' && !(direct && rules?.[item.id]) ? 'code_mode' : 'direct' : 'disabled' };
       const exact = policy.selection === 'all' ? undefined : new Set(policy.selection);
       if (!explicitlyOff) for (const [name, allow] of Object.entries(overrides ?? {})) {
         if (allow) exact?.add(name);
         else exact?.delete(name);
-        if (!allow && !exact) policy.tool_exposure = setKey(policy.tool_exposure, name, 'disabled');
-        else if (policy.tool_exposure && (!allow || policy.tool_exposure[name] === 'disabled')) {
+        if (allow && direct && policy.exposure === 'code_mode') policy.tool_exposure = setKey(policy.tool_exposure, name, 'direct');
+        else if (!allow && !exact) policy.tool_exposure = setKey(policy.tool_exposure, name, 'disabled');
+        else if (policy.tool_exposure && (!allow || direct || policy.tool_exposure[name] === 'disabled')) {
           policy.tool_exposure = setKey(policy.tool_exposure, name);
         }
       }
@@ -104,8 +111,28 @@ export function toggleInheritance(profile: Profile, group: Group, items: Item[],
     tools.sources = Object.fromEntries(sources);
     changes.tools = tools;
     delete exceptions.mcp_tools;
+  } else if (group === 'plugins') {
+    Object.assign(changes, clearPluginParts(profile, items));
+    changes.plugins = inherit ? undefined : [];
+    if (!inherit) for (const item of items) {
+      if (!enabled(item) || item.id.startsWith('plugin:')) continue;
+      const parts = item.parts ?? [];
+      if (rules?.[item.id] === true || parts.every(part => part.root)) {
+        changes.plugins?.push(item.id);
+        continue;
+      }
+      // A whole binding would grant parts that Root did not select.
+      for (const part of parts.filter(part => part.root)) {
+        if (part.kind === 'skills') {
+          const skills = changes.skills ?? profile.skills;
+          changes.skills = [...skills === 'all' ? defaultSkills : skills ?? [], part.name];
+        } else if (part.sourceId && part.policy) {
+          const current = changes.tools ?? tools;
+          changes.tools = { ...current, sources: setKey(current.sources, part.sourceId, part.policy) };
+        }
+      }
+    }
   } else {
-    if (group === 'plugins') Object.assign(changes, clearPluginParts(profile, items));
     changes[group] = inherit ? undefined : items.filter(enabled).map(item => item.id);
   }
   delete exceptions[group];

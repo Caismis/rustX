@@ -5,7 +5,7 @@ import { changeJson, readJson, jsonValidity } from './json-editor-helpers';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { cfg3Client } from './cfg3-fixture';
 import { userSettingsTarget } from '../src/app/settings/projection';
 import { ModelsPage } from '../src/app/settings/models/ModelsPage';
@@ -14,6 +14,8 @@ import { previewRoute } from '../src/app/settings/tools/ToolFields';
 import { ToolsPage } from '../src/app/settings/tools/ToolsPage';
 import { ChildToolFields } from '../src/app/settings/tools/ChildToolFields';
 import { EffectiveTools } from '../src/app/settings/tools/EffectiveTools';
+import { AgentResources } from '../src/app/resources/subagents/AgentResources';
+import { Server } from '../src/app/resources/subagents/GrantServer';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
 import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v97';
@@ -886,14 +888,16 @@ it('stages exceptions, removes missing grants and snapshots only the group switc
 it('keeps unavailable independent choices reversible until Save, including disabled exact MCP policies', async () => {
   const source = workspaceSource();
   source.agent_resources = { hooks: [], plugins: [], skills: [] };
-  const tools = { sources: { retired: { exposure: 'disabled' as const, selection: ['run'] as [string], tool_exposure: { run: 'code_mode' as const } } } };
+  const tools = { sources: {
+    'plugin:cad:docs': { exposure: 'direct' as const, selection: 'all' as const },
+    retired: { exposure: 'disabled' as const, selection: ['run'] as [string], tool_exposure: { run: 'code_mode' as const } } } };
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
     authored: { hooks: ['user:gone'], tools } } }];
   const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
     onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
   fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
   const toggle = (name: string) => screen.getByRole('switch', { name });
-  for (const name of ['retired', 'user:gone']) {
+  for (const name of ['retired', 'plugin:cad:docs', 'user:gone']) {
     expect(toggle(name).getAttribute('aria-checked')).toBe('true');
     fireEvent.click(toggle(name));
     expect(toggle(name).getAttribute('aria-checked')).toBe('false');
@@ -904,4 +908,45 @@ it('keeps unavailable independent choices reversible until Save, including disab
   fireEvent.click(toggle('user:gone'));
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { hooks: [], tools } }, 'r1'));
+});
+
+it('can re-enable a native tool saved as disabled', () => {
+  const value = { tools: { native: { read: 'disabled' } } } as const;
+  const change = vi.fn();
+  render(<AgentResources source={cfg3Source()} scope="user" active={false} disabled={false}
+    initialDraft={value} value={value} change={change} />);
+  fireEvent.click(screen.getByRole('switch', { name: 'read' }));
+  expect(change).toHaveBeenCalledWith({ tools: { native: { read: 'direct' } } });
+});
+
+it('keeps only the selected MCP tool’s exposure when leaving all tools', async () => {
+  const value = { tools: { sources: { docs: { exposure: 'direct', selection: 'all',
+    tool_exposure: { old: 'disabled', inspect: 'code_mode' } } } } } as const;
+  const change = vi.fn();
+  render(<Server item={{ id: 'docs', root: true }} panel={{ source: cfg3Source(), scope: 'user',
+    active: false, disabled: false, value, change }} query="" setRules={noop} />);
+  fireEvent.click(screen.getByRole('button', { name: 'docs' }));
+  await chooseOption('Selection', 'Selected tools');
+  fireEvent.change(screen.getByLabelText('Tool name'), { target: { value: 'inspect' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add tool' }));
+  expect(change).toHaveBeenCalledWith({ tools: { sources: { docs: {
+    exposure: 'direct', selection: ['inspect'], tool_exposure: { inspect: 'code_mode' },
+  } } } });
+});
+
+it('restores a missing MCP tool selected by an exception after detaching', async () => {
+  const source = workspaceSource();
+  source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
+    authored: { inherit: { mcp: true }, exceptions: { mcp_tools: { gone: { log: true } } } } } }];
+  const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
+    onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
+  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
+  fireEvent.click(screen.getByRole('switch', { name: /MCP.*inherit/ }));
+  const gone = screen.getByRole('switch', { name: 'gone' });
+  fireEvent.click(gone);
+  fireEvent.click(gone);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
+  await waitFor(() => expect(writes).toHaveBeenCalledWith(expect.objectContaining({
+    authored: expect.objectContaining({ tools: { sources: { gone: { exposure: 'direct', selection: ['log'] } } } }),
+  }), 'r1'));
 });

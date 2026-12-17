@@ -42,3 +42,30 @@ it('clears individual plugin grants when switching to whole-plugin control', () 
   expect(changes.tools?.sources).toEqual({ docs: policy });
   expect(changes.skills).toEqual(['review']);
 });
+
+it('detaches only the plugin parts used by the main agent', () => {
+  const policy = { exposure: 'code_mode', selection: ['show'] as [string] } as const;
+  const patch = toggleInheritance({ inherit: { plugins: true }, skills: ['review'] }, 'plugins', [
+    { id: 'cad', root: true, parts: [
+      { kind: 'skills', name: 'cad:draw', root: true },
+      { kind: 'mcp', name: 'docs', sourceId: 'plugin:cad:docs', root: true, policy },
+      { kind: 'mcp', name: 'admin', sourceId: 'plugin:cad:admin', root: false },
+    ] },
+  ], false);
+  expect(patch.plugins).toEqual([]);
+  expect(patch.skills).toEqual(['review', 'cad:draw']);
+  expect(patch.tools?.sources).toEqual({ 'plugin:cad:docs': policy });
+});
+
+it('keeps explicit grants usable in direct mode without changing other inherited tools', () => {
+  const value = { inherit: { native: true, mcp: true }, tools: { mode: 'direct' },
+    exceptions: { native: { read: true }, mcp_tools: { docs: { inspect: true } } } } as const;
+  const native = toggleInheritance(value, 'native', [
+    { id: 'read', exposure: 'code_mode', root: true }, { id: 'edit', exposure: 'code_mode', root: true },
+  ], false);
+  expect(native.tools?.native).toEqual({ read: 'direct', edit: 'code_mode' });
+  const mcp = toggleInheritance(value, 'mcp', [
+    { id: 'docs', root: true, policy: { exposure: 'code_mode', selection: 'all' } },
+  ], false);
+  expect(mcp.tools?.sources?.docs).toEqual({ exposure: 'code_mode', selection: 'all', tool_exposure: { inspect: 'direct' } });
+});

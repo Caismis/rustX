@@ -79,7 +79,7 @@ export function AgentResources(props: Props) {
           : !!sourceId && on(value.tools?.sources?.[sourceId]?.exposure);
         const root = kind === 'skills' ? resources?.main?.skills.some(skill => skill.name === name)
           : !!sourceId && on(main?.sources?.[sourceId]?.exposure);
-        return { kind, name, sourceId, root, individual };
+        return { kind, name, sourceId, policy: sourceId ? main?.sources?.[sourceId] : undefined, root, individual };
       })),
     })).filter(plugin => plugin.parts.length),
   };
@@ -98,7 +98,7 @@ export function AgentResources(props: Props) {
         : group === 'skills' && active && client && !skills ? tx('resources:subagents.discovering-skills')
         : ((group === 'plugins' || group === 'hooks') && !inventory) || (group === 'skills' && !skills)
           ? tx('resources:subagents.grants.unavailable') : undefined;
-      return <ResourceGroup key={group} panel={props} group={group} options={options[group]} status={status} />;
+      return <ResourceGroup key={group} panel={props} group={group} options={options[group]} status={status} skills={options.skills} />;
     })}
     {!value.inherit?.native && !value.inherit?.mcp && <Collapsible>
       <CollapsibleTrigger render={<Button type="button" size="sm" variant="ghost" />}>{tx('resources:subagents.grants.advanced')}</CollapsibleTrigger>
@@ -114,7 +114,7 @@ export function AgentResources(props: Props) {
   </div>;
 }
 
-function ResourceGroup({ panel, group, options, status }: { panel: Props; group: Group; options: Item[]; status?: string }) {
+function ResourceGroup({ panel, group, options, status, skills }: { skills: Item[]; panel: Props; group: Group; options: Item[]; status?: string }) {
   const { value, change, disabled } = panel;
   const tx = useTranslation();
   const title = tx(`resources:subagents.grants.${group}`);
@@ -124,11 +124,12 @@ function ResourceGroup({ panel, group, options, status }: { panel: Props; group:
   const edit = (name = '') => { setDraft(value.exceptions ?? {}); setQuery(name); };
   const Icon = icons[group];
   const bundled = group === 'skills' ? new Set(panel.source.agent_resources?.plugins.flatMap(plugin => plugin.skills)) : undefined;
-  const original = panel.savedProfile
+  const [detached, setDetached] = useState<Profile>();
+  const original = detached ?? (panel.savedProfile
     ? panel.source.agents.find(agent => agent.name === panel.savedProfile && agent.scope === panel.scope)?.source.authored
-    : panel.initialDraft;
-  const ids = new Set(configured(value, group));
-  const saved = !inherit && original && !original.inherit?.[group] ? configured(original, group) : [];
+    : panel.initialDraft);
+  const ids = new Set(configured(value, group, options));
+  const saved = !inherit && original && !original.inherit?.[group] ? configured(original, group, options) : [];
   const available = new Map(options.map(item => [item.id, item]));
   const missing = [...new Set([...saved, ...ids])].filter(id => !available.has(id) && !bundled?.has(id)).map(id => ({ id, root: false, missing: true }));
   const items: Item[] = [...options, ...missing];
@@ -138,8 +139,10 @@ function ResourceGroup({ panel, group, options, status }: { panel: Props; group:
     : items.filter(item => item.missing ? ids.has(item.id) : selected(value, group, item)).length;
   const update = (id: string, checked: boolean) => {
     const tools = value.tools;
-    if (group === 'native') change({ tools: { ...tools, native: setKey(tools?.native, id, checked ? original?.tools?.native?.[id] ?? 'direct' : undefined) } });
-    else if (group === 'mcp') change({ tools: { ...tools, sources: setKey(tools?.sources, id, checked ? original?.tools?.sources?.[id] : undefined) } });
+    if (group === 'native') {
+      const exposure = original?.tools?.native?.[id] === 'code_mode' ? 'code_mode' : 'direct';
+      change({ tools: { ...tools, native: setKey(tools?.native, id, checked ? exposure : undefined) } });
+    } else if (group === 'mcp' || (group === 'plugins' && id.startsWith('plugin:'))) change({ tools: { ...tools, sources: setKey(tools?.sources, id, checked ? original?.tools?.sources?.[id] : undefined) } });
     else {
       const current = value[group];
       const chosen = new Set(current === 'all' ? items.filter(item => item.defaultSkill).map(item => item.id) : current);
@@ -223,11 +226,12 @@ function ResourceGroup({ panel, group, options, status }: { panel: Props; group:
       <label className="flex items-center gap-2 text-xs text-muted-foreground">{tx('resources:subagents.grants.inherit')}
         <Switch aria-label={tx('resources:subagents.grants.toggle', { p0: title })} checked={inherit} disabled={disabled || !!status}
           onCheckedChange={next => {
-            const patch = toggleInheritance(value, group, items, next);
+            const patch = toggleInheritance(value, group, items, next, skills.filter(item => item.defaultSkill).map(item => item.id));
             if (bundled && Array.isArray(value.skills)) {
               const retained = value.skills.filter(name => bundled.has(name));
               if (retained.length) patch.skills = [...retained, ...Array.isArray(patch.skills) ? patch.skills : []];
             }
+            setDetached(next ? undefined : { ...value, ...patch });
             change(patch);
           }} />
       </label>

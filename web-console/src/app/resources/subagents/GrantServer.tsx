@@ -62,7 +62,10 @@ export function Server({ item, panel, rules, setRules, query }: {
     if (rules) return override(name, checked);
     const next = { ...policy };
     if (policy.selection === 'all') {
-      if (exactDraft) return save({ ...policy, selection: [name] });
+      if (exactDraft) {
+        const exposure = policy.tool_exposure?.[name];
+        return save({ ...policy, selection: [name], tool_exposure: exposure && on(exposure) ? { [name]: exposure } : {} });
+      }
       next.tool_exposure = setKey(policy.tool_exposure, name, checked ? undefined : 'disabled');
     } else {
       const remaining = new Set(exact);

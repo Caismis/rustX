@@ -1,6 +1,8 @@
 use super::super::config::{AgentExceptions, CurrentRuntimeConfig, NamedAgentProfileDocument};
 use crate::capabilities::ToolSourceId;
-use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
+use crate::capabilities::selection::{
+    CodeMode, SourceExposure, SourcePolicyDocument, SourceToolSelection,
+};
 use crate::runtime::agent_profile::{AgentProfile, AgentSkillSelection};
 use crate::skills::{SkillSnapshot, SkillSource};
 use crate::tools::mcp::McpServerBindings;
@@ -33,6 +35,7 @@ fn standalone(id: &ToolSourceId) -> bool {
 fn select_tools(
     policy: &mut SourcePolicyDocument,
     choices: &BTreeMap<String, bool>,
+    mode: CodeMode,
 ) -> Result<(), String> {
     let mut names = match &policy.selection {
         SourceToolSelection::All => None,
@@ -45,7 +48,13 @@ fn select_tools(
             {
                 names.push(name.clone());
             }
-            if policy.tool_exposure.get(name) == Some(&SourceExposure::Disabled) {
+            if mode == CodeMode::Direct && policy.exposure == SourceExposure::CodeMode {
+                policy
+                    .tool_exposure
+                    .insert(name.clone(), SourceExposure::Direct);
+            } else if mode == CodeMode::Direct
+                || policy.tool_exposure.get(name) == Some(&SourceExposure::Disabled)
+            {
                 policy.tool_exposure.remove(name);
             }
         } else if let Some(names) = &mut names {
@@ -88,7 +97,7 @@ fn inherit_servers(
         let policy = sources
             .entry(id)
             .or_insert(SourcePolicyDocument::DIRECT_ALL);
-        if !policy.is_enabled() {
+        if !policy.is_enabled() || profile.tools.mode == CodeMode::Direct {
             policy.exposure = SourceExposure::Direct;
         }
     }
@@ -115,7 +124,7 @@ fn inherit_servers(
             );
         }
         if let Some(policy) = sources.get_mut(&id) {
-            select_tools(policy, tools)?;
+            select_tools(policy, tools, profile.tools.mode)?;
         }
     }
     Ok(())
@@ -146,7 +155,9 @@ impl ResourceContext<'_> {
                     .or_insert(SourceExposure::Disabled);
                 if !*on {
                     *exposure = SourceExposure::Disabled;
-                } else if *exposure == SourceExposure::Disabled {
+                } else if *exposure == SourceExposure::Disabled
+                    || profile.tools.mode == CodeMode::Direct
+                {
                     *exposure = SourceExposure::Direct;
                 }
             }
@@ -300,7 +311,6 @@ mod tests {
 
     #[test]
     fn mode_and_time_follow_root_until_explicitly_overridden() {
-        use crate::capabilities::selection::CodeMode;
         let mut config = CurrentRuntimeConfig::defaults(None);
         config.agent.tools.mode = CodeMode::Direct;
         config.agent.extensions.time.enabled = true;
@@ -333,6 +343,25 @@ mod tests {
             resolve(&config, "[tools]\nmode='direct'").tools.mode,
             CodeMode::Direct
         );
+    }
+
+    #[test]
+    fn explicit_native_grant_works_in_direct_mode_without_changing_other_tools() {
+        let mut config = CurrentRuntimeConfig::defaults(None);
+        config.agent.tools.mode = CodeMode::Hybrid;
+        for tool in ["read", "edit"] {
+            config
+                .agent
+                .tools
+                .native
+                .insert(tool.into(), SourceExposure::CodeMode);
+        }
+        let child = resolve(
+            &config,
+            "[tools]\nmode='direct'\n[inherit]\nnative=true\n[exceptions.native]\nread=true",
+        );
+        assert_eq!(child.tools.native["read"], SourceExposure::Direct);
+        assert_eq!(child.tools.native["edit"], SourceExposure::CodeMode);
     }
 
     #[test]
@@ -371,6 +400,11 @@ mod tests {
         assert!(!policy.selection.contains("read") && !policy.selection.contains("delete"));
         let off = resolve(&config, &format!("{text}\n[exceptions.mcp]\ngithub=false"));
         assert!(!off.tools.sources.contains_key(&id));
+        config.agent.tools.sources.get_mut(&id).unwrap().exposure = SourceExposure::CodeMode;
+        let direct = resolve(&config, &format!("[tools]\nmode='direct'\n{text}"));
+        let selected = &direct.tools.sources[&id];
+        assert_eq!(selected.exposure_for("review"), SourceExposure::Direct);
+        assert_eq!(selected.exposure_for("list"), SourceExposure::CodeMode);
         config.agent.tools.sources.clear();
         let profile = resolve(&config, text);
         let only = &profile.tools.sources[&id];
