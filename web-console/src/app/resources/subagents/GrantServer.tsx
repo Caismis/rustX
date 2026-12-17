@@ -1,7 +1,7 @@
 import { selectTools, setExposure, toggleSource } from '../shared/sourcePolicy';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRightIcon, WaypointsIcon, XIcon } from 'lucide-react';
-import type { SourceExposure, SourcePolicyDocument } from '../../../../../protocol/app-server/v98';
+import type { SourceExposure, SourcePolicyDocument } from '../../../../../protocol/app-server/v99';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
@@ -108,7 +108,7 @@ export function Server({ item, panel, rules, setRules, query }: {
     const resume_code_tools = policy.resume_code_tools?.filter(tool => tool !== name);
     if (policy.selection === 'all') return save({ ...policy, tool_exposure, resume_code_tools });
     const [first, ...others] = exact.filter(tool => tool !== name);
-    if (!first) return removePolicy();
+    if (!first) return policy.resources ? toggle(name, false) : removePolicy();
     save({ ...policy, tool_exposure, resume_code_tools, selection: [first, ...others] });
   };
   const active = on(policy.exposure);

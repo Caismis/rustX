@@ -1,5 +1,5 @@
 /** Test-only projection of a native Session/node fixture into Thread metadata. */
-import type { SessionSnapshot, SessionSummary, Thread, ThreadStatusEntry } from './v98.ts';
+import type { SessionSnapshot, SessionSummary, Thread, ThreadStatusEntry } from './v99.ts';
 export const emptyHostCatalog: Thread['dynamicTools'] = {
   count: 0,
   revision: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',

@@ -1,7 +1,7 @@
 import { packageActivation } from '../../../../protocol/app-server/plugin-activation.ts';
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
 import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
-import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v98.ts';
+import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v99.ts';
 import type { AppServerClient } from '../../app-server/client.ts';
 import { readPluginInventory, type PluginInventory } from '../../app-server/plugins.ts';
 import type { AppServerSession } from '../../app-server/session.ts';
@@ -223,7 +223,7 @@ export class PluginPanel implements PopupContent {
       const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
         ? { scope: source.scope, binding: source.binding } : undefined);
       const disabled_resources = [...disabled].sort();
-      const authored = inherited ? (disabled.size ? { disabled_resources } : null)
+      const authored = inherited ? (disabled.size || entry.authored?.root ? { ...entry.authored, disabled_resources } : null)
         : { ...entry.authored, enabled: true, ...(reference && { reference }), disabled_resources };
       choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${kind} · ${name} in package`, choose: () => this.#config({
         unit: 'plugin_package', binding: entry.binding,

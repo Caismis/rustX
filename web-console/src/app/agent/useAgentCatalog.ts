@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { domainItems } from '../../../../protocol/app-server/domain-observation';
-import type { RuntimeClientAgent } from '../../../../protocol/app-server/v98';
+import type { RuntimeClientAgent } from '../../../../protocol/app-server/v99';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 

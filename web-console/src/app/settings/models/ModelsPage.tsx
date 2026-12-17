@@ -5,7 +5,7 @@ import { useTranslation } from '../../../locale/react';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { shallowEqual, useSelector } from '@xstate/react';
 import { ChevronRightIcon, XIcon } from 'lucide-react';
-import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v98';
+import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v99';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

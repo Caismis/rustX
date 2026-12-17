@@ -1,7 +1,7 @@
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v98';
+import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v99';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *

@@ -1,5 +1,5 @@
 import { assign, fromPromise, setup, type SnapshotFrom } from 'xstate';
-import type { ConfigurationApplication } from '../../../../../protocol/app-server/v98';
+import type { ConfigurationApplication } from '../../../../../protocol/app-server/v99';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ClientView, ConnectionState } from '../../../client/contracts';
 

@@ -1,7 +1,7 @@
 import { useLayoutEffect, type ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
-import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v98';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v99';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { extensionEntries } from '../../resources/shared/inventory';

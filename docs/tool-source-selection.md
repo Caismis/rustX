@@ -38,7 +38,8 @@ exposure = "code_mode"
 Workspace entries override User entries by native name. Set `disabled` to
 remove a grant. Delete the Workspace key to inherit again. Each external
 source policy replaces the whole policy for its source. Named Profiles have
-independent grants. A Workflow Agent can replace its Profile's tool selection.
+independent grants. A Workflow Agent may replace its Profile's selection only with a
+subset of its tools, invocation routes and resource grants.
 Deterministic Workflow steps retain their own execution grants.
 
 The runtime supplies `codemode` in Hybrid and Code Only. Scripts cannot call

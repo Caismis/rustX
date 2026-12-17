@@ -1,6 +1,6 @@
 import { useToolInspection } from './tool-inspection';
 import { useTranslation } from '../../locale/react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v98';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v99';
 import { OriginalViewer } from './OriginalViewer';
 import { useToolInput } from './tool-source';
 import { ToolPresentation } from './ToolPresentation';

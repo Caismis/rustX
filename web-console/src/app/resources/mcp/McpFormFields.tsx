@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { PlusIcon, XIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { McpWrite } from '../../../../../protocol/app-server/v98';
+import type { McpWrite } from '../../../../../protocol/app-server/v99';
 import { useTranslation } from '../../../locale/react';
 import { mcpTransport } from '../../../bindings/mcp';
 import { Input } from '@/components/ui/input';

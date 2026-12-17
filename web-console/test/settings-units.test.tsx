@@ -18,7 +18,7 @@ import { AgentResources } from '../src/app/resources/subagents/AgentResources';
 import { Server } from '../src/app/resources/subagents/GrantServer';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { cfg3Effective, cfg3Source } from './cfg3-data';
-import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v98';
+import type { AgentInspection, ModelLayer, RuntimeLayer, SourceScope, SourceSettings } from '../../protocol/app-server/v99';
 import { chooseOption, confirmAction, renderEditor, sameRevision } from './settings-harness';
 import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { act } from '@testing-library/react';
@@ -357,7 +357,7 @@ it.each(['search', 'python:analysis'])('Re-enables %s with the saved exact selec
     authored: { exposure: 'code_mode', selection: ['inspect'] } } }, 'tools-r1'));
 });
 
-it('loads only the explicitly requested Named Agent catalog and disables a last exact selection without erasing it', async () => {
+it.each([false, true])('keeps independent resource reads when clearing the last exact tool (missing: %s)', async missing => {
   const source = cfg3Source();
   const id = 'plugin:cad:tools';
   source.user_mcp.authored = { search: { definition: { type: 'stdio', command: 'search' }, retained_env: [], retained_headers: [] } };
@@ -365,9 +365,9 @@ it('loads only the explicitly requested Named Agent catalog and disables a last 
     { family: 'mcp', name: id, valid: true, location: { scope: 'user', path: '/plugins/cad/mcp.toml' } },
   ] };
   source.agents = [{ name: 'reviewer', scope: 'user', source: { path: '/user/.agents/agents/reviewer.toml', revision: 'agent-r1',
-    authored: { tools: { sources: { [id]: { exposure: 'code_mode', selection: ['measure'] } } } } } }];
+    authored: { tools: { sources: { [id]: { exposure: 'code_mode', selection: ['measure'], ...(missing && { resources: true }) } } } } } }];
   const load = vi.fn(async () => ({ sources: [{ source_id: id, kind: 'mcp' as const, scope: 'user' as const, state: 'listed' as const,
-    tools: [{ name: 'measure', description: 'Measure a drawing', input_schema: { type: 'object' }, result: { type: 'text' as const } }] }] }));
+    tools: [{ name: missing ? 'other' : 'measure', description: 'Measure a drawing', input_schema: { type: 'object' }, result: { type: 'text' as const } }] }] }));
   const reads = new ToolCatalogReads();
   const catalog = reads.scope('user', load);
   const { writes: write } = await renderEditor(<AgentEditor source={source} target={userSettingsTarget} onClose={noop}
@@ -379,10 +379,13 @@ it('loads only the explicitly requested Named Agent catalog and disables a last 
   expect(load).not.toHaveBeenCalled();
   fireEvent.click(card.getByRole('button', { name: 'Load tool catalog' }));
   await waitFor(() => expect(load).toHaveBeenCalledExactlyOnceWith(id, undefined, 'user', expect.any(AbortSignal), undefined));
-  fireEvent.click(await card.findByRole('switch', { name: `${id} · measure` }));
+  if (missing) fireEvent.click(await card.findByRole('button', { name: `Remove ${id} · measure on save` }));
+  else fireEvent.click(await card.findByRole('switch', { name: `${id} · measure` }));
   fireEvent.click(screen.getAllByRole('button', { name: /^Save$/ }).find(button => button.closest('[data-settings-footer]'))!);
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { tools: { sources: {
-    [id]: { exposure: 'disabled', resume_code_mode: true, selection: ['measure'] },
+    [id]: missing
+      ? { exposure: 'code_mode', resources: true, selection: ['measure'], tool_exposure: { measure: 'disabled' }, resume_code_tools: ['measure'] }
+      : { exposure: 'disabled', resume_code_mode: true, selection: ['measure'] },
   } } } }, 'agent-r1'));
 });
 

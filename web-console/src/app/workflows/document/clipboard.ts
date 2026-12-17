@@ -1,5 +1,5 @@
 import { positiveSeconds } from '../../../../../protocol/app-server/seconds';
-import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v98';
+import type { WorkflowEditorMetadata } from '../../../../../protocol/app-server/v99';
 import { readJson } from '../../../../shared/json-numbers';
 import { boundedDocument, CommandRejected, freshNodeId, validLocalKey, validNodeId } from './commands';
 import { blockAt, deepNodeCount, edgesOf, sameBlockPath, sameDocument, updateBlock, type Block, type BlockPath, type NodeDefinition, type WorkflowDocument } from './model';

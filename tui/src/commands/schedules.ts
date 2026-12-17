@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseObservedValue } from '../../../protocol/app-server/domain-observation.ts';
-import type { ScheduleCatalogPage, ScheduleMutation } from '../../../protocol/app-server/v98.ts';
+import type { ScheduleCatalogPage, ScheduleMutation } from '../../../protocol/app-server/v99.ts';
 import type { AppServerHost } from '../app-server/host.ts';
 import type { AppServerSession } from '../app-server/session.ts';
 import { inspect, transient, type CommandOutcome } from './outcome.ts';

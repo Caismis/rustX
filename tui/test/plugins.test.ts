@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { TUI, type Component } from '@earendil-works/pi-tui';
-import type { MethodResult, PluginComponent, PluginInventoryEntry, PluginInventoryItem, PluginList, PluginRef } from '../../protocol/app-server/v98.ts';
+import type { MethodResult, PluginComponent, PluginInventoryEntry, PluginInventoryItem, PluginList, PluginRef } from '../../protocol/app-server/v99.ts';
 import { RustxTuiApp } from '../src/ui/app.ts';
 import { PopupFrame } from '../src/ui/components/popup-frame.ts';
 import { plainText } from '../src/ui/theme.ts';
@@ -101,8 +101,8 @@ test('Workspace member edits and package actions use the listed document CAS. Co
     ['Clear Skill', {unit:'plugin_skill_selected',name:'cad:check',selected:false}],
     ['Select tool measure', {unit:'source_tools',id:registration,authored:{ exposure:'disabled',selection:['inspect','measure'] }}],
     ['Root Agent Code Mode', {unit:'source_tools',id:registration,authored:{ exposure:'code_mode',selection:['inspect'] }}],
-    ['Disable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:false}}],
-    ['Enable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true}}],
+    ['Disable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true,root:{enabled:false,code_mode:false}}}],
+    ['Enable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true,root:{enabled:true,code_mode:false}}}],
   ] as const).entries()) {
     await h.action(label); const write = await h.transport.nextPending('configuration/sourceWrite');
     assert.deepEqual(write.params, {...address, expected_revision:index ? 'doc-2' : 'doc-1', mutation:{kind:'config',mutation}});
@@ -125,7 +125,7 @@ test('Workspace enable follows the User installation without pinning it', async 
   await h.action('Enable in Workspace');
   const write = await h.transport.nextPending('configuration/sourceWrite');
   const mutation = {
-    kind:'config', mutation:{unit:'plugin_package',binding:'cad',authored:{enabled:true,reference:{scope:'user',binding:'cad'}}},
+    kind:'config', mutation:{unit:'plugin_package',binding:'cad',authored:{enabled:true,root:{enabled:true,code_mode:false},reference:{scope:'user',binding:'cad'}}},
   };
   assert.equal(write.method, 'configuration/sourceWrite');
   assert.deepEqual(write.params.mutation, mutation);
@@ -188,7 +188,7 @@ test('Workspace disable keeps inherited resource exclusions and source', async t
   assert.equal(write.method, 'configuration/sourceWrite');
   assert.deepEqual(write.params.mutation, {
     kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad',
-      authored: { disabled_resources: ['package'] } },
+      authored: { root: { enabled: false, code_mode: false } } },
   });
 });
 
@@ -208,15 +208,16 @@ for (const mode of ['all', 'exact'] as const) {
   });
 }
 
-test('an inherited MCP switch writes only workspace exclusions', async t => {
+test('an inherited MCP switch preserves the Workspace call mode without claiming the package', async t => {
   const h = await openPanel(t);
   h.entry.relationship = 'inherited';
+  h.entry.authored = { root: { enabled: true, code_mode: true } };
   h.entry.effective_ref = reference;
   h.key('\t'); await turn(); await h.details();
   await h.action('Disable mcp');
   const write = await h.transport.nextPending('configuration/sourceWrite');
   assert.equal(write.method, 'configuration/sourceWrite');
   assert.deepEqual(write.params.mutation, { kind: 'config', mutation: {
-    unit: 'plugin_package', binding: 'cad', authored: { disabled_resources: ['mcp:tools'] },
+    unit: 'plugin_package', binding: 'cad', authored: { root: { enabled: true, code_mode: true }, disabled_resources: ['mcp:tools'] },
   } });
 });

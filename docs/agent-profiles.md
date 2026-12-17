@@ -197,3 +197,18 @@ selections, including Todo. The read-only builtin preset selects
 only `read`, `grep`, `find`, and `ls` and clears external selections.
 The wrapper follows the global mode. The preset does
 not sandbox the shared Workspace.
+
+## Upgrading agent profiles
+
+Before upgrading to App Server v99, back up the User and Workspace agent
+files and their corresponding `rustx.toml` files. In `exceptions.native`,
+`exceptions.mcp`, `exceptions.mcp_tools.<server>` and `exceptions.plugins`,
+replace `true` with `"direct"` and `false` with `"disabled"`. Choose
+`"code_mode"` for grants that must only be callable by scripts. Skill and
+hook exceptions remain booleans. Review these choices before starting the
+new Server. It rejects the old boolean tool and plugin exceptions.
+
+To roll back, stop the Server and restore the matching configuration backup
+and clients together. Older builds cannot express script-only exceptions or
+independent resource reads. Keep affected agents disabled if their previous
+configuration would grant broader access.

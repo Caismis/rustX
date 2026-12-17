@@ -13,20 +13,30 @@ pub(super) fn effective_agent_entry_resource_permissions(
     node: Option<ResourcePermissionSet>,
     profile: Option<ResourcePermissionSet>,
 ) -> Option<ResourcePermissionSet> {
-    use crate::runtime::permission::ResourcePermissionValue::{Allow, Ask, Default, Deny};
-    let (Some(node), Some(profile)) = (node, profile) else {
-        return node.or(profile);
+    use crate::runtime::permission::{
+        BuiltinPermissionAction, BuiltinToolKind, ExecutionPermissionMode as Mode,
+        ResourcePermissionValue::{Default, Deny},
+        builtin_action_for, stricter_resource_permission,
     };
-    let restrict = |baseline, requested| match (baseline, requested) {
-        (Deny, _) | (_, Deny) => Deny,
-        (Ask, _) | (_, Ask) => Ask,
-        (Default, _) | (_, Default) => Default,
-        (Allow, Allow) => Allow,
+    let Some(node) = node else { return profile };
+    let profile = profile.unwrap_or_default();
+    let restrict = |mode| {
+        let baseline = profile.for_mode(mode);
+        let requested = node.for_mode(mode);
+        // Workflow Agent entry never supplies an elevation reason.
+        if (baseline == Default || requested == Default)
+            && builtin_action_for(BuiltinToolKind::ExternalOrDelegated, mode)
+                == BuiltinPermissionAction::Elevate
+        {
+            Deny
+        } else {
+            stricter_resource_permission(baseline, requested)
+        }
     };
     Some(ResourcePermissionSet {
-        plan: restrict(profile.plan, node.plan),
-        automatic: restrict(profile.automatic, node.automatic),
-        full_access: restrict(profile.full_access, node.full_access),
+        plan: restrict(Mode::Plan),
+        automatic: restrict(Mode::Automatic),
+        full_access: restrict(Mode::FullAccess),
     })
 }
 
@@ -344,6 +354,38 @@ fn admit_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_entry_cannot_relax_native_decisions() {
+        use crate::runtime::permission::{
+            BuiltinToolKind, ExecutionPermissionMode as Mode, PermissionDecisionKind as Decision,
+            PermissionFacts,
+            ResourcePermissionValue::{Allow, Ask},
+            evaluate_permission,
+        };
+        for profile in [None, Some(ResourcePermissionSet::default())] {
+            let request = ResourcePermissionSet {
+                plan: Ask,
+                automatic: Allow,
+                full_access: Ask,
+            };
+            let effective =
+                effective_agent_entry_resource_permissions(Some(request), profile).unwrap();
+            let decision = |mode| {
+                evaluate_permission(&PermissionFacts {
+                    mode,
+                    kind: BuiltinToolKind::ExternalOrDelegated,
+                    resource: effective.for_mode(mode),
+                    elevation_reason: None,
+                    bash: None,
+                })
+                .kind
+            };
+            assert_eq!(decision(Mode::Plan), Decision::Deny);
+            assert_eq!(decision(Mode::Automatic), Decision::Review);
+            assert_eq!(decision(Mode::FullAccess), Decision::Ask);
+        }
+    }
 
     #[test]
     fn node_cannot_relax_explicit_agent_entry_permissions() {

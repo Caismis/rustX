@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness task detail layout adapted to native reads; see PROVENANCE.md. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRightIcon, Link2Icon, MoreHorizontalIcon, XIcon } from 'lucide-react';
-import type { ScheduleValue } from '../../../../protocol/app-server/v98';
+import type { ScheduleValue } from '../../../../protocol/app-server/v99';
 import type { AppServerClient } from '../../client/app-server';
 import { SessionPicker } from './TimingEditor';
 import { Button } from '@/components/ui/button';

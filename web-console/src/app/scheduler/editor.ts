@@ -1,4 +1,4 @@
-import type { ScheduleMutation, ScheduleValue, SessionTarget } from '../../../../protocol/app-server/v98';
+import type { ScheduleMutation, ScheduleValue, SessionTarget } from '../../../../protocol/app-server/v99';
 import { hasUnrepresentableProperty, readJson } from '../../../shared/json-numbers';
 import type { TaskManagerKey } from './copy';
 import { explicitRule } from './timing';

@@ -1,4 +1,4 @@
-import type { SourceTarget, WorkflowAnalysisQuery, WorkflowAnalysisReport } from './v98.ts';
+import type { SourceTarget, WorkflowAnalysisQuery, WorkflowAnalysisReport } from './v99.ts';
 
 function queryIdentity(query: WorkflowAnalysisQuery | null | undefined): unknown {
   return query == null ? null : { ...query, search: query.search ?? '', reference: query.reference ?? null,
