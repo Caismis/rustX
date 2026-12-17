@@ -251,6 +251,7 @@ impl ResourceContext<'_> {
                 .skills
                 .packages()
                 .iter()
+                .filter(|package| !package.disable_model_invocation())
                 .map(|package| package.name())
                 .collect();
             selected.extend(
@@ -410,6 +411,37 @@ mod tests {
         let only = &profile.tools.sources[&id];
         assert!(only.selection.contains("review") && !only.selection.contains("list"));
         assert!(parse("[exceptions.mcp]\n'plugin:kit:tools'=true").is_err());
+    }
+
+    #[test]
+    fn explicit_model_disabled_skill_reaches_admission_diagnostics() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hidden");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(
+            path.join("SKILL.md"),
+            "---\nname: hidden\ndescription: Hidden\ndisable-model-invocation: true\n---\nCheck.",
+        )
+        .unwrap();
+        let skills = SkillSnapshot::from_discovery(
+            SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(directory.path()))
+                .discover(),
+        );
+        assert!(
+            skills
+                .packages()
+                .iter()
+                .any(|p| p.name() == "hidden" && p.disable_model_invocation())
+        );
+        let profile = ResourceContext {
+            config: &CurrentRuntimeConfig::defaults(None),
+            skills: &skills,
+            plugin_servers: &McpServerBindings::new(),
+        }
+        .resolve(&parse("skills=['hidden']").unwrap(), true)
+        .unwrap();
+        assert_eq!(profile.skills.names(), ["hidden"]);
+        assert_eq!(skills.catalog_entries().len(), 0);
     }
 
     #[test]

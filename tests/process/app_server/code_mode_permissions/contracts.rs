@@ -500,7 +500,7 @@ async fn restart(run: &mut Run) {
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
 async fn direct_question_rejoins_a_completed_write_sibling() {
-    bounded(async {
+    bounded(Box::pin(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::DirectQuestion).await;
         let reply = completion(&json!({"role":"assistant","tool_calls":[
             {"index":0,"id":"written","type":"function","function":{"name":"write","arguments":json!({"path":"effect","content":"once"}).to_string()}},
@@ -539,7 +539,7 @@ async fn direct_question_rejoins_a_completed_write_sibling() {
         assert_eq!(snapshot.pending_interactions.len(), 0);
         assert_eq!(snapshot.todos.unwrap().todos[0].content, "Retain me");
         run.shutdown().await;
-    }).await;
+    })).await;
 }
 
 async fn wait_for_park(run: &Run, generation: i64) {

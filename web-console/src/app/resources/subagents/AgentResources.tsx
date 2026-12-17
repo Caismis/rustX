@@ -12,6 +12,7 @@ import { matches, type Mode, nativeMatches } from '../../settings/tools/ToolFiel
 import { Choice } from '../../settings/primitives/aria';
 import { ChildToolActions } from '../../settings/tools/ChildToolFields';
 import type { McpCatalog } from '../../tool-catalog';
+import { SourcePolicyFields } from '../shared/SourcePolicyFields';
 import { standaloneEntries } from '../shared/inventory';
 import { useSkillCatalog } from '../skills/useSkillCatalog';
 import { clearPluginParts, configured, groups, on, selected, setKey, toggleInheritance, type Group, type Item, type Rules } from './grants';
@@ -95,11 +96,22 @@ export function AgentResources(props: Props) {
       onChange={mode => change({ tools: { ...value.tools, mode: mode === 'inherit' ? undefined : mode } })} />
     {groups.map(group => {
       const status = group === 'skills' && skills?.error ? tx('resources:subagents.skills-failed')
-        : group === 'skills' && active && client && !skills ? tx('resources:subagents.discovering-skills')
+        : (group === 'skills' || (group === 'plugins' && value.skills === 'all')) && active && client && (!skills || skills.pending) ? tx('resources:subagents.discovering-skills')
         : ((group === 'plugins' || group === 'hooks') && !inventory) || (group === 'skills' && !skills)
           ? tx('resources:subagents.grants.unavailable') : undefined;
       return <ResourceGroup key={group} panel={props} group={group} options={options[group]} status={status} skills={options.skills} />;
     })}
+    {Object.entries(value.tools?.sources ?? {}).filter(([id]) => id.startsWith('python:')).map(([id, policy]) =>
+      <section key={id} aria-label={id} className="grid gap-2">
+        <div className={row}>
+          <h2 className="m-0 flex-1 text-sm font-semibold">{tx('settings:extensions.managed-python')} · {id.slice(7)}</h2>
+          <Button type="button" size="sm" variant="ghost" disabled={props.disabled}
+            aria-label={tx('resources:subagents.grants.remove', { p0: id })}
+            onClick={() => change({ tools: { ...value.tools, sources: setKey(value.tools?.sources, id) } })}><XIcon /></Button>
+        </div>
+        <SourcePolicyFields name={id} agent={props.agent ?? tx('resources:subagents.new')} disabled={props.disabled}
+          value={policy} change={next => change({ tools: { ...value.tools, sources: setKey(value.tools?.sources, id, next) } })} />
+      </section>)}
     {!value.inherit?.native && !value.inherit?.mcp && <Collapsible>
       <CollapsibleTrigger render={<Button type="button" size="sm" variant="ghost" />}>{tx('resources:subagents.grants.advanced')}</CollapsibleTrigger>
       <CollapsiblePanel>
@@ -226,7 +238,7 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
       <label className="flex items-center gap-2 text-xs text-muted-foreground">{tx('resources:subagents.grants.inherit')}
         <Switch aria-label={tx('resources:subagents.grants.toggle', { p0: title })} checked={inherit} disabled={disabled || !!status}
           onCheckedChange={next => {
-            const patch = toggleInheritance(value, group, items, next, skills.filter(item => item.defaultSkill).map(item => item.id));
+            const patch = toggleInheritance(value, group, items, next, skills.filter(item => item.defaultSkill).map(item => item.id), panel.source.prospective_resources?.main?.tool_selection.mode);
             if (bundled && Array.isArray(value.skills)) {
               const retained = value.skills.filter(name => bundled.has(name));
               if (retained.length) patch.skills = [...retained, ...Array.isArray(patch.skills) ? patch.skills : []];

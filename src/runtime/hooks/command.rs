@@ -78,6 +78,7 @@ impl CommandOperation {
         handler: &HookHandler,
         credentials: &CredentialSnapshot,
         deadline: Instant,
+        cancel: CancellationSignal,
     ) -> Result<Self, HookOutcome> {
         let HookHandler::Command {
             argv,
@@ -108,7 +109,15 @@ impl CommandOperation {
             cwd: cwd.clone(),
             executable: executable.into(),
         };
-        let target = match exchange(&endpoint, request, deadline, None).await {
+        // Inspection is read-only. Cancellation can stop waiting here, before
+        // registration. The blocking exchange still owns any in-flight reply.
+        let gate: super::DispatchAuthority = Arc::new(|| true);
+        let inspected = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(failure("hook inspection cancelled")),
+            reply = exchange(&endpoint, request, deadline, Some((cancel.clone(), gate))) => reply,
+        };
+        let target = match inspected {
             Ok(ProcessReply::HookCommandTarget { target, .. }) => *target,
             _ => return Err(failure("Client cannot verify the hook command target")),
         };
@@ -522,6 +531,7 @@ mod tests {
             &handler,
             &CredentialSnapshot::default(),
             deadline,
+            CancellationSignal::new(),
         )
         .await
         .unwrap();

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { toggleInheritance } from '../src/app/resources/subagents/grants';
+import { toggleInheritance, rebindDraft, sourceIdentity } from '../src/app/resources/subagents/grants';
 
 it('keeps the main exposure and exact selection when making native and MCP tools independent', () => {
   const value = {
@@ -68,4 +68,29 @@ it('keeps explicit grants usable in direct mode without changing other inherited
     { id: 'docs', root: true, policy: { exposure: 'code_mode', selection: 'all' } },
   ], false);
   expect(mcp.tools?.sources?.docs).toEqual({ exposure: 'code_mode', selection: 'all', tool_exposure: { inspect: 'direct' } });
+});
+
+it('uses the inherited mode without authoring it when detaching native and MCP tools', () => {
+  const draft = { inherit: { native: true, mcp: true },
+    exceptions: { native: { read: true }, mcp_tools: { docs: { show: true } } } };
+  const native = toggleInheritance(draft, 'native', [{ id: 'read', root: true, exposure: 'code_mode' }], false, [], 'direct');
+  const mcp = toggleInheritance({ ...draft, ...native }, 'mcp', [
+    { id: 'docs', root: true, policy: { exposure: 'code_mode', selection: 'all' } },
+  ], false, [], 'direct');
+  expect(JSON.parse(JSON.stringify(mcp.tools))).toEqual({
+    native: { read: 'direct' },
+    sources: { docs: { exposure: 'code_mode', selection: 'all', tool_exposure: { show: 'direct' } } },
+  });
+});
+
+it('drops same-name grants when switching owners without changing unrelated sources', () => {
+  const global = { owner: 'user', path: '/user/mcp.toml', name: 'docs' } as const;
+  const local = { owner: 'workspace', path: '/repo/mcp.toml', name: 'docs' } as const;
+  const origins = new Map([['docs', sourceIdentity(global)]]);
+  const policy = { exposure: 'direct', selection: 'all' } as const;
+  const draft = { tools: { sources: { docs: policy, other: policy } } };
+  expect(rebindDraft(draft, origins, [global])).toEqual(draft);
+  expect(rebindDraft(draft, origins, [local]).tools.sources).toEqual({ other: policy });
+  const inherited = { inherit: { mcp: true }, exceptions: { mcp_tools: { docs: { run: true } } } };
+  expect(rebindDraft(inherited, origins, [local]).exceptions).toEqual({ mcp: { docs: false }, mcp_tools: {} });
 });

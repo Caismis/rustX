@@ -1,6 +1,7 @@
 import type { NamedAgentProfileDocument as Profile, SourcePolicyDocument as Policy, SourceScope } from '../../../../../protocol/app-server/v97';
 
 export const groups = ['native', 'mcp', 'skills', 'hooks', 'plugins'] as const;
+type PolicyMode = NonNullable<Profile['tools']>['mode'];
 export type Group = typeof groups[number];
 export type Item = {
   id: string;
@@ -69,11 +70,11 @@ export function clearPluginParts(profile: Profile, items: Item[]): Partial<Profi
   return patch;
 }
 
-export function toggleInheritance(profile: Profile, group: Group, items: Item[], inherit: boolean, defaultSkills: string[] = []): Partial<Profile> {
+export function toggleInheritance(profile: Profile, group: Group, items: Item[], inherit: boolean, defaultSkills: string[] = [], rootMode?: PolicyMode): Partial<Profile> {
   const exceptions = { ...profile.exceptions };
   const rules = exceptions[group];
   const tools = { ...profile.tools };
-  const direct = tools.mode === 'direct';
+  const direct = (tools.mode ?? rootMode) === 'direct';
   const changes: Partial<Profile> = { inherit: { ...profile.inherit, [group]: inherit } };
   const enabled = (item: Item) => rules && Object.hasOwn(rules, item.id) ? rules[item.id] : item.root;
   if (group === 'native') {
@@ -138,4 +139,26 @@ export function toggleInheritance(profile: Profile, group: Group, items: Item[],
   delete exceptions[group];
   if (profile.exceptions) changes.exceptions = exceptions;
   return changes;
+}
+
+type Origin = { name: string; owner: SourceScope; path: string };
+
+export function rebindDraft<T extends Profile>(draft: T, previous: Map<string, string>, entries: readonly Origin[]): T {
+  const changed = entries.filter(entry => previous.has(entry.name) && previous.get(entry.name) !== sourceIdentity(entry));
+  if (!changed.length) return draft;
+  const next = { ...draft };
+  for (const { name } of changed) {
+    if (next.tools?.sources && Object.hasOwn(next.tools.sources, name)) {
+      next.tools = { ...next.tools, sources: setKey(next.tools.sources, name) };
+    }
+    const rules = next.exceptions;
+    if (rules && (Object.hasOwn(rules.mcp ?? {}, name) || Object.hasOwn(rules.mcp_tools ?? {}, name))) {
+      next.exceptions = { ...rules, mcp: setKey(rules.mcp, name, false), mcp_tools: setKey(rules.mcp_tools, name) };
+    }
+  }
+  return next;
+}
+
+export function sourceIdentity(entry: Origin) {
+  return JSON.stringify([entry.owner, entry.path]);
 }

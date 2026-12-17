@@ -156,7 +156,9 @@ impl Authority {
             return Ok(());
         };
         let policy = runtime.policy();
-        if !policy.hooks.contains(rule) {
+        if !policy.hooks.iter().any(|live| {
+            live.enabled && scoped_id(live) == *id && fingerprint(live) == fingerprint(rule)
+        }) {
             return Ok(());
         }
         let deadline = Instant::now()
@@ -165,9 +167,15 @@ impl Authority {
                 .min(Duration::from_secs(3600));
         match request {
             Request::Freeze(..) => {
-                let target = runtime
-                    .freeze_target(&policy, rule, rule.phase, deadline)
-                    .await;
+                let target = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => return Ok(()),
+                    _ = receive::<()>(&mut peer) => {
+                        stop.cancel();
+                        return Ok(());
+                    }
+                    target = runtime.freeze_target(&policy, rule, rule.phase, deadline, stop.clone()) => target,
+                };
                 let _ = send(&mut peer, &target).await;
             }
             Request::Dispatch(frozen, _) if self.accepts(rule, &frozen) => {

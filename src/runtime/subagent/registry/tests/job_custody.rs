@@ -516,6 +516,8 @@ async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
     let workspace = plane.registry.config.workspace.clone();
     let definition = crate::tools::native::todo_tool_definition();
     let (relay, client) = activate(&plane, &spec).await;
+    policy.hooks[0].document_revision = Some("unrelated-document-edit".into());
+    parent.publish(Arc::new(policy.clone()));
     let mut selected = policy.clone();
     client.configure_hooks(&mut selected);
     assert_eq!(selected.hooks.len(), 2);
@@ -580,6 +582,10 @@ async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
         argv[2] = "touch replacement".into();
     }
     parent.publish(Arc::new(replacement));
+    let _ = client
+        .run_hook(&plan.rules[0], deadline, CancellationSignal::new())
+        .await;
+    assert_eq!(std::fs::read(&received).unwrap(), first);
     let (startup, _peer) = UnixStream::pair().unwrap();
     let error = Relay::start(&startup, &plane.registry, &spec)
         .await
@@ -600,4 +606,40 @@ async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
     ));
     assert!(plane.registry.job_owners().is_empty());
     relay.settle().await.unwrap();
+}
+
+#[test]
+fn child_settles_while_hook_inspection_waits_for_a_worker() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (plane, _execution, spec) = hook_child().await;
+            let (relay, client) = activate(&plane, &spec).await;
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let (ready, waiting) = tokio::sync::oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                ready.send(()).unwrap();
+                let _ = held.recv_timeout(GUARD);
+            });
+            waiting.await.unwrap();
+            let inspection =
+                client.freeze_hook("user:gate".into(), std::time::Instant::now() + GUARD);
+            tokio::pin!(inspection);
+            assert!(
+                timeout(Duration::from_millis(100), &mut inspection)
+                    .await
+                    .is_err()
+            );
+            relay.interrupt();
+            timeout(Duration::from_secs(2), relay.settle())
+                .await
+                .unwrap()
+                .unwrap();
+            drop(release);
+            worker.await.unwrap();
+            assert!(!plane.registry.config.workspace.join("received").exists());
+        });
 }

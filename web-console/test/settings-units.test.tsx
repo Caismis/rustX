@@ -950,3 +950,12 @@ it('restores a missing MCP tool selected by an exception after detaching', async
     authored: expect.objectContaining({ tools: { sources: { gone: { exposure: 'direct', selection: ['log'] } } } }),
   }), 'r1'));
 });
+
+it('removes a single managed Python grant without clearing other sources', () => {
+  const policy = { exposure: 'direct', selection: 'all' } as const;
+  const value = { tools: { sources: { 'python:plot': policy, 'python:math': policy, docs: policy } } };
+  const change = vi.fn();
+  render(<AgentResources source={cfg3Source()} scope="user" active={false} disabled={false} value={value} change={change} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove python:plot on save' }));
+  expect(change).toHaveBeenCalledWith({ tools: { sources: { 'python:math': policy, docs: policy } } });
+});

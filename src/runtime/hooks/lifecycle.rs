@@ -107,9 +107,15 @@ pub(crate) async fn inspect_command_digest(
             .deadline_seconds
             .duration()
             .min(Duration::from_secs(3600));
-    let operation = CommandOperation::prepare(scope, &rule.handler, credentials, deadline)
-        .await
-        .ok()?;
+    let operation = CommandOperation::prepare(
+        scope,
+        &rule.handler,
+        credentials,
+        deadline,
+        CancellationSignal::new(),
+    )
+    .await
+    .ok()?;
     (operation.target.workspace == workspace).then(|| command_digest(&operation, rule))
 }
 
@@ -213,6 +219,7 @@ impl LifecycleHooks {
         rule: &HookRule,
         phase: HookPhase,
         admission_deadline: Instant,
+        cancel: CancellationSignal,
     ) -> Option<Value> {
         let scoped = scoped_id(rule);
         if let Some(parent) = &self.parent {
@@ -237,8 +244,14 @@ impl LifecycleHooks {
                             .duration()
                             .min(Duration::from_secs(3600)),
                 );
-                match CommandOperation::prepare(scope, &rule.handler, &self.credentials, until)
-                    .await
+                match CommandOperation::prepare(
+                    scope,
+                    &rule.handler,
+                    &self.credentials,
+                    until,
+                    cancel,
+                )
+                .await
                 {
                     Ok(operation) => {
                         let digest = command_digest(&operation, rule);
@@ -357,7 +370,13 @@ impl LifecycleHooks {
                 let revision = fingerprint(rule);
                 let scoped = scoped_id(rule);
                 let Some(target) = self
-                    .freeze_target(policy, rule, identity.phase, admission_deadline)
+                    .freeze_target(
+                        policy,
+                        rule,
+                        identity.phase,
+                        admission_deadline,
+                        CancellationSignal::new(),
+                    )
                     .await
                 else {
                     continue;
@@ -467,13 +486,18 @@ impl LifecycleHooks {
         if !deferred && rule.target["digest"].as_str().is_none() {
             return fail("hook target unavailable at admission");
         }
-        let operation =
-            match CommandOperation::prepare(scope, &authored.handler, &self.credentials, deadline)
-                .await
-            {
-                Ok(op) => op,
-                Err(outcome) => return outcome.into(),
-            };
+        let operation = match CommandOperation::prepare(
+            scope,
+            &authored.handler,
+            &self.credentials,
+            deadline,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(op) => op,
+            Err(outcome) => return outcome.into(),
+        };
         let actual = command_digest(&operation, &authored);
         let expected = rule.target["digest"]
             .as_str()

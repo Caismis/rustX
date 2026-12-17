@@ -33,6 +33,8 @@ import { ResourceAvailability } from './shared/ResourceAvailability';
 import { AvailabilityDetail, type QuickPolicy } from './shared/AvailabilityDetail';
 import { ResourceBrowser } from './shared/ResourceBrowser';
 import type { SkillDisplayWriter } from './skills/SkillDetail';
+import { standaloneEntries } from './shared/inventory';
+import { rebindDraft, sourceIdentity } from './subagents/grants';
 import { AgentEditor, type AgentDraft } from './subagents/AgentEditor';
 import { SubagentList } from './subagents/SubagentList';
 import type { McpFocus, PluginFocus, ResourceModule } from './types';
@@ -162,7 +164,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const liveTransfer = useRef<number | undefined>(undefined);
   const [mcpFocus, setMcpFocus] = useState<McpFocus>();
   const [resourceFocus, setResourceFocus] = useState<string>();
-  const [newAgent, setNewAgent] = useState<AgentDraft>();
+  const [newAgent, setNewAgent] = useState<{ draft: AgentDraft; origins?: Map<string, string> }>();
   const [skillFocused, setSkillFocused] = useState(false);
   const owner = `${transport.endpoint}|${transport.authorityRevision}`;
   const directory = observation?.target.kind === 'workspace' ? observation.target.directory : undefined;
@@ -214,7 +216,9 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     if (showingWorkspace && presentedHost !== undefined) resetScope();
   }
   const changeCreationScope = (next: SettingsTarget, draft: AgentDraft) => {
-    setNewAgent(draft);
+    const origins = new Map(newAgent?.origins);
+    for (const entry of standaloneEntries(source, scope, 'mcp')) origins.set(entry.name, sourceIdentity(entry));
+    setNewAgent({ draft, origins });
     setQuery('');
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') setWorkspace(next.id);
@@ -382,7 +386,9 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <SettingsNotice text={error} key={index} />)}</div>}
       {editorAvailable && editorSource ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
-        <AgentEditor source={editorSource} target={editorTarget} host={host} name={resourceFocus} initialDraft={newAgent} editable={editorEditable}
+        <AgentEditor source={editorSource} target={editorTarget} host={host} name={resourceFocus} initialDraft={newAgent?.origins
+            ? rebindDraft(newAgent.draft, newAgent.origins, standaloneEntries(editorSource, editorTarget.kind, 'mcp'))
+            : newAgent?.draft} editable={editorEditable}
           client={client} executionSession={editorSource.target.kind === 'workspace' && executionSession?.cwd === editorSource.target.directory ? executionSession?.id : undefined}
           openPermissions={(name, owner) => { closeAgent(); focusMcp({ kind: 'mcp', name, mode: 'permissions' }, owner); }}
           discover={visible && editorEditable} onScopeChange={changeCreationScope} onClose={closeAgent} mcpCatalog={mcpCatalog}
@@ -420,7 +426,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         searchLabel={module === 'mcp' ? tx('settings:mcp.search') : undefined}
         refreshDisabled={!available || busy || transport.connection !== 'connected'} onRefresh={refresh}>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="default" aria-label={tx('resources:subagents.new')} disabled={!editable} onClick={() => setNewAgent({ inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } })}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.editor.create')}</span></Button>}
+        {module === 'subagents' && <Button variant="default" aria-label={tx('resources:subagents.new')} disabled={!editable} onClick={() => setNewAgent({ draft: { inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } } })}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.editor.create')}</span></Button>}
       </CatalogHeader>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
         {!skillFocused && <div className={catalogCss.controls}>
