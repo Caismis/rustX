@@ -116,7 +116,7 @@ pub enum PluginDirectorySource {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginInventoryPage {
     pub target: PluginListTarget,
     pub authority: PluginObservation,
@@ -131,7 +131,7 @@ pub struct PluginInventoryPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "item", rename_all = "snake_case")]
 pub enum PluginInventoryItem {
     Entry(Box<PluginInventoryEntry>),
@@ -229,13 +229,14 @@ pub enum PluginSelectionMode {
     Exact,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginComponent {
     Resource {
         resource: crate::plugins::PluginResourceKind,
         identity: String,
-        hook_phase: Option<rustx_types::hooks::HookPhase>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook_preview: Option<Box<crate::runtime::hooks::HookRule>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         disabled_by_package: bool,
         name: String,
@@ -969,7 +970,7 @@ impl PluginInventory {
                         PluginInventoryItem::Component(PluginComponent::Resource {
                             resource: r.kind,
                             identity: r.identity.clone(),
-                            hook_phase: r.hook_phase,
+                            hook_preview: r.hook_preview(),
                             disabled_by_package: r.disabled_by_package,
                             name: r.name.clone(),
                             description: preview(&r.description),
@@ -1241,7 +1242,7 @@ pub(crate) fn mcp_definitions(
                 .join(source.binding.as_str())
                 .join("mcp.json")
         });
-        plugin.descriptor.servers.iter().filter_map(move |server| {
+        plugin.active_servers().filter_map(move |server| {
             Some(ResourceDefinition {
                 family: ResourceFamily::Mcp,
                 name: crate::tools::mcp::plugin_registration(

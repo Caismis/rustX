@@ -285,7 +285,7 @@ pub(crate) fn capture_plugin_mcp_bindings(
     let mut diagnostics = Vec::new();
     for plugin in plugins.enabled() {
         let name = &plugin.provenance.reference.name;
-        for server in &plugin.descriptor.servers {
+        for server in plugin.active_servers() {
             let server_id = crate::tools::mcp::plugin_registration(name, &server.raw_server);
             if native_owns(&server_id) {
                 diagnostics.push(crate::runtime::capability_inspection::ResourceDiagnostic::resource(

@@ -213,11 +213,28 @@ export class PluginPanel implements PopupContent {
   }
   #componentActions(inventory: PluginInventory): Choice[] {
     const choices: Choice[] = [];
+    const addSwitch = (kind: string, name: string) => {
+      const entry = inventory.entry;
+      if (!entry?.desired_enabled || !entry.effective_ref) return;
+      const key = `${kind}:${name}`;
+      const disabled = new Set(entry.authored?.disabled_resources ?? entry.disabled_resources);
+      const enable = disabled.delete(key);
+      if (!enable) disabled.add(key);
+      const source = entry.effective_ref.source;
+      const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
+        ? { scope: source.scope, binding: source.binding } : undefined);
+      choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${kind} · ${name} in package`, choose: () => this.#config({
+        unit: 'plugin_package', binding: entry.binding,
+        authored: { ...entry.authored, enabled: true, ...(reference && { reference }), disabled_resources: [...disabled].sort() },
+      }) });
+    };
     for (const item of inventory.components) {
       if (item.kind === 'skill') {
+        addSwitch('skill', item.raw_name);
         const mode = inventory.page.skill_selection_mode;
         if (mode && item.selected != null && (!item.selected || mode === 'exact')) choices.push({ label: `${item.selected ? 'Clear' : 'Select'} Skill ${item.name}`, choose: () => this.#config({unit: 'plugin_skill_selected', name: item.name, selected: !item.selected}) });
       } else if (item.kind === 'mcp') {
+        addSwitch('mcp', item.raw_server);
         const policy = item.selection;
         if (item.selection_mode != null) {
           const selection = policy?.selection ?? 'all';
@@ -234,20 +251,7 @@ export class PluginPanel implements PopupContent {
         }
         if (item.probe_revision && (item.runs_on !== 'execution_client' || this.#options.session)) choices.push({label: `Browse tool catalog · ${item.id}`, choose: () => { void this.#browse(item); }});
       } else if (item.kind === 'resource') {
-        const entry = inventory.entry;
-        if (!entry?.desired_enabled || !entry.effective_ref || item.disabled_by_package) continue;
-        const key = `${item.resource}:${item.name}`;
-        const disabled = new Set(entry.authored?.disabled_resources ?? entry.disabled_resources);
-        const enable = disabled.has(key);
-        if (enable) disabled.delete(key);
-        else disabled.add(key);
-        const source = entry.effective_ref.source;
-        const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
-          ? { scope: source.scope, binding: source.binding } : undefined);
-        choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${item.resource} · ${item.name}`, choose: () => this.#config({
-          unit: 'plugin_package', binding: entry.binding,
-          authored: { ...entry.authored, enabled: true, reference, disabled_resources: [...disabled].sort() },
-        }) });
+        if (!item.disabled_by_package) addSwitch(item.resource, item.name);
       } else {
         const server = inventory.components.find((component): component is Registration => component.kind === 'mcp' && component.id === item.id);
         if (server?.selection_mode != null) choices.push(this.#toolChoice(server, item.raw_tool));

@@ -100,6 +100,16 @@ pub struct EffectivePlugin {
     pub(crate) retained: Option<Arc<super::session_runtime_manager::RetainedPlugin>>,
 }
 
+impl EffectivePlugin {
+    pub(super) fn active_servers(&self) -> impl Iterator<Item = &crate::plugins::PluginMcp> {
+        self.descriptor.servers.iter().filter(|server| {
+            !self
+                .disabled_resources
+                .contains(&format!("mcp:{}", server.raw_server))
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum PluginBindingState {
     Enabled(Box<EffectivePlugin>),

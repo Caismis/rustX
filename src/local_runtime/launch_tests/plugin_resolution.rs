@@ -732,3 +732,66 @@ fn invalid_plugin_graph_does_not_block_sibling_resources() {
             .any(|id| id.as_str() == "plugin_kit__reviewer")
     );
 }
+
+#[test]
+fn invalid_plugin_agent_is_isolated_and_disabled_hooks_can_be_inspected() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    let root = f.host.home_directory.join("rustx/.agents");
+    install_extensions(&root);
+    fs::write(
+        root.join("plugins/kit/agents/reviewer.toml"),
+        format!("description='{}'\ninstructions='Read'", "a".repeat(513)),
+    )
+    .unwrap();
+    configuration(&f, json!({"kit":{"enabled":false}}));
+    let off = manager.resolve_session(&workspace).unwrap();
+    let descriptor = off
+        .plugin_catalogs
+        .user
+        .installations
+        .values()
+        .next()
+        .unwrap()
+        .descriptor
+        .as_ref()
+        .unwrap();
+    let preview = descriptor
+        .resources
+        .iter()
+        .find_map(crate::plugins::PluginResource::hook_preview)
+        .unwrap();
+    assert_eq!(preview.id, "plugin_kit__check");
+    assert_eq!(off.config.hooks.len(), 0);
+    configuration(&f, json!({"kit":{"enabled":true}}));
+    let live = manager.resolve_session(&workspace).unwrap();
+    let kit = live.plugin_bindings.enabled().next().unwrap();
+    assert_eq!(kit.descriptor.diagnostics.len(), 3);
+    assert_eq!(live.config.agent.agents.len(), 0);
+    assert_eq!(live.config.agent.workflows.len(), 1);
+}
+
+#[test]
+fn plugin_mcp_switch_only_removes_the_requested_registration() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    install_mcp_plugin(
+        &f.host.home_directory.join("rustx/.agents"),
+        "cad",
+        &["one", "two"],
+    );
+    configuration(
+        &f,
+        json!({"cad":{"enabled":true,"disabled_resources":["mcp:one"]}}),
+    );
+    let live = manager.resolve_session(&workspace).unwrap();
+    assert!(
+        !live
+            .plugin_mcp_servers
+            .contains_key(&crate::tools::mcp::plugin_registration("cad", "one"))
+    );
+    assert!(
+        live.plugin_mcp_servers
+            .contains_key(&crate::tools::mcp::plugin_registration("cad", "two"))
+    );
+}

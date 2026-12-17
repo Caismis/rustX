@@ -194,7 +194,7 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
       </Group>
       <Group label={tx('resources:mcp.title')} count={servers.length}>
         {servers.map(server => <PluginMcp key={server.id} entry={entry} server={server} tools={tools.filter(tool => tool.id === server.id)}
-          scope={scope} enabled={canEdit && server.selection_mode != null} edit={edit} toolCatalog={toolCatalog} />)}
+          setResource={setResource} excluded={disabled.has(`mcp:${server.raw_server}`)} scope={scope} enabled={canEdit && server.selection_mode != null} edit={edit} toolCatalog={toolCatalog} />)}
       </Group>
       {([['agent', BotIcon], ['workflow', WorkflowIcon], ['hook', WebhookIcon]] as const).map(([kind, Icon]) => {
         const items = resources.filter(row => row.resource === kind);
@@ -202,7 +202,8 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
           {items.map(row => {
             const key = `${kind}:${row.name}`;
             return <CatalogItem key={key} name={row.name}
-              description={row.hook_phase ? tx(`resources:hooks.${row.hook_phase}`) : row.description} icon={<Icon />}
+              disclosure={row.hook_preview ? { label: row.name, content: <CatalogPanel><HookReview rule={row.hook_preview} /></CatalogPanel> } : undefined}
+              description={row.hook_preview ? tx(`resources:hooks.${row.hook_preview.phase}`) : row.description} icon={<Icon />}
               controls={<>
                 {kind === 'hook' && page.target.kind === 'workspace' && entry.owner === 'workspace' && !row.disabled_by_package && !disabled.has(key) &&
                   <HookAuthorization key={JSON.stringify([page.target.directory, executionSession, entry.effective_ref])} client={client} directory={page.target.directory} session={executionSession} id={row.identity} enabled={canEdit} />}
@@ -216,7 +217,8 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
   </SettingsPageShell>;
 }
 
-function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog }: {
+function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog, excluded, setResource }: {
+  excluded: boolean; setResource: (key: string, checked: boolean, followUp?: ConfigEdit) => void;
   entry: PluginInventoryEntry; server: Mcp; tools: Tool[]; scope: 'user' | 'workspace'; enabled: boolean; edit: Edit;
   toolCatalog?: CatalogScope;
 }) {
@@ -234,16 +236,18 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog }: 
   const permissions = (name?: string) => <PluginPermissions key={JSON.stringify(name ? policy?.tools?.[name] : policy?.permissions)}
     enabled={enabled && !!entry.authored} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
     save={permissions => edit({ unit: 'plugin_mcp_policy', binding: entry.binding, raw_server: server.raw_server, raw_tool: name, permissions })} />;
-  const previousExposure = useRef<'direct' | 'code_mode'>('direct');
   const selected = server.selection && server.selection.exposure !== 'disabled';
   return <CatalogItem name={server.raw_server} description={tx(`resources:plugins.transport-${server.transport}`)}
     icon={<CatalogIcon icons={listing.status === 'ready' ? listing.value.server?.icons : undefined} fallback={<WrenchIcon />} />}
     diagnostic={server.preparation_diagnostic ?? undefined}
-    controls={<Switch aria-label={server.raw_server} checked={!!selected} disabled={!enabled}
+    controls={<Switch aria-label={server.raw_server} checked={!excluded && !!selected} disabled={!enabled}
       onCheckedChange={checked => {
-        if (!checked) previousExposure.current = server.selection?.exposure === 'code_mode' ? 'code_mode' : 'direct';
-        void edit({ unit: 'source_tools', id: server.id,
-          authored: { selection: 'all', ...server.selection, exposure: checked ? previousExposure.current : 'disabled' } });
+        const activate = checked && !selected ? {
+          unit: 'source_tools' as const, id: server.id,
+          authored: { selection: 'all' as const, ...server.selection, exposure: 'direct' as const },
+        } : undefined;
+        if (excluded || !checked) setResource(`mcp:${server.raw_server}`, checked, activate);
+        else if (activate) void edit(activate);
       }} />}
     disclosure={{ label: server.raw_server, content: <CatalogPanel><div className="grid gap-3">
     <p className={catalogCss.muted}><span>{tx(`resources:plugins.preparation-${server.preparation}`)}</span> · {tx(`resources:plugins.${server.runs_on === 'server' ? 'server' : 'execution-client'}`)}</p>

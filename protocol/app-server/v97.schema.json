@@ -31135,10 +31135,10 @@
             "identity": {
               "type": "string"
             },
-            "hook_phase": {
+            "hook_preview": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/HookPhase"
+                  "$ref": "#/$defs/HookRule"
                 },
                 {
                   "type": "null"
@@ -31321,6 +31321,118 @@
         "workflow",
         "hook"
       ]
+    },
+    "HookRule": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase"
+        },
+        "handler": {
+          "$ref": "#/$defs/HookHandler"
+        },
+        "deadline_seconds": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
+        },
+        "tool_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "phase",
+        "handler",
+        "deadline_seconds"
+      ]
+    },
+    "HookHandler": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "sensitive_env": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/EnvironmentReference"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "command"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "argv"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "server": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "type": {
+              "type": "string",
+              "const": "mcp_tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "server",
+            "tool",
+            "arguments"
+          ]
+        }
+      ]
+    },
+    "EnvironmentReference": {
+      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
+      "type": "string",
+      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$"
     },
     "PluginTransport": {
       "type": "string",
@@ -31867,118 +31979,6 @@
           ]
         }
       ]
-    },
-    "HookRule": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "id": {
-          "type": "string"
-        },
-        "phase": {
-          "$ref": "#/$defs/HookPhase"
-        },
-        "handler": {
-          "$ref": "#/$defs/HookHandler"
-        },
-        "deadline_seconds": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "tool_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "phase",
-        "handler",
-        "deadline_seconds"
-      ]
-    },
-    "HookHandler": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "argv": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1
-            },
-            "cwd": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "env": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            },
-            "sensitive_env": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/EnvironmentReference"
-              }
-            },
-            "type": {
-              "type": "string",
-              "const": "command"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "argv"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "server": {
-              "$ref": "#/$defs/McpServerId"
-            },
-            "tool": {
-              "type": "string"
-            },
-            "arguments": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "type": {
-              "type": "string",
-              "const": "mcp_tool"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "server",
-            "tool",
-            "arguments"
-          ]
-        }
-      ]
-    },
-    "EnvironmentReference": {
-      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
-      "type": "string",
-      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$"
     },
     "WorkspaceHookGrant": {
       "type": "object",

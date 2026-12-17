@@ -28,7 +28,6 @@ pub enum PluginResourceKind {
 pub struct PluginResource {
     pub kind: PluginResourceKind,
     pub name: String,
-    pub(crate) hook_phase: Option<rustx_types::hooks::HookPhase>,
     pub(crate) disabled_by_package: bool,
     pub description: String,
     pub(crate) identity: String,
@@ -90,18 +89,14 @@ pub(super) fn read(
                 ));
                 continue;
             };
-            let mut hook_phase = None;
             let mut disabled_by_package = false;
             let description = match kind {
-                Agent => crate::local_runtime::agent_resources::parse(&contents)
-                    .ok()
-                    .map(|doc| doc.description),
+                Agent => agent_description(&identity, path, &contents),
                 Workflow => workflow_description(&identity, path, &contents),
                 Hook => crate::toml_authoring::parse::<HookFileDocument>(contents.as_bytes())
                     .ok()
                     .and_then(|doc| doc.into_rule(identity.clone()).ok())
                     .map(|rule| {
-                        hook_phase = Some(rule.phase);
                         disabled_by_package = !rule.enabled;
                         String::new()
                     }),
@@ -111,7 +106,6 @@ pub(super) fn read(
                     kind,
                     name: name.clone(),
                     identity,
-                    hook_phase,
                     disabled_by_package,
                     description,
                     relative,
@@ -139,4 +133,23 @@ fn workflow_description(identity: &str, path: &Path, contents: &str) -> Option<S
     // Validate the graph before admitting it alongside unrelated resources.
     crate::runtime::workflow::WorkflowProgram::compile_document(id, "validation", doc).ok()?;
     Some(description)
+}
+
+fn agent_description(identity: &str, path: &Path, contents: &str) -> Option<String> {
+    let doc = crate::local_runtime::agent_resources::parse(contents).ok()?;
+    let name = SubagentName::parse(identity).ok()?;
+    crate::runtime::subagent::NamedAgentDefinition::new(name, doc.lower().ok()?, path.to_owned())
+        .ok()?;
+    Some(doc.description)
+}
+
+impl PluginResource {
+    pub(crate) fn hook_preview(&self) -> Option<Box<crate::runtime::hooks::HookRule>> {
+        if self.kind != PluginResourceKind::Hook {
+            return None;
+        }
+        let doc =
+            crate::toml_authoring::parse::<HookFileDocument>(self.contents.as_bytes()).ok()?;
+        doc.into_rule(self.identity.clone()).ok().map(Box::new)
+    }
 }

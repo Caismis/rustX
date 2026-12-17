@@ -7358,7 +7358,7 @@ export type PluginComponent =
   | {
       resource: PluginResourceKind;
       identity: string;
-      hook_phase?: HookPhase | null;
+      hook_preview?: HookRule | null;
       disabled_by_package?: boolean;
       name: string;
       description: string;

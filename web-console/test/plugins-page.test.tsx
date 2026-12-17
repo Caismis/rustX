@@ -82,7 +82,9 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
       : section === 'skills' ? [{ kind: 'component', item: {
       kind: 'skill', description: 'Check drawings', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
     }}] : section === 'resources' ? ([ 'agent', 'workflow', 'hook' ] as const).map(resource => ({
-      kind: 'component' as const, item: { kind: 'resource' as const, resource, name: resource, description: resource, hook_phase: resource === 'hook' ? 'pre_tool_use' as const : undefined,
+      kind: 'component' as const, item: { kind: 'resource' as const, resource, name: resource, description: resource, hook_preview: resource === 'hook' ? {
+        id: 'plugin_cad__hook', phase: 'pre_tool_use' as const, deadline_seconds: '2', handler: { type: 'command' as const, argv: ['inspect-drawings'] },
+      } : undefined,
         identity: 'plugin_cad__' + resource, provenance },
     })) : section === 'mcp' ? [{ kind: 'component', item: {
       kind: 'mcp', id: 'plugin:cad:tools', raw_server: 'tools', transport: 'stdio', runs_on: 'execution_client',
@@ -466,12 +468,17 @@ it('restores Code Mode and exact tool selection when toggling an MCP server', as
   await detail();
   const toggle = () => screen.getByRole('switch', { name: 'tools' });
   for (const checked of ['false', 'true']) {
+    if (checked === 'true') {
+      fireEvent.click(button('Plugins'));
+      await detail();
+      expect(toggle().getAttribute('aria-checked')).toBe('false');
+    }
     fireEvent.click(toggle());
     await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe(checked));
   }
   const writes = request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params.mutation] : []);
-  expect(writes).toMatchObject(['disabled', 'code_mode'].map(exposure => ({
-    mutation: { authored: { exposure, selection: ['measure'] } },
+  expect(writes).toMatchObject([['mcp:tools'], []].map(disabled_resources => ({
+    mutation: { unit: 'plugin_package', authored: { disabled_resources } },
   })));
 });
 
@@ -488,4 +495,12 @@ it('enables a skill excluded by both package and exact selection in one click', 
     { expected_revision: 'doc-1', mutation: { mutation: { authored: { disabled_resources: [] } } } },
     { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_skill_selected', selected: true } } },
   ]);
+});
+
+it('shows the Global hook handler before activation without authorizing or running it', async () => {
+  const { request } = await open(false);
+  await detail();
+  fireEvent.click(button('hook'));
+  expect(await screen.findByText(/inspect-drawings/)).toBeTruthy();
+  expect(request.mock.calls.every(([op]) => op.method === 'plugin/list')).toBe(true);
 });

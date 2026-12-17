@@ -153,20 +153,29 @@ impl PluginBindingSet {
             if agents.get(&name).is_some() || agents.invalid().contains_key(&name) {
                 return Err(format!("Plugin agent conflicts with {name}"));
             }
-            let doc = agent_resources::parse(&resource.contents)?;
-            let profile = context.resolve(&doc, location.scope == SourceScope::Workspace)?;
-            let definition =
-                NamedAgentDefinition::new(name.clone(), profile, location.path.clone())
-                    .map_err(|e| e.to_string())?;
-            agents.insert_plugin(definition);
+            let definition = agent_resources::parse(&resource.contents)
+                .and_then(|doc| context.resolve(&doc, location.scope == SourceScope::Workspace))
+                .and_then(|profile| {
+                    NamedAgentDefinition::new(name.clone(), profile, location.path.clone())
+                        .map_err(|e| e.to_string())
+                });
+            let valid = definition.is_ok();
+            match definition {
+                Ok(definition) => agents.insert_plugin(definition),
+                Err(reason) => agents.reject_plugin(
+                    name.clone(),
+                    crate::runtime::resources::RuntimeResourceLoadError::new(reason)
+                        .at(&location.path, format!("agents.{name}")),
+                ),
+            }
             definitions.push(ResourceDefinition {
                 plugin: Some(package.provenance.clone()),
                 family: ResourceFamily::Agent,
                 name: name.to_string(),
                 location,
-                valid: true,
+                valid,
             });
-            if !context.config.agent.agents.contains(&name) {
+            if valid && !context.config.agent.agents.contains(&name) {
                 names.push(name);
             }
         }

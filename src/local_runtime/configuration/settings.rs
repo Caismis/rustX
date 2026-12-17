@@ -69,7 +69,7 @@ impl AgentResourceChoices {
                         .iter()
                         .any(|skill| skill.plugin.as_ref() == Some(provenance))
                 });
-                let selected_server = plugin.descriptor.servers.iter().any(|server| {
+                let selected_server = plugin.active_servers().any(|server| {
                     let id = crate::tools::mcp::plugin_registration(
                         &provenance.reference.name,
                         &server.raw_server,
@@ -99,9 +99,7 @@ impl AgentResourceChoices {
                         })
                         .collect(),
                     mcp: plugin
-                        .descriptor
-                        .servers
-                        .iter()
+                        .active_servers()
                         .map(|server| server.raw_server.clone())
                         .collect(),
                     hooks,

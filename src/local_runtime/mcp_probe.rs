@@ -723,7 +723,7 @@ pub(super) fn capture_plugin(
     let (key, raw_server, stdio, actual) = bindings
         .enabled()
         .find_map(|plugin| {
-            plugin.descriptor.servers.iter().find_map(|server| {
+            plugin.active_servers().find_map(|server| {
                 let registration = crate::tools::mcp::plugin_registration(
                     &plugin.provenance.reference.name,
                     &server.raw_server,

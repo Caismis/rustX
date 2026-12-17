@@ -33,7 +33,7 @@ export function diagnosticLabel(item: PluginDiagnostic): string {
 }
 
 function componentLines(item: PluginComponent): string[] {
-  if (item.kind === 'resource') return [`  ${item.resource} · ${item.name} · ${item.hook_phase ?? item.description}`];
+  if (item.kind === 'resource') return [`  ${item.resource} · ${item.name} · ${item.hook_preview?.phase ?? item.description}`];
   if (item.kind === 'mcp') {
     const policy = item.selection;
     const selection = policy ? `${policy.exposure} / ${policy.selection === 'all' ? 'all tools' : policy.selection.join(', ')}`
@@ -53,6 +53,12 @@ export function pluginDetail(inventory: PluginInventory, entry: PluginInventoryE
     ...(entry.application?.adopted_ref ? [`Adopted · ${referenceLabel(entry.application.adopted_ref)}`] : []),
     ...(unit ? [`Capabilities · ${unit.status}${'diagnostic' in unit ? ` · ${unit.diagnostic}` : ''}`] : []),
     ...inventory.references.map(ref => `Installation · ${referenceLabel(ref)}`),
-    ...inventory.components.flatMap(componentLines), ...inventory.diagnostics.map(diagnosticLabel), ...inventory.page.diagnostics.map(diagnosticLabel)];
+    ...inventory.components.flatMap(item => {
+      const key = item.kind === 'skill' ? `skill:${item.raw_name}` : item.kind === 'mcp' ? `mcp:${item.raw_server}`
+        : item.kind === 'resource' ? `${item.resource}:${item.name}` : undefined;
+      const disabled = (item.kind === 'resource' && item.disabled_by_package)
+        || (key && (entry.authored?.disabled_resources ?? entry.disabled_resources)?.includes(key));
+      return componentLines(item).map(line => disabled ? `${line} · disabled in package` : line);
+    }), ...inventory.diagnostics.map(diagnosticLabel), ...inventory.page.diagnostics.map(diagnosticLabel)];
   return lines.filter(Boolean).map(line => sanitizeField(line)).join('\n\n');
 }

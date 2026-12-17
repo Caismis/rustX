@@ -602,13 +602,15 @@ choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
 in `[plugin_packages.cad]` leaves the workflow enabled. Use `workflow:release`
 to disable it too. A workflow still needs all of its dependencies to pass
 admission. `skill:review` excludes a skill when the root selects all skills.
-With an exact root selection the skill switch edits that list. MCP tool selection
-and permissions use the existing source and package policies.
+With an exact root selection the Web skill switch edits that list. In the TUI,
+package exclusions and root selection are separate actions. `mcp:tools` stops
+the bundled server without changing its exposure, tool selection or permissions.
 
 Only enable trusted packages. A User binding can run enabled User hooks.
 Workspace bindings require a separate User grant for each hook, including
 when they refer to a User installation. Review the command or MCP call in
-the plugin details. A hook disabled by its file cannot run.
+the plugin details before activation. Opening the preview does not run or
+authorize it. A hook disabled by its file cannot run.
 
 Install a directory under `~/rustx/.agents/plugins/<binding>` on the Server
 for User scope, or `<workspace>/.agents/plugins/<binding>` on the Execution
