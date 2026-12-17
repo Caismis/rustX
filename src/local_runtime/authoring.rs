@@ -420,6 +420,8 @@ impl AuxiliaryModelAuthoring {
 #[serde(deny_unknown_fields)]
 pub struct McpAuthoring {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensitive_env: Option<BTreeMap<String, crate::credentials::EnvironmentReference>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensitive_headers: Option<BTreeMap<String, crate::credentials::EnvironmentReference>>,
@@ -445,6 +447,7 @@ pub struct McpAuthoring {
 impl McpAuthoring {
     pub(super) fn resolve(self) -> McpServerDocument {
         McpServerDocument {
+            description: self.description,
             client_owned: false,
             workspace_source: false,
             sensitive_env: self.sensitive_env.unwrap_or_default(),

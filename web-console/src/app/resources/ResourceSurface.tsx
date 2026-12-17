@@ -29,7 +29,7 @@ import { useReadSnapshot } from '../useReadSnapshot';
 import { useMcpProbes } from './mcp/useMcpProbes';
 import { TransferDialog, type TransferIntent, type TransferReopenReason } from './shared/ResourceTransfer';
 import { ResourceAvailability } from './shared/ResourceAvailability';
-import { AvailabilityDetail } from './shared/AvailabilityDetail';
+import { AvailabilityDetail, type QuickPolicy } from './shared/AvailabilityDetail';
 import { ResourceBrowser } from './shared/ResourceBrowser';
 import type { SkillDisplayWriter } from './skills/SkillDetail';
 import { AgentEditor, type AgentDraft } from './subagents/AgentEditor';
@@ -353,11 +353,11 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     const listingAuthority = JSON.stringify([lifetime, transport.generation]);
     const listTools = visible && (inherited ? globalEditable : editable) ? mcpCatalog : undefined;
     const workspaceAvailability = workspaceRevision?.state === 'structured' && source
-      ? (name: string, valid?: boolean) => localNames?.has(name) ? undefined
+      ? (name: string, valid?: boolean, quick?: QuickPolicy) => localNames?.has(name) ? undefined
         : <SettingsActorContext value={actor}><SourceContext value={source}>
           {module === 'mcp'
             ? <AvailabilityDetail key={JSON.stringify([listingAuthority, shown.user_mcp.revision])} family="mcp" name={name}
-                definitionOwner="user" source={source} scope="workspace" revision={workspaceRevision.revision}
+                quick={quick} definitionOwner="user" source={source} scope="workspace" revision={workspaceRevision.revision}
                 mcpCatalog={visible && editable && valid !== false ? mcpCatalog : undefined} />
             : <ResourceAvailability family="agent" name={name} valid={valid} source={source} scope="workspace" revision={workspaceRevision.revision} />}
         </SourceContext></SettingsActorContext>

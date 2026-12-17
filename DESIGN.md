@@ -88,7 +88,7 @@ Subagents, Workflows, MCP servers, Plugins and Hooks share the same landing page
 | Grid | Use two equal columns with a 40px gap when at least 720px is available. Use one column below that width. List view stays single-column with quiet dividers. |
 | Entry | Use `CatalogItem` without a persistent outer frame. Center a 36px icon tile, leave 12px before the text, then align independent controls at the trailing edge. A typical two-line row is 60px high with 8px between rows. |
 | Text | Use a 14/20px semibold name and a 13/20px secondary summary separated by 4px. Truncate summaries first. Keep diagnostics and recovery actions readable as the row grows. |
-| Details | Open the existing editor or detail from the identity. Keep switches and menus independently focusable. Expand hook facts and MCP quick availability in place. Show workflow paths and timestamps in list view. Keep full technical values reachable on narrow screens. |
+| Details | Open the existing editor or detail from the identity. Keep switches and menus independently focusable. Expand hook facts in place. MCP entries show a description or the URL / launch command. Keep just activation and the actions menu at the trailing edge. Open detailed tool availability from that menu. Show workflow paths and timestamps in list view. Keep full technical values reachable on narrow screens. |
 
 Check `test/e2e/scheduler.spec.ts` for grid geometry, narrow details, filtering and keyboard operation. Check `resources.spec.ts`, `plugins.spec.ts` and `mcp-editor.spec.ts` for scope changes, editing, transfer and activation.
 

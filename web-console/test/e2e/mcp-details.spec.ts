@@ -74,7 +74,8 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect(await listRequests(page)).toHaveLength(1);
   await back.click();
-  await surface.getByRole('button', { name: 'Permissions notes', exact: true }).click();
+  await surface.getByRole('button', { name: 'Actions for notes', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Permissions', exact: true }).click();
   await expect(surface.getByRole('tab', { name: 'Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await listRequests(page)).toHaveLength(1);
   await selection.getByRole('button', { name: 'Tool selection for notes' }).click();

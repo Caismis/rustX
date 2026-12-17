@@ -143,7 +143,7 @@ export async function openResourceRow(name: string) {
   const card = screen.queryByRole('listitem', { name });
   if (resourceModule === 'mcp' && card) {
     fireEvent.click(within(card).getByRole('button', { name: `Actions for ${name}` }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit info' }));
     return;
   }
   const provider = screen.queryByRole('button', { name: `${name} →` });

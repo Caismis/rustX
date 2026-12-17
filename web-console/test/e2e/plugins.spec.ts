@@ -140,8 +140,8 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(measure).toContainText('Inherit (Direct)');
     const mcpServers = await openResourceModule(page, 'mcp', 'Global');
     const serverCard = mcpServers.getByRole('listitem', { name: 'plugin:cad:drawing', exact: true });
-    await expect(serverCard.getByText('Defined by a plugin package')).toBeVisible();
-    await button(serverCard, 'Manage plugin · cad').click();
+    await button(serverCard, 'Actions for plugin:cad:drawing').click();
+    await page.getByRole('menuitem', { name: 'Manage plugin · cad' }).click();
     await expect(heading(plugins, 'cad')).toBeVisible();
     await button(plugins, 'Plugins').click();
 

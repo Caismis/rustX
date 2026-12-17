@@ -1,6 +1,9 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import type { SourcePolicyDocument, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v97';
-import { CatalogPanel } from '../../../presentation/catalog/CatalogItem';
+import { useRef } from 'react';
+import { Switch } from '@/components/ui/switch';
+import { Modal } from '../../../presentation/primitives/Modal';
+
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { toolSourceId } from '../../settings/capability';
@@ -11,18 +14,20 @@ import { useMcpCatalog, type McpCatalog } from '../../tool-catalog';
 import { FailedIntentRecovery } from './ResourceAvailability';
 import { disabledSourcePolicy, SourcePolicyFields, type SourceCatalogRead } from './SourcePolicyFields';
 
-export function AvailabilityDetail({ source, scope, revision, family, name, tools, catalog, mcpCatalog, definitionOwner = scope }: {
+export type QuickPolicy = { open: boolean; close: () => void; valid?: boolean };
+
+export function AvailabilityDetail({ source, scope, revision, family, name, tools, catalog, mcpCatalog, quick, definitionOwner = scope }: {
   source: SourceSettings; scope: SourceScope; revision?: string; family: 'mcp' | 'managed_python'; name: string;
-  tools?: readonly WorkflowToolChoice[]; catalog?: SourceCatalogRead; mcpCatalog?: McpCatalog; definitionOwner?: SourceScope;
+  tools?: readonly WorkflowToolChoice[]; catalog?: SourceCatalogRead; mcpCatalog?: McpCatalog; definitionOwner?: SourceScope; quick?: QuickPolicy;
 }) {
   const read = useMcpCatalog(mcpCatalog, scope, name, definitionOwner);
   if (revision === undefined) return <ConfigUnavailable />;
   return <RootSourcePolicy source={source} scope={scope} revision={revision} id={toolSourceId(family, name)}
-    definitionOwner={definitionOwner} tools={tools} catalog={catalog ?? read} />;
+    quick={quick} definitionOwner={definitionOwner} tools={tools} catalog={catalog ?? read} />;
 }
 
-function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools, catalog }: {
-  source: SourceSettings; scope: SourceScope; revision: string; id: string; definitionOwner: SourceScope;
+function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools, catalog, quick }: {
+  source: SourceSettings; scope: SourceScope; revision: string; id: string; definitionOwner: SourceScope; quick?: QuickPolicy;
   tools?: readonly WorkflowToolChoice[]; catalog?: SourceCatalogRead;
 }) {
   const tx = useTranslation();
@@ -40,8 +45,10 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
   const inheritance = scope === 'workspace' && !unit.authoredPresent;
   const agent = tx('resources:source-policy.root');
   const scopeLabel = (owner: SourceScope) => tx(owner === 'user' ? 'resources:scope.global' : 'resources:scope.workspace');
-  return <>
-    <CatalogPanel>
+  const policy = (unit.draft ? unit.displayed : authored ?? effective) ?? disabledSourcePolicy;
+  const enabled = policy.exposure !== 'disabled';
+  const lastExposure = useRef<Exclude<SourcePolicyDocument['exposure'], 'disabled'>>('direct');
+  const fields = (
       <section className="grid gap-2 min-w-0" aria-label={tx('resources:mcp.availability')} aria-busy={saving}>
         <p className="m-0 text-xs text-muted-foreground">
           {scopeLabel(definitionOwner)} · {inheritance ? tx('resources:source-policy.inherits') : authored
@@ -61,9 +68,22 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
           </Button>
         </div>}
       </section>
-    </CatalogPanel>
+  );
+  const feedback = <>
     {saving && <p role="status" className="m-0 text-xs text-muted-foreground">{tx('settings:catalog.saving')}</p>}
     <FailedIntentRecovery unit={unit} />
     <UnitOutcomeNotice title={id} outcome={unit.outcome} />
   </>;
+  if (!quick) return <>{fields}{feedback}</>;
+  return <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-busy={saving}>
+    <Switch aria-label={tx('settings:catalog.enable', { name: id })} checked={enabled}
+      disabled={blocked || saving || (!enabled && quick.valid === false)}
+      onCheckedChange={checked => {
+        if (policy.exposure !== 'disabled') lastExposure.current = policy.exposure;
+        unit.apply({ ...policy, exposure: checked ? lastExposure.current : 'disabled' });
+      }} />
+    {quick.open ? <Modal open title={id} closeLabel={tx('workflows:dialog.close')} onClose={quick.close}>
+      {fields}{feedback}
+    </Modal> : feedback}
+  </div>;
 }

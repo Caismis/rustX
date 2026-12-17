@@ -14,7 +14,7 @@ const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });
 const noop=()=>{};
 const mcpDetail=(source:SourceSettings,scope:SourceScope,name:string)=><>
- <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} scopeControl={<span>{scope}</span>} close={noop}/>
+ <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} close={noop}/>
  <AvailabilityDetail source={source} scope={scope} revision="cfg-1" family="mcp" name={name}/>
 </>;
 it('MCP authoring is independent of root permissions and keeps its pinned source revision',async()=>{
@@ -94,7 +94,7 @@ it('switching transport in the MCP form preserves server permissions and per-too
   search: { definition: { type: 'stdio', command: 'server', args: ['--v'], permissions, tools }, retained_env: ['TOKEN'], retained_headers: [] },
  };
  const { writes } = await renderEditor(mcpDetail(source, 'workspace', 'search'), { source, context: source });
- await chooseOption('Type', 'HTTP');
+ fireEvent.click(screen.getByRole('button',{name:'URL'}));
  fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://mcp.example.com/mcp' } });
  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
  await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));

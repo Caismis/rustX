@@ -775,6 +775,9 @@ pub(super) fn validate_unique_workflow_ids(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct McpServerDocument {
+    /// Optional display summary for the server catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Runtime-only authority supplied by the winning source's owner.
     #[serde(skip)]
     #[schemars(skip)]

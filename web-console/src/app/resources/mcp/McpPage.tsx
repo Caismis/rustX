@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { CableIcon, MoreHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
+import { CableIcon, MoreHorizontalIcon, SlidersHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
 import type { ResourceDefinition, SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v97';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -13,7 +13,7 @@ import { resourceCapability } from '../../settings/capability';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { documentAuthoring } from '../../settings/projection';
 import { extensionEntries, type ExtensionEntry } from '../shared/inventory';
-import { AvailabilityDetail } from '../shared/AvailabilityDetail';
+import { AvailabilityDetail, type QuickPolicy } from '../shared/AvailabilityDetail';
 import type { McpCatalog } from '../../tool-catalog';
 import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import type { McpFocus, PluginFocus } from '../types';
@@ -53,10 +53,9 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
   const tx = useTranslation();
   const guard = useNavigationGuard();
   const entry = extensionEntries(source, scope, 'mcp', 'owned').find(entry => entry.name === focus.name);
-  const title = focus.name ?? tx('settings:mcp.new');
-  return <SettingsPageShell title={title} className={`${settingsContentCss.settings} ${settingsContentCss.page}`} data-mcp-page=""
+  return <SettingsPageShell title={focus.name} className={`${settingsContentCss.settings} ${settingsContentCss.page}`} data-mcp-page=""
     bodyDisabled={bodyDisabled}
-    breadcrumb={<SettingsBackButton label={tx('settings:mcp.back')} current={title} onClick={() => guard.guard(onClose)} />}
+    breadcrumb={<SettingsBackButton label={tx('settings:mcp.back')} onClick={() => guard.guard(onClose)} />}
     toolbar={<Badge variant="outline" size="sm">{scopeControl}</Badge>} footer={entry?.plugin ? null : <PageTransactionFooter cancelAlwaysEnabled={!focus.name} />}>
     {entry?.diagnostics.map((message, index) => <p role="alert" className={mcpCss.error} key={index}>{message}</p>)}
     <div className={mcpCss.page}>
@@ -64,10 +63,10 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
         <AvailabilityDetail source={source} scope={scope} revision={revision} family="mcp" name={entry.name}
           mcpCatalog={listingAvailable ? mcpCatalog : undefined} definitionOwner={entry.owner} />
       </> : focus.name ? <McpServerDetail key={`${scope}:${focus.name}`} source={source} scope={scope} revision={revision}
-        focus={{ ...focus, name: focus.name }} scopeControl={scopeControl} onClose={onClose}
+        focus={{ ...focus, name: focus.name }} onClose={onClose}
         mcpCatalog={mcpCatalog} listingAuthority={listingAuthority} listingAvailable={listingAvailable} />
-        : <McpEditor key={`new:${focus.mode ?? 'form'}`} source={source} scope={scope} focus={focus}
-          scopeControl={scopeControl} close={onClose} />}
+        : <McpEditor key={`${scope}:${focus.name ?? ''}:${focus.mode ?? 'form'}`} source={source} scope={scope} focus={focus}
+          close={onClose} />}
     </div>
   </SettingsPageShell>;
 }
@@ -79,12 +78,13 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   onFocus?: (focus: McpFocus) => void; query: string; view: CatalogView; group?: string;
   onTransfer?: (scope: SourceScope, name: string, revision: string, operation: TransferOperation) => void;
   canOverride?: (name: string) => boolean; onOverride?: (name: string) => void;
-  workspaceAvailability?: (name: string, valid?: boolean) => ReactNode;
+  workspaceAvailability?: (name: string, valid?: boolean, quick?: QuickPolicy) => ReactNode;
   transferDisabled?: boolean; pluginDefinitions?: readonly ResourceDefinition[]; loadPlugins?: () => void;
   openPlugin?: (focus: PluginFocus) => void;
   mcpCatalog?: McpCatalog; listingAuthority?: string;
 }) {
   const tx = useTranslation();
+  const [policyName, setPolicyName] = useState<string>();
   const sourceDocument = source && (scope === 'user' ? source.user_mcp : source.workspace_mcp);
   const viewDocument = workspaceDocument ?? sourceDocument;
   const document = documentAuthoring(viewDocument);
@@ -101,34 +101,46 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   const needle = query.trim().toLocaleLowerCase();
   const matches = entries.map(entry => {
     const config = viewDocument?.authored?.[entry.name]?.definition;
-    const description = config ? config.url ? `http · ${config.url}` : `stdio · ${[config.command, ...(config.args ?? [])].join(' ')}` : '';
-    return {...entry, description};
-  }).filter(entry => `${entry.name} ${entry.description} ${entry.path}`.toLocaleLowerCase().includes(needle));
+    const endpoint = config?.url ?? (config?.command ? [config.command, ...config.args ?? []].map(arg => !arg || /\s/.test(arg) ? JSON.stringify(arg) : arg).join(' ') : '');
+    const description = config?.description?.trim() || endpoint || entry.plugin?.binding || '';
+    return {...entry, description, endpoint};
+  }).filter(entry => `${entry.name} ${entry.description} ${entry.endpoint} ${entry.path}`.toLocaleLowerCase().includes(needle));
   const renderCard = (entry: typeof matches[number]) => {
-    const details = workspaceAvailability?.(entry.name, entry.valid) ?? (source && revision && <AvailabilityDetail
-      key={JSON.stringify([listingAuthority, viewDocument?.revision])} family="mcp" name={entry.name} definitionOwner={entry.owner}
+    const quick = { open: policyName === entry.name, close: () => setPolicyName(undefined), valid: entry.valid };
+    const details = workspaceAvailability?.(entry.name, entry.valid, quick) ?? (source && revision && <AvailabilityDetail
+      quick={quick} key={JSON.stringify([listingAuthority, viewDocument?.revision])} family="mcp" name={entry.name} definitionOwner={entry.owner}
       source={source} scope={scope} revision={revision}
       mcpCatalog={entry.valid === false ? undefined : mcpCatalog} />);
     return <CatalogItem key={entry.name}
       name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} scope={scope} mcpCatalog={mcpCatalog} />}
       description={entry.description} diagnostic={entry.diagnostics[0]} onOpen={!entry.plugin && onFocus ? () => onFocus({kind:'mcp', name:entry.name}) : undefined}
-      disclosure={details ? { label: `${tx('resources:mcp.availability')} ${entry.name}`, content: details } : undefined}
       controls={<>
-        {!entry.plugin && onFocus && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
-          items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
-            ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
-            ...(onTransfer ? transferActions(tx, scope, !!transferDisabled || document.state !== 'structured' || !Object.hasOwn(document.document, entry.name)) : [])]}
+        {details}
+        {(onFocus || (testConnection && probeAvailable) || entry.plugin) && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
+          items={[
+            ...(!entry.plugin && onFocus ? [
+              { id: 'edit', label: tx('workflows:library.edit'), icon: <IconEditOutline16 /> },
+              { id: 'permissions', label: tx('resources:mcp.permissions'), icon: <ShieldIcon /> },
+            ] : []),
+            ...(details ? [{ id: 'availability', label: tx('resources:mcp.availability'), icon: <SlidersHorizontalIcon /> }] : []),
+            ...(entry.plugin ? [{ id: 'plugin', label: tx('resources:plugins.manage', { p0: entry.plugin.binding }), disabled: !openPlugin }]
+              : [
+                ...(testConnection && probeAvailable ? [{ id: 'probe', label: tx('settings:mcp.test-connection'), icon: <CableIcon />,
+                  disabled: entry.valid === false || probeStates[entry.name] === 'checking' }] : []),
+                ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),
+                ...(onTransfer ? transferActions(tx, scope, !!transferDisabled || document.state !== 'structured' || !Object.hasOwn(document.document, entry.name)) : []),
+              ]),
+          ]}
           onSelect={action => {
-            if (action === 'edit') onFocus({ kind: 'mcp', name: entry.name, mode: 'connection' });
+            if (action === 'edit' || action === 'permissions') onFocus?.({ kind: 'mcp', name: entry.name, mode: action === 'edit' ? 'connection' : 'permissions' });
+            else if (action === 'availability') setPolicyName(entry.name);
+            else if (action === 'plugin' && entry.plugin) {
+              const source = entry.plugin.reference.source;
+              openPlugin?.({ scope: source.scope, binding: source.binding, source });
+            } else if (action === 'probe') testConnection?.(entry.name);
             else if (action === 'override') onOverride?.(entry.name);
             else if (document.state === 'structured') onTransfer?.(scope, entry.name, document.revision, action === 'copy-scope' ? 'copy' : 'move');
           }} />}
-        {entry.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : <>
-          <Button size="icon-sm" variant="ghost" title={tx('settings:mcp.test-connection')} disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
-            aria-label={`${tx('settings:mcp.test-connection')} ${entry.name}`} onClick={() => testConnection?.(entry.name)}><CableIcon className="size-3.5" aria-hidden="true" /></Button>
-          {onFocus && <Button size="icon-sm" variant="ghost" aria-label={`${tx('resources:mcp.permissions')} ${entry.name}`}
-            onClick={() => onFocus({kind:'mcp', name:entry.name, mode:'permissions'})}><ShieldIcon className="size-3.5 text-muted-foreground" aria-hidden="true" /></Button>}
-        </>}
       </>} />;
   };
 

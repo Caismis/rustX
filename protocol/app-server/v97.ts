@@ -11322,6 +11322,7 @@ export interface McpWrite {
  * via the `definition` "McpAuthoring".
  */
 export interface McpAuthoring {
+  description?: string | null;
   sensitive_env?: {
     [k: string]: EnvironmentReference;
   } | null;

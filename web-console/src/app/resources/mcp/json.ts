@@ -1,3 +1,4 @@
+import { validReference } from './form-values';
 import type { McpWrite } from '../../../../../protocol/app-server/v97';
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const PERMISSION_VALUES = new Set(['default', 'allow', 'ask', 'deny']);
@@ -27,7 +28,8 @@ export function parseMcpJson(text: string): Record<string, McpWrite> {
     if (record(input.definition)) for (const key of Object.keys(input)) if (!['definition','retained_env','retained_headers'].includes(key)) throw new Error('Unsupported field');
     const definition = record(input.definition) ? input.definition : input;
     for (const key of ['env', 'headers']) if (definition[key] != null && (!record(definition[key]) || Object.keys(definition[key]).length)) throw new Error('Literal credentials are not supported; use environment references');
-    const keys = ['type','url','command','args','cwd','env','headers','sensitive_env','sensitive_headers','permissions','tools'];
+    if (definition.description != null && typeof definition.description !== 'string') throw new Error('description must be a string');
+    const keys = ['description','type','url','command','args','cwd','env','headers','sensitive_env','sensitive_headers','permissions','tools'];
     for (const key of Object.keys(definition)) if (!keys.includes(key)) throw new Error('Unsupported field');
     if (definition.permissions != null) parseResourcePermissions(definition.permissions, 'permissions');
     if (definition.tools != null) {
@@ -47,7 +49,7 @@ export function parseMcpJson(text: string): Record<string, McpWrite> {
     if (definition.args !== undefined && (!Array.isArray(definition.args) || !definition.args.every(value => typeof value === 'string'))) throw new Error('args must be an array of strings');
     if (definition.cwd != null && typeof definition.cwd !== 'string') throw new Error('cwd must be a string');
     for (const key of ['env','headers']) if (definition[key] !== undefined && (!record(definition[key]) || !Object.values(definition[key]).every(value => typeof value === 'string'))) throw new Error(`${key} must contain string values`);
-    for (const key of ['sensitive_env','sensitive_headers']) if (definition[key] != null && (!record(definition[key]) || !Object.values(definition[key]).every(value => typeof value === 'string' && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value)))) throw new Error('Expected environment variable references');
+    for (const key of ['sensitive_env','sensitive_headers']) if (definition[key] != null && (!record(definition[key]) || !Object.values(definition[key]).every(value => typeof value === 'string' && validReference(value)))) throw new Error('Expected environment variable references');
     for (const key of ['retained_env','retained_headers']) if (record(input.definition) && input[key] !== undefined && (!Array.isArray(input[key]) || !(input[key] as unknown[]).every(value => typeof value === 'string'))) throw new Error(`${key} must be an array of strings`);
     result[name] = { definition: definition as McpWrite['definition'], ...(record(input.definition) ? {retained_env:input.retained_env as string[] | undefined,retained_headers:input.retained_headers as string[] | undefined} : {}) };
   }

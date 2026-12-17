@@ -1,7 +1,6 @@
 import { chooseOption } from './settings-harness';
 import { providerAction } from './settings-harness';
 import { waitForSettingsSave } from './settings-harness';
-import {changeJson} from './json-editor-helpers';
 import {openResourceModule} from './settings-harness';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
@@ -416,9 +415,9 @@ it('S1-14 a confirmed MCP environment-reference save drops the submitted payload
   fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'search' } });
   fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'search-server' } });
-  fireEvent.click(screen.getByText('Environment references (optional)'));
-  const editor=await screen.findByRole('textbox',{name:'Environment variables (JSON)'});
-  changeJson(editor,JSON.stringify({TOKEN:'$TOKEN'}));
+  fireEvent.click(screen.getByRole('button',{name:'Add variable'}));
+ fireEvent.change(screen.getByLabelText('Variable name'),{target:{value:'TOKEN'}});
+ fireEvent.change(screen.getByLabelText('Environment reference'),{target:{value:'$TOKEN'}});
   expect(retained(s)).toContain('$TOKEN');
   failReads=true;
   fireEvent.click(screen.getByRole('button',{name:'Save'}));

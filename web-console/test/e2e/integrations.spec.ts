@@ -54,7 +54,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     const globalMcpFile = join(fixture.directory, 'home/rustx/.agents/mcp.toml');
     const workspaceMcpFile = join(fixture.workspaceA, '.agents/mcp.toml');
     await editMcpConnection(globalMcp, 'local-fixture');
-    await expect(settings.getByRole('form', { name: 'Edit MCP server', exact: true }).getByText('Global', { exact: true })).toBeVisible();
+    await expect(settings.locator('header').getByText('Global', { exact: true })).toBeVisible();
     await expect(settings.getByLabel('Command', { exact: true })).toHaveValue('python3');
     await expect(settings.getByLabel('Command', { exact: true })).toBeEnabled();
     await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
@@ -66,7 +66,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     expect(existsSync(workspaceMcpFile)).toBe(false);
     await globalMcp.getByRole('button', { name: 'Actions for local-fixture', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Override in Workspace', exact: true }).click();
-    await expect(settings.getByRole('form', { name: 'Edit MCP server', exact: true }).getByText('Workspace A', { exact: true })).toBeVisible();
+    await expect(settings.locator('header').getByText('Workspace A', { exact: true })).toBeVisible();
     await expect(settings.getByLabel('Command', { exact: true })).toHaveValue('global-fixture-command');
     await expect(settings.getByLabel('Command', { exact: true })).toBeDisabled();
     await settings.getByRole('button', { name: 'Override', exact: true }).click();
@@ -87,8 +87,11 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await settings.getByRole('button', { name: 'Use latest setting', exact: true }).first().click();
     await settings.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(installedMcp.getByRole('listitem', { name: 'local-fixture', exact: true })).toContainText('preserved-draft');
-    const permissions = installedMcp.getByRole('button', { name: 'Permissions local-fixture', exact: true });
-    await permissions.click();
+    const permissions = async () => {
+      await installedMcp.getByRole('button', { name: 'Actions for local-fixture', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Permissions', exact: true }).click();
+    };
+    await permissions();
     const rules = settings.getByRole('form', { name: 'Permissions', exact: true });
     await choose(rules, 'Plan', 'Ask');
     await choose(rules, 'Automatic', 'Allow');
@@ -97,7 +100,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await expect.poll(() => readFileSync(workspaceMcpFile, 'utf8')).toContain('full_access = "deny"');
     expect(readFileSync(globalMcpFile, 'utf8')).not.toContain('full_access = "deny"');
     await settings.getByRole('button', { name: 'MCP servers', exact: true }).click();
-    await permissions.click();
+    await permissions();
     await expect(rules.getByRole('combobox', { name: 'Plan' })).toHaveText('Ask');
     await expect(rules.getByRole('combobox', { name: 'Automatic' })).toHaveText('Allow');
     await expect(rules.getByRole('combobox', { name: 'Full Access' })).toHaveText('Deny');
