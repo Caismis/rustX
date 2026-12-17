@@ -695,6 +695,28 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
 }
 
 #[test]
+fn switching_invocation_keeps_unfinished_workflow_instructions_and_diagnostic() {
+    let roots = Roots::new();
+    let target = SourceTarget::User;
+    let instructions = "x".repeat(4097);
+    let revision = roots.create(&target, "draft", &instructions);
+    let mut document = roots.read(&target, "draft").document.unwrap();
+    document.exposure = Some(crate::capabilities::selection::ToolExposure::CodeMode);
+    roots
+        .write(
+            &target,
+            "draft",
+            &revision,
+            WorkflowEdit::Replace { document },
+        )
+        .unwrap();
+    let draft = roots.read(&target, "draft");
+    assert_eq!(draft.document.unwrap().description, instructions);
+    assert_eq!(draft.diagnostic.unwrap().path, "description");
+    assert!(roots.discover(None).get(&id("draft")).is_none());
+}
+
+#[test]
 fn each_scope_enables_its_own_files_in_its_own_configuration() {
     let roots = Roots::new();
     let a = workspace(&roots.a);

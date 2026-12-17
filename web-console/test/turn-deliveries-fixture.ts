@@ -1,4 +1,4 @@
-import type { RuntimeClientDeliveryHead, RuntimeClientSnapshot, RuntimeClientTranscriptEntry, SessionFileReference, TurnProcessView } from '../../protocol/app-server/v97';
+import type { RuntimeClientDeliveryHead, RuntimeClientSnapshot, RuntimeClientTranscriptEntry, SessionFileReference, TurnProcessView } from '../../protocol/app-server/v98';
 import { snapshot } from './fixture';
 
 export function deliveryConversation(deferred = false): RuntimeClientSnapshot {

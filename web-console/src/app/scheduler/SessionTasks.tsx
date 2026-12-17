@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import type { AppServerClient } from '../../client/app-server';
-import type { ScheduleValue } from '../../../../protocol/app-server/v97';
+import type { ScheduleValue } from '../../../../protocol/app-server/v98';
 import { useLocale } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Toast } from '../../presentation/primitives/Toast';

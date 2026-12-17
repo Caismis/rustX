@@ -1,4 +1,4 @@
-import type { AnswerSpecification } from './v97.ts';
+import type { AnswerSpecification } from './v98.ts';
 
 // Matches the native inline text and custom answer limits in events/interaction.rs.
 // Count Unicode scalars, independent of UTF-8 bytes and UTF-16 code units.

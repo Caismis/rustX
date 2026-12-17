@@ -31,7 +31,7 @@ import {
   isReplacedScopeError,
   rawTraceErrorDetail,
 } from './trace-errors';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v97';
+import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v98';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';

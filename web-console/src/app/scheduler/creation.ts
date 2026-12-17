@@ -1,5 +1,5 @@
 import { randomUuid } from '../../../../protocol/app-server/random';
-import type { ScheduleCommand, ScheduleValue } from '../../../../protocol/app-server/v97';
+import type { ScheduleCommand, ScheduleValue } from '../../../../protocol/app-server/v98';
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';
 import { prepare, type TaskDraft } from './editor';

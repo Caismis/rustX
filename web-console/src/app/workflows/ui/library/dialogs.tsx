@@ -7,7 +7,7 @@ import { CodeXmlIcon, ZapIcon } from 'lucide-react';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Modal } from '../../../../presentation/primitives/Modal';
 import { useTranslation } from '../../../../locale/react';
-import type { ToolExposure, WorkflowFileDocument } from '../../../../../../protocol/app-server/v97';
+import type { ToolExposure, WorkflowFileDocument } from '../../../../../../protocol/app-server/v98';
 import type { LibraryConfirmation, WorkflowLibraryActor } from '../../machines/library';
 import { setDisplay } from '../../document/presentation';
 import { classifyFailure, type WorkflowFailure } from '../../port';
@@ -160,12 +160,13 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
   const bytes = new TextEncoder();
   const titleTooLong = bytes.encode(display.title).length > 128;
   const summaryTooLong = bytes.encode(display.description).length > 1024;
-  const descriptionTooLong = bytes.encode(description.trim()).length > 4096;
-  const ready = !problem && description.trim() !== '' && display.title !== '' && !titleTooLong && !summaryTooLong && !descriptionTooLong;
+  const instructions = description === source?.document.description ? description : description.trim();
+  const descriptionTooLong = bytes.encode(instructions).length > 4096;
+  const ready = !problem && description.trim() !== '' && display.title !== '' && !titleTooLong && !summaryTooLong;
   const lengthError = <small className={fieldError} role="alert">{tx('workflows:dialog.too-long')}</small>;
   const submit = () => library.send(source
     ? { type: 'SUBMIT', seq: confirmation.seq, revision: source.revision, document: setDisplay({
-        ...source.document, ...(exposure === originalExposure ? {} : { exposure }), description: description.trim(),
+        ...source.document, ...(exposure === originalExposure ? {} : { exposure }), description: instructions,
       }, display) }
     : { type: 'SUBMIT', seq: confirmation.seq, id, description, exposure, display });
   const dismiss = () => { if (!busy) library.send({ type: 'CANCEL', seq: confirmation.seq }); };
@@ -208,8 +209,8 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
       </div>
       <label className={fieldLabel}>
         <span>{tx('workflows:dialog.description')}</span>
-        <Textarea rows={3} aria-invalid={descriptionTooLong} value={description} placeholder={tx('workflows:dialog.description-placeholder')} onChange={event => { setDescription(event.target.value); setTouched(true); }} disabled={blocked} />
-        {descriptionTooLong && lengthError}
+        <Textarea rows={3} className="max-h-48" aria-invalid={descriptionTooLong} value={description} placeholder={tx('workflows:dialog.description-placeholder')} onChange={event => { setDescription(event.target.value); setTouched(true); }} disabled={blocked} />
+        {descriptionTooLong && <small role="status" className="text-xs font-normal text-warning-foreground">{tx('workflows:dialog.draft-description')}</small>}
         {touched && !description.trim() && <small className={fieldError}>{tx('workflows:dialog.description-required')}</small>}
       </label>
       {!source && <details className={fieldHint}>

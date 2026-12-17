@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createActor } from 'xstate';
-import type { WorkflowLibrary } from '../../protocol/app-server/v97';
+import type { WorkflowLibrary } from '../../protocol/app-server/v98';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -302,7 +302,7 @@ describe('Workflow cards', () => {
 
   it('edits a file\'s info from its full document and replaces it at the revision it read', async () => {
     const { a, show } = mount();
-    const long = 'x'.repeat(600);
+    const long = ' ' + 'x'.repeat(4097) + ' ';
     a.source = { revision: 'sha256:read', document: { exposure: 'code_mode', description: long, block: { input: { type: 'object' }, nodes: {workflow_start:{type:'start'}, ...{}}, edges: [{from:'workflow_start',to:'done'}, ...[]] },
       editor: { display: { title: 'Flow', icon: 'lucide:rocket' }, nodes: [], entries: [], branches: [], notes: [], orders: [] } } } as never;
     show();
@@ -313,6 +313,7 @@ describe('Workflow cards', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit info' }));
     await flush();
     const edit = within(screen.getByRole('dialog', { name: 'Edit Workflow info' }));
+    expect(edit.getByRole('status').textContent).toContain('save this draft');
     expect((edit.getByLabelText(/^Model description/) as HTMLTextAreaElement).value).toBe(long);
     expect((edit.getByLabelText(/^Workflow ID/) as HTMLInputElement).readOnly).toBe(true);
     expect(edit.getByRole('button', { name: 'Code Mode' }).getAttribute('aria-pressed')).toBe('true');

@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { isComposedTraceId } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
-import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v97';
+import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v98';
 
 export type TraceSearch = (query: string, before: string | null, current: () => boolean) => Promise<TracePage | undefined>;
 

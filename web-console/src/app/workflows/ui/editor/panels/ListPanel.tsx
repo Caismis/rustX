@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { WorkflowListFilter, WorkflowListSort } from '../../../../../../../protocol/app-server/v97';
+import type { WorkflowListFilter, WorkflowListSort } from '../../../../../../../protocol/app-server/v98';
 import { useTranslation } from '../../../../../locale/react';
 import { IconCloseOutline16 } from '../../../../../presentation/primitives/icons';
 import { Switch } from '../../../../../presentation/primitives/Switch';
