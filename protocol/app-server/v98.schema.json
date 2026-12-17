@@ -52,6 +52,17 @@
           "description": "The root lexical execution scope.",
           "$ref": "#/$defs/WorkflowBlock"
         },
+        "exposure": {
+          "description": "How an Agent may call this workflow. Omission permits direct calls.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "editor": {
           "anyOf": [
             {
@@ -2008,6 +2019,14 @@
           "maxLength": 64,
           "pattern": "^[A-Za-z0-9_-]+$"
         }
+      ]
+    },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "type": "string",
+      "enum": [
+        "direct",
+        "code_mode"
       ]
     },
     "WorkflowEditorMetadata": {
@@ -20380,14 +20399,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "ToolExposure": {
-      "description": "A preference cannot enable or disable its owning group.",
-      "type": "string",
-      "enum": [
-        "direct",
-        "code_mode"
-      ]
     },
     "WorkflowSnapshot": {
       "type": "object",
@@ -48151,6 +48162,16 @@
           "properties": {
             "description": {
               "type": "string"
+            },
+            "exposure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolExposure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "display": {
               "anyOf": [

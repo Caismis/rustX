@@ -110,7 +110,7 @@ impl LocalRuntimeResourceLoader {
                         crate::runtime::subagent::SubagentRegistry::has_running_delegates,
                     ),
                     admitted_agents: subagents.names().into_iter().cloned().collect(),
-                    admitted_workflows: workflows.entries().keys().cloned().collect(),
+                    admitted_workflows: workflows.discovered_exposures(),
                     delegated_skills: delegated_skill_selections(config, &subagents, &workflows),
                 },
                 skill_discovery,

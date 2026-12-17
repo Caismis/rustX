@@ -5,7 +5,7 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from './fixture';
 import { tracePage, traceRecord } from './trace-fixture';
-import type { RuntimeClientEvent, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v97';
+import type { RuntimeClientEvent, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v98';
 import { deliveryHead, deliveryItemKey } from '../../protocol/app-server/delivery-observation';
 import { sameCanonicalLocator } from '../../protocol/app-server/projection';
 const servers: Server[] = [];

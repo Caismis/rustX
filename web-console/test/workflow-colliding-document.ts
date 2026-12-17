@@ -1,4 +1,4 @@
-import type { WorkflowFileDocument } from '../../protocol/app-server/v97';
+import type { WorkflowFileDocument } from '../../protocol/app-server/v98';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import { exampleSource } from './workflow-fixtures';
 

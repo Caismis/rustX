@@ -1,5 +1,5 @@
 import { assign, enqueueActions, fromPromise, raise, setup, stateIn, type ActorRefFrom, type SnapshotFrom } from 'xstate';
-import type { ConfigurationApplication, Model, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v97';
+import type { ConfigurationApplication, Model, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v98';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
 import type { ConnectionState } from '../../../client/contracts';
 import { WorkspaceHostError } from '../../../../shared/workspaces/host';

@@ -1,4 +1,4 @@
-import type { ResourcePermissionSet } from '../../../../../protocol/app-server/v97';
+import type { ResourcePermissionSet } from '../../../../../protocol/app-server/v98';
 import { useTranslation } from '../../../locale/react';
 import { Choice } from '../primitives/aria';
 

@@ -63,7 +63,7 @@ fn cfg274_reasons(catalog: &WorkflowCatalog) -> &[WorkflowAdmissionDiagnostic] {
     else {
         panic!("expected atomic disable");
     };
-    assert!(catalog.enabled_ids().is_empty());
+    assert!(catalog.enabled_exposures().is_empty());
     reasons
 }
 
@@ -102,7 +102,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
             tools: &available,
             availability: &ready,
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },
     );
@@ -554,7 +554,7 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
     let definitions = vec![&workflow, &ordinary];
     let mut activation = crate::capabilities::AgentActivation {
         profile: toml::from_str("workflows=['test_workflow']").unwrap(),
-        admitted_workflows: catalog.enabled_ids(),
+        admitted_workflows: catalog.enabled_exposures(),
         ..Default::default()
     };
     let skills = SkillSnapshot::new(Vec::new());

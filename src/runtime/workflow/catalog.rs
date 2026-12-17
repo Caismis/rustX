@@ -215,11 +215,24 @@ impl WorkflowCatalog {
     }
 
     #[must_use]
-    pub fn enabled_ids(&self) -> BTreeSet<WorkflowId> {
+    pub(crate) fn discovered_exposures(
+        &self,
+    ) -> BTreeMap<WorkflowId, crate::capabilities::selection::ToolExposure> {
+        self.entries
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.source.exposure))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn enabled_exposures(
+        &self,
+    ) -> BTreeMap<WorkflowId, crate::capabilities::selection::ToolExposure> {
         self.entries
             .iter()
             .filter_map(|(id, entry)| {
-                matches!(entry.admission, WorkflowAdmission::Enabled(_)).then_some(id.clone())
+                matches!(entry.admission, WorkflowAdmission::Enabled(_))
+                    .then_some((id.clone(), entry.source.exposure))
             })
             .collect()
     }

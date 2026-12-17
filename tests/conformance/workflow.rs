@@ -945,8 +945,8 @@ impl Driver {
         assert!(
             resources
                 .workflows()
-                .enabled_ids()
-                .iter()
+                .enabled_exposures()
+                .keys()
                 .any(|id| id.as_str() == "review_pr")
         );
         assert!(resources.delegatable_agents().is_empty());

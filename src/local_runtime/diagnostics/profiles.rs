@@ -66,7 +66,7 @@ impl ProfileMetadata {
                 tools: &self.inputs.catalog,
                 availability: &self.inputs.availability,
                 skills: &self.skills,
-                workflows: &self.workflows.enabled_ids(),
+                workflows: &self.workflows.enabled_exposures(),
                 scope: AgentScope::OneShotChild,
             },
         );
@@ -86,7 +86,7 @@ impl ProfileMetadata {
             running_jobs: false,
             running_delegates: false,
             admitted_agents: self.agents.names().into_iter().cloned().collect(),
-            admitted_workflows: self.workflows.enabled_ids(),
+            admitted_workflows: self.workflows.enabled_exposures(),
             delegated_skills: composition::delegated_skill_selections(
                 &self.config,
                 &self.agents,

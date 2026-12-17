@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
-APP_SERVER_PROTOCOL_VERSION = 97
+APP_SERVER_PROTOCOL_VERSION = 98
 
 
 def git_head(repo: Path) -> str:

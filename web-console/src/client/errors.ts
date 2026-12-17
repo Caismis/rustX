@@ -1,4 +1,4 @@
-import type { Response } from '../../../protocol/app-server/v97';
+import type { Response } from '../../../protocol/app-server/v98';
 
 /** The request owner proves that transport dispatch never began. */
 export type RequestNotDispatchedReason = 'offline' | 'stale_scope' | 'capacity';

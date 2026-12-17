@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
 import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, PlusIcon, SearchIcon } from 'lucide-react';
-import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v97';
+import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v98';
 import { useTranslation } from '../../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -206,7 +206,7 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
     else onTransfer?.(scope.kind, file, action === 'copy-scope' ? 'copy' : 'move');
   };
 
-  return <CatalogItem name={name} subtitle={file.id && file.id !== name ? file.id : undefined}
+  return <CatalogItem name={name} subtitle={view === 'list' && file.id && file.id !== name ? file.id : undefined}
     icon={unreadable(file) ? <IconFile size={20} /> : <WorkflowIcon icon={file.display?.icon} size={20} />}
     description={file.display?.description || file.description || (view === 'list' ? '' : file.relative_path)}
     onOpen={open} disabled={!settled || !file.id || !file.revision}

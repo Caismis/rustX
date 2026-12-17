@@ -1,4 +1,4 @@
-import type { NamedAgentProfileDocument as Profile, SourcePolicyDocument as Policy, SourceScope } from '../../../../../protocol/app-server/v97';
+import type { NamedAgentProfileDocument as Profile, SourcePolicyDocument as Policy, SourceScope } from '../../../../../protocol/app-server/v98';
 
 export const groups = ['native', 'mcp', 'skills', 'hooks', 'plugins'] as const;
 type PolicyMode = NonNullable<Profile['tools']>['mode'];

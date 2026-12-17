@@ -14,6 +14,9 @@ pub use editor::*;
 pub struct WorkflowFileDocument {
     #[serde(flatten)]
     pub definition: WorkflowDefinition,
+    /// How an Agent may call this workflow. Omission permits direct calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<rustx_types::capabilities::selection::ToolExposure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<WorkflowEditorMetadata>,
 }
@@ -26,6 +29,8 @@ impl<'de> Deserialize<'de> for WorkflowFileDocument {
         #[serde(deny_unknown_fields)]
         struct File {
             description: String,
+            #[serde(default)]
+            exposure: Option<rustx_types::capabilities::selection::ToolExposure>,
             #[serde(default = "default_timeout")]
             timeout_seconds: rustx_types::Seconds,
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +50,7 @@ impl<'de> Deserialize<'de> for WorkflowFileDocument {
                 permissions: file.permissions,
                 block: file.block,
             },
+            exposure: file.exposure,
             editor: file.editor,
         })
     }
@@ -54,6 +60,7 @@ impl From<WorkflowDefinition> for WorkflowFileDocument {
     fn from(definition: WorkflowDefinition) -> Self {
         Self {
             definition,
+            exposure: None,
             editor: None,
         }
     }

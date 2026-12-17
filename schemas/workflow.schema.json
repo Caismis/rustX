@@ -140,6 +140,14 @@
       },
       "type": "object"
     },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "enum": [
+        "direct",
+        "code_mode"
+      ],
+      "type": "string"
+    },
     "ToolSelectionDocument": {
       "additionalProperties": false,
       "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
@@ -2293,6 +2301,17 @@
           "type": "null"
         }
       ]
+    },
+    "exposure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolExposure"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How an Agent may call this workflow. Omission permits direct calls."
     },
     "permissions": {
       "anyOf": [

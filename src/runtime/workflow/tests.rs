@@ -2027,7 +2027,7 @@ fn workflow_catalog_preserves_inert_discovery_and_rejects_duplicates() {
     );
     let program = compile_test(definition).expect("program");
     let catalog = WorkflowCatalog::new([program.clone()]).unwrap();
-    assert!(catalog.enabled_ids().is_empty());
+    assert!(catalog.enabled_exposures().is_empty());
     assert!(catalog.get(program.id()).is_some());
     assert!(matches!(
         WorkflowCatalog::new([program.clone(), program]),
@@ -2163,6 +2163,7 @@ async fn workflow_snapshot_start_failure_never_alters_execution_outcome() {
         vec![edge("work", "done")],
     );
     let document = crate::workflow_file::WorkflowFileDocument {
+        exposure: None,
         definition: def,
         editor: None,
     };
@@ -2261,6 +2262,7 @@ async fn workflow_concurrent_admission_layout_race_preserves_each_run_snapshot()
         vec![edge("work", "done")],
     );
     let doc1 = crate::workflow_file::WorkflowFileDocument {
+        exposure: None,
         definition: def.clone(),
         editor: Some(
             serde_json::from_value(json!({
@@ -2274,6 +2276,7 @@ async fn workflow_concurrent_admission_layout_race_preserves_each_run_snapshot()
         ),
     };
     let doc2 = crate::workflow_file::WorkflowFileDocument {
+        exposure: None,
         definition: def,
         editor: Some(
             serde_json::from_value(json!({
