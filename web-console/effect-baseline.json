@@ -722,8 +722,8 @@
     ],
     "src/app/resources/skills/SkillDetail.tsx": [
       {
-        "owner": "SkillDetail",
-        "hash": "1540cce31340"
+        "owner": "useSkillContent",
+        "hash": "1e2b9d4942e3"
       },
       {
         "owner": "SkillDetail",

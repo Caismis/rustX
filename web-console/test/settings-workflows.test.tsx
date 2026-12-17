@@ -173,7 +173,7 @@ it('S2-05 resource details show actual errors without healthy inspection metadat
     else {await openSettingsPage('Extensions');fireEvent.click(screen.getByRole('tab',{name:'Python'}));}
     await openResourceRow(name);
     const values = screen.getAllByText(/./).map(node => node.textContent);
-    fireEvent.click(screen.getByRole('button', {name:name==='docs'?'Skills':/^(Extensions|MCP servers|Back to list)$/}));
+    fireEvent.click(screen.getByRole('button', {name:name==='docs'?'Close':/^(Extensions|MCP servers|Back to list)$/}));
     return values;
   };
   expect(await facts('search')).toContain('Edit MCP server');
@@ -251,7 +251,7 @@ it('S2-05 an identity native published no preparation or admission for is unobse
     else {await openSettingsPage('Extensions');fireEvent.click(screen.getByRole('tab',{name:'Python'}));}
     await openResourceRow(name);
     const values = screen.getAllByText(/./).map(node => node.textContent);
-    fireEvent.click(screen.getByRole('button', {name:name==='docs'?'Skills':/^(Extensions|MCP servers|Back to list)$/}));
+    fireEvent.click(screen.getByRole('button', {name:name==='docs'?'Close':/^(Extensions|MCP servers|Back to list)$/}));
     return values;
   };
   const negative = ['Not prepared', 'Preparation unavailable', 'Not admitted', 'Prepared', 'Admitted'];

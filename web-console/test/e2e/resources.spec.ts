@@ -154,7 +154,7 @@ test('skill cards render, edit and upload package display information from the w
     await skills.getByRole('searchbox').fill('Extract PDF');
     const pdf = skills.getByRole('listitem', {name: 'PDF Toolkit', exact: true});
     await expect(pdf).toContainText('Extract PDF content');
-    await expect(pdf).toContainText('pdf-guide');
+    await expect(pdf).not.toContainText('pdf-guide');
     await expect(pdf.locator('img')).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/);
     await expect.poll(() => pdf.locator('img').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await skills.getByRole('searchbox').clear();
@@ -284,8 +284,13 @@ test('skill cards render, edit and upload package display information from the w
     await expect(reopened.locator('img')).toHaveAttribute('src', workspacePreview);
     await backToList.click();
     await review.getByRole('button', {name: 'Review Toolkit', exact: true}).click();
-    await expect(skills.getByRole('heading', {name: 'Review Toolkit', exact: true})).toBeVisible();
-    await expect(skills).toContainText('Original instructions.');
+    const preview = page.getByRole('dialog', {name: 'Review Toolkit', exact: true});
+    await expect(preview).toContainText('Original instructions.');
+    await expect(preview.locator('img')).toHaveAttribute('src', workspacePreview);
+    await captureEvidence(preview, 'skill-detail-mobile');
+    await preview.getByRole('button', {name: 'Actions for Review Toolkit'}).click();
+    await page.getByRole('menuitem', {name: 'Edit display information'}).click();
+    await expect(backToList).toBeVisible();
     expect(errors).toEqual([]);
   } finally { await f.stop(false); }
 });
@@ -544,7 +549,7 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(globalSkill).not.toContainText('SKILL.md');
   await expect(globalSkill.getByRole('switch')).toBeChecked();
   await skills.getByRole('button',{name:'inspect-guide',exact:true}).click();
-  const detail=skills;
+  const detail=page.getByRole('dialog',{name:'inspect-guide',exact:true});
   await expect(detail.getByRole('heading',{name:'inspect-guide',exact:true})).toBeVisible();
   await expect(detail).toContainText('Linked guide instructions.');
   await expect(detail.getByRole('heading',{name:/^name:/})).toHaveCount(0);
@@ -552,19 +557,27 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(detail.getByRole('textbox')).toHaveCount(0);await expect(detail.locator('.cm-editor')).toHaveCount(0);
   await expect(detail.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);
   await captureEvidence(detail,`skill-read-only-${width}`);
-  await detail.getByRole('button',{name:'Skills',exact:true}).click();
+  await page.keyboard.press('Escape');
+  await expect(skills.getByRole('button',{name:'inspect-guide',exact:true})).toBeFocused();
   await expect(globalSkill).toBeVisible();
   await workspace(page,skills);
   const manual=skills.getByRole('listitem',{name:'manual-guide',exact:true});
   await expect(manual).toContainText('Manual skill.');
   await expect(manual.getByRole('switch')).toHaveCount(0);
   await manual.getByRole('button',{name:'manual-guide',exact:true}).click();
-  await expect(skills.getByRole('heading',{name:'manual-guide',exact:true})).toBeVisible();
-  await expect(skills).toContainText('Instructions in a standalone file.');
-  await skills.getByRole('button',{name:'Skills',exact:true}).click();
+  const manualDetail=page.getByRole('dialog',{name:'manual-guide',exact:true});
+  await expect(manualDetail).toContainText('Instructions in a standalone file.');
+  await expect(manualDetail.getByRole('switch')).toHaveCount(0);
+  await manualDetail.getByRole('button',{name:'Close',exact:true}).click();
   const inheritedSkill=skills.getByRole('listitem',{name:'global-guide',exact:true});
   await expect(inheritedSkill.getByRole('switch')).toBeChecked();
-  await inheritedSkill.getByRole('switch').click();
+  await inheritedSkill.getByRole('button', {name:'global-guide', exact:true}).click();
+  const preview=page.getByRole('dialog',{name:'global-guide',exact:true});
+  await expect(preview).toContainText('global guide instructions.');
+  await expect(preview.getByRole('switch')).toBeChecked();
+  await preview.getByRole('switch').click();
+  await expect(preview.getByRole('switch')).not.toBeChecked();
+  await page.keyboard.press('Escape');
   const workspaceSettings=join(f.workspaceA,'rustx.toml');
   const workspaceDocument=()=>existsSync(workspaceSettings)?readFileSync(workspaceSettings,'utf8'):'';
   await expect.poll(workspaceDocument).toContain('skills = []');
@@ -964,5 +977,53 @@ test('Workspace cards edit Global resources and transfer definitions in both dir
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     expect(errors).toEqual([]);
+  } finally { await fixture.stop(false); }
+});
+
+test('skill preview keeps long instructions scrollable and copies the full path in Chinese', async ({page}) => {
+  const fixture = await startDogfood();
+  try {
+    const root = join(fixture.directory, 'home/rustx/.agents/skills');
+    for (const [name, title, description, icon] of [
+      ['code-review', '代码审查', '检查代码改动，找出潜在问题和遗漏的测试。', 'scan-search'],
+      ['release-notes', '发布说明', '从提交记录整理版本更新。', 'notebook-pen'],
+      ['pdf-reader', 'PDF 阅读', '提取文档中的文字和表格。', 'file-text'],
+      ['test-plan', '测试计划', '根据改动范围列出需要验证的场景。', 'list-checks'],
+    ]) {
+      const dir = join(root, name);
+      mkdirSync(join(dir, 'agents'), {recursive:true});
+      writeFileSync(join(dir, 'agents/openai.yaml'), `interface:\n  display_name: ${title}\n  icon: lucide:${icon}\n`);
+      const body = name === 'code-review' ? [
+        '## 审查步骤', '1. 阅读变更说明和相关代码。', '2. 检查权限、错误处理和边界条件。', '3. 验证关键路径是否有测试覆盖。',
+        '', '## 输出格式', '按严重程度列出问题，标明文件和行号。', '',
+        ...Array.from({length: 25}, (_, i) => `### 示例 ${i + 1}\n\n检查异常输入。\n`),
+      ].join('\n') : description;
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`);
+    }
+    await page.context().grantPermissions(['clipboard-write', 'clipboard-read']);
+    await page.setViewportSize({width: 1280, height: 850});
+    await page.emulateMedia({colorScheme:'dark'});
+    await routeWorkspaceHost(page, fixture);
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    await openSettingsPage(page, 'General');
+    await choose(page.locator('[data-settings-page]'), 'Language', '中文');
+    await page.getByRole('button', {name:'技能', exact:true}).click();
+    const skills = page.getByRole('region', {name:'技能', exact:true});
+    await skills.getByRole('tab', {name:'全局', exact:true}).click();
+    const open = skills.getByRole('button', {name:'代码审查', exact:true});
+    await expect(open).toBeVisible();
+    await captureEvidence(skills, 'skills-global-zh');
+    await open.press('Enter');
+    const dialog = page.getByRole('dialog', {name:'代码审查', exact:true});
+    const copy = dialog.getByRole('button', {name:'复制路径'});
+    await expect(copy).toBeVisible();
+    await captureEvidence(dialog, 'skill-preview-zh');
+    await page.setViewportSize({width: 390, height: 720});
+    await dialog.getByRole('heading', {name:'示例 25'}).scrollIntoViewIfNeeded();
+    await expect(copy).toBeInViewport();
+    await expect(dialog.getByRole('switch')).toBeInViewport();
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(join(root, 'code-review/SKILL.md'));
   } finally { await fixture.stop(false); }
 });

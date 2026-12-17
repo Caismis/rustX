@@ -1,5 +1,7 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
-import { Trash2Icon } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode, type ChangeEvent } from 'react';
+import { Modal } from '../../../presentation/primitives/Modal';
+import { useCopyFeedback } from '../../../presentation/primitives/use-copy-feedback';
+import { CheckIcon, CopyIcon, FileTextIcon, XIcon, Trash2Icon } from 'lucide-react';
 import type { PluginProvenance, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v98';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
@@ -39,23 +41,14 @@ const IMAGE_TYPES: Readonly<Record<string, SkillIconMediaType>> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml',
 };
 
-/** In-page skill detail: native instructions are read-only, while the display
- * metadata (name, short description, icon) stages into the page transaction
- * and commits through the shared page footer. */
-export function SkillDetail({ client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false, provenance, openPlugin }: {
-  client: AppServerClient; target: SourceTarget; executionSession?: string; name: string;
-  display?: SkillDisplay | null; owner: SourceScope;
-  write?: SkillDisplayWriter;
-  onDelete?: () => void; close: () => void; bodyDisabled?: boolean;
-  provenance?: PluginProvenance | null; openPlugin?: (focus: PluginFocus) => void;
-}) {
-  const tx = useTranslation();
-  const guard = useNavigationGuard();
-  const page = usePageTransaction();
-  const setLocal = page?.setLocal;
+type SkillRead = { client: AppServerClient; target: SourceTarget; executionSession?: string; name: string };
+
+function useSkillContent({ client, target, executionSession, name }: SkillRead) {
   const [content, setContent] = useState<{ text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
   const [error, setError] = useState('');
+  const directory = target.kind === 'workspace' ? target.directory : undefined;
   useEffect(() => {
+    const target: SourceTarget = directory === undefined ? { kind: 'user' } : { kind: 'workspace', directory };
     setError(''); setContent(undefined);
     let alive = true;
     const generation = client.getSnapshot().generation;
@@ -78,8 +71,64 @@ export function SkillDetail({ client, target, executionSession, name, display, o
       } while (current());
     })().catch(error => { if (current()) setError(String(error)); });
     return () => { alive = false; };
-  }, [client, target, executionSession, name]);
+  }, [client, directory, executionSession, name]);
 
+  return { content, error };
+}
+
+export function SkillPreview({ title, scope, display, controls, close, ...read }: SkillRead & {
+  title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
+}) {
+  const tx = useTranslation();
+  const { content, error } = useSkillContent(read);
+  const { copied, onCopy } = useCopyFeedback(content?.path ?? '');
+  const copyLabel = tx(copied ? 'trajectory:copied' : 'trajectory:copy.copy-path');
+  return <Modal open headless title={title} onClose={close} className="w-[min(580px,100%)]! gap-4! rounded-2xl! p-4! sm:p-6!">
+    <div className="flex shrink-0 items-start justify-between gap-2">
+      <span className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-border">
+        <SkillIcon icon={display?.icon} size={24} />
+      </span>
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+        {controls}
+        <Button type="button" variant="ghost" size="icon-sm" data-modal-autofocus aria-label={tx('resources:close')} onClick={close}><XIcon /></Button>
+      </div>
+    </div>
+    <div className="min-h-0 overflow-y-auto wrap-anywhere">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <h2 className="m-0 text-xl font-semibold">{title}</h2>
+        <span className="text-sm text-muted-foreground">{scope}</span>
+      </div>
+      {content?.description && <p className="mt-2 mb-0 text-sm leading-6 text-muted-foreground">{content.description}</p>}
+      {error ? <p role="alert">{error}</p> : content ?
+        <div className="mt-4 max-h-[min(310px,45dvh)] overflow-auto rounded-xl border border-border bg-muted/50 p-4 text-sm">
+          {content.text.trim() ? <MarkdownText text={content.text} /> : <p className="m-0 text-sm text-muted-foreground">{tx('resources:skills.empty-instructions')}</p>}
+        </div> : <DocumentLinesSkeleton label={tx('resources:loading')} />}
+    </div>
+    {content?.path && <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+      <FileTextIcon className="size-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 flex-1 truncate" dir="rtl" title={content.path}><bdi>{content.path}</bdi></span>
+      <Button type="button" size="icon-sm" variant="ghost" title={copyLabel} aria-label={copyLabel} onClick={onCopy}>
+        {copied ? <CheckIcon /> : <CopyIcon />}
+      </Button>
+    </div>}
+  </Modal>;
+}
+
+/** In-page skill detail: native instructions are read-only, while the display
+ * metadata (name, short description, icon) stages into the page transaction
+ * and commits through the shared page footer. */
+export function SkillDetail({ client, target, executionSession, name, display, owner, write, onDelete, close, bodyDisabled = false, provenance, openPlugin }: {
+  client: AppServerClient; target: SourceTarget; executionSession?: string; name: string;
+  display?: SkillDisplay | null; owner: SourceScope;
+  write?: SkillDisplayWriter;
+  onDelete?: () => void; close: () => void; bodyDisabled?: boolean;
+  provenance?: PluginProvenance | null; openPlugin?: (focus: PluginFocus) => void;
+}) {
+  const tx = useTranslation();
+  const guard = useNavigationGuard();
+  const page = usePageTransaction();
+  const setLocal = page?.setLocal;
+  const { content, error } = useSkillContent({ client, target, executionSession, name });
   const [base, setBase] = useState<SkillDisplay | null | undefined>(display);
   const [pending, setPending] = useState<{ catalog: SkillDisplay; uploaded: boolean }>();
   const [edits, setEdits] = useState<SkillDisplayWrite>({});

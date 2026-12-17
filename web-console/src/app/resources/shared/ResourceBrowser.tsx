@@ -8,7 +8,7 @@ import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { IconEditOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
 import { SkillIcon } from '../skills/SkillIcon';
 import { SkillDeleteDialog } from '../skills/SkillDeleteDialog';
-import { SkillDetail, type SkillDisplayWriter } from '../skills/SkillDetail';
+import { SkillDetail, SkillPreview, type SkillDisplayWriter } from '../skills/SkillDetail';
 import { useSkillCatalog } from '../skills/useSkillCatalog';
 import { useSettingsActor } from '../../settings/machines/react';
 import { PageTransactionProvider } from '../../settings/forms/bridge';
@@ -30,9 +30,9 @@ export function defaultEnabledSkillNames(catalog: { pending?: boolean; error?: s
   return catalog.skills.filter(skill => !skill.disable_model_invocation && skill.enabled_by_default).map(skill => skill.catalog.name);
 }
 
-export function ResourceBrowser({ active, client, source: observedSource, target, scope, revision, query, view, refresh, onRefresh, workspaceLabel, executionSession,
+export function ResourceBrowser({ active, policySlot, client, source: observedSource, target, scope, revision, query, view, refresh, onRefresh, workspaceLabel, executionSession,
   bindDisplayWrite, bindDelete, onTransfer, transferDisabled, onCatalogState, onFocusChange, bodyDisabled = false, openPlugin }: {
-  active: boolean; client: AppServerClient; source?: SourceSettings; target: SourceTarget; scope: SourceScope; revision?: string;
+  policySlot?: HTMLElement | null; active: boolean; client: AppServerClient; source?: SourceSettings; target: SourceTarget; scope: SourceScope; revision?: string;
   bindDisplayWrite: (skill: SkillDescriptor) => SkillDisplayWriter | undefined;
   bindDelete: (skill: SkillDescriptor) => (() => Promise<void>) | undefined;
   onTransfer?: (from: SourceScope, name: string, revision: string, operation: TransferOperation, taken: ReadonlySet<string>) => void;
@@ -43,6 +43,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
 }) {
   const tx = useTranslation();
   const [localRefresh, setLocalRefresh] = useState(0);
+  const [preview, setPreview] = useState<string>();
   const [focus, setFocus] = useState<{ name: string; owner: SourceScope }>();
   useEffect(() => {
     onFocusChange?.(!!focus);
@@ -105,12 +106,12 @@ export function ResourceBrowser({ active, client, source: observedSource, target
       ...(operationRevision ? [{ id: 'delete', label: tx('resources:skills.delete'), icon: <IconTrashOutline16 />, danger: true,
         disabled: row.owner === 'user' && scope === 'workspace' ? global?.pending : effective?.pending }] : []),
     ];
-    return <CatalogItem key={key} name={name} subtitle={name === row.name ? undefined : row.name}
-      icon={<SkillIcon icon={display?.icon} />}
-      description={display?.authored.short_description ?? skill?.catalog.description ?? ''}
-      diagnostic={row.diagnostics[0]} onOpen={() => setFocus({ name: row.name, owner: row.owner })}
-      controls={<>{skill && !!items.length && <CardMenu label={tx('resources:card.actions', { p0: name })} items={items}
+    const controls = <>{source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
+        && <ResourceAvailability family="skill" name={row.name} valid={row.valid} source={source} scope={scope} revision={revision}
+          skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />}
+      {skill && !!items.length && <CardMenu label={tx('resources:card.actions', { p0: name })} items={items}
         onSelect={id => {
+          setPreview(undefined);
           if (id === 'edit') {
             setFocus({ name: row.name, owner: row.owner });
           } else if (id === 'delete') {
@@ -121,9 +122,17 @@ export function ResourceBrowser({ active, client, source: observedSource, target
             onTransfer(row.owner, row.name, operationRevision, id === 'copy-scope' ? 'copy' : 'move', taken);
           }
         }} />}
-      {source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
-        && <ResourceAvailability family="skill" name={row.name} valid={row.valid} source={source} scope={scope} revision={revision}
-          skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />}</>} />;
+    </>;
+    return <CatalogItem key={key} name={name} subtitle={view === 'list' && name !== row.name ? row.name : undefined}
+      icon={<SkillIcon icon={display?.icon} />}
+      description={display?.authored.short_description ?? skill?.catalog.description ?? ''}
+      diagnostic={row.diagnostics[0]} onOpen={() => setPreview(key)} controls={controls}>
+      {active && preview === key && <SkillPreview client={client} name={row.name} title={name} display={display}
+        scope={row.owner === 'user' ? tx('resources:scope.global') : workspaceLabel ?? tx('resources:scope.workspace')}
+        target={row.owner === 'user' ? userTarget : target} executionSession={row.owner === 'workspace' ? executionSession : undefined}
+        controls={<fieldset disabled={bodyDisabled} className="flex min-w-0 flex-wrap items-center justify-end gap-1 border-0 m-0 p-0">{controls}</fieldset>}
+        close={() => setPreview(undefined)} />}
+    </CatalogItem>;
   };
 
   const deleteDialog = canEditCatalog && deleting && <SkillDeleteDialog name={deleting.title}
@@ -160,7 +169,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   }
 
   return <fieldset disabled={bodyDisabled} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-    {source && revision !== undefined && <SkillSelectionPolicy source={source} scope={scope} revision={revision} skillNames={skillNames} />}
+    {source && revision !== undefined && <SkillSelectionPolicy slot={policySlot} disabled={bodyDisabled} source={source} scope={scope} revision={revision} skillNames={skillNames} />}
     {catalogError && <p role="alert">{catalogError}</p>}
     {!effective && !catalogError && !matches.length ? (
       <CatalogListSkeleton label={tx('resources:loading')} />

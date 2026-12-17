@@ -75,7 +75,8 @@ it.each(['own catalog', 'early Save', 'external catalog'] as const)(
     render(<SettingsSurface client={subject.client} target={workspace ? workspaceSettingsTarget('A', 'A') : userSettingsTarget} host={cfg3Host(subject)} />);
     await settingsReady();
     await openResourceModule('skills');
-    fireEvent.click(await screen.findByRole('button', { name: 'proof' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Actions for proof' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit display information' }));
     const description = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Short description' });
     const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
     fireEvent.change(description(), { target: { value: 'First edit' } });
