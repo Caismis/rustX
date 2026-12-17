@@ -8348,7 +8348,7 @@ export type WorkflowNodeDefinition =
        * The native named profile to resolve at `AgentRun` admission.
        */
       profile: string;
-      tools?: ToolSelectionDocument3;
+      tools?: ToolSelectionDocument1;
       skills?: string[];
       context?: AgentContextDocument;
       /**
@@ -11790,7 +11790,8 @@ export interface NamedAgentProfileDocument {
    * Presentation-only Iconify identifier (for example `lucide:shield-check`).
    */
   icon?: string | null;
-  context?: AgentContextDocument;
+  context?: ContextLayer;
+  tools?: ToolsLayer;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -11810,7 +11811,6 @@ export interface NamedAgentProfileDocument {
    * lifecycle, in seconds. The model cannot override or extend it.
    */
   timeout_seconds?: string | null;
-  tools?: ToolSelectionDocument;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
    */
@@ -11860,22 +11860,23 @@ export interface AgentExceptions {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentContextDocument".
+ * via the `definition` "ContextLayer".
  */
-export interface AgentContextDocument {
-  time?: TimePreference;
+export interface ContextLayer {
+  time?: TimePreference | null;
 }
 /**
- * The exact source-qualified capability selection.
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolsLayer".
  */
-export interface ToolSelectionDocument {
-  mode?: CodeMode;
+export interface ToolsLayer {
+  mode?: CodeMode | null;
   native?: {
     [k: string]: SourceExposure;
-  };
+  } | null;
   sources?: {
     [k: string]: SourcePolicyDocument;
-  };
+  } | null;
 }
 /**
  * Whether to include the automatically discovered AGENTS.md guidance chain.
@@ -18002,7 +18003,7 @@ export interface AgentInspection {
    * empty or all five controls.
    */
   agent_controls: ToolInspection[];
-  tool_selection: ToolSelectionDocument1;
+  tool_selection: ToolSelectionDocument;
   routes: EffectiveToolRoutes;
   skills: SkillProvenance[];
   agents: SubagentName[];
@@ -18025,7 +18026,7 @@ export interface ToolInspection {
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolSelectionDocument".
  */
-export interface ToolSelectionDocument1 {
+export interface ToolSelectionDocument {
   mode?: CodeMode;
   native?: {
     [k: string]: SourceExposure;
@@ -21724,26 +21725,6 @@ export interface AgentProfileLayer {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolsLayer".
- */
-export interface ToolsLayer {
-  mode?: CodeMode | null;
-  native?: {
-    [k: string]: SourceExposure;
-  } | null;
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  } | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ContextLayer".
- */
-export interface ContextLayer {
-  time?: TimePreference | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "McpStartupPolicyLayer".
  */
 export interface McpStartupPolicyLayer {
@@ -21759,6 +21740,7 @@ export interface AgentProfileDocument {
   agents?: SubagentName[];
   workflows?: WorkflowId[];
   context?: AgentContextDocument;
+  tools?: ToolSelectionDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -21778,7 +21760,6 @@ export interface AgentProfileDocument {
    * lifecycle, in seconds. The model cannot override or extend it.
    */
   timeout_seconds?: string | null;
-  tools?: ToolSelectionDocument2;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
    */
@@ -21790,16 +21771,11 @@ export interface AgentProfileDocument {
   permissions?: ResourcePermissionSet | null;
 }
 /**
- * Complete tool selection shared by Root, Named and Workflow Agents.
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentContextDocument".
  */
-export interface ToolSelectionDocument2 {
-  mode?: CodeMode;
-  native?: {
-    [k: string]: SourceExposure;
-  };
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  };
+export interface AgentContextDocument {
+  time?: TimePreference;
 }
 /**
  * Whether to include the automatically discovered AGENTS.md guidance chain.
@@ -22685,9 +22661,9 @@ export interface WorkflowVocabulary {
  * via the `definition` "WorkflowAgentChoices".
  */
 export interface WorkflowAgentChoices {
-  main?: ToolSelectionDocument1 | null;
+  main?: ToolSelectionDocument | null;
   agents: {
-    [k: string]: ToolSelectionDocument1;
+    [k: string]: ToolSelectionDocument;
   };
   sources: ToolSourceId[];
   skills: string[];
@@ -23222,7 +23198,7 @@ export interface WorkflowReviewAction {
 /**
  * Complete tool selection shared by Root, Named and Workflow Agents.
  */
-export interface ToolSelectionDocument3 {
+export interface ToolSelectionDocument1 {
   mode?: CodeMode;
   native?: {
     [k: string]: SourceExposure;

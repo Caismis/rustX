@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { NamedAgentProfileDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v97';
+import type { AgentContextDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v97';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { Choice, Toggle } from '../primitives/aria';
@@ -26,7 +26,7 @@ export function ChildToolActions({ resources, profile, value, change }: {
   const [selected, setSelected] = useState('');
   const from = choices.has(selected) ? selected : choices.keys().next().value;
   const copy = from === undefined ? undefined : choices.get(from);
-  const cleared: ToolSelectionDocument = { mode: value.mode ?? 'hybrid', native: {}, sources: {} };
+  const cleared: ToolSelectionDocument = { mode: value.mode, native: {}, sources: {} };
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-end gap-2">
       {copy && <>
@@ -52,7 +52,7 @@ export function ChildToolFields(props: Parameters<typeof ChildToolActions>[0]) {
   </div>;
 }
 
-type Context = NonNullable<NamedAgentProfileDocument['context']>;
+type Context = AgentContextDocument;
 export function ContextFields({ value, change }: { value: Context; change: (next: Context) => void }) {
   const tx = useTranslation();
   return <>

@@ -212,7 +212,7 @@ enabled = true
     await expect(surface.getByLabel('When to use', { exact: true })).toHaveValue('Code reviewer');
     await expect(surface.getByLabel('Instructions', { exact: true })).toHaveValue('Review the changes and report actionable findings.');
     await button(surface, 'Advanced').click();
-    await expect(surface.getByRole('switch', { name: 'Time contributor' })).toBeChecked();
+    await expect(combo(surface, 'Current time')).toHaveAttribute('data-value', 'on');
     await button(surface, 'reviewer').click();
     await tools.click();
     await options(surface).click();
@@ -276,7 +276,7 @@ selection = ["search"]
       await expect(surface.getByLabel('Instructions', { exact: true })).toHaveValue('Keep these instructions.');
       await button(surface, 'Advanced').click();
       await expect(surface.getByRole('switch', { name: /Goal|Scheduler/ })).toHaveCount(0);
-      await expect(surface.getByRole('switch', { name: 'Time contributor', exact: true })).toBeChecked();
+      await expect(combo(surface, 'Current time')).toHaveAttribute('data-value', 'on');
       await button(surface, 'reviewer').click();
       await tools.click();
       await options(surface).click();
@@ -381,5 +381,41 @@ hooks = true
     const restored = await read();
     expect(restored.child.tool_selection.sources?.github).toEqual(restored.root.tool_selection.sources?.github);
     expect(restored.child.skills.some(skill => skill.plugin?.binding === 'cad')).toBe(true);
+  } finally { expect((await stopDogfoodPage(page, fixture, false)).requestCount).toBe(0); }
+});
+
+test('Tool mode and time override the main agent independently and can follow it again', async ({ page }) => {
+  const fixture = await startDogfood();
+  try {
+    const { surface, read, open } = await openProfiles(page, fixture, '[inherit]\nnative=true\nmcp=true');
+    await open();
+    await button(surface, 'Resources').click();
+    await expect(combo(surface, 'Tool mode')).toHaveAttribute('data-value', 'inherit');
+    await choose(surface, 'Tool mode', 'Direct');
+    await button(surface, 'reviewer').click();
+    await button(surface, 'Advanced').click();
+    await expect(combo(surface, 'Current time')).toHaveAttribute('data-value', 'inherit');
+    await expect(combo(surface, 'Time zone')).toHaveCount(0);
+    await choose(surface, 'Current time', 'On');
+    await choose(surface, 'Time zone', 'Asia/Shanghai');
+    await button(surface, 'Save').click();
+    await open();
+    const saved = await read();
+    expect(saved.child.tool_selection.mode).toBe('direct');
+    expect(saved.authored.context?.time).toEqual({ enabled: true, timezone: 'Asia/Shanghai' });
+    await button(surface, 'Advanced').click();
+    await expect(combo(surface, 'Time zone')).toHaveText('Asia/Shanghai');
+    await choose(surface, 'Current time', 'Off');
+    await expect(combo(surface, 'Time zone')).toHaveCount(0);
+    await choose(surface, 'Current time', 'Inherit from main agent');
+    await button(surface, 'reviewer').click();
+    await button(surface, 'Resources').click();
+    await choose(surface, 'Tool mode', 'Inherit from main agent');
+    await button(surface, 'Save').click();
+    await open();
+    const restored = await read();
+    expect(restored.authored.context?.time).toBeUndefined();
+    expect(restored.authored.tools?.mode).toBeUndefined();
+    expect(restored.child.tool_selection.mode).toBe(restored.root.tool_selection.mode);
   } finally { expect((await stopDogfoodPage(page, fixture, false)).requestCount).toBe(0); }
 });

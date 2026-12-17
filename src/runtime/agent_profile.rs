@@ -647,11 +647,13 @@ mod tests {
     }
     fn profile(names: &[&str]) -> AgentProfile {
         (NamedAgentProfileDocument {
-            tools: ToolSelectionDocument {
-                native: names
-                    .iter()
-                    .map(|name| ((*name).into(), SourceExposure::Direct))
-                    .collect(),
+            tools: crate::local_runtime::authoring::ToolsLayer {
+                native: Some(
+                    names
+                        .iter()
+                        .map(|name| ((*name).into(), SourceExposure::Direct))
+                        .collect(),
+                ),
                 ..Default::default()
             },
             ..Default::default()

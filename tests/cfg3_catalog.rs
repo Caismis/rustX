@@ -1130,11 +1130,13 @@ fn named_agent_optional_text_survives_independent_complete_profile_edits() {
             projected.get("instructions").is_some(),
             !original_text.1.is_empty()
         );
-        profile.tools.native = [(
-            "read".into(),
-            rustx::capabilities::selection::SourceExposure::Direct,
-        )]
-        .into();
+        profile.tools.native = Some(
+            [(
+                "read".into(),
+                rustx::capabilities::selection::SourceExposure::Direct,
+            )]
+            .into(),
+        );
         let saved = owner
             .write_source_settings(
                 &rustx_target(&input.cwd),
@@ -1164,11 +1166,13 @@ fn named_agent_optional_text_survives_independent_complete_profile_edits() {
         );
         assert_eq!(
             saved_profile.tools.native,
-            [(
-                "read".into(),
-                rustx::capabilities::selection::SourceExposure::Direct
-            )]
-            .into()
+            Some(
+                [(
+                    "read".into(),
+                    rustx::capabilities::selection::SourceExposure::Direct
+                )]
+                .into()
+            )
         );
         let saved_text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(

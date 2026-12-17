@@ -132,6 +132,7 @@ impl ResourceContext<'_> {
         let empty = AgentExceptions::default();
         let rules = doc.exceptions.as_ref().unwrap_or(&empty);
         let root = &self.config.agent;
+        profile.tools.mode = doc.tools.mode.unwrap_or(root.tools.mode);
         if inherited.native {
             profile.tools.native = root.tools.native.clone();
             for unsupported in ["goal", "scheduler"] {
@@ -149,9 +150,17 @@ impl ResourceContext<'_> {
                     *exposure = SourceExposure::Direct;
                 }
             }
-            profile.extensions =
-                crate::extensions::NativeAgentExtensions::resolve(&profile.tools, &doc.extensions);
         }
+        let context = crate::extensions::AgentContextDocument {
+            time: doc
+                .extensions
+                .time
+                .as_ref()
+                .unwrap_or(&root.extensions.time)
+                .clone(),
+        };
+        profile.extensions =
+            crate::extensions::NativeAgentExtensions::resolve(&profile.tools, &context);
         if inherited.mcp {
             inherit_servers(&mut profile, self.config, rules)?;
         }
@@ -287,6 +296,43 @@ mod tests {
         }
         .resolve(&parse(text).unwrap(), false)
         .unwrap()
+    }
+
+    #[test]
+    fn mode_and_time_follow_root_until_explicitly_overridden() {
+        use crate::capabilities::selection::CodeMode;
+        let mut config = CurrentRuntimeConfig::defaults(None);
+        config.agent.tools.mode = CodeMode::Direct;
+        config.agent.extensions.time.enabled = true;
+        config.agent.extensions.time.timezone = Some(chrono_tz::Asia::Shanghai);
+        let text = "[tools.native]\nread='direct'";
+        let saved = crate::toml_authoring::write(&parse(text).unwrap()).unwrap();
+        let child = resolve(&config, &saved);
+        assert_eq!(child.tools.mode, CodeMode::Direct);
+        assert_eq!(child.extensions.context(), config.agent.extensions);
+        let off = resolve(&config, "[context.time]\nenabled=false");
+        assert_eq!(off.tools.mode, CodeMode::Direct);
+        assert!(!off.extensions.context().time.enabled);
+        assert_eq!(off.extensions.context().time.timezone, None);
+        let own = resolve(
+            &config,
+            "[inherit]\nnative=true\n[tools]\nmode='hybrid'\n[context.time]\nenabled=true\ntimezone='Europe/Paris'",
+        );
+        assert_eq!(own.tools.mode, CodeMode::Hybrid);
+        assert_eq!(
+            own.extensions.context().time.timezone,
+            Some(chrono_tz::Europe::Paris)
+        );
+        config.agent.tools.mode = CodeMode::CodeOnly;
+        config.agent.extensions.time.enabled = false;
+        let changed = resolve(&config, &saved);
+        assert_eq!(changed.tools.mode, CodeMode::CodeOnly);
+        assert!(!changed.extensions.context().time.enabled);
+        assert!(child.extensions.context().time.enabled);
+        assert_eq!(
+            resolve(&config, "[tools]\nmode='direct'").tools.mode,
+            CodeMode::Direct
+        );
     }
 
     #[test]

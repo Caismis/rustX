@@ -2134,7 +2134,6 @@
         "../../settings/models/ModelsPage",
         "../../settings/primitives/aria",
         "../../settings/projection",
-        "../../settings/tools/ChildToolFields",
         "../../settings/tools/EffectiveTools",
         "../../settings/tools/InstanceTools",
         "../../tool-catalog",
@@ -2189,7 +2188,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "60fe3ec12039004a377575c7e20e5124c6167389527ea9224ddf2e3fd3c071dc"
+      "local_sha256": "b0a0c2470334321c0cd3c787be7d031781dd0849cbf6d5627f72f4d1d863e00d"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",

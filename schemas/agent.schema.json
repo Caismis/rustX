@@ -1,17 +1,5 @@
 {
   "$defs": {
-    "AgentContextDocument": {
-      "additionalProperties": false,
-      "properties": {
-        "time": {
-          "$ref": "#/$defs/TimePreference",
-          "default": {
-            "enabled": false
-          }
-        }
-      },
-      "type": "object"
-    },
     "AgentExceptions": {
       "additionalProperties": false,
       "properties": {
@@ -247,6 +235,19 @@
       ],
       "type": "string"
     },
+    "ContextLayer": {
+      "additionalProperties": false,
+      "properties": {
+        "time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePreference"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ModelLayer": {
       "additionalProperties": false,
       "properties": {
@@ -449,27 +450,31 @@
       },
       "type": "object"
     },
-    "ToolSelectionDocument": {
+    "ToolsLayer": {
       "additionalProperties": false,
-      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
       "properties": {
         "mode": {
-          "$ref": "#/$defs/CodeMode",
-          "default": "hybrid"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeMode"
+            }
+          ]
         },
         "native": {
           "additionalProperties": {
             "$ref": "#/$defs/SourceExposure"
           },
-          "default": {},
-          "type": "object"
+          "type": [
+            "object"
+          ]
         },
         "sources": {
           "additionalProperties": {
             "$ref": "#/$defs/SourcePolicyDocument"
           },
-          "default": {},
-          "type": "object"
+          "type": [
+            "object"
+          ]
         }
       },
       "type": "object"
@@ -487,12 +492,8 @@
       "description": "The project-instruction policy of this agent."
     },
     "context": {
-      "$ref": "#/$defs/AgentContextDocument",
-      "default": {
-        "time": {
-          "enabled": false
-        }
-      }
+      "$ref": "#/$defs/ContextLayer",
+      "default": {}
     },
     "description": {
       "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
@@ -569,13 +570,8 @@
       ]
     },
     "tools": {
-      "$ref": "#/$defs/ToolSelectionDocument",
-      "default": {
-        "mode": "hybrid",
-        "native": {},
-        "sources": {}
-      },
-      "description": "The exact source-qualified capability selection."
+      "$ref": "#/$defs/ToolsLayer",
+      "default": {}
     }
   },
   "title": "NamedAgentProfileDocument",

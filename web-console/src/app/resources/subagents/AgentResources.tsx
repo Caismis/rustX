@@ -8,7 +8,8 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Modal } from '../../../presentation/primitives/Modal';
-import { matches, ModeField, nativeMatches } from '../../settings/tools/ToolFields';
+import { matches, type Mode, nativeMatches } from '../../settings/tools/ToolFields';
+import { Choice } from '../../settings/primitives/aria';
 import { ChildToolActions } from '../../settings/tools/ChildToolFields';
 import type { McpCatalog } from '../../tool-catalog';
 import { standaloneEntries } from '../shared/inventory';
@@ -83,6 +84,15 @@ export function AgentResources(props: Props) {
     })).filter(plugin => plugin.parts.length),
   };
   return <div className="flex min-w-0 flex-col gap-8">
+    <Choice<Mode | 'inherit'> label={tx('resources:subagents.editor.tool-mode')}
+      disabled={props.disabled} value={value.tools?.mode ?? 'inherit'}
+      options={[
+        ['inherit', tx('resources:subagents.grants.inherit')],
+        ['direct', tx('settings:tools-page.direct')],
+        ['hybrid', tx('settings:tools-page.hybrid')],
+        ['code_only', tx('settings:tools-page.code_only')],
+      ]}
+      onChange={mode => change({ tools: { ...value.tools, mode: mode === 'inherit' ? undefined : mode } })} />
     {groups.map(group => {
       const status = group === 'skills' && skills?.error ? tx('resources:subagents.skills-failed')
         : group === 'skills' && active && client && !skills ? tx('resources:subagents.discovering-skills')
@@ -90,17 +100,17 @@ export function AgentResources(props: Props) {
           ? tx('resources:subagents.grants.unavailable') : undefined;
       return <ResourceGroup key={group} panel={props} group={group} options={options[group]} status={status} />;
     })}
-    <Collapsible>
+    {!value.inherit?.native && !value.inherit?.mcp && <Collapsible>
       <CollapsibleTrigger render={<Button type="button" size="sm" variant="ghost" />}>{tx('resources:subagents.grants.advanced')}</CollapsibleTrigger>
       <CollapsiblePanel>
         <div className="grid gap-3 pt-2">
-          <ModeField value={value.tools?.mode ?? 'hybrid'} change={mode => change({ tools: { ...value.tools, mode } })} />
-          {!value.inherit?.native && !value.inherit?.mcp && <ChildToolActions profile={savedProfile} resources={resources && {
+          <ChildToolActions profile={savedProfile} resources={resources && {
             main, agents: Object.fromEntries(Object.entries(resources.agents).map(([name, agent]) => [name, agent.tool_selection])),
-          }} value={value.tools ?? {}} change={tools => change({ tools })} />}
+          }} value={{ mode: value.tools?.mode ?? undefined, native: value.tools?.native ?? {}, sources: value.tools?.sources ?? {} }}
+            change={tools => change({ tools })} />
         </div>
       </CollapsiblePanel>
-    </Collapsible>
+    </Collapsible>}
   </div>;
 }
 

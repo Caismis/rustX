@@ -27,7 +27,6 @@ import type { McpCatalog } from '../../tool-catalog';
 import { subagentsCss } from './subagentsCss';
 import { InstanceTools } from '../../settings/tools/InstanceTools';
 import { EffectiveTools } from '../../settings/tools/EffectiveTools';
-import { ContextFields } from '../../settings/tools/ChildToolFields';
 import { AgentResources } from './AgentResources';
 import { AgentIcon } from './AgentIcon';
 
@@ -129,6 +128,8 @@ export function AgentEditor({
   const modelChoices = [...new Set([...models, ...(model?.model ? [model.model] : [])])];
   const update = (changes: Partial<AgentDraft>) => unit.edit({ ...value, ...changes });
   const guidance = value.agents_md ?? {};
+  const time = value.context?.time;
+  const zone = time?.timezone ?? source.resolved?.agent?.context?.time?.timezone ?? 'UTC';
   const resourceScope = unit.definition === 'inherited' ? 'user' : scope;
 
   const footerLeading = (
@@ -308,6 +309,22 @@ export function AgentEditor({
             </div>
             <div hidden={section !== 'advanced'}>
               {openedAdvanced && <fieldset className={subagentsCss.section} disabled={!unit.writable} onInvalid={() => setSection('advanced')}>
+                <fieldset className={subagentsCss.featureGroup}>
+                  <legend className={subagentsCss.featureLegend}>{tx('settings:tools-page.context')}</legend>
+                  <div className={subagentsCss.identity}>
+                    <Choice label={tx('resources:subagents.editor.time')} value={time == null ? 'inherit' : time.enabled ? 'on' : 'off'}
+                      options={[
+                        ['inherit', tx('resources:subagents.grants.inherit')],
+                        ['on', tx('resources:subagents.grants.on')],
+                        ['off', tx('resources:subagents.grants.off')],
+                      ]}
+                      onChange={next => update({ context: next === 'inherit' ? undefined
+                        : { time: next === 'on' ? { enabled: true, timezone: zone } : { enabled: false } } })} />
+                    {time?.enabled && <Choice label={tx('resources:subagents.editor.zone')} value={time.timezone ?? 'UTC'}
+                      options={[...new Set(['UTC', time.timezone ?? 'UTC', ...Intl.supportedValuesOf('timeZone')])].map(id => [id, id] as const)}
+                      onChange={timezone => update({ context: { time: { enabled: true, timezone } } })} />}
+                  </div>
+                </fieldset>
                 <div className={subagentsCss.settingRow}>
                   <span>{tx('resources:subagents.inject-guidance')}</span>
                   <Switch
@@ -321,10 +338,6 @@ export function AgentEditor({
                   <SecondsField profile label={tx('settings:extension-detail.child-timeout-seconds')} value={value.timeout_seconds}
                     change={seconds => update({ timeout_seconds: seconds || null })} />
                 </div>
-                <fieldset className={subagentsCss.featureGroup}>
-                  <legend className={subagentsCss.featureLegend}>{tx('settings:tools-page.context')}</legend>
-                  <ContextFields value={value.context ?? {}} change={context => update({ context })} />
-                </fieldset>
               </fieldset>}
             </div>
             <UnitOutcomeNotice title={formName} outcome={unit.outcome} />

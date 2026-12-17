@@ -15,7 +15,7 @@ export type Item = {
 };
 export type Rules = NonNullable<Profile['exceptions']>;
 
-export function setKey<T>(values: Record<string,T> | undefined, id: string, value?: T) {
+export function setKey<T>(values: Record<string,T> | null | undefined, id: string, value?: T) {
   const next = new Map(Object.entries(values ?? {}));
   if (value === undefined) next.delete(id);
   else next.set(id, value);
