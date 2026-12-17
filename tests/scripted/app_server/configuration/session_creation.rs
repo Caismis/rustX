@@ -5717,3 +5717,78 @@ async fn mcp_oauth_remote_callback_is_bound_to_one_connection_and_workspace_auth
     }))
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_oauth_edit_publishes_during_an_unrelated_refresh_on_the_same_stripe() {
+    use crate::local_runtime::configuration::settings::{McpWrite, SourceMutation, SourceTarget};
+    use crate::mcp_oauth::{
+        Grant,
+        tests::{authorize, gated_refresh, provider},
+    };
+    use crate::runtime::identity::McpServerId;
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let manager = &fixture.manager;
+        let home = manager.mcp_home();
+        let (url, _) = provider().await;
+        let grant = uuid::Uuid::new_v4().to_string();
+        let account = Grant::new(home, "docs", &url, &grant, None).unwrap();
+        let target = SourceTarget::User;
+        let edit = |authored| SourceMutation::Mcp {
+            id: McpServerId::new("docs"),
+            authored,
+        };
+        let before = manager.source_settings(&target).await.unwrap();
+        manager
+            .write_source_settings(
+                &target,
+                before.user_mcp.revision,
+                edit(Some(McpWrite {
+                    definition: serde_json::from_value(serde_json::json!({
+                        "url": url, "auth": {"kind":"oauth","grant":grant}
+                    }))
+                    .unwrap(),
+                    retained_env: vec![],
+                    retained_headers: vec![],
+                })),
+            )
+            .await
+            .unwrap();
+        let revision = manager
+            .source_settings(&target)
+            .await
+            .unwrap()
+            .user_mcp
+            .revision;
+        authorize(&account, true).await;
+        let (_, release, refresh) = gated_refresh(home, &account).await;
+        let publication = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            manager
+                .write_source_settings(&target, revision, edit(None))
+                .await
+                .unwrap();
+            let observed = manager.source_settings(&target).await.unwrap();
+            assert!(
+                !observed
+                    .user_mcp
+                    .authored
+                    .unwrap_or_default()
+                    .contains_key(&McpServerId::new("docs"))
+            );
+            let _ = manager
+                .applications
+                .lock()
+                .view(&target.application_scope());
+        })
+        .await;
+        release.notify_one();
+        publication.unwrap();
+        assert_eq!(refresh.await.unwrap().unwrap(), "access-next");
+        assert_eq!(
+            account.token().await,
+            Err(crate::mcp_oauth::OauthResult::Disconnected)
+        );
+        fixture.close().await;
+    }))
+    .await;
+}

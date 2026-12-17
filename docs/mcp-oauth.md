@@ -70,7 +70,10 @@ it along with the credentials, so an old callback cannot restore access.
 The first byte of the account hash selects one of 256 file locks, created on
 demand and reused across processes. Refresh and token rotation hold that lock.
 Accounts that share a lock wait for one another. A separate short-lived lock
-protects updates to the shared document. The transport looks up credentials on each
+protects updates to the shared document. Removing or replacing a configuration
+uses only this document lock. A refresh checks its original account revision
+under the same lock before writing, so deletion can finish while the provider
+is responding and the retired credentials stay deleted. The transport looks up credentials on each
 request and marks a rejected token for refresh without replaying a tool call.
 A rejected refresh requires sign-in again. If the Server exits between provider
 rotation and durable publication, the previous refresh token may no longer

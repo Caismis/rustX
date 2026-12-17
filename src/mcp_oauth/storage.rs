@@ -140,31 +140,29 @@ pub(super) struct Account {
     dir: Directory,
     key: String,
     _lock: File,
+    pub(super) revision: Option<String>,
 }
 
 impl Grant {
-    fn open_account(&self, wait: bool) -> io::Result<Account> {
+    fn open_account(&self) -> io::Result<Account> {
         let dir = Directory::open(&self.home)?;
         let lock = dir.file(
             &format!(".mcp-auth-{}.lock", &self.key[..2]),
             OFlags::CREATE | OFlags::RDWR,
         )?;
-        if wait {
-            lock.lock()?;
-        } else {
-            lock.try_lock().map_err(io::Error::from)?;
-        }
+        lock.try_lock().map_err(io::Error::from)?;
         Ok(Account {
             dir,
             key: self.key.clone(),
             _lock: lock,
+            revision: None,
         })
     }
 
     pub(super) async fn account(&self) -> Result<Account> {
         loop {
             let grant = self.clone();
-            match tokio::task::spawn_blocking(move || grant.open_account(false))
+            match tokio::task::spawn_blocking(move || grant.open_account())
                 .await
                 .map_err(|_| Outcome::Failed)?
             {
@@ -209,32 +207,30 @@ impl Grant {
     }
 
     pub(super) fn retire(&self) -> Result<()> {
-        {
-            // Serialize the absence check with first sign-in. Release the document
-            // lock before waiting for a refresh, which takes locks in reverse order.
-            let dir = Directory::open(&self.home).map_err(|_| Outcome::StorageUnavailable)?;
-            let _lock = dir
-                .lock(".mcp-auth.lock")
-                .map_err(|_| Outcome::StorageUnavailable)?;
-            let records = dir.read()?;
-            if !records.revisions.contains_key(&self.key)
-                && !records.entries.contains_key(&self.key)
-            {
-                return Ok(());
-            }
+        // Configuration publication can hold the application lock. Never take
+        // a refresh stripe here: a provider may be blocked on network I/O.
+        let dir = Directory::open(&self.home).map_err(|_| Outcome::StorageUnavailable)?;
+        let _lock = dir
+            .lock(".mcp-auth.lock")
+            .map_err(|_| Outcome::StorageUnavailable)?;
+        let mut records = dir.read()?;
+        let revision = records.revisions.remove(&self.key);
+        if records.entries.remove(&self.key).is_none() && revision.is_none() {
+            return Ok(());
         }
-        self.open_account(true)
-            .map_err(|_| Outcome::StorageUnavailable)?
-            .publish(None, true)
+        dir.write(&records).map_err(|_| Outcome::StorageWriteFailed)
     }
 }
 impl Account {
-    pub(super) async fn load(self) -> Result<(Self, Option<Saved>, Option<String>)> {
+    pub(super) async fn load(mut self) -> Result<(Self, Option<Saved>)> {
         tokio::task::spawn_blocking(move || {
             let mut records = self.dir.read()?;
             let saved = records.entries.remove(&self.key);
-            let revision = records.revisions.remove(&self.key);
-            Ok((self, saved, revision))
+            self.revision = records.revisions.remove(&self.key);
+            if saved.is_some() && self.revision.is_none() {
+                return Err(Outcome::StorageCorrupt);
+            }
+            Ok((self, saved))
         })
         .await
         .map_err(|_| Outcome::Failed)?
@@ -251,6 +247,11 @@ impl Account {
             .lock(".mcp-auth.lock")
             .map_err(|_| Outcome::StorageUnavailable)?;
         let mut records = self.dir.read()?;
+        // Retirement may have removed or replaced this grant during refresh.
+        // Compare under the document lock, in the same transaction as the write.
+        if records.revisions.get(&self.key) != self.revision.as_ref() {
+            return Err(Outcome::Expired);
+        }
         if let Some(value) = saved {
             if rotate {
                 records

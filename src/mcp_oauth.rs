@@ -145,7 +145,7 @@ impl Grant {
     }
 
     async fn disconnect(&self) -> Result<Outcome> {
-        let (account, saved, _) = self.account().await?.load().await?;
+        let (account, saved) = self.account().await?.load().await?;
         account.commit(None, true).await?;
         Ok(match saved {
             Some(saved) if !saved.revoke().await => Outcome::RevocationUnavailable,
@@ -154,7 +154,7 @@ impl Grant {
     }
 
     pub(crate) async fn reject(&self, token: &str) -> Result<()> {
-        let (account, saved, _) = self.account().await?.load().await?;
+        let (account, saved) = self.account().await?.load().await?;
         if let Some(mut saved) = saved
             && saved
                 .credentials
@@ -169,7 +169,7 @@ impl Grant {
     }
 
     pub(crate) async fn token(&self) -> Result<String> {
-        let (account, saved, _) = self.account().await?.load().await?;
+        let (account, saved) = self.account().await?.load().await?;
         let mut saved = saved.ok_or(Outcome::Disconnected)?;
         let store = InMemoryCredentialStore::new();
         store
@@ -475,10 +475,10 @@ impl Login {
                     ()=cancel.cancelled()=>return Err(Outcome::Expired),
                     result=waiter=>result.map_err(|_|Outcome::Failed)??,
                 };
-                let (account, _, revision) = target.account().await?.load().await?;
+                let (account, _) = target.account().await?.load().await?;
                 let mut slot = self.0.lock().await;
                 if slot.as_ref().is_none_or(|p| p.flow != flow)
-                    || revision != Some(expected_revision)
+                    || account.revision.as_ref() != Some(&expected_revision)
                 {
                     return Err(Outcome::Expired);
                 }

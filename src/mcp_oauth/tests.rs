@@ -22,16 +22,19 @@ pub(crate) struct Provider {
 }
 
 pub(crate) async fn provider() -> (String, Provider) {
-    provider_with_gate(None).await
+    provider_with_gates(None, None).await
 }
 
 #[derive(Default, Clone)]
-struct DiscoveryGate {
+struct ProviderGate {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
 }
 
-async fn provider_with_gate(gate: Option<DiscoveryGate>) -> (String, Provider) {
+async fn provider_with_gates(
+    gate: Option<ProviderGate>,
+    refresh: Option<ProviderGate>,
+) -> (String, Provider) {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     let resource = format!("{base}/mcp");
@@ -64,6 +67,10 @@ async fn provider_with_gate(gate: Option<DiscoveryGate>) -> (String, Provider) {
         }))
         .route("/token",post(async move |Form(fields):Form<HashMap<String,String>>|{
             if fields["grant_type"]=="refresh_token" {
+                if let Some(gate) = refresh {
+                    gate.entered.notify_one();
+                    gate.release.notified().await;
+                }
                 count.refresh.fetch_add(1,Ordering::SeqCst);
                 if fields["refresh_token"]!="refresh-first"{
                     return (http::StatusCode::BAD_REQUEST,Json(json!({"error":"invalid_grant"})))
@@ -146,7 +153,7 @@ pub(crate) async fn authorize(grant: &Grant, remote: bool) {
     );
 }
 async fn expire(grant: &Grant) {
-    let (account, mut saved, _) = grant.account().await.unwrap().load().await.unwrap();
+    let (account, mut saved) = grant.account().await.unwrap().load().await.unwrap();
     saved.as_mut().unwrap().credentials.token_received_at = Some(1);
     account.commit(saved, false).await.unwrap();
 }
@@ -447,8 +454,8 @@ async fn shared_product_directory_keeps_its_mode_and_rejects_substituted_credent
 #[tokio::test]
 async fn stale_setup_cannot_displace_a_newer_login() {
     let home = private_home();
-    let gate = DiscoveryGate::default();
-    let (slow, _) = provider_with_gate(Some(gate.clone())).await;
+    let gate = ProviderGate::default();
+    let (slow, _) = provider_with_gates(Some(gate.clone()), None).await;
     let (fast, _) = provider().await;
     let a = grant(home.path(), &slow);
     let b = grant(home.path(), &fast);
@@ -520,4 +527,40 @@ async fn retiring_unused_grants_leaves_no_per_grant_state() {
         Err(Outcome::Expired)
     );
     assert!(!target.has_entry().await.unwrap());
+}
+
+pub(crate) async fn gated_refresh(
+    home: &Path,
+    target: &Grant,
+) -> (
+    Grant,
+    Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<Result<String>>,
+) {
+    let gate = ProviderGate::default();
+    let (url, _) = provider_with_gates(None, Some(gate.clone())).await;
+    let account = (0..65536)
+        .map(|i| Grant::for_owner(home, "slow", &url, &i.to_string(), None))
+        .find(|candidate| candidate.key[..2] == target.key[..2])
+        .unwrap();
+    authorize(&account, true).await;
+    expire(&account).await;
+    let slow = account.clone();
+    let refresh = tokio::spawn(async move { slow.token().await });
+    gate.entered.notified().await;
+    (account, gate.release, refresh)
+}
+
+#[tokio::test]
+async fn retired_account_rejects_a_refresh_that_already_started() {
+    let home = private_home();
+    let other = grant(home.path(), "https://example.org/mcp");
+    let (account, release, refresh) = gated_refresh(home.path(), &other).await;
+    let retired = account.clone();
+    let task = tokio::task::spawn_blocking(move || retired.retire());
+    let result = timeout(Duration::from_secs(3), task).await;
+    release.notify_one();
+    result.unwrap().unwrap().unwrap();
+    assert_eq!(refresh.await.unwrap(), Err(Outcome::Expired));
+    assert!(!account.has_entry().await.unwrap());
 }
