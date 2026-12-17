@@ -93,6 +93,7 @@ function SessionChoice({ entry, refs, enabled, save }: {
         })}</option>)}
       </select>
     </label>
+    {ref && <p className="m-0 text-xs text-muted-foreground">{tx('resources:plugins.session-hooks')}</p>}
     <Button size="sm" type="submit" variant="outline" disabled={!enabled || choice === authored || (!ref && choice !== 'inherit' && choice !== 'disabled')}>{tx('resources:plugins.session-save')}</Button>
   </form>;
 }

@@ -11695,7 +11695,10 @@ export interface SourcePolicyDocument {
  * via the `definition` "PluginPackageLayer".
  */
 export interface PluginPackageLayer {
-  enabled: boolean;
+  /**
+   * Omitted for Workspace exclusions on an inherited User binding.
+   */
+  enabled?: boolean | null;
   disabled_resources?: string[];
   reference?: PluginSourceSelector | null;
   mcp?: {

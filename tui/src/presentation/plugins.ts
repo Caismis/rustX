@@ -52,12 +52,13 @@ export function pluginDetail(inventory: PluginInventory, entry: PluginInventoryE
     `${entry.skill_count} Skills · ${entry.mcp_count} MCP servers`,
     ...(entry.application?.adopted_ref ? [`Adopted · ${referenceLabel(entry.application.adopted_ref)}`] : []),
     ...(unit ? [`Capabilities · ${unit.status}${'diagnostic' in unit ? ` · ${unit.diagnostic}` : ''}`] : []),
+    ...(entry.local_override?.kind === 'bind' ? ['Session pins exclude hooks. Restore inheritance to use configured hooks.'] : []),
     ...inventory.references.map(ref => `Installation · ${referenceLabel(ref)}`),
     ...inventory.components.flatMap(item => {
       const key = item.kind === 'skill' ? `skill:${item.raw_name}` : item.kind === 'mcp' ? `mcp:${item.raw_server}`
         : item.kind === 'resource' ? `${item.resource}:${item.name}` : undefined;
       const disabled = (item.kind === 'resource' && item.disabled_by_package)
-        || (key && (entry.authored?.disabled_resources ?? entry.disabled_resources)?.includes(key));
+        || (key && (entry.authored?.disabled_resources?.includes(key) || entry.disabled_resources?.includes(key)));
       return componentLines(item).map(line => disabled ? `${line} · disabled in package` : line);
     }), ...inventory.diagnostics.map(diagnosticLabel), ...inventory.page.diagnostics.map(diagnosticLabel)];
   return lines.filter(Boolean).map(line => sanitizeField(line)).join('\n\n');

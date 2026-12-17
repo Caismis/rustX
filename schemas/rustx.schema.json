@@ -897,7 +897,10 @@
           "uniqueItems": true
         },
         "enabled": {
-          "type": "boolean"
+          "description": "Omitted for Workspace exclusions on an inherited User binding.",
+          "type": [
+            "boolean"
+          ]
         },
         "mcp": {
           "additionalProperties": {
@@ -913,9 +916,6 @@
           ]
         }
       },
-      "required": [
-        "enabled"
-      ],
       "type": "object"
     },
     "PluginSourceScope": {

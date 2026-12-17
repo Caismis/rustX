@@ -20,7 +20,9 @@ pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginPackageLayer {
-    pub enabled: bool,
+    /// Omitted for Workspace exclusions on an inherited User binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub disabled_resources: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +167,20 @@ impl PluginBindingSet {
             (PluginSourceScope::Workspace, workspace),
         ] {
             for (binding, policy) in layer {
+                if policy.enabled.is_none() {
+                    if scope == PluginSourceScope::Workspace
+                        && let Some(PluginCandidate::Authored {
+                            policy: inherited, ..
+                        }) = candidates
+                            .get_mut(binding)
+                            .and_then(|layers| layers.last_mut())
+                    {
+                        inherited
+                            .disabled_resources
+                            .extend(policy.disabled_resources.iter().cloned());
+                    }
+                    continue;
+                }
                 candidates
                     .entry(binding.clone())
                     .or_default()
@@ -362,7 +378,11 @@ fn resolve_candidate(
     let (scope, slot, policy, selector, pin) = match candidate {
         PluginCandidate::Session(SessionPluginOverride::Disabled)
         | PluginCandidate::Authored {
-            policy: PluginPackageLayer { enabled: false, .. },
+            policy:
+                PluginPackageLayer {
+                    enabled: Some(false),
+                    ..
+                },
             ..
         } => {
             return (
@@ -453,7 +473,7 @@ fn resolve_candidate(
                 *scope == reference.source.scope && binding == &reference.source.binding,
                 |selector| matches_selector(selector, &reference),
             );
-            (policy.enabled && matches).then_some(policy)
+            (policy.enabled == Some(true) && matches).then_some(policy)
         })
     });
     let effective = EffectivePlugin {

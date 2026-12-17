@@ -30939,7 +30939,11 @@
       "type": "object",
       "properties": {
         "enabled": {
-          "type": "boolean"
+          "description": "Omitted for Workspace exclusions on an inherited User binding.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "disabled_resources": {
           "type": "array",
@@ -30965,10 +30969,7 @@
           }
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "enabled"
-      ]
+      "additionalProperties": false
     },
     "PluginSourceSelector": {
       "type": "object",

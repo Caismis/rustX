@@ -625,7 +625,7 @@ impl PluginInventory {
             return None;
         }
         let (scope, slot, authority) = match &self.bindings.bindings.get(key)?.candidate {
-            PluginCandidate::Authored { scope, policy } if policy.enabled => policy
+            PluginCandidate::Authored { scope, policy } if policy.enabled == Some(true) => policy
                 .reference
                 .as_ref()
                 .map_or((*scope, key, None), |source| {
@@ -899,7 +899,7 @@ impl PluginInventory {
         let desired_enabled = local_override.as_ref().map_or_else(
             || {
                 binding.is_some_and(|binding| match &binding.candidate {
-                    PluginCandidate::Authored { policy, .. } => policy.enabled,
+                    PluginCandidate::Authored { policy, .. } => policy.enabled == Some(true),
                     PluginCandidate::Session(choice) => {
                         matches!(choice, SessionPluginOverride::Bind(_))
                     }

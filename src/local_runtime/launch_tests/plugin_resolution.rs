@@ -795,3 +795,70 @@ fn plugin_mcp_switch_only_removes_the_requested_registration() {
             .contains_key(&crate::tools::mcp::plugin_registration("cad", "two"))
     );
 }
+
+#[test]
+fn workspace_exclusions_keep_the_global_hook_and_sibling_permissions() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    let root = f.host.home_directory.join("rustx/.agents");
+    install_extensions(&root);
+    fs::write(
+        root.join("plugins/kit/mcp.json"),
+        json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers":{"one":{"type":"streamable-http","url":"https://example.invalid/one"},
+                          "two":{"type":"streamable-http","url":"https://example.invalid/two"}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    configuration(
+        &f,
+        json!({"kit":{"enabled":true,"mcp":{"two":{"tools":{"inspect":{"permissions":{
+            "plan":"deny","automatic":"ask","full_access":"allow"
+        }}}}}}}),
+    );
+    let initial = manager.resolve_session(&workspace).unwrap();
+    let policy = &initial.plugin_bindings.enabled().next().unwrap().mcp;
+    assert!(policy["two"].tools.contains_key("inspect"));
+    for excluded in [true, false] {
+        f.project(if excluded {
+            json!({"plugin_packages":{"kit":{"disabled_resources":["mcp:one"]}}})
+        } else {
+            json!({})
+        });
+        let live = manager.resolve_session(&workspace).unwrap();
+        assert!(!live.config.hooks[0].workspace);
+        assert_eq!(&live.plugin_bindings.enabled().next().unwrap().mcp, policy);
+        assert_eq!(
+            live.plugin_mcp_servers
+                .contains_key(&crate::tools::mcp::plugin_registration("kit", "one")),
+            !excluded
+        );
+        assert!(
+            live.plugin_mcp_servers
+                .contains_key(&crate::tools::mcp::plugin_registration("kit", "two"))
+        );
+    }
+}
+
+#[test]
+fn plugin_session_pin_does_not_mount_unreviewable_hooks() {
+    let f = Fixture::new();
+    let (manager, mut input) = f.request.session_input(&f.host).unwrap();
+    install_extensions(&f.host.home_directory.join("rustx/.agents"));
+    configuration(&f, json!({}));
+    let initial = manager.resolve_session(&input).unwrap();
+    let pin = initial.plugin_catalogs.user.installations[&key("kit")]
+        .reference
+        .as_ref()
+        .unwrap();
+    input.authoring.session_resources = Some(SessionResources {
+        plugins: BTreeMap::from([(key("kit"), SessionPluginOverride::Bind(pin.into()))]),
+        ..SessionResources::default()
+    });
+    let live = manager.resolve_session(&input).unwrap();
+    assert_eq!(live.config.hooks.len(), 0);
+    assert_eq!(live.config.agent.agents.len(), 1);
+    assert_eq!(live.config.agent.workflows.len(), 1);
+}

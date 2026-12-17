@@ -180,7 +180,7 @@ export function useActivations(key: string, client: AppServerClient, read?: Read
       const snapshot = client.getSnapshot();
       return snapshot.connection === 'connected' && sameAuthority() && snapshot.generation === activeGeneration;
     };
-    if (!read || !current() || !edit.authored) return;
+    if (!read || !current() || edit.authored?.enabled == null) return;
     const existing = queues.current.get(key);
     const queue = existing ?? { pending: new Map<string, Activation>(), saved: new Map<string, boolean>() };
     if (!queue.saved.has(edit.binding)) queue.saved.set(edit.binding, initial);
@@ -214,7 +214,7 @@ export function useActivations(key: string, client: AppServerClient, read?: Read
         }
         const [binding, next] = queue.pending.entries().next().value!;
         queue.pending.delete(binding);
-        if (!next.authored || queue.saved.get(binding) === next.authored.enabled) continue;
+        if (next.authored?.enabled == null || queue.saved.get(binding) === next.authored.enabled) continue;
         try {
           const receipt = await send({ kind: 'config', mutation: next }, revision, current);
           revision = receipt.revision;

@@ -217,15 +217,20 @@ export class PluginPanel implements PopupContent {
       const entry = inventory.entry;
       if (!entry?.desired_enabled || !entry.effective_ref) return;
       const key = `${kind}:${name}`;
-      const disabled = new Set(entry.authored?.disabled_resources ?? entry.disabled_resources);
+      const inherited = this.#scope === 'workspace' && entry.relationship === 'inherited';
+      const disabled = new Set(inherited ? entry.authored?.disabled_resources : entry.authored?.disabled_resources ?? entry.disabled_resources);
+      if (inherited && entry.disabled_resources?.includes(key) && !disabled.has(key)) return;
       const enable = disabled.delete(key);
       if (!enable) disabled.add(key);
       const source = entry.effective_ref.source;
       const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
         ? { scope: source.scope, binding: source.binding } : undefined);
+      const disabled_resources = [...disabled].sort();
+      const authored = inherited ? (disabled.size ? { disabled_resources } : null)
+        : { ...entry.authored, enabled: true, ...(reference && { reference }), disabled_resources };
       choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${kind} · ${name} in package`, choose: () => this.#config({
         unit: 'plugin_package', binding: entry.binding,
-        authored: { ...entry.authored, enabled: true, ...(reference && { reference }), disabled_resources: [...disabled].sort() },
+        authored,
       }) });
     };
     for (const item of inventory.components) {

@@ -207,3 +207,16 @@ for (const mode of ['all', 'exact'] as const) {
     } });
   });
 }
+
+test('an inherited MCP switch writes only workspace exclusions', async t => {
+  const h = await openPanel(t);
+  h.entry.relationship = 'inherited';
+  h.entry.effective_ref = reference;
+  h.key('\t'); await turn(); await h.details();
+  await h.action('Disable mcp');
+  const write = await h.transport.nextPending('configuration/sourceWrite');
+  assert.equal(write.method, 'configuration/sourceWrite');
+  assert.deepEqual(write.params.mutation, { kind: 'config', mutation: {
+    unit: 'plugin_package', binding: 'cad', authored: { disabled_resources: ['mcp:tools'] },
+  } });
+});

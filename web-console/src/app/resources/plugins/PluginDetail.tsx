@@ -151,11 +151,19 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
   const { entry, page, details, enabled, scope, edit, saving } = actions;
   const title = entry.metadata?.name ?? entry.binding;
   const canEdit = enabled && !!page.document_revision && entry.desired_enabled && !!entry.effective_ref;
-  const disabled = new Set(entry.authored?.disabled_resources ?? entry.disabled_resources);
+  const inherited = scope === 'workspace' && entry.relationship === 'inherited';
+  const local = new Set(entry.authored?.disabled_resources);
+  const disabled = new Set(inherited ? [...entry.disabled_resources ?? [], ...local] : entry.authored?.disabled_resources ?? entry.disabled_resources);
+  const lockedByGlobal = (key: string) => inherited && disabled.has(key) && !local.has(key);
   const setResource = (key: string, checked: boolean, followUp?: ConfigEdit) => {
-    const next = new Set(disabled);
+    const next = new Set(inherited ? local : disabled);
     if (checked) next.delete(key);
     else next.add(key);
+    if (inherited) {
+      void edit({ unit: 'plugin_package', binding: entry.binding,
+        authored: next.size ? { disabled_resources: [...next].sort() } : null }, followUp);
+      return;
+    }
     const source = entry.effective_ref?.source;
     const reference = entry.authored?.reference ?? (source && source.scope !== scope
       ? { scope: source.scope, binding: source.binding } : undefined);
@@ -187,14 +195,14 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
             if (exact && !disabled.has(key)) void edit(membership);
             else setResource(key, value, exact && value && !skill.selected ? membership : undefined);
           };
-          const locked = !canEdit || skill.selected == null;
+          const locked = !canEdit || lockedByGlobal(key) || skill.selected == null;
           return <CatalogItem key={key} disabled={locked} onOpen={() => change(!checked)} name={skill.raw_name} icon={<BookOpenIcon />} description={skill.description}
             controls={<Switch aria-label={skill.name} checked={checked} disabled={locked} onCheckedChange={change} />} />;
         })}
       </Group>
       <Group label={tx('resources:mcp.title')} count={servers.length}>
         {servers.map(server => <PluginMcp key={server.id} entry={entry} server={server} tools={tools.filter(tool => tool.id === server.id)}
-          setResource={setResource} excluded={disabled.has(`mcp:${server.raw_server}`)} scope={scope} enabled={canEdit && server.selection_mode != null} edit={edit} toolCatalog={toolCatalog} />)}
+          setResource={setResource} excluded={disabled.has(`mcp:${server.raw_server}`)} scope={scope} enabled={canEdit && !lockedByGlobal(`mcp:${server.raw_server}`) && server.selection_mode != null} edit={edit} toolCatalog={toolCatalog} />)}
       </Group>
       {([['agent', BotIcon], ['workflow', WorkflowIcon], ['hook', WebhookIcon]] as const).map(([kind, Icon]) => {
         const items = resources.filter(row => row.resource === kind);
@@ -207,7 +215,7 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
               controls={<>
                 {kind === 'hook' && page.target.kind === 'workspace' && entry.owner === 'workspace' && !row.disabled_by_package && !disabled.has(key) &&
                   <HookAuthorization key={JSON.stringify([page.target.directory, executionSession, entry.effective_ref])} client={client} directory={page.target.directory} session={executionSession} id={row.identity} enabled={canEdit} />}
-                <Switch aria-label={row.name} checked={!row.disabled_by_package && !disabled.has(key)} disabled={!canEdit || row.disabled_by_package}
+                <Switch aria-label={row.name} checked={!row.disabled_by_package && !disabled.has(key)} disabled={!canEdit || lockedByGlobal(key) || row.disabled_by_package}
                 onCheckedChange={value => setResource(key, value)} /></>} />;
           })}
         </Group>;
@@ -234,7 +242,7 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog, ex
     ...Object.keys(server.selection?.tool_exposure ?? {}), ...Object.keys(policy?.tools ?? {}),
   ])];
   const permissions = (name?: string) => <PluginPermissions key={JSON.stringify(name ? policy?.tools?.[name] : policy?.permissions)}
-    enabled={enabled && !!entry.authored} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
+    enabled={enabled && entry.authored?.enabled === true} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
     save={permissions => edit({ unit: 'plugin_mcp_policy', binding: entry.binding, raw_server: server.raw_server, raw_tool: name, permissions })} />;
   const selected = server.selection && server.selection.exposure !== 'disabled';
   return <CatalogItem name={server.raw_server} description={tx(`resources:plugins.transport-${server.transport}`)}

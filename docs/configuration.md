@@ -606,6 +606,11 @@ With an exact root selection the Web skill switch edits that list. In the TUI,
 package exclusions and root selection are separate actions. `mcp:tools` stops
 the bundled server without changing its exposure, tool selection or permissions.
 
+A Workspace entry containing only `disabled_resources` excludes those components
+from the inherited User package. It leaves the source, permissions and hook
+authority unchanged. Remove the entry to restore inheritance. Explicit Session
+pins do not mount hooks. Use the inherited User or Workspace binding for hooks.
+
 Only enable trusted packages. A User binding can run enabled User hooks.
 Workspace bindings require a separate User grant for each hook, including
 when they refer to a User installation. Review the command or MCP call in

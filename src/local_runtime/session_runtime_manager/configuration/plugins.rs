@@ -189,7 +189,7 @@ impl SessionRuntimeManager {
                 authored: Some(policy),
                 ..
             } = &mut mutation
-            && policy.enabled
+            && policy.enabled == Some(true)
             && let Some(selector) = policy.reference.as_mut()
             && selector.scope == PluginSourceScope::User
         {

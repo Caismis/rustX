@@ -73,10 +73,10 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
   });
   function page(scope: 'user' | 'workspace', section?: string | null): PluginInventoryPage {
     const provenance = { binding: 'cad', reference };
-    const effective = authored?.enabled ? authored.reference ? reference : undefined : authored ? undefined : entry?.effective_ref;
+    const effective = authored?.enabled ? authored.reference ? reference : undefined : authored?.enabled === false ? undefined : entry?.effective_ref;
     const row = scope === 'workspace' && entry ? { ...entry, installation: undefined, installation_revision: undefined, authored,
-      effective_ref: effective, desired_enabled: authored?.enabled ?? entry.desired_enabled, owner: authored ? 'workspace' as const : entry.owner,
-      relationship: authored ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
+      effective_ref: effective, desired_enabled: authored?.enabled ?? entry.desired_enabled, owner: authored?.enabled != null ? 'workspace' as const : entry.owner,
+      relationship: authored?.enabled != null ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
         : globalEnabled ? 'override' as const : 'owned' as const : globalEnabled ? 'inherited' as const : 'unbound' as const } : entry;
     const data: PluginInventoryPage['data'] = section === 'references' && entry ? [{ kind: 'reference', item: reference }]
       : section === 'skills' ? [{ kind: 'component', item: {
@@ -503,4 +503,22 @@ it('shows the Global hook handler before activation without authorizing or runni
   fireEvent.click(button('hook'));
   expect(await screen.findByText(/inspect-drawings/)).toBeTruthy();
   expect(request.mock.calls.every(([op]) => op.method === 'plugin/list')).toBe(true);
+});
+
+it('toggles one inherited MCP without taking ownership of the installation', async () => {
+  const { workspace } = await open();
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByRole('button', { name: 'CAD helper' });
+  await detail();
+  const toggle = () => screen.getByRole('switch', { name: 'tools' });
+  for (const checked of ['false', 'true']) {
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe(checked));
+  }
+  expect(workspace.mock.calls.flatMap(([, , op]) => op.kind === 'plugin_write' ? [op.mutation] : []))
+    .toEqual([{ disabled_resources: ['mcp:tools'] }, null].map(authored => ({
+      kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored },
+    })));
 });

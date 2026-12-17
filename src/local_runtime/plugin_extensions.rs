@@ -84,6 +84,11 @@ impl PluginBindingSet {
             location,
         } in self.mounted(catalogs, PluginResourceKind::Hook)
         {
+            // An explicit Session pin has no independent review and grant authority.
+            let owner = self.bindings[&package.provenance.binding].candidate.scope();
+            if owner == super::plugin_resources::PluginBindingScope::Session {
+                continue;
+            }
             if hooks.iter().any(|rule| rule.id == resource.identity) {
                 return Err(format!("Plugin hook conflicts with {}", resource.identity));
             }
@@ -92,8 +97,7 @@ impl PluginBindingSet {
             let mut rule = doc.into_rule(resource.identity.clone())?;
             // A workspace cannot promote a locally installed, unbound command to a trusted User hook.
             rule.workspace = location.scope == SourceScope::Workspace
-                || self.bindings[&package.provenance.binding].candidate.scope()
-                    != super::plugin_resources::PluginBindingScope::User;
+                || owner != super::plugin_resources::PluginBindingScope::User;
             rule.plugin = Some(package.provenance.binding.clone());
             rule.document = Some(location.path);
             rule.document_revision = Some(super::settings::revision(Some(bytes)));
