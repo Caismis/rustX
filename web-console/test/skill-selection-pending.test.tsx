@@ -190,3 +190,21 @@ it('detaches inherited skills only after the new catalog arrives', async () => {
   fireEvent.click(toggle());
   expect(patch).toMatchObject({ skills: ['a', 'new'] });
 });
+
+it('keeps all standalone skills when the plugin snapshot cannot be completed', async () => {
+  const subject = cfg3Client(async operation => {
+    if (operation.method === 'skills/list') throw new Error('catalog unavailable');
+  });
+  const source = userSource('failed');
+  source.agent_resources = { hooks: [], skills: ['standalone'], plugins: [
+    { binding: 'cad', workspace: false, enabled: true, skills: ['cad:draw'], mcp: ['docs'], hooks: [] },
+  ] };
+  let patch: unknown;
+  render(<AgentResources source={source} scope="user" active disabled={false} client={subject.client}
+    value={{ inherit: { plugins: true }, skills: 'all' }} change={value => { patch = value; }} />);
+  await screen.findAllByText('Could not load skills.');
+  const toggle = screen.getByRole('switch', { name: 'Plugins inherit from main agent' });
+  expect(toggle.hasAttribute('data-disabled')).toBe(true);
+  fireEvent.click(toggle);
+  expect(patch).toBeUndefined();
+});

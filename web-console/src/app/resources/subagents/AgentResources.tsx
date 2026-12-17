@@ -95,9 +95,10 @@ export function AgentResources(props: Props) {
       ]}
       onChange={mode => change({ tools: { ...value.tools, mode: mode === 'inherit' ? undefined : mode } })} />
     {groups.map(group => {
-      const status = group === 'skills' && skills?.error ? tx('resources:subagents.skills-failed')
-        : (group === 'skills' || (group === 'plugins' && value.skills === 'all')) && active && client && (!skills || skills.pending) ? tx('resources:subagents.discovering-skills')
-        : ((group === 'plugins' || group === 'hooks') && !inventory) || (group === 'skills' && !skills)
+      const needsSkills = group === 'skills' || (group === 'plugins' && value.skills === 'all' && value.inherit?.plugins);
+      const status = needsSkills && skills?.error !== undefined ? tx('resources:subagents.skills-failed')
+        : needsSkills && active && client && (!skills || skills.pending) ? tx('resources:subagents.discovering-skills')
+        : ((group === 'plugins' || group === 'hooks') && !inventory) || (needsSkills && !skills)
           ? tx('resources:subagents.grants.unavailable') : undefined;
       return <ResourceGroup key={group} panel={props} group={group} options={options[group]} status={status} skills={options.skills} />;
     })}

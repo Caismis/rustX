@@ -551,6 +551,7 @@ async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
     assert_eq!(plan.rules.len(), 1);
     let mut frozen = plan.rules[0].clone();
     assert_eq!(frozen.scoped_rule_id, "user:gate");
+    verify_delayed_hook(&plane, &spec, &frozen).await;
     let deadline = std::time::Instant::now() + GUARD;
     let result = hooks
         .dispatch(
@@ -575,22 +576,8 @@ async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
         .run_hook(&frozen, deadline, CancellationSignal::new())
         .await;
     assert!(!workspace.join("forged").exists());
-    let mut replacement = policy.clone();
-    if let crate::runtime::hooks::HookHandler::Command { argv, .. } =
-        &mut replacement.hooks[0].handler
-    {
-        argv[2] = "touch replacement".into();
-    }
-    parent.publish(Arc::new(replacement));
-    let _ = client
-        .run_hook(&plan.rules[0], deadline, CancellationSignal::new())
-        .await;
+    verify_rule_edit(&plane, &spec, &client, &plan.rules[0]).await;
     assert_eq!(std::fs::read(&received).unwrap(), first);
-    let (startup, _peer) = UnixStream::pair().unwrap();
-    let error = Relay::start(&startup, &plane.registry, &spec)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("changed"));
     policy.hooks.clear();
     parent.publish(Arc::new(policy));
     let _ = client
@@ -642,4 +629,58 @@ fn child_settles_while_hook_inspection_waits_for_a_worker() {
             worker.await.unwrap();
             assert!(!plane.registry.config.workspace.join("received").exists());
         });
+}
+
+async fn verify_rule_edit(
+    plane: &TestPlane,
+    spec: &SubagentChildSpec,
+    client: &Client,
+    rule: &crate::durable::hooks::FrozenHook,
+) {
+    let parent = plane.registry.hooks.as_ref().unwrap();
+    let mut replacement = parent.policy().as_ref().clone();
+    let deadline = std::time::Instant::now() + GUARD;
+    if let crate::runtime::hooks::HookHandler::Command { argv, .. } =
+        &mut replacement.hooks[0].handler
+    {
+        argv[2] = "touch replacement".into();
+    }
+    parent.publish(Arc::new(replacement));
+    let _ = client
+        .run_hook(rule, deadline, CancellationSignal::new())
+        .await;
+    let (startup, _peer) = UnixStream::pair().unwrap();
+    let error = Relay::start(&startup, &plane.registry, spec)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("changed"));
+}
+
+async fn verify_delayed_hook(
+    plane: &TestPlane,
+    spec: &SubagentChildSpec,
+    frozen: &crate::durable::hooks::FrozenHook,
+) {
+    let (parent, child) = UnixStream::pair().unwrap();
+    let (relay, client) = tokio::try_join!(
+        Relay::start(&parent, &plane.registry, spec),
+        Client::open(&child)
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_millis(50);
+    let call = client.run_hook(frozen, deadline, CancellationSignal::new());
+    tokio::pin!(call);
+    assert!(
+        timeout(Duration::from_millis(100), &mut call)
+            .await
+            .is_err()
+    );
+    relay.delegate();
+    let result = timeout(GUARD, call).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["outcome"]["status"],
+        "timed_out"
+    );
+    assert!(!plane.registry.config.workspace.join("received").exists());
+    relay.settle().await.unwrap();
 }

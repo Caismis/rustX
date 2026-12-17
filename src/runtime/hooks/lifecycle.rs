@@ -471,7 +471,8 @@ impl LifecycleHooks {
             let bindings = self.bindings.get().cloned();
             let authorized: super::DispatchAuthority = Arc::new(move || {
                 let current = policy_owner.read().expect("hook authority").clone();
-                has_scoped_rule(&current, &frozen)
+                Instant::now() < deadline
+                    && has_scoped_rule(&current, &frozen)
                     && super::mcp::McpHook::resolve(bindings.as_ref(), &current, &frozen)
                         .is_ok_and(|mcp| mcp.target() == target)
             });
@@ -513,7 +514,8 @@ impl LifecycleHooks {
         let workspace = self.workspace.clone();
         let authorized: super::DispatchAuthority = Arc::new(move || {
             let current = policy_owner.read().expect("hook authority").clone();
-            has_command_authority(&current, &authored, &workspace, &actual)
+            Instant::now() < deadline
+                && has_command_authority(&current, &authored, &workspace, &actual)
         });
         operation
             .run(

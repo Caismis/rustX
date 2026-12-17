@@ -40,10 +40,37 @@ pub(super) struct Selection {
     budgets: BTreeMap<HookPhase, Seconds>,
 }
 
+// Both ends of this Unix socket use the host monotonic clock. Sample in
+// opposite orders so translating the Instant never extends its budget.
+#[derive(Serialize, Deserialize)]
+pub(super) struct HookDeadline(Duration);
+
+impl HookDeadline {
+    fn now() -> Duration {
+        rustix::time::clock_gettime(rustix::time::ClockId::Monotonic)
+            .try_into()
+            .expect("nonnegative monotonic clock")
+    }
+
+    fn capture(deadline: Instant) -> Self {
+        let now = Self::now();
+        Self(now.saturating_add(deadline.saturating_duration_since(Instant::now())))
+    }
+
+    fn local(&self, limit: Duration) -> Instant {
+        let now = Instant::now();
+        now + self
+            .0
+            .saturating_sub(Self::now())
+            .min(limit)
+            .min(Duration::from_secs(3600))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
-    Freeze(String, Duration),
-    Dispatch(Box<FrozenHook>, Duration),
+    Freeze(String, HookDeadline),
+    Dispatch(Box<FrozenHook>, HookDeadline),
 }
 
 pub(super) struct Authority {
@@ -161,10 +188,18 @@ impl Authority {
         }) {
             return Ok(());
         }
-        let deadline = Instant::now()
-            + (*budget)
-                .min(rule.deadline_seconds.duration())
-                .min(Duration::from_secs(3600));
+        let deadline = budget.local(rule.deadline_seconds.duration());
+        if Instant::now() >= deadline {
+            match request {
+                Request::Freeze(..) => {
+                    let _ = send(&mut peer, &Option::<Value>::None).await;
+                }
+                Request::Dispatch(..) => {
+                    let _ = send(&mut peer, &HookResult::from(HookOutcome::TimedOut)).await;
+                }
+            }
+            return Ok(());
+        }
         match request {
             Request::Freeze(..) => {
                 let target = tokio::select! {
@@ -221,7 +256,7 @@ impl Client {
     }
 
     pub(crate) async fn freeze_hook(&self, id: String, deadline: Instant) -> Option<Value> {
-        let request = Request::Freeze(id, deadline.saturating_duration_since(Instant::now()));
+        let request = Request::Freeze(id, HookDeadline::capture(deadline));
         let response = async {
             let mut caller = self.hook_request(request).await?;
             receive::<Option<Value>>(&mut caller).await
@@ -239,12 +274,14 @@ impl Client {
         deadline: Instant,
         cancel: CancellationSignal,
     ) -> HookResult {
-        let request = Request::Dispatch(
-            Box::new(rule.clone()),
-            deadline.saturating_duration_since(Instant::now()),
-        );
-        let Ok(mut caller) = self.hook_request(request).await else {
-            return HookOutcome::OutcomeUnknown.into();
+        let request = Request::Dispatch(Box::new(rule.clone()), HookDeadline::capture(deadline));
+        let mut caller = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline.into()) => return HookOutcome::TimedOut.into(),
+            result = self.hook_request(request) => match result {
+                Ok(caller) => caller,
+                Err(_) => return HookOutcome::OutcomeUnknown.into(),
+            }
         };
         self.dispatched
             .store(true, std::sync::atomic::Ordering::Release);
@@ -254,6 +291,7 @@ impl Client {
         tokio::select! {
             reply=&mut reply=>reply,
             ()=cancel.cancelled()=>{let _=send(&mut writer,&()).await;reply.await}
+            ()=tokio::time::sleep_until(deadline.into())=>{let _=send(&mut writer,&()).await;reply.await}
         }
         .unwrap_or_else(|_| HookOutcome::OutcomeUnknown.into())
     }
