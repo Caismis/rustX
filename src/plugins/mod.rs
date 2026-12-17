@@ -1,5 +1,7 @@
 //! Metadata and identity for installed Agent Plugins 1.0 packages.
 mod diagnostics;
+mod extensions;
+pub use extensions::{PluginResource, PluginResourceKind};
 mod index;
 mod loader;
 mod manifest;

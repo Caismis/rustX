@@ -139,10 +139,11 @@ impl UserConfigManager {
     pub(in crate::local_runtime) fn user_profile_metadata(&self) -> Option<ProfileMetadata> {
         let target = SourceTarget::User;
         let layer = self.capture_authored_settings(&target, None).ok()?.0?;
-        let config = layer.resolve().ok()?;
+        let mut config = layer.resolve().ok()?;
         let catalogs = self.inspect_plugin_catalogs(None, None);
         let bindings =
             PluginBindingSet::resolve(&catalogs, &config.plugin_packages, &BTreeMap::new(), None);
+        bindings.mount_hooks(&catalogs, &mut config.hooks).ok()?;
         self.authoring_profiles(&target, config, &catalogs, &bindings)
     }
 
@@ -157,6 +158,9 @@ impl UserConfigManager {
         let workspace = target.workspace();
 
         let mut workflows = workflow_resources::load(workspace, &root).ok()?;
+        bindings
+            .mount_workflows(catalogs, &mut config, &mut workflows)
+            .ok()?;
         let python =
             managed_python_resources::discover_controlled(workspace, &root, &self.resource_io)
                 .ok()?;
@@ -182,9 +186,13 @@ impl UserConfigManager {
             skills: &skills,
             plugin_servers: &plugins,
         };
-        let (agents, _) =
+        let (mut agents, _) =
             agent_resources::load_scoped(workspace, &root.join("agents"), None, Some(&context))
                 .ok()?;
+        let plugin_agents = bindings
+            .mount_agents(catalogs, &context, &mut agents, &mut Vec::new())
+            .ok()?;
+        config.agent.agents.extend(plugin_agents);
         let inputs = MetadataAdmission::compose(&config, &agents, &workflows, &python, &plugins);
         workflows.admit_metadata(
             &inputs.catalog,

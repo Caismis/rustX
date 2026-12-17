@@ -189,7 +189,7 @@ impl SessionRuntimeManager {
                 authored: Some(policy),
                 ..
             } = &mut mutation
-            && policy.enabled
+            && policy.enabled == Some(true)
             && let Some(selector) = policy.reference.as_mut()
             && selector.scope == PluginSourceScope::User
         {
@@ -222,8 +222,14 @@ impl SessionRuntimeManager {
         if !settings::apply(&mut document.layer, mutation, inherited.as_ref())? {
             return Ok((document.revision, document.content_revision));
         }
-        let candidate = settings::encode(document.layer)?;
         let path = endpoint.workspace().join("rustx.toml");
+        crate::local_runtime::configuration::capture::source_restrictions(
+            &path,
+            &document.layer,
+            true,
+        )
+        .map_err(|_| SettingsError::Invalid)?;
+        let candidate = settings::encode(document.layer)?;
         let deadline = directory::deadline();
         let result = endpoint.read_workspace_source(&path, deadline, |connection, relative| {
             connection.write_file(

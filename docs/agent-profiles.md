@@ -112,7 +112,7 @@ Independent groups use `tools.native`, `tools.sources`, `skills`, `hooks` and
 `plugins`. Hook IDs include their owner, such as `workspace:lint`. The child can
 run enabled pre-tool, post-tool and stop hooks. The parent checks their grants.
 A plugin switch selects a binding by name. The plugin contributes its MCP
-servers and skills. It cannot grant delegation or workflow invocation.
+servers, skills and eligible hooks. It cannot grant delegation or workflow invocation.
 
 User profiles select user resources. Workspace profiles can also select project
 resources. When a workspace definition shadows a user resource, the user

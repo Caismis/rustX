@@ -45,6 +45,7 @@ impl AgentResourceChoices {
         inventory: &crate::runtime::capability_inspection::CapabilityInspection,
     ) -> Self {
         let hooks = super::super::agent_resources::selection::child_hooks(config)
+            .filter(|rule| rule.plugin.is_none())
             .map(|rule| AgentHookChoice {
                 id: crate::runtime::hooks::lifecycle::scoped_id(rule),
                 workspace: rule.workspace,
@@ -68,7 +69,7 @@ impl AgentResourceChoices {
                         .iter()
                         .any(|skill| skill.plugin.as_ref() == Some(provenance))
                 });
-                let selected_server = plugin.descriptor.servers.iter().any(|server| {
+                let selected_server = plugin.active_servers().any(|server| {
                     let id = crate::tools::mcp::plugin_registration(
                         &provenance.reference.name,
                         &server.raw_server,
@@ -80,11 +81,15 @@ impl AgentResourceChoices {
                         .get(&crate::capabilities::ToolSourceId::Mcp(id))
                         .is_some_and(SourcePolicyDocument::is_enabled)
                 });
+                let hooks: Vec<_> = super::super::agent_resources::selection::child_hooks(config)
+                    .filter(|r| r.plugin.as_ref() == Some(&provenance.binding))
+                    .map(crate::runtime::hooks::lifecycle::scoped_id)
+                    .collect();
                 AgentPluginChoice {
                     binding: provenance.binding.to_string(),
                     workspace: provenance.reference.source.scope
                         == rustx_types::plugins::PluginSourceScope::Workspace,
-                    enabled: selected_skill || selected_server,
+                    enabled: selected_skill || selected_server || !hooks.is_empty(),
                     skills: plugin
                         .descriptor
                         .skills
@@ -94,12 +99,10 @@ impl AgentResourceChoices {
                         })
                         .collect(),
                     mcp: plugin
-                        .descriptor
-                        .servers
-                        .iter()
+                        .active_servers()
                         .map(|server| server.raw_server.clone())
                         .collect(),
-                    hooks: Vec::new(),
+                    hooks,
                 }
             })
             .collect();
@@ -1746,7 +1749,10 @@ impl UserConfigManager {
             .as_ref()
             .ok()
             .and_then(|layer| layer.clone().resolve().ok())
-            .map(|config| {
+            .and_then(|mut config| {
+                plugin_bindings
+                    .mount_hooks(&plugin_catalogs, &mut config.hooks)
+                    .ok()?;
                 self.inspect_authoring_profiles(
                     target,
                     config.clone(),
@@ -1754,7 +1760,11 @@ impl UserConfigManager {
                     &plugin_bindings,
                     &mut inventory,
                 );
-                AgentResourceChoices::collect(&config, &plugin_bindings, &inventory)
+                Some(AgentResourceChoices::collect(
+                    &config,
+                    &plugin_bindings,
+                    &inventory,
+                ))
             });
         let prospective_resources = Some(inventory);
         let (repair_sequence, user_repair, workspace_repair) = self.repairs().snapshot(target);
@@ -1997,6 +2007,12 @@ impl UserConfigManager {
                     if !apply(&mut document, mutation, None)? {
                         return Ok(actual);
                     }
+                    super::capture::source_restrictions(
+                        &path,
+                        &document,
+                        scope == SourceScope::Workspace,
+                    )
+                    .map_err(|_| SettingsError::Invalid)?;
                     Some(encode(document)?)
                 }
                 SourceMutation::Agent { name, authored, .. } => authored

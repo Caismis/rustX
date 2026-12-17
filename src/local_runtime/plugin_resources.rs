@@ -20,7 +20,11 @@ pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginPackageLayer {
-    pub enabled: bool,
+    /// Omitted for Workspace exclusions on an inherited User binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_resources: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<PluginSourceSelector>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -91,10 +95,21 @@ impl PluginCandidate {
 #[derive(Debug, Clone)]
 pub struct EffectivePlugin {
     pub provenance: PluginProvenance,
+    pub disabled_resources: std::collections::BTreeSet<String>,
     pub cache_key: PluginCacheKey,
     pub descriptor: Arc<PluginDescriptor>,
     pub mcp: BTreeMap<String, PluginMcpPolicy>,
     pub(crate) retained: Option<Arc<super::session_runtime_manager::RetainedPlugin>>,
+}
+
+impl EffectivePlugin {
+    pub(super) fn active_servers(&self) -> impl Iterator<Item = &crate::plugins::PluginMcp> {
+        self.descriptor.servers.iter().filter(|server| {
+            !self
+                .disabled_resources
+                .contains(&format!("mcp:{}", server.raw_server))
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +167,9 @@ impl PluginBindingSet {
             (PluginSourceScope::Workspace, workspace),
         ] {
             for (binding, policy) in layer {
+                if policy.enabled.is_none() {
+                    continue;
+                }
                 candidates
                     .entry(binding.clone())
                     .or_default()
@@ -170,9 +188,25 @@ impl PluginBindingSet {
         let mut bindings: BTreeMap<_, _> = candidates
             .into_iter()
             .filter_map(|(binding, mut shadowed)| {
-                let candidate = shadowed.pop()?;
-                let (state, diagnostics) =
-                    resolve_candidate(catalogs, &binding, &candidate, &shadowed, retained_pins);
+                let mut candidate = shadowed.pop()?;
+                let exclusions = workspace
+                    .get(&binding)
+                    .filter(|layer| layer.enabled.is_none());
+                // Only pause the winning inherited binding. A Session pin must
+                // still match the untouched User policy in the lower layers.
+                if exclusions.is_some_and(|layer| layer.disabled_resources.contains("package"))
+                    && let PluginCandidate::Authored { policy, .. } = &mut candidate
+                {
+                    policy.enabled = Some(false);
+                }
+                let (state, diagnostics) = resolve_candidate(
+                    catalogs,
+                    &binding,
+                    &candidate,
+                    &shadowed,
+                    exclusions,
+                    retained_pins,
+                );
                 shadowed.reverse();
                 Some((
                     binding,
@@ -309,12 +343,14 @@ impl PluginBindingSet {
             &PluginBindingKey,
             &PluginCacheKey,
             &BTreeMap<String, PluginMcpPolicy>,
+            &std::collections::BTreeSet<String>,
             Option<uuid::Uuid>,
         ) {
             (
                 &plugin.provenance.binding,
                 &plugin.cache_key,
                 &plugin.mcp,
+                &plugin.disabled_resources,
                 plugin.retained.as_ref().map(|retained| retained.pair),
             )
         }
@@ -333,6 +369,7 @@ fn resolve_candidate(
     binding: &PluginBindingKey,
     candidate: &PluginCandidate,
     shadowed: &[PluginCandidate],
+    exclusions: Option<&PluginPackageLayer>,
     retained_pins: bool,
 ) -> (PluginBindingState, Vec<PluginDiagnostic>) {
     let unavailable = |message| {
@@ -347,7 +384,11 @@ fn resolve_candidate(
     let (scope, slot, policy, selector, pin) = match candidate {
         PluginCandidate::Session(SessionPluginOverride::Disabled)
         | PluginCandidate::Authored {
-            policy: PluginPackageLayer { enabled: false, .. },
+            policy:
+                PluginPackageLayer {
+                    enabled: Some(false),
+                    ..
+                },
             ..
         } => {
             return (
@@ -368,7 +409,7 @@ fn resolve_candidate(
             (
                 selector.map_or(*scope, |selector| selector.scope),
                 selector.map_or(binding, |selector| &selector.binding),
-                Some(&policy.mcp),
+                Some(policy),
                 selector,
                 None,
             )
@@ -438,9 +479,19 @@ fn resolve_candidate(
                 *scope == reference.source.scope && binding == &reference.source.binding,
                 |selector| matches_selector(selector, &reference),
             );
-            (policy.enabled && matches).then_some(&policy.mcp)
+            (policy.enabled == Some(true) && matches).then_some(policy)
         })
     });
+    let mut disabled_resources = policy.map_or_default(|p| p.disabled_resources.clone());
+    if let (Some(_), Some(layer)) = (policy, exclusions) {
+        disabled_resources.extend(
+            layer
+                .disabled_resources
+                .iter()
+                .filter(|key| key.as_str() != "package")
+                .cloned(),
+        );
+    }
     let effective = EffectivePlugin {
         provenance: PluginProvenance {
             binding: binding.clone(),
@@ -448,7 +499,8 @@ fn resolve_candidate(
         },
         cache_key,
         descriptor: Arc::clone(descriptor),
-        mcp: policy.cloned().unwrap_or_default(),
+        mcp: policy.map_or_default(|p| p.mcp.clone()),
+        disabled_resources,
         retained: None,
     };
     (

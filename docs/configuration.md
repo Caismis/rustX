@@ -567,6 +567,59 @@ Each optional `skills/<name>/SKILL.md` declares its directory name in YAML
 frontmatter. Optional `mcp.json` declares `mcpServers` using the 1.0.0 MCP
 schema. Bundled scripts and assets can live beside these files.
 
+A package can declare additional rustX resources in `plugin.json`. The following
+example uses the same file formats as standalone resources.
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cad",
+  "version": "2",
+  "extensions": {
+    "rustx": {
+      "category": "Design",
+      "icon": "lucide:pen-tool",
+      "agents": ["reviewer"],
+      "workflows": ["release"],
+      "hooks": ["check"]
+    }
+  }
+}
+```
+
+The loader reads `agents/reviewer.toml`, `workflows/release.yaml` and
+`hooks/check.toml` relative to the package. Lists, category and bundled Lucide
+icon are optional. Undeclared files stay private to the package. Each name
+starts with a lowercase ASCII letter and uses lowercase letters, digits,
+underscores or hyphens. Runtime identities use `plugin_<manifest-name>__<name>`
+with dots replaced by underscores and a 64-byte limit on the full ID.
+A workflow in this example can call `plugin_cad__reviewer`. Conflicting
+standalone identities prevent activation. A child selecting a plugin receives
+eligible skills, MCP servers and hooks only.
+
+Manage these resources in Plugins. The package switch preserves individual
+choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
+in `[plugin_packages.cad]` leaves the workflow enabled. Use `workflow:release`
+to disable it too. A workflow still needs all of its dependencies to pass
+admission. `skill:review` excludes a skill when the root selects all skills.
+With an exact root selection the Web skill switch edits that list. In the TUI,
+package exclusions and root selection are separate actions. `mcp:tools` stops
+the bundled server without changing its exposure, tool selection or permissions.
+
+A Workspace entry containing only `disabled_resources` excludes those components
+from the inherited User package. It leaves the source, permissions and hook
+authority unchanged. The special exclusion `package` pauses an inherited
+package while keeping its other exclusions. Resuming removes only `package`.
+Remove the last exclusion to restore full inheritance. A binding with a source
+or permission policy must specify `enabled`. Explicit Session
+pins do not mount hooks. Use the inherited User or Workspace binding for hooks.
+
+Only enable trusted packages. A User binding can run enabled User hooks.
+Workspace bindings require a separate User grant for each hook, including
+when they refer to a User installation. Review the command or MCP call in
+the plugin details before activation. Opening the preview does not run or
+authorize it. A hook disabled by its file cannot run.
+
 Install a directory under `~/rustx/.agents/plugins/<binding>` on the Server
 for User scope, or `<workspace>/.agents/plugins/<binding>` on the Execution
 Client for Workspace scope. Use a real directory for the installation slot.

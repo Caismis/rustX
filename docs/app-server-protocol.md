@@ -138,7 +138,7 @@ model requests.
 
 | Method | Request and result |
 | --- | --- |
-| `plugin/list` | Read User, Workspace or Session inventory. Use `binding` and `section` (`references`, `skills`, `mcp`, `diagnostics`) for details. Return `next_cursor` with the same query. Limits are 1–32. On `source_conflict`, restart the read. Listing never launches an MCP server. |
+| `plugin/list` | Read User, Workspace or Session inventory. Use `binding` and `section` (`references`, `skills`, `mcp`, `resources`, `diagnostics`) for details. Return `next_cursor` with the same query. Limits are 1–32. On `source_conflict`, restart the read. Listing never launches an MCP server. |
 | `configuration/sourceWrite` | Use `document_revision` for scoped config mutations (`plugin_package`, `plugin_skill_selected`, `source_tools`, `plugin_mcp_policy`). Use `directory_revision` for `plugin_directory` import or removal, and `expected_installation` for removal. Import from an authorized Server directory or a path relative to the selected Client Workspace. An import receipt includes diagnostics for skipped links, when present. |
 | `session/inputsWrite` | Send one `plugin_edit` with the durable Session ID and expected settings revision. `bind` takes the inventory reference’s source, name and release. `disabled` shadows inheritance, and a null value restores inheritance. |
 | `plugin/refresh` | Send the target, binding, row refresh revision as `expected_revision`, and `force`. Check version with `false` or request a fresh generation with `true`. Force reload advances the installation’s live release generation for every Session using it. An explicit version check reloads an unversioned package. |

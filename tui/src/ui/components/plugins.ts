@@ -1,3 +1,4 @@
+import { packageActivation } from '../../../../protocol/app-server/plugin-activation.ts';
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
 import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
 import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v97.ts';
@@ -169,6 +170,7 @@ export class PluginPanel implements PopupContent {
     const entry = this.#inventory!.entry!;
     const { scope, binding } = source;
     this.#config({ unit: 'plugin_package', binding: entry.binding, authored: { ...entry.authored, enabled: true,
+      ...(entry.authored?.disabled_resources && { disabled_resources: entry.authored.disabled_resources.filter(key => key !== 'package') }),
       reference: { scope, binding, ...(release.kind === 'version' && { version: release.version }) } } });
   }
   #actions(): Choice[] {
@@ -179,15 +181,17 @@ export class PluginPanel implements PopupContent {
     const choices: Choice[] = [];
     const add = (label: string, choose: () => void) => choices.push({ label, choose });
     if (this.#scope === 'session' ? page.session?.session_id === this.#options.session?.sessionId : page.document_revision) {
+      const inherited = this.#scope === 'workspace' && entry.effective_ref?.source.scope === 'user'
+        ? { scope: entry.effective_ref.source.scope, binding: entry.effective_ref.source.binding } : undefined;
       if (this.#scope !== 'session') {
         const user = this.#scope === 'workspace' && inventory.references.find(ref => ref.source.scope === 'user');
-        const reference = entry.authored?.reference ?? (!entry.installation && user
+        const reference = entry.authored?.reference ?? inherited ?? (!entry.installation && user
           ? { scope: user.source.scope, binding: user.source.binding } : undefined);
-        if (entry.installation || reference) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding,
-          authored: { ...entry.authored, enabled: true, ...(reference && { reference }) } }));
+        if (entry.installation || reference || entry.authored?.disabled_resources?.includes('package')) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding,
+          authored: packageActivation(entry, true, reference) }));
       }
       for (const ref of inventory.references) add(`Bind in ${scope} · ${referenceLabel(ref)}`, () => this.#bind(ref));
-      add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: {...entry.authored, enabled: false}}));
+      add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: packageActivation(entry, false, entry.authored?.reference ?? inherited)}));
       if (entry.local_override || entry.authored) add(`Restore inheritance in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit(null) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: null}));
     }
     if (entry.refresh_revision) for (const force of [false, true]) add(`${force ? 'Force reload' : 'Check version'} in ${scope}`, () => {
@@ -206,11 +210,33 @@ export class PluginPanel implements PopupContent {
   }
   #componentActions(inventory: PluginInventory): Choice[] {
     const choices: Choice[] = [];
+    const addSwitch = (kind: string, name: string) => {
+      const entry = inventory.entry;
+      if (!entry?.desired_enabled || !entry.effective_ref) return;
+      const key = `${kind}:${name}`;
+      const inherited = this.#scope === 'workspace' && entry.relationship === 'inherited';
+      const disabled = new Set(inherited ? entry.authored?.disabled_resources : entry.authored?.disabled_resources ?? entry.disabled_resources);
+      if (inherited && entry.disabled_resources?.includes(key) && !disabled.has(key)) return;
+      const enable = disabled.delete(key);
+      if (!enable) disabled.add(key);
+      const source = entry.effective_ref.source;
+      const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
+        ? { scope: source.scope, binding: source.binding } : undefined);
+      const disabled_resources = [...disabled].sort();
+      const authored = inherited ? (disabled.size ? { disabled_resources } : null)
+        : { ...entry.authored, enabled: true, ...(reference && { reference }), disabled_resources };
+      choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${kind} · ${name} in package`, choose: () => this.#config({
+        unit: 'plugin_package', binding: entry.binding,
+        authored,
+      }) });
+    };
     for (const item of inventory.components) {
       if (item.kind === 'skill') {
+        addSwitch('skill', item.raw_name);
         const mode = inventory.page.skill_selection_mode;
         if (mode && item.selected != null && (!item.selected || mode === 'exact')) choices.push({ label: `${item.selected ? 'Clear' : 'Select'} Skill ${item.name}`, choose: () => this.#config({unit: 'plugin_skill_selected', name: item.name, selected: !item.selected}) });
       } else if (item.kind === 'mcp') {
+        addSwitch('mcp', item.raw_server);
         const policy = item.selection;
         if (item.selection_mode != null) {
           const selection = policy?.selection ?? 'all';
@@ -226,6 +252,8 @@ export class PluginPanel implements PopupContent {
             choose: () => this.#config({ unit: 'source_tools', id: item.id, authored: null }) });
         }
         if (item.probe_revision && (item.runs_on !== 'execution_client' || this.#options.session)) choices.push({label: `Browse tool catalog · ${item.id}`, choose: () => { void this.#browse(item); }});
+      } else if (item.kind === 'resource') {
+        if (!item.disabled_by_package) addSwitch(item.resource, item.name);
       } else {
         const server = inventory.components.find((component): component is Registration => component.kind === 'mcp' && component.id === item.id);
         if (server?.selection_mode != null) choices.push(this.#toolChoice(server, item.raw_tool));

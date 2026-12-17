@@ -1,3 +1,4 @@
+import { packageActivation, packageEnabled } from '../../../../../protocol/app-server/plugin-activation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PluginInventoryPage, PluginList, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v97';
 import type { AppServerClient } from '../../../client/app-server';
@@ -151,14 +152,14 @@ async function reconcileActivations(queue: ActivationQueue, failures: Activation
   if (!current() || !page?.document_revision || (page.authority !== 'client' && page.authority !== 'server')) return;
   for (const [id, intent] of queue.pending) {
     const row = page.data.find(row => row.kind === 'entry' && row.item.binding === id);
-    if (row?.kind !== 'entry' || !intent.authored) {
+    if (row?.kind !== 'entry') {
       queue.pending.delete(id);
       continue;
     }
     failures.delete(id);
     queue.saved.set(id, row.item.desired_enabled);
-    queue.pending.set(id, { ...intent, authored: { ...row.item.authored, enabled: intent.authored.enabled,
-      reference: row.item.authored?.reference ?? intent.authored.reference } });
+    queue.pending.set(id, { ...intent, authored: packageActivation(row.item,
+      packageEnabled(intent.authored), row.item.authored?.reference ?? intent.authored?.reference) });
   }
   return page.document_revision;
 }
@@ -180,12 +181,12 @@ export function useActivations(key: string, client: AppServerClient, read?: Read
       const snapshot = client.getSnapshot();
       return snapshot.connection === 'connected' && sameAuthority() && snapshot.generation === activeGeneration;
     };
-    if (!read || !current() || !edit.authored) return;
+    if (!read || !current()) return;
     const existing = queues.current.get(key);
     const queue = existing ?? { pending: new Map<string, Activation>(), saved: new Map<string, boolean>() };
     if (!queue.saved.has(edit.binding)) queue.saved.set(edit.binding, initial);
     queue.pending.set(edit.binding, edit);
-    const enabled = edit.authored.enabled;
+    const enabled = packageEnabled(edit.authored);
     setStates(previous => {
       const last = previous.get(key);
       const failures = new Map(last?.failures);
@@ -214,11 +215,11 @@ export function useActivations(key: string, client: AppServerClient, read?: Read
         }
         const [binding, next] = queue.pending.entries().next().value!;
         queue.pending.delete(binding);
-        if (!next.authored || queue.saved.get(binding) === next.authored.enabled) continue;
+        if (queue.saved.get(binding) === packageEnabled(next.authored)) continue;
         try {
           const receipt = await send({ kind: 'config', mutation: next }, revision, current);
           revision = receipt.revision;
-          queue.saved.set(binding, next.authored.enabled);
+          queue.saved.set(binding, packageEnabled(next.authored));
         } catch (cause) {
           const failure = { message: cause instanceof Error ? cause.message : String(cause), uncertain: pluginOutcomeUncertain(cause) };
           failures.set(binding, failure);

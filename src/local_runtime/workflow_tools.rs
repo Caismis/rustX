@@ -517,7 +517,7 @@ fn capture(
             rustx_types::plugins::PluginSourceScope::User => SourceScope::User,
             rustx_types::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
         };
-        for server in &plugin.descriptor.servers {
+        for server in plugin.active_servers() {
             let source = crate::tools::mcp::plugin_registration(
                 &plugin.provenance.reference.name,
                 &server.raw_server,

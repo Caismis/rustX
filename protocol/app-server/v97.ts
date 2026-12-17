@@ -2573,7 +2573,7 @@ export type PluginListTarget =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginSection".
  */
-export type PluginSection = 'references' | 'skills' | 'mcp' | 'diagnostics';
+export type PluginSection = 'references' | 'resources' | 'skills' | 'mcp' | 'diagnostics';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceMutation".
@@ -7356,6 +7356,17 @@ export type PluginApplicationState = 'saved' | 'pending' | 'applied' | 'unknown'
  */
 export type PluginComponent =
   | {
+      resource: PluginResourceKind;
+      identity: string;
+      hook_preview?: HookRule | null;
+      disabled_by_package?: boolean;
+      name: string;
+      description: string;
+      provenance: PluginProvenance;
+      kind: 'resource';
+    }
+  | {
+      description: string;
       name: string;
       raw_name: string;
       selected?: boolean | null;
@@ -7384,6 +7395,11 @@ export type PluginComponent =
       provenance: PluginProvenance;
       kind: 'tool';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginResourceKind".
+ */
+export type PluginResourceKind = 'agent' | 'workflow' | 'hook';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginTransport".
@@ -11679,7 +11695,11 @@ export interface SourcePolicyDocument {
  * via the `definition` "PluginPackageLayer".
  */
 export interface PluginPackageLayer {
-  enabled: boolean;
+  /**
+   * Omitted for Workspace exclusions on an inherited User binding.
+   */
+  enabled?: boolean | null;
+  disabled_resources?: string[];
   reference?: PluginSourceSelector | null;
   mcp?: {
     [k: string]: PluginMcpPolicy;
@@ -21548,6 +21568,8 @@ export interface PluginInventoryEntry {
   effective_ref?: PluginRef | null;
   authored?: PluginPackageLayer | null;
   local_override?: SessionPluginOverride | null;
+  global_binding?: PluginBindingKey | null;
+  disabled_resources?: string[];
   skill_count: number;
   mcp_count: number;
   diagnostics: PluginDiagnostic[];
@@ -21558,6 +21580,8 @@ export interface PluginInventoryEntry {
  * via the `definition` "PluginMetadata".
  */
 export interface PluginMetadata {
+  category?: string | null;
+  icon?: string | null;
   name: string;
   version?: string | null;
   description?: string | null;

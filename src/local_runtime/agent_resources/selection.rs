@@ -131,7 +131,7 @@ fn inherit_servers(
 }
 
 impl ResourceContext<'_> {
-    pub(super) fn resolve(
+    pub(in crate::local_runtime) fn resolve(
         &self,
         doc: &NamedAgentProfileDocument,
         workspace: bool,
@@ -188,7 +188,14 @@ impl ResourceContext<'_> {
         profile.hooks = child_hooks(self.config)
             .filter(|rule| workspace || !rule.workspace)
             .map(|rule| (crate::runtime::hooks::lifecycle::scoped_id(rule), rule))
-            .filter(|(key, _)| {
+            .filter(|(key, rule)| {
+                if let Some(binding) = &rule.plugin {
+                    return if inherited.plugins {
+                        rules.plugins.get(binding.as_str()).copied().unwrap_or(true)
+                    } else {
+                        doc.plugins.iter().any(|p| p == binding.as_str())
+                    };
+                }
                 if inherited.hooks {
                     rules.hooks.get(key).copied().unwrap_or(true)
                 } else {

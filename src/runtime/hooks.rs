@@ -25,6 +25,8 @@ pub struct HookRule {
     #[serde(skip)]
     pub workspace: bool,
     #[serde(skip)]
+    pub(crate) plugin: Option<rustx_types::plugins::PluginBindingKey>,
+    #[serde(skip)]
     pub(crate) document: Option<PathBuf>,
     #[serde(skip)]
     pub(crate) document_revision: Option<String>,
@@ -75,6 +77,7 @@ impl HookFileDocument {
             deadline_seconds: self.deadline_seconds,
             tool_id: self.tool_id,
             workspace: false,
+            plugin: None,
             document: None,
             document_revision: None,
         };

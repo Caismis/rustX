@@ -10,6 +10,7 @@ pub(crate) const MANIFEST_SCHEMA: &str =
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub schema: String,
+    pub(crate) rustx: super::extensions::Declarations,
     pub name: String,
     pub version: Option<String>,
     pub description: Option<String>,
@@ -80,14 +81,17 @@ pub(crate) fn parse_manifest(
             "Manifest must be a JSON object",
         )
     })?;
-    if fields
-        .remove("extensions")
-        .is_some_and(|value| !value.is_object())
-    {
+    let extensions = fields.remove("extensions");
+    let rustx = extensions
+        .as_ref()
+        .and_then(|v| v.get("rustx"))
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose();
+    if rustx.is_err() || extensions.is_some_and(|value| !value.is_object()) {
         diagnostics.push(
             manifest_diagnostic(
                 PluginDiagnosticCode::IgnoredExtensions,
-                "Extensions must be an object and were ignored",
+                "Invalid plugin extensions were ignored",
             )
             .at_field("extensions"),
         );
@@ -111,6 +115,7 @@ pub(crate) fn parse_manifest(
             .at_field("name")
         })?;
     let manifest = PluginManifest {
+        rustx: rustx.unwrap_or_default().unwrap_or_default(),
         schema,
         name,
         version: optional(&mut fields, "version")?,
