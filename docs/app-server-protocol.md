@@ -46,6 +46,11 @@ summary, so the compaction history list and summary expansion no longer need an
 itemized checkpoint read. Compaction presentation is unchanged for the history
 list and summary expansion.
 
+The Hooks editor uses `hooks/read` to load one rule and its revision.
+`hooks/write` checks that revision for edits, activation changes, deletion,
+and authorization. Use an empty revision to create a rule. The Server
+rechecks the Workspace grant against the current execution target before saving it.
+
 Version 84 added the read-only `hooks/list` method and typed lifecycle-hook
 records in Conversation Trace. A Workspace catalog request can bind to the
 selected Session's Execution Client. It returns rule identity, phase, handler

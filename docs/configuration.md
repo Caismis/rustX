@@ -768,6 +768,11 @@ at `~/rustx/.agents/hooks/<rule-id>.toml` or
 standalone rule's ID. Write the remaining rule fields at the top level of the
 file. The editor schema is `schemas/hook.schema.json`.
 
+In **Hooks**, select a rule to edit it. New rules and copies use separate
+files. Edits keep each rule in its original file. Set `enabled = false` to
+pause a rule. Paused rules stay in the list and make no requests for MCP tools.
+Rules default to enabled.
+
 The runtime matches User rules first, then Workspace rules. Within each
 scope, it reads inline rules in declaration order, followed by standalone
 files in lexical filename order. IDs must be unique within a scope across
@@ -835,8 +840,12 @@ transport definition before hook-only demand and the published tool contract
 before invocation. Authorized MCP hooks prepare their exact targets independently
 of Agent source policy and add no Agent Tools or Resources. Hook file changes
 apply to later admissions. Existing obligations keep their frozen rule and target,
-subject to current authorization. The Hooks sidebar lists each rule's declaring file and
-authorization status. Conversation Trace contains the execution evidence.
+subject to current authorization. Disabling a rule prevents pending dispatch.
+
+Review a Workspace hook before allowing it to run. The Server checks the
+target again when you confirm. For an MCP hook, load the server’s tool list
+first. The editor uses the saved tool definition and never starts the server
+to inspect a hook. The Hooks menu shows the rule’s source path. Conversation Trace contains the execution evidence.
 
 Grant digests are lowercase SHA-256 of the compact JSON bytes emitted by
 the native typed serializer. For a command, hash the array containing the

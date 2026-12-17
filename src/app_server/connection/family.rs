@@ -172,6 +172,8 @@ impl Family<'_> {
             | Method::SkillsRead { .. }
             | Method::SourcesRead { .. }
             | Method::HooksList { .. }
+            | Method::HooksRead { .. }
+            | Method::HooksWrite { .. }
             | Method::McpSourceRead { .. }
             | Method::McpOauth { .. }
             | Method::McpProbe { .. }

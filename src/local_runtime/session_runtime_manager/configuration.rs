@@ -1,3 +1,5 @@
+mod hook_editor;
+mod hook_grant;
 mod membership;
 pub(crate) mod plugins;
 
@@ -1369,7 +1371,7 @@ impl SessionRuntimeManager {
                     &name,
                     &expected,
                 );
-                return owner.finish_plugin_transaction(
+                return owner.finish_source_transaction(
                     &target,
                     true,
                     owner.applications.lock(),
@@ -1437,7 +1439,7 @@ impl SessionRuntimeManager {
                                 current,
                             ));
                         }
-                        return owner.finish_plugin_transaction(
+                        return owner.finish_source_transaction(
                             &target,
                             true,
                             owner.applications.lock(),
@@ -1455,7 +1457,7 @@ impl SessionRuntimeManager {
                         .starts_with(crate::tools::mcp::names::PLUGIN_MCP_NAMESPACE) =>
                 {
                     if bytes.is_none() && authored.is_none() {
-                        return owner.finish_plugin_transaction(
+                        return owner.finish_source_transaction(
                             &target,
                             true,
                             owner.applications.lock(),
@@ -1560,7 +1562,7 @@ impl SessionRuntimeManager {
                     );
                 }
             }
-            owner.finish_plugin_transaction(&target, true, application, write)
+            owner.finish_source_transaction(&target, true, application, write)
         })
         .await
     }

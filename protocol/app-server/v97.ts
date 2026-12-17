@@ -1358,6 +1358,24 @@ export type Request1 =
       };
     }
   | {
+      method: 'hooks/read';
+      params: {
+        id: string;
+        target: SourceTarget;
+        execution_session?: SessionId | null;
+      };
+    }
+  | {
+      method: 'hooks/write';
+      params: {
+        id: string;
+        expected_revision: string;
+        action: HookAction;
+        target: SourceTarget;
+        execution_session?: SessionId | null;
+      };
+    }
+  | {
       method: 'mcp/sourceRead';
       params: {
         cursor?: string | null;
@@ -2283,6 +2301,66 @@ export type EffectiveFieldName =
 export type ModelRef = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookAction".
+ */
+export type HookAction =
+  | {
+      rule: HookRule;
+      kind: 'save';
+    }
+  | {
+      kind: 'delete';
+    }
+  | {
+      enabled: boolean;
+      kind: 'set_enabled';
+    }
+  | {
+      grant: WorkspaceHookGrant;
+      kind: 'authorize';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookPhase".
+ */
+export type HookPhase =
+  'session_start' | 'user_prompt_submit' | 'pre_tool_use' | 'post_tool_use' | 'stop';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookHandler".
+ */
+export type HookHandler =
+  | {
+      /**
+       * @minItems 1
+       */
+      argv: [string, ...string[]];
+      cwd?: string | null;
+      env?: {
+        [k: string]: string;
+      };
+      sensitive_env?: {
+        [k: string]: EnvironmentReference;
+      };
+      type: 'command';
+    }
+  | {
+      server: McpServerId;
+      tool: string;
+      arguments: {
+        [k: string]: unknown;
+      };
+      type: 'mcp_tool';
+    };
+/**
+ * A validated reference, written as `$ENV_VAR` only in declared secret fields.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EnvironmentReference".
+ */
+export type EnvironmentReference = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "OauthAction".
  */
 export type OauthAction =
@@ -2560,13 +2638,6 @@ export type McpAuth =
       grant: string;
       kind: 'oauth';
     };
-/**
- * A validated reference, written as `$ENV_VAR` only in declared secret fields.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "EnvironmentReference".
- */
-export type EnvironmentReference = string;
 /**
  * The transport an `mcpServers` entry selects explicitly.
  *
@@ -3592,6 +3663,15 @@ export type MethodResult =
   | {
       outcome: ModelProbeOutcome;
       type: 'model_probe';
+    }
+  | {
+      rule: HookRule;
+      revision: string;
+      grant?: WorkspaceHookGrant | null;
+      type: 'hook_detail';
+    }
+  | {
+      type: 'hook_written';
     }
   | {
       rules: CatalogRule[];
@@ -7340,39 +7420,6 @@ export type CredentialSourceView =
       type: 'environment';
     };
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HookPhase".
- */
-export type HookPhase =
-  'session_start' | 'user_prompt_submit' | 'pre_tool_use' | 'post_tool_use' | 'stop';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HookHandler".
- */
-export type HookHandler =
-  | {
-      /**
-       * @minItems 1
-       */
-      argv: [string, ...string[]];
-      cwd?: string | null;
-      env?: {
-        [k: string]: string;
-      };
-      sensitive_env?: {
-        [k: string]: EnvironmentReference;
-      };
-      type: 'command';
-    }
-  | {
-      server: McpServerId;
-      tool: string;
-      arguments: {
-        [k: string]: unknown;
-      };
-      type: 'mcp_tool';
-    };
-/**
  * Values are never included: provenance cannot expose credentials or environment values.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7420,7 +7467,12 @@ export type HandlerKind = 'command' | 'mcp_tool';
  * via the `definition` "CatalogStatus".
  */
 export type CatalogStatus =
-  'active' | 'missing_grant' | 'verification_required' | 'target_changed' | 'handler_unavailable';
+  | 'disabled'
+  | 'active'
+  | 'missing_grant'
+  | 'verification_required'
+  | 'target_changed'
+  | 'handler_unavailable';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "OauthResult".
@@ -11309,6 +11361,28 @@ export interface EffectiveFieldRef {
 export interface ModelProbeSource {
   user_revision: string;
   workspace_revision?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookRule".
+ */
+export interface HookRule {
+  enabled?: boolean;
+  id: string;
+  phase: HookPhase;
+  handler: HookHandler;
+  deadline_seconds: string;
+  tool_id?: ToolId | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceHookGrant".
+ */
+export interface WorkspaceHookGrant {
+  workspace: string;
+  rule_id: string;
+  execution_digest: string;
+  tool_contract_digest?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21594,27 +21668,6 @@ export interface ProviderView {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HookRule".
- */
-export interface HookRule {
-  id: string;
-  phase: HookPhase;
-  handler: HookHandler;
-  deadline_seconds: string;
-  tool_id?: ToolId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkspaceHookGrant".
- */
-export interface WorkspaceHookGrant {
-  workspace: string;
-  rule_id: string;
-  execution_digest: string;
-  tool_contract_digest?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentProfileLayer".
  */
 export interface AgentProfileLayer {
@@ -21902,6 +21955,8 @@ export interface EffectiveCollection {
  * via the `definition` "CatalogRule".
  */
 export interface CatalogRule {
+  enabled?: boolean;
+  revision: string;
   id: string;
   phase: HookPhase;
   handler: HandlerKind;

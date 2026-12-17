@@ -499,6 +499,61 @@ impl AppServerConnection {
                 )
                 .await
             }
+            Method::HooksRead {
+                id,
+                target,
+                execution_session,
+            } => {
+                self.with_catalog_execution(
+                    target,
+                    execution_session.clone(),
+                    request_owner,
+                    move |manager, target, execution, owner| async move {
+                        let _owner = owner;
+                        let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
+                        let (rule, revision, grant) = manager
+                            .hook_detail(target, endpoint, execution_session.as_ref(), id)
+                            .await
+                            .map_err(source_settings_error)?;
+                        Ok(MethodResult::HookDetail {
+                            rule,
+                            revision,
+                            grant,
+                        })
+                    },
+                )
+                .await
+            }
+            Method::HooksWrite {
+                id,
+                expected_revision,
+                action,
+                target,
+                execution_session,
+            } => {
+                self.with_catalog_execution(
+                    target,
+                    execution_session.clone(),
+                    request_owner,
+                    move |manager, target, execution, owner| async move {
+                        let _owner = owner;
+                        let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
+                        manager
+                            .write_hook(
+                                target,
+                                endpoint,
+                                execution_session.as_ref(),
+                                id,
+                                expected_revision,
+                                action,
+                            )
+                            .await
+                            .map_err(source_settings_error)?;
+                        Ok(MethodResult::HookWritten)
+                    },
+                )
+                .await
+            }
             Method::McpSourceRead {
                 target,
                 execution_session,
