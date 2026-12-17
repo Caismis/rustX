@@ -1366,6 +1366,16 @@ export type Request1 =
       };
     }
   | {
+      method: 'mcp/oauth';
+      params: {
+        id: McpServerId;
+        target: SourceTarget;
+        url: string;
+        grant: string;
+        action: OauthAction;
+      };
+    }
+  | {
       method: 'mcp/probe';
       params: {
         target: SourceTarget;
@@ -2273,6 +2283,35 @@ export type EffectiveFieldName =
 export type ModelRef = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OauthAction".
+ */
+export type OauthAction =
+  | {
+      kind: 'status';
+    }
+  | {
+      client_id?: string | null;
+      scopes?: string[];
+      kind: 'begin';
+    }
+  | {
+      flow: string;
+      redirect: string;
+      kind: 'redirect';
+    }
+  | {
+      flow: string;
+      kind: 'finish';
+    }
+  | {
+      flow: string;
+      kind: 'cancel';
+    }
+  | {
+      kind: 'disconnect';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceFieldName".
  */
 export type SourceFieldName =
@@ -2507,6 +2546,19 @@ export type SourceMutation =
       id: WorkflowId;
       edit: WorkflowEdit;
       kind: 'workflow';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpAuth".
+ */
+export type McpAuth =
+  | {
+      token: EnvironmentReference;
+      kind: 'bearer';
+    }
+  | {
+      grant: string;
+      kind: 'oauth';
     };
 /**
  * A validated reference, written as `$ENV_VAR` only in declared secret fields.
@@ -3551,6 +3603,10 @@ export type MethodResult =
       next_cursor?: string | null;
       source?: SourceView | null;
       type: 'mcp_source';
+    }
+  | {
+      result: OauthResult;
+      type: 'mcp_oauth';
     }
   | {
       result: McpProbeResult;
@@ -7365,6 +7421,55 @@ export type HandlerKind = 'command' | 'mcp_tool';
  */
 export type CatalogStatus =
   'active' | 'missing_grant' | 'verification_required' | 'target_changed' | 'handler_unavailable';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OauthResult".
+ */
+export type OauthResult =
+  | {
+      url: string;
+      flow: string;
+      kind: 'login';
+    }
+  | {
+      kind: 'connected';
+    }
+  | {
+      kind: 'disconnected';
+    }
+  | {
+      kind: 'revocation_unavailable';
+    }
+  | {
+      kind: 'failed';
+    }
+  | {
+      kind: 'storage_unavailable';
+    }
+  | {
+      kind: 'storage_corrupt';
+    }
+  | {
+      kind: 'storage_write_failed';
+    }
+  | {
+      kind: 'invalid_redirect';
+    }
+  | {
+      kind: 'received';
+    }
+  | {
+      kind: 'unsupported';
+    }
+  | {
+      kind: 'client_required';
+    }
+  | {
+      kind: 'denied';
+    }
+  | {
+      kind: 'expired';
+    };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "McpProbeOutcome".
@@ -11322,6 +11427,10 @@ export interface McpWrite {
  * via the `definition` "McpAuthoring".
  */
 export interface McpAuthoring {
+  /**
+   * HTTP authentication. Never contains a raw credential.
+   */
+  auth?: McpAuth | null;
   description?: string | null;
   sensitive_env?: {
     [k: string]: EnvironmentReference;

@@ -1264,6 +1264,15 @@ pub enum Method {
         target: crate::local_runtime::configuration::settings::SourceTarget,
         execution_session: crate::local_runtime::session::SessionId,
     },
+    /// Browser authorization and local credential management.
+    #[serde(rename = "mcp/oauth")]
+    McpOauth {
+        id: crate::runtime::identity::McpServerId,
+        target: crate::local_runtime::configuration::settings::SourceTarget,
+        url: String,
+        grant: String,
+        action: crate::mcp_oauth::OauthAction,
+    },
     /// Finite configuration connectivity check; never an Agent connection.
     #[serde(rename = "mcp/probe")]
     McpProbe {
@@ -1647,6 +1656,7 @@ impl Method {
             | Self::InboundRemove { .. }
             | Self::InboundSteer { .. }
             | Self::TurnCancel { .. }
+            | Self::McpOauth { .. }
             | Self::SourcesWrite { .. }
             | Self::PluginRefresh(_)
             | Self::ResourceUpload(_)
@@ -2286,6 +2296,7 @@ pub enum MethodResult {
             >,
         >,
     },
+    McpOauth { result: crate::mcp_oauth::OauthResult },
     McpProbe {
         result: crate::local_runtime::mcp_probe::McpProbeResult,
     },

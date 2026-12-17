@@ -127,6 +127,31 @@ server.workspaceHost.configureWorkspace = async (_id, _endpoint, operation) => {
   if (operation.kind === 'mcp_probe') return {kind:'mcp_probe',result:{id:operation.id,revision:operation.expected_revision,outcome:variant.get('scenario') === 'mcp-probe' && operation.id === 'broken' ? 'connection_failed' : 'reachable'}};
   return { kind: operation.kind, projection };
 };
+if (variant.has('oauth')) {
+  const connected = new Set<string>();
+  const reply = server.reply.bind(server);
+  let settle: (() => void) | undefined;
+  server.reply = (request,socket) => {
+    if (request.method === 'mcp/oauth' && request.params.action.kind === 'finish') {
+      settle = () => reply(request,socket);
+    } else reply(request,socket);
+  };
+  server.handlers.set('mcp/oauth', request => {
+    if (request.method !== 'mcp/oauth') throw new Error('Expected OAuth');
+    const { id, grant, url, target, action } = request.params;
+    const key = JSON.stringify([id, grant, url, target]);
+    if (action.kind === 'begin') return {type:'mcp_oauth',result:{kind:'login',flow:'test-flow',url:'https://signin.example.invalid/authorize'}};
+    if (action.kind === 'redirect') {
+      if (action.redirect !== 'http://127.0.0.1:8123/callback?code=test&state=nonce') return {type:'mcp_oauth',result:{kind:'invalid_redirect'}};
+      connected.add(key);
+      settle?.();
+      return {type:'mcp_oauth',result:{kind:'received'}};
+    }
+    if (action.kind === 'cancel') settle?.();
+    if (action.kind === 'disconnect') connected.delete(key);
+    return {type:'mcp_oauth',result:{kind:connected.has(key) ? 'connected' : 'disconnected'}};
+  });
+}
 // MCP catalog browser QA: deterministic save/delete acknowledgements with native-style redaction.
 if (variant.get('scenario') === 'mcp') {
   let revision = 0;

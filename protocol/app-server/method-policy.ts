@@ -107,6 +107,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'model/probe': { effect: 'side_effecting' },
   'hooks/list': { effect: 'read' },
   'mcp/sourceRead': { effect: 'read', unbounded: true },
+  'mcp/oauth': { effect: 'side_effecting', unbounded: true },
   'mcp/probe': { effect: 'read', unbounded: true },
   'session/effectiveConfiguration': { effect: 'read' },
   'session/effectiveConfigurationValueRead': { effect: 'read' },

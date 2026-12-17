@@ -142,6 +142,7 @@ fn spec_with_extensions(
 
         protocol_version: SUBAGENT_IPC_VERSION,
         product_root: root.to_path_buf(),
+        mcp_oauth_home: None,
         subagent_id: SubagentId::new("conv_c89c766b-0004-76cb-8baf-0d5b1a677c1e"),
         child_conversation_id: ConversationId::new("conv_c89c766b-0004-76cb-8baf-0d5b1a677c1e"),
         child_agent_id: AgentId::new("agent-child"),

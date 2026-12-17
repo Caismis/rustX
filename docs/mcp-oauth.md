@@ -1,0 +1,93 @@
+# HTTP MCP sign-in
+
+In **MCP servers**, open **Connection settings** or create a server. Choose
+**URL** and select an authentication method.
+
+- **None** sends no automatic Authorization header.
+- **Bearer token** takes a variable reference such as `$MCP_TOKEN`. The Server
+  adds the Bearer prefix. Workspace variables still require explicit Client
+  grants. Never paste the token itself into the editor.
+- **OAuth** opens the provider's consent page. If the browser blocks the
+  popup, use **Open sign-in page**. Use **Advanced** for a public client
+  ID when registration is unavailable, or for specific scopes.
+
+Save the definition after signing in. A sign-in is a separate operation.
+Disconnect before discarding a newly authorized unsaved definition. Cancel
+sign-in stops an outstanding flow and leaves an earlier grant intact. Disconnect
+removes the local grant first and tries to revoke the refresh and access tokens
+when the provider advertises a revocation endpoint on the token endpoint's
+origin. If revocation could not be confirmed, remove access at the provider.
+
+## Browser on another machine
+
+Use an authenticated, encrypted connection to the Console. The Server binds a
+random port on its own IPv4 loopback interface for up to three minutes. Keep
+the editor open. If the browser lands on an unreachable loopback address, copy
+the **entire** address into **Signing in on another device?** and finish sign-in.
+Do not send that address to anyone or put it in a ticket. No inbound port,
+public callback service or desktop on the Server is needed.
+
+The Server uses rmcp for discovery, dynamic registration or a public client
+ID, PKCE, issuer validation, code exchange and refresh. The pasted callback
+must match the active connection, grant, flow, exact loopback URI and state.
+Closing the Console connection cancels the pending exchange. Reconnect and
+start again. The Console sees a login URL and status, never the OAuth tokens.
+Use a fixed HTTPS resource URL without variable interpolation. A User definition
+may also use HTTP on 127.0.0.1 for local development. Providers must permit
+loopback redirects with a dynamic port. Client secrets are not entered in the UI.
+
+## Authority and persistence
+
+The Server's captured home selects `~/rustx/credentials/mcp-auth.json`.
+Changing the launch directory, config file or runtime root does not redirect
+the store. Keep this directory on a persistent local volume in containers.
+The file holds plaintext credentials, token timing, registration and provider
+metadata. Do not include it in configuration exports, logs or workspace sync.
+
+A User entry is shared by already authorized workspaces. A Workspace entry
+also binds the Server registration, environment, canonical directory and
+filesystem identity. Remote entries additionally bind the admitted Client
+instance. Reconnecting the same admission keeps the grant. A new remote
+bootstrap, including a fresh pairing after restart, requires sign-in again.
+The Server child process receives its selected bindings and trusted runtime
+identity through private IPC. The Execution Client never receives OAuth tokens.
+
+An entry also requires the exact URL, MCP name and a fresh reference. The
+reference in `mcp.toml` alone cannot retrieve credentials. Copy and move
+create new references. Saving a description or tool policy preserves access.
+Deleting, moving away or replacing a connection in the editor retires the old
+entry. Direct filesystem edits bypass retirement. Disconnect before editing
+files or removing a workspace. Local removal cannot invalidate an HTTP
+request already sent or undo a provider-side grant.
+
+Each account has a file lock spanning refresh, including rotation. Other
+accounts can refresh independently. A short shared lock protects publication
+of the whole document. A revision check rejects late callbacks after a new
+authorization or disconnect. The transport looks up credentials on each
+request and marks a rejected token for refresh without replaying a tool call.
+A rejected refresh requires sign-in again. If the Server exits between provider
+rotation and durable publication, the previous refresh token may no longer
+work. Reauthorize in that case.
+
+## Operations and trust boundary
+
+On Linux and macOS the Server requires its own home and rustx directory to be
+owned by its effective user and not writable by group or others. The credentials
+directory must be 0700 and its regular, single-link files 0600. Inspect ownership
+and any sharing requirements before changing permissions. Refuse symlinks.
+The writer syncs the staged file, renames it within the directory and syncs
+the directory. The next open removes an abandoned staging file under lock.
+Use a filesystem supporting advisory locks and atomic rename.
+
+If access fails, check the Server account, ownership, modes, free space and
+volume mount. A malformed document is never silently overwritten. Stop Server
+processes, quarantine the damaged file privately and restore a known good backup
+or sign in again. Revoke old access at the provider if necessary.
+
+These permissions protect against other OS users. Native file tools accept
+absolute paths, and shell commands can read files accessible to their account.
+A local Execution Client or MCP process running as the Server user can read
+the file. For untrusted execution, use a separate OS identity or host and keep
+the credentials volume out of its mounts. A workspace path alone provides no
+process isolation. Only connect to trusted MCP services. Literal token redaction
+cannot prevent a malicious peer from encoding data in tool output.

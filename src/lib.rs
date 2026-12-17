@@ -80,3 +80,4 @@ mod boundary_suites;
 pub(crate) use crate::scripted_suites::common::session_execution as session_execution_support;
 
 pub mod credentials;
+pub mod mcp_oauth;

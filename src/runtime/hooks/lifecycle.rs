@@ -532,7 +532,10 @@ impl LifecycleHooks {
                                 config.mcp_servers.get(server).is_some_and(|doc| {
                                     doc.url.is_none()
                                         || doc.client_owned
-                                            && (!doc.sensitive_headers.is_empty()
+                                            && (matches!(
+                                                doc.auth,
+                                                Some(crate::mcp_oauth::McpAuth::Bearer { .. })
+                                            ) || !doc.sensitive_headers.is_empty()
                                                 || !doc.sensitive_env.is_empty())
                                 })
                             }

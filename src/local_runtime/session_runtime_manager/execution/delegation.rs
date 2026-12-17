@@ -31,6 +31,7 @@ use tokio::sync::Semaphore;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChildExecutionGrant {
+    mcp_workspace: Option<(String, rustx_execution_protocol::machine::DirectoryIdentity)>,
     admission: Admission,
     connection: ConnectionId,
     user_root: std::path::PathBuf,
@@ -68,6 +69,7 @@ impl ChildExecutionGrant {
             .expect("delegated dispatch witness");
         let endpoint = LocalExecutionEndpoint {
             authority: EndpointAuthority::Delegated {
+                mcp_workspace: self.mcp_workspace,
                 control,
                 shutdown,
                 work,
@@ -202,6 +204,7 @@ impl ChildExecutionRelay {
         let (parent_control, child_control) = UnixStream::pair()?;
         let grant = owner.with_connection(None, true, |connection| {
             Ok(ChildExecutionGrant {
+                mcp_workspace: owner.mcp_workspace_identity(),
                 admission: connection
                     .admission()
                     .ok_or(io::ErrorKind::NotConnected)?

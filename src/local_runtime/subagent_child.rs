@@ -1790,6 +1790,7 @@ pub(crate) mod tests {
 
             protocol_version: SUBAGENT_IPC_VERSION,
             product_root: dir.path().to_path_buf(),
+            mcp_oauth_home: None,
             subagent_id: crate::runtime::identity::SubagentId::new(
                 "conv_4e7d4d77-5e91-762d-867c-f4b0134317e8",
             ),

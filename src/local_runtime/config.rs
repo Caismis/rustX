@@ -663,12 +663,19 @@ pub(super) fn resolve_mcp_bindings(
         .map(|(server_id, document)| {
             let transport = resolve_mcp_entry(server_id, document)?;
             let mut credentials = crate::credentials::SourceCredentials {
+                auth: document.auth.clone(),
+                oauth_home: document.oauth_home.clone(),
                 environment: document.sensitive_env.clone(),
                 headers: document.sensitive_headers.clone(),
                 client_owned: document.client_owned,
                 workspace_source: document.workspace_source,
                 ..Default::default()
             };
+            if let Some(crate::mcp_oauth::McpAuth::Bearer { token }) = &document.auth {
+                credentials
+                    .headers
+                    .insert("Authorization".into(), token.clone());
+            }
             if document.client_owned
                 && let Some(endpoint) = &document.url
             {
@@ -775,6 +782,12 @@ pub(super) fn validate_unique_workflow_ids(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct McpServerDocument {
+    /// Trusted Server path, never accepted from a configuration or Client.
+    #[serde(skip)]
+    pub(crate) oauth_home: Option<PathBuf>,
+    /// HTTP authentication. Never contains a raw credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<crate::mcp_oauth::McpAuth>,
     /// Optional display summary for the server catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -861,6 +874,24 @@ impl McpServerDocument {
                 .is_some_and(|value| value.contains('\0'))
         {
             return Err("invalid stdio environment, argument or command".into());
+        }
+        if let Some(auth) = &self.auth {
+            let url = self.url.as_deref().ok_or("Authentication requires HTTP")?;
+            if self
+                .headers
+                .keys()
+                .chain(self.sensitive_headers.keys())
+                .any(|k| k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("host"))
+            {
+                return Err(
+                    "Authentication cannot be combined with Authorization or Host headers".into(),
+                );
+            }
+            if let crate::mcp_oauth::McpAuth::Oauth { grant } = auth
+                && !crate::mcp_oauth::valid(url, grant)
+            {
+                return Err("Invalid MCP OAuth connection".into());
+            }
         }
         let mut ordinary_headers = std::collections::BTreeSet::new();
         for (key, value) in &self.headers {

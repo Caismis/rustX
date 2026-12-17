@@ -286,6 +286,7 @@ enum EndpointAuthority {
         endpoint: std::sync::Weak<LocalExecutionEndpoint>,
     },
     Delegated {
+        mcp_workspace: Option<(String, rustx_execution_protocol::machine::DirectoryIdentity)>,
         control: rustx_execution_server::ControlHandle,
         shutdown: rustx_execution_transport::ChannelShutdown,
         work: rustx_execution_server::delegation::DelegatedWork,
@@ -699,6 +700,20 @@ impl LocalExecutionEndpoint {
                 .filter(|live| !self.lifetime.is_cancelled() && live.same_pair(lane))
                 .map(|live| live.for_context(id.clone())),
             EndpointAuthority::Delegated { control, .. } => Some(control.clone()),
+        }
+    }
+
+    pub(crate) fn mcp_workspace_identity(
+        &self,
+    ) -> Option<(String, rustx_execution_protocol::machine::DirectoryIdentity)> {
+        match &self.authority {
+            EndpointAuthority::Context {
+                workspace_id,
+                workspace_identity,
+                ..
+            } => Some((workspace_id.to_string(), *workspace_identity)),
+            EndpointAuthority::Delegated { mcp_workspace, .. } => mcp_workspace.clone(),
+            EndpointAuthority::Reserved(_) => None,
         }
     }
 

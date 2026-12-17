@@ -156,6 +156,8 @@ pub(crate) struct SubagentChildSpec {
     pub incarnation: String,
     /// Canonical product lifecycle domain, independent of child execution allocation.
     pub product_root: PathBuf,
+    /// Trusted Server child IPC only. Never part of a persisted binding.
+    pub mcp_oauth_home: Option<PathBuf>,
     /// Durable Session owner, independent of the physical spawn incarnation.
     pub session_id: crate::runtime::identity::SessionId,
     /// The child terminal protocol. Workflow-owned children receive a
@@ -1041,6 +1043,7 @@ mod tests {
             workspace: PathBuf::from("/tmp/ws"),
             incarnation: "incarnation-test".to_owned(),
             product_root: PathBuf::from("/tmp"),
+            mcp_oauth_home: None,
             terminal: ChildTerminalMode::Normal,
         }
     }

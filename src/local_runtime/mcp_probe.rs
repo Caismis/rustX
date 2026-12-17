@@ -671,6 +671,7 @@ fn capture(
         .and_then(|value| value.as_ref().ok())
         .ok_or(SettingsError::Invalid)?;
     let mut definition = definition.clone().resolve();
+    definition.oauth_home = Some(owner.sources.home_directory.clone());
     if target.workspace().is_some() {
         definition.client_owned = true;
         definition.workspace_source = true;

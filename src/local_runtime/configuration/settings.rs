@@ -1933,6 +1933,16 @@ impl UserConfigManager {
                 && (publication.is_ok() || matches!(publication, Err(SettingsError::Committed)))
             {
                 self.invalidate_mcp_catalog(target, id);
+                if target.workspace().is_none() {
+                    crate::mcp_oauth::retire_changed(
+                        &self.sources.home_directory,
+                        id,
+                        original.as_deref(),
+                        candidate.as_deref(),
+                        None,
+                    )
+                    .map_err(|_| SettingsError::Committed)?;
+                }
             }
             publication?;
         }

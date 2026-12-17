@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import type { McpFieldBuffers, McpValidity } from '../types';
 import { formatArguments, parseArguments, validReference } from './form-values';
+import { McpAuthentication } from './McpAuthentication';
 import { mcpCss } from './mcpCss';
 
 function DraftText<T>({ value, format, parse, change, validity, field, invalidText, label, error, placeholder }: {
@@ -35,8 +36,8 @@ function DraftText<T>({ value, format, parse, change, validity, field, invalidTe
   </label>;
 }
 
-export function McpFormFields({ value, change, invalidFields, validity, identity, disabled }: {
-  value: McpWrite; change: (value: McpWrite) => void; invalidFields: McpFieldBuffers;
+export function McpFormFields({ name, value, change, invalidFields, validity, identity, disabled }: {
+  name: string; value: McpWrite; change: (value: McpWrite) => void; invalidFields: McpFieldBuffers;
   validity: McpValidity;
   identity: ReactNode; disabled: boolean;
 }) {
@@ -70,6 +71,7 @@ export function McpFormFields({ value, change, invalidFields, validity, identity
           <DraftText field="args" invalidText={invalidFields.args} label={tx('settings:mcp.arguments')} value={definition.args ?? []} format={formatArguments} parse={parseArguments}
             change={args => patch({args})} validity={validity} error={tx('settings:mcp.args-error')} placeholder={tx('settings:mcp.args-placeholder')}/>
         </>}
+      {http && <McpAuthentication id={name} value={value} patch={patch} />}
       <ReferenceFields key={http ? 'headers' : 'env'} http={http}
         value={(http ? definition.sensitive_headers : definition.sensitive_env) ?? {}}
         invalid={http ? invalidFields.headers : invalidFields.env}

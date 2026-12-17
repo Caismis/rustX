@@ -173,6 +173,7 @@ impl Family<'_> {
             | Method::SourcesRead { .. }
             | Method::HooksList { .. }
             | Method::McpSourceRead { .. }
+            | Method::McpOauth { .. }
             | Method::McpProbe { .. }
             | Method::ModelProbe { .. }
             | Method::SourcesPage { .. }

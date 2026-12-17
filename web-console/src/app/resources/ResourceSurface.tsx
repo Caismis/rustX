@@ -23,6 +23,7 @@ import { SourceContext } from '../settings/source-context';
 import { catalogIdentities, catalogProfiles, configAuthoring, settingsTargetKey, userSettingsTarget, workspaceSettingsTarget, type SettingsTarget } from '../settings/projection';
 import { SettingsFeedback, SettingsNotice } from '../settings/SettingsFeedback';
 import { bindToolCatalog, type McpCatalog } from '../tool-catalog';
+import { McpAuthClient } from './mcp/McpAuthentication';
 import { McpActions, McpDetail, McpPage } from './mcp/McpPage';
 import { PageTransactionProvider } from '../settings/forms/bridge';
 import { useReadSnapshot } from '../useReadSnapshot';
@@ -410,10 +411,10 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       {!!detailErrors.length && <div className="flex-none px-[clamp(20px,4vw,40px)] pt-[10px] pb-0 [&>*]:max-w-[960px] [&>*]:mx-auto">{detailErrors.map((error, index) => <CatalogAlert key={index}>{error}</CatalogAlert>)}</div>}
       {editorSource && mcpFocus ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
-        <McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
+        <McpAuthClient value={client}><McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
           focus={mcpFocus} openPlugin={openPlugin} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
           mcpCatalog={mcpCatalog} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
-          listingAvailable={visible && editorEditable && !!focusedMcp} />
+          listingAvailable={visible && editorEditable && !!focusedMcp} /></McpAuthClient>
         </PageTransactionProvider>
       </SourceContext></SettingsActorContext> : <SettingsPageShell
         title={mcpFocus?.name ?? tx('settings:mcp.new')}

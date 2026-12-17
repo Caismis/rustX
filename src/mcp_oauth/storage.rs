@@ -1,0 +1,233 @@
+//! Server-owned, descriptor-relative storage. No paths from an Execution Client.
+use super::{Grant, Outcome, Result, Saved};
+use rustix::fs::{self, AtFlags, Mode, OFlags};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{self, Read, Write},
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
+
+const NAME: &str = "mcp-auth.json";
+const TEMP: &str = ".mcp-auth.tmp";
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const SAFE: OFlags = OFlags::NOFOLLOW
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NONBLOCK);
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Records {
+    entries: BTreeMap<String, Saved>,
+    // No secrets. A late callback must not undo a disconnect in another process.
+    revisions: BTreeMap<String, String>,
+}
+
+struct Directory(File);
+
+fn check(file: &File, directory: bool, private: bool) -> io::Result<()> {
+    let m = file.metadata()?;
+    let permissions = m.mode() & 0o7777;
+    let mode = if directory { 0o700 } else { 0o600 };
+    if m.uid() != nix::unistd::Uid::effective().as_raw()
+        || (if directory {
+            !m.is_dir()
+        } else {
+            !m.is_file() || m.nlink() != 1
+        })
+        || (if private {
+            permissions != mode
+        } else {
+            permissions & 0o022 != 0
+        })
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+impl Directory {
+    fn open(home: &Path) -> io::Result<Self> {
+        if !home.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let flags = SAFE | OFlags::DIRECTORY | OFlags::RDONLY;
+        let mut dir = File::from(fs::open(home, flags, Mode::empty())?);
+        check(&dir, true, false)?;
+        for part in ["rustx", "credentials"] {
+            match fs::mkdirat(&dir, part, Mode::RWXU) {
+                Ok(()) => dir.sync_all()?,
+                Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            dir = File::from(fs::openat(&dir, part, flags, Mode::empty())?);
+            check(&dir, true, part == "credentials")?;
+        }
+        let dir = Self(dir);
+        // Only the document writer may own the staging file. If it died
+        // before rename, remove its private copy on the next open.
+        match dir.file(TEMP, OFlags::RDONLY) {
+            Ok(_) => {
+                let _lock = dir.lock(".mcp-auth.lock")?;
+                match fs::unlinkat(&dir.0, TEMP, AtFlags::empty()) {
+                    Ok(()) => dir.0.sync_all()?,
+                    Err(rustix::io::Errno::NOENT) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(dir)
+    }
+    fn file(&self, name: &str, flags: OFlags) -> io::Result<File> {
+        let file = File::from(fs::openat(
+            &self.0,
+            name,
+            SAFE | flags,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        check(&file, false, true)?;
+        Ok(file)
+    }
+    fn lock(&self, name: &str) -> io::Result<File> {
+        let file = self.file(name, OFlags::CREATE | OFlags::RDWR)?;
+        file.lock()?;
+        Ok(file)
+    }
+    fn read(&self) -> Result<Records> {
+        let file = match self.file(NAME, OFlags::RDONLY) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Records::default()),
+            Err(_) => return Err(Outcome::StorageUnavailable),
+        };
+        let mut data = vec![];
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| Outcome::StorageUnavailable)?;
+        if data.len() as u64 > MAX_BYTES {
+            return Err(Outcome::StorageCorrupt);
+        }
+        serde_json::from_slice(&data).map_err(|_| Outcome::StorageCorrupt)
+    }
+    fn write(&self, data: &Records) -> io::Result<()> {
+        let bytes = serde_json::to_vec(data)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+
+        let mut file = self.file(TEMP, OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY)?;
+        let mut write = || -> io::Result<()> {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::renameat(&self.0, TEMP, &self.0, NAME)?;
+            self.0.sync_all()
+        };
+        let result = write();
+        if result.is_err() {
+            let _ = fs::unlinkat(&self.0, TEMP, AtFlags::empty());
+        }
+        result
+    }
+}
+
+// Hold the per-account lock across the SDK refresh. The shared document lock
+// covers only the short read/modify/rename, never a network exchange.
+pub(super) struct Account {
+    dir: Directory,
+    key: String,
+    _lock: File,
+}
+
+impl Grant {
+    fn open_account(&self, wait: bool) -> io::Result<Account> {
+        let dir = Directory::open(&self.home)?;
+        let lock = dir.file(
+            &format!(".{}.lock", self.key),
+            OFlags::CREATE | OFlags::RDWR,
+        )?;
+        if wait {
+            lock.lock()?;
+        } else {
+            lock.try_lock().map_err(io::Error::from)?;
+        }
+        Ok(Account {
+            dir,
+            key: self.key.clone(),
+            _lock: lock,
+        })
+    }
+
+    pub(super) async fn account(&self) -> Result<Account> {
+        loop {
+            let grant = self.clone();
+            match tokio::task::spawn_blocking(move || grant.open_account(false))
+                .await
+                .map_err(|_| Outcome::Failed)?
+            {
+                Ok(account) => return Ok(account),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(_) => return Err(Outcome::StorageUnavailable),
+            }
+        }
+    }
+    pub(super) async fn has_entry(&self) -> Result<bool> {
+        let grant = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let dir = Directory::open(&grant.home).map_err(|_| Outcome::StorageUnavailable)?;
+            Ok(dir.read()?.entries.contains_key(&grant.key))
+        })
+        .await
+        .map_err(|_| Outcome::Failed)?
+    }
+    pub(super) fn retire(&self) -> Result<()> {
+        self.open_account(true)
+            .map_err(|_| Outcome::StorageUnavailable)?
+            .publish(None, true)
+    }
+}
+impl Account {
+    pub(super) async fn load(self) -> Result<(Self, Option<Saved>, Option<String>)> {
+        tokio::task::spawn_blocking(move || {
+            let mut records = self.dir.read()?;
+            let saved = records.entries.remove(&self.key);
+            let revision = records.revisions.remove(&self.key);
+            Ok((self, saved, revision))
+        })
+        .await
+        .map_err(|_| Outcome::Failed)?
+    }
+
+    pub(super) async fn commit(self, saved: Option<Saved>, rotate: bool) -> Result<()> {
+        tokio::task::spawn_blocking(move || self.publish(saved, rotate))
+            .await
+            .map_err(|_| Outcome::Failed)?
+    }
+    fn publish(self, saved: Option<Saved>, rotate: bool) -> Result<()> {
+        let _lock = self
+            .dir
+            .lock(".mcp-auth.lock")
+            .map_err(|_| Outcome::StorageUnavailable)?;
+        let mut records = self.dir.read()?;
+        if rotate {
+            records
+                .revisions
+                .insert(self.key.clone(), uuid::Uuid::new_v4().to_string());
+        }
+        match saved {
+            Some(value) => {
+                records.entries.insert(self.key, value);
+            }
+            None => {
+                records.entries.remove(&self.key);
+            }
+        }
+        self.dir
+            .write(&records)
+            .map_err(|_| Outcome::StorageWriteFailed)
+    }
+}

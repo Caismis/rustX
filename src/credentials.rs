@@ -127,6 +127,12 @@ pub(crate) enum ClientHydrationState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceCredentials {
+    #[serde(skip)]
+    pub(crate) oauth_home: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub(crate) oauth_redactions: OauthRedactions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth: Option<crate::mcp_oauth::McpAuth>,
     /// Sensitive process entries, separate from ordinary literal environment.
     #[serde(default)]
     pub environment: BTreeMap<String, EnvironmentReference>,
@@ -156,7 +162,8 @@ fn is_false(value: &bool) -> bool {
 
 impl PartialEq for SourceCredentials {
     fn eq(&self, other: &Self) -> bool {
-        self.environment == other.environment
+        self.auth == other.auth
+            && self.environment == other.environment
             && self.headers == other.headers
             && self.client_owned == other.client_owned
             && self.workspace_source == other.workspace_source
@@ -172,6 +179,18 @@ pub(crate) struct ResolvedSourceCredentials {
     pub environment: BTreeMap<String, ResolvedCredential>,
     pub headers: BTreeMap<String, ResolvedCredential>,
     pub templates: BTreeMap<String, ResolvedCredential>,
+}
+
+/// Shared with the HTTP transport so delayed replies stay redacted after rotation.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OauthRedactions(Arc<std::sync::Mutex<Vec<ResolvedCredential>>>);
+impl OauthRedactions {
+    pub(crate) fn remember(&self, token: &str) {
+        let mut seen = self.0.lock().expect("OAuth redactions");
+        if !seen.iter().any(|value| value.expose() == token) {
+            seen.push(ResolvedCredential::new(token.to_owned()));
+        }
+    }
 }
 
 impl SourceCredentials {
@@ -224,6 +243,13 @@ impl SourceCredentials {
             .iter()
             .map(ResolvedCredential::expose)
             .collect::<Vec<_>>();
+        let seen = self
+            .oauth_redactions
+            .0
+            .lock()
+            .expect("OAuth redactions")
+            .clone();
+        values.extend(seen.iter().map(ResolvedCredential::expose));
         if let Some(Ok(resolved)) = self.resolved.get() {
             values.extend(
                 resolved

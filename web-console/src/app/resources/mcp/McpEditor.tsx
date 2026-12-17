@@ -11,6 +11,7 @@ import { documentAuthoring } from '../../settings/projection';
 import type { McpFieldBuffers, McpFocus } from '../types';
 import { ConfirmAction } from '../../settings/primitives/aria';
 import { McpFormFields } from './McpFormFields';
+import { validAuth } from './form-values';
 import { formatMcpJson, parseMcpJson } from './json';
 import { JsonCodeEditor } from '../../../presentation/primitives/JsonCodeEditor';
 import { mcpCss } from './mcpCss';
@@ -58,7 +59,7 @@ function Editor({ scope, focus, modeSlot, active = true, close, document }: Edit
   }), []);
   const value = pendingImport?.value ?? unit.displayed;
   const validFields = mcpTransport(value.definition) === 'http'
-    ? invalidFields.headers === undefined : invalidFields.args === undefined && invalidFields.env === undefined;
+    ? invalidFields.headers === undefined && validAuth(value, scope) : invalidFields.args === undefined && invalidFields.env === undefined;
   const formatted = mode === 'json' ? formatMcpJson(name, jsonEdit?.startedClean ? authored ?? value : value) : '';
   const json = jsonEdit?.text ?? formatted;
   const reviewNeeded = unit.reviewNeeded
@@ -220,7 +221,7 @@ function Editor({ scope, focus, modeSlot, active = true, close, document }: Edit
           <p className={mcpCss.hintCls}>{tx('settings:mcp.json-help')}</p>
           {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
         </> : <fieldset className={mcpCss.formBody}>
-          <McpFormFields key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
+          <McpFormFields name={name} key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
             identity={<label className={mcpCss.fieldLabel}>{tx('settings:mcp.name')}<Input className="h-9 text-[13px] sm:text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
               disabled={!!focus.name || reviewNeeded} onChange={event => changeName(event.target.value.trim())}/></label>}/>
         </fieldset>}
