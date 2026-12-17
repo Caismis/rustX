@@ -317,6 +317,9 @@ async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connect
                 source_policy: SourcePolicyDocument {
                     exposure: SourceExposure::CodeMode,
                     selection: SourceToolSelection::All,
+                    resources: None,
+                    resume_code_mode: false,
+                    resume_code_tools: std::collections::BTreeSet::new(),
                     tool_exposure: std::collections::BTreeMap::new(),
                 },
                 ..HeadlessRuntimeOptions::default()

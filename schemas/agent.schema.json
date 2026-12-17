@@ -12,7 +12,7 @@
         },
         "mcp": {
           "additionalProperties": {
-            "type": "boolean"
+            "$ref": "#/$defs/SourceExposure"
           },
           "default": {},
           "type": "object"
@@ -20,7 +20,7 @@
         "mcp_tools": {
           "additionalProperties": {
             "additionalProperties": {
-              "type": "boolean"
+              "$ref": "#/$defs/SourceExposure"
             },
             "type": "object"
           },
@@ -29,14 +29,14 @@
         },
         "native": {
           "additionalProperties": {
-            "type": "boolean"
+            "$ref": "#/$defs/SourceExposure"
           },
           "default": {},
           "type": "object"
         },
         "plugins": {
           "additionalProperties": {
-            "type": "boolean"
+            "$ref": "#/$defs/SourceExposure"
           },
           "default": {},
           "type": "object"
@@ -402,6 +402,23 @@
         "exposure": {
           "$ref": "#/$defs/SourceExposure"
         },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
         },
@@ -491,6 +508,12 @@
       },
       "description": "The project-instruction policy of this agent."
     },
+    "code_mode_plugins": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "context": {
       "$ref": "#/$defs/ContextLayer",
       "default": {}
@@ -537,6 +560,12 @@
         }
       ],
       "description": "The explicit model this agent runs on. Omit to inherit the invoking\nattempt's frozen effective model configuration."
+    },
+    "paused_code_native": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "permissions": {
       "anyOf": [

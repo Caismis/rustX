@@ -30,9 +30,9 @@ and checks the admitted tool identity and hook grants.
 ## Invocation overrides and frozen child contracts
 
 `ResolvedSubagentSpec` is the complete immutable child contract. An invocation
-may replace the supported Tool, Skill or Plugin dimensions as a whole, including
+may replace the Tool, Skill or context dimensions as a whole, including
 with an explicit empty selection. Missing dimensions use the named profile.
-There is no generic Root Tool or Plugin ceiling and no recursive object merge.
+Workflow tool and skill selections must stay within the named profile. Root tool selection does not limit independent child grants.
 Unknown references, unsupported child scope, invalid selections and impossible
 materialization fail before ownership commits. Overrides cannot change global
 execution/approval policies or create a persistent configuration layer.

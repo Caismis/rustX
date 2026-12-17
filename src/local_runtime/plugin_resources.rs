@@ -15,6 +15,22 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRootPolicy {
+    pub enabled: bool,
+    pub code_mode: bool,
+}
+
+impl Default for PluginRootPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            code_mode: false,
+        }
+    }
+}
+
 pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -23,6 +39,8 @@ pub struct PluginPackageLayer {
     /// Omitted for Workspace exclusions on an inherited User binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<PluginRootPolicy>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub disabled_resources: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +112,7 @@ impl PluginCandidate {
 
 #[derive(Debug, Clone)]
 pub struct EffectivePlugin {
+    pub root: PluginRootPolicy,
     pub provenance: PluginProvenance,
     pub disabled_resources: std::collections::BTreeSet<String>,
     pub cache_key: PluginCacheKey,
@@ -337,17 +356,18 @@ impl PluginBindingSet {
 
     #[must_use]
     pub fn same_capabilities(&self, other: &Self) -> bool {
-        fn identity(
-            plugin: &EffectivePlugin,
-        ) -> (
-            &PluginBindingKey,
-            &PluginCacheKey,
-            &BTreeMap<String, PluginMcpPolicy>,
-            &std::collections::BTreeSet<String>,
+        type Identity<'a> = (
+            &'a PluginBindingKey,
+            PluginRootPolicy,
+            &'a PluginCacheKey,
+            &'a BTreeMap<String, PluginMcpPolicy>,
+            &'a std::collections::BTreeSet<String>,
             Option<uuid::Uuid>,
-        ) {
+        );
+        fn identity(plugin: &EffectivePlugin) -> Identity<'_> {
             (
                 &plugin.provenance.binding,
+                plugin.root,
                 &plugin.cache_key,
                 &plugin.mcp,
                 &plugin.disabled_resources,
@@ -492,7 +512,16 @@ fn resolve_candidate(
                 .cloned(),
         );
     }
+    let mut root = exclusions
+        .and_then(|layer| layer.root)
+        .or_else(|| policy.and_then(|layer| layer.root))
+        .unwrap_or_default();
+    // A Session pin selects this installation without relaxing its call mode or component policy.
+    if pin.is_some() {
+        root.enabled = true;
+    }
     let effective = EffectivePlugin {
+        root,
         provenance: PluginProvenance {
             binding: binding.clone(),
             reference: reference.clone(),

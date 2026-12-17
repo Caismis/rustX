@@ -288,9 +288,14 @@ impl ToolSelectionDocument {
         let Some(policy) = self.sources.get(source) else {
             return SourceDemand::None;
         };
-        if policy.demands(SourceExposure::Direct) {
+        let resources = matches!(source, ToolSourceId::Mcp(_)) && policy.allows_resources();
+        if policy.demands(SourceExposure::Direct)
+            || (resources && policy.exposure == SourceExposure::Direct)
+        {
             SourceDemand::Prepare
-        } else if self.mode != CodeMode::Direct && policy.demands(SourceExposure::CodeMode) {
+        } else if self.mode != CodeMode::Direct
+            && (policy.demands(SourceExposure::CodeMode) || resources)
+        {
             match source {
                 ToolSourceId::Mcp(_) => SourceDemand::Lazy,
                 ToolSourceId::ManagedPython(_) => SourceDemand::Prepare,
@@ -360,6 +365,14 @@ impl ToolSelectionDocument {
 pub struct SourcePolicyDocument {
     pub exposure: SourceExposure,
     pub selection: SourceToolSelection,
+    /// Explicit resource access remains independent of subsequent tool edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<bool>,
+    /// A paused source remembers its script restriction across sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_code_mode: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub resume_code_tools: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_exposure: BTreeMap<String, SourceExposure>,
 }
@@ -371,6 +384,11 @@ impl<'de> Deserialize<'de> for SourcePolicyDocument {
         struct Fields {
             exposure: SourceExposure,
             selection: SourceToolSelection,
+            resources: Option<bool>,
+            #[serde(default)]
+            resume_code_mode: bool,
+            #[serde(default)]
+            resume_code_tools: std::collections::BTreeSet<String>,
             #[serde(default)]
             tool_exposure: BTreeMap<String, SourceExposure>,
         }
@@ -388,11 +406,17 @@ impl<'de> Deserialize<'de> for SourcePolicyDocument {
                 let Fields {
                     exposure,
                     selection,
+                    resources,
+                    resume_code_mode,
+                    resume_code_tools,
                     tool_exposure,
                 } = Fields::deserialize(MapAccessDeserializer::new(map))?;
                 let policy = SourcePolicyDocument {
                     exposure,
                     selection,
+                    resources,
+                    resume_code_mode,
+                    resume_code_tools,
                     tool_exposure,
                 };
                 policy.validate().map_err(serde::de::Error::custom)?;
@@ -412,6 +436,9 @@ impl SourcePolicyDocument {
         Self {
             exposure: SourceExposure::Direct,
             selection,
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: BTreeMap::new(),
         }
     }
@@ -427,6 +454,25 @@ impl SourcePolicyDocument {
             }
         }
         Ok(())
+    }
+
+    pub fn restrict_to_code(&mut self) {
+        if self.is_enabled() {
+            self.exposure = SourceExposure::CodeMode;
+            for value in self.tool_exposure.values_mut() {
+                if *value == SourceExposure::Direct {
+                    *value = SourceExposure::CodeMode;
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn allows_resources(&self) -> bool {
+        self.is_enabled()
+            && self
+                .resources
+                .unwrap_or(self.selection == SourceToolSelection::All)
     }
 
     #[must_use]

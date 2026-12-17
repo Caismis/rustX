@@ -27,6 +27,7 @@ pub use rustx_types::runtime::workflow::WorkflowPort;
 use super::subagent::SubagentName;
 
 mod admission;
+pub(crate) use admission::validate_agent_limits;
 pub mod authoring;
 mod code;
 mod content;

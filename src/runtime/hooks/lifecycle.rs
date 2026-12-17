@@ -364,6 +364,7 @@ impl LifecycleHooks {
         for input in inputs {
             for rule in policy.hooks.iter().filter(|r| {
                 r.enabled
+                    && (self.parent.is_some() || !policy.child_only_hooks.contains(&scoped_id(r)))
                     && r.phase == identity.phase
                     && r.matches_tool(input.tool_id.as_ref(), input.builtin_name.as_deref())
             }) {

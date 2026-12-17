@@ -145,6 +145,7 @@ bash = "disabled"
 write = "disabled"
 edit = "disabled"
 [tools.sources.github]
+resources = false
 exposure = "code_mode"
 selection = ["get_issue", "get_diff", "list_commits"]
 [tools.sources.github.tool_exposure]
@@ -195,6 +196,7 @@ enabled = true
       await githubFields.getByLabel('Tool name', { exact: true }).fill(name);
       await button(githubFields, 'Add tool').click();
     }
+    await toggle(githubFields, 'Read resources').click();
     await choose(githubFields, 'Exposure for get_diff', 'Direct');
     await button(surface, 'Save').click();
     await open();
@@ -204,7 +206,7 @@ enabled = true
     expect(saved.child.tool_selection).toEqual({ mode: 'hybrid',
       native: { ...readers, todo: 'direct', bash: 'disabled', write: 'disabled', edit: 'disabled' },
       sources: {
-        github: { exposure: 'code_mode', selection: githubTools, tool_exposure: { get_diff: 'direct' } },
+        github: { resources: false, exposure: 'code_mode', selection: githubTools, tool_exposure: { get_diff: 'direct' } },
         [cad]: { exposure: 'code_mode', selection: ['search'] },
       },
     });
@@ -222,6 +224,7 @@ enabled = true
       await expect(toggle(surface, name)).not.toBeChecked();
     }
     await button(githubFields, 'github').click();
+    await expect(toggle(githubFields, 'Read resources')).not.toBeChecked();
     for (const name of githubTools) await expect(toggle(githubFields, 'github · ' + name)).toBeChecked();
     await expect(combo(githubFields, 'Exposure for get_diff')).toHaveText('Direct');
     await expect(combo(githubFields, 'Exposure for get_issue')).toHaveText('Inherit (Code Mode)');
@@ -370,7 +373,7 @@ hooks = true
     await button(surface, 'Save').click();
     await open();
     const { authored, child } = await read();
-    expect(authored.exceptions).toMatchObject({ mcp: { github: false }, plugins: { cad: false } });
+    expect(authored.exceptions).toMatchObject({ mcp: { github: 'disabled' }, plugins: { cad: 'disabled' } });
     expect(child.tool_selection.sources ?? {}).not.toHaveProperty('github');
     expect(child.skills.some(skill => skill.plugin?.binding === 'cad')).toBe(false);
     await button(surface, 'Resources').click();

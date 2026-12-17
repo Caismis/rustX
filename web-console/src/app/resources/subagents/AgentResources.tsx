@@ -15,8 +15,8 @@ import type { McpCatalog } from '../../tool-catalog';
 import { SourcePolicyFields } from '../shared/SourcePolicyFields';
 import { standaloneEntries } from '../shared/inventory';
 import { useSkillCatalog } from '../skills/useSkillCatalog';
-import { clearPluginParts, configured, groups, on, selected, setKey, toggleInheritance, type Group, type Item, type Rules } from './grants';
-import { Exposure, RuleChoice, Server } from './GrantServer';
+import { allowed, type Rule, clearPluginParts, configured, groups, on, selected, setKey, toggleInheritance, type Group, type Item, type Rules } from './grants';
+import { Exposure, RouteChoice, RuleChoice, Server } from './GrantServer';
 
 export interface Props {
   source: SourceSettings;
@@ -71,18 +71,18 @@ export function AgentResources(props: Props) {
     hooks: hooks.map(({ id, enabled }) => ({
       id, label: hooks.some(other => id !== other.id && hookLabel(id) === hookLabel(other.id)) ? id : hookLabel(id), root: enabled,
     })),
-    plugins: (inventory?.plugins ?? []).filter(plugin => allowed(plugin.workspace)).map(plugin => ({
-      id: plugin.binding, root: plugin.enabled,
+    plugins: (inventory?.plugins ?? []).filter(plugin => allowed(plugin.workspace)).map<Item>(plugin => ({
+      id: plugin.binding, root: plugin.enabled, exposure: !plugin.enabled ? 'disabled' : plugin.code_mode ? 'code_mode' : 'direct',
       parts: (['mcp', 'skills', 'hooks'] as const).flatMap(kind => plugin[kind].map(name => {
         const sourceId = kind === 'mcp' ? resources?.definitions.find(entry =>
           entry.family === 'mcp' && entry.plugin?.binding === plugin.binding && entry.name === `plugin:${entry.plugin.reference.name}:${name}`)?.name : undefined;
-        const individual = kind === 'skills' ? Array.isArray(value.skills) && value.skills.includes(name)
+        const individual = kind === 'hooks' ? !!value.hooks?.includes(name) : kind === 'skills' ? Array.isArray(value.skills) && value.skills.includes(name)
           : !!sourceId && on(value.tools?.sources?.[sourceId]?.exposure);
-        const root = kind === 'skills' ? resources?.main?.skills.some(skill => skill.name === name)
+        const root = kind === 'hooks' ? plugin.enabled : kind === 'skills' ? resources?.main?.skills.some(skill => skill.name === name)
           : !!sourceId && on(main?.sources?.[sourceId]?.exposure);
         return { kind, name, sourceId, policy: sourceId ? main?.sources?.[sourceId] : undefined, root, individual };
       })),
-    })).filter(plugin => plugin.parts.length),
+    })).filter(plugin => plugin.parts?.length),
   };
   return <div className="flex min-w-0 flex-col gap-8">
     <Choice<Mode | 'inherit'> label={tx('resources:subagents.editor.tool-mode')}
@@ -132,11 +132,26 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
   const tx = useTranslation();
   const title = tx(`resources:subagents.grants.${group}`);
   const inherit = !!value.inherit?.[group];
+  const directOnly = (value.tools?.mode ?? panel.source.prospective_resources?.main?.tool_selection.mode) === 'direct';
+  const conflict = directOnly && itemsWithCode();
+  function itemsWithCode() {
+    if (group === 'skills' || group === 'hooks') return false;
+    return options.some(item => {
+      const id = item.id;
+      const mode = inherit ? value.exceptions?.[group]?.[id] ?? item.exposure ?? item.policy?.exposure
+        : group === 'native' ? value.tools?.native?.[id] : group === 'plugins'
+          ? value.plugins?.includes(id) && value.code_mode_plugins?.includes(id) ? 'code_mode' : undefined
+          : value.tools?.sources?.[id]?.exposure;
+      return mode === 'code_mode' || group === 'mcp' && mode !== 'disabled' &&
+        Object.values(inherit ? { ...item.policy?.tool_exposure, ...value.exceptions?.mcp_tools?.[id] }
+          : value.tools?.sources?.[id]?.tool_exposure ?? {}).includes('code_mode');
+    });
+  }
   const [draft, setDraft] = useState<Rules>();
   const [query, setQuery] = useState('');
   const edit = (name = '') => { setDraft(value.exceptions ?? {}); setQuery(name); };
   const Icon = icons[group];
-  const bundled = group === 'skills' ? new Set(panel.source.agent_resources?.plugins.flatMap(plugin => plugin.skills)) : undefined;
+  const bundled = group === 'skills' || group === 'hooks' ? new Set(panel.source.agent_resources?.plugins.flatMap(plugin => plugin[group])) : undefined;
   const [detached, setDetached] = useState<Profile>();
   const original = detached ?? (panel.savedProfile
     ? panel.source.agents.find(agent => agent.name === panel.savedProfile && agent.scope === panel.scope)?.source.authored
@@ -153,8 +168,12 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
   const update = (id: string, checked: boolean) => {
     const tools = value.tools;
     if (group === 'native') {
-      const exposure = original?.tools?.native?.[id] === 'code_mode' ? 'code_mode' : 'direct';
-      change({ tools: { ...tools, native: setKey(tools?.native, id, checked ? exposure : undefined) } });
+      const paused = new Set(value.paused_code_native);
+      const restore = paused.has(id) ? 'code_mode' : 'direct';
+      if (!checked && tools?.native?.[id] === 'code_mode') paused.add(id);
+      else paused.delete(id);
+      change({ paused_code_native: paused.size ? [...paused] : undefined,
+        tools: { ...tools, native: setKey(tools?.native, id, checked ? restore : undefined) } });
     } else if (group === 'mcp' || (group === 'plugins' && id.startsWith('plugin:'))) change({ tools: { ...tools, sources: setKey(tools?.sources, id, checked ? original?.tools?.sources?.[id] : undefined) } });
     else {
       const current = value[group];
@@ -163,6 +182,9 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
       else chosen.delete(id);
       const ordered = new Set([...saved.filter(name => chosen.has(name)), ...chosen]);
       const cleared = group === 'plugins' ? clearPluginParts(value, items.filter(item => item.id === id)) : {};
+      if (group === 'plugins' && !checked && !available.has(id)) {
+        cleared.code_mode_plugins = value.code_mode_plugins?.filter(key => key !== id);
+      }
       change({ ...cleared, [group]: [...ordered] });
     }
   };
@@ -171,7 +193,7 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
     const label = name ? `${id} · ${name}` : item.label ?? id;
     const enabled = name ? exceptions.mcp_tools?.[id]?.[name] : exceptions[group]?.[id];
     const remove = () => {
-      if (!name) return change({ exceptions: { ...exceptions, [group]: setKey(exceptions[group], id) } });
+      if (!name) return change({ exceptions: { ...exceptions, [group]: setKey<Rule>(exceptions[group], id) } });
       const tools = setKey(exceptions.mcp_tools?.[id], name);
       change({ exceptions: { ...exceptions, mcp_tools: setKey(exceptions.mcp_tools, id, Object.keys(tools).length ? tools : undefined) } });
     };
@@ -179,7 +201,7 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
       <Button variant="ghost" type="button" className={identity} disabled={item.missing || disabled} onClick={() => edit(id)}>
         <Icon aria-hidden="true" />{label}
         {item.parts && <PartsSummary item={item} />}
-        {!item.missing && <span className={enabled ? 'ml-auto text-link' : 'ml-auto text-muted-foreground'}>{tx(enabled ? 'resources:subagents.grants.on' : 'resources:subagents.grants.off')}</span>}
+        {!item.missing && <span className={allowed(enabled) ? 'ml-auto text-link' : 'ml-auto text-muted-foreground'}>{tx(enabled === 'code_mode' ? 'resources:source-policy.only-code' : allowed(enabled) ? 'resources:subagents.grants.on' : 'resources:subagents.grants.off')}</span>}
       </Button>
       {item.missing && <span className="text-xs text-warning-foreground">{tx('resources:subagents.grants.missing')}</span>}
       <Button type="button" variant="ghost" size="icon-sm" disabled={disabled} onClick={remove}
@@ -203,9 +225,13 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
     }
     if (group === 'mcp') return <Server key={JSON.stringify([id, panel.listingAuthority])} item={item} panel={panel} rules={editing} setRules={setDraft} query={query} />;
     if (editing && !matches(query, id, label, ...parts?.map(part => part.name) ?? [])) return null;
-    const checked = editing ? editing[group]?.[id] ?? item.root : selected(value, group, item);
-    const control = editing ? <RuleChoice label={label} root={item.root} value={editing[group]?.[id]}
-      change={next => setDraft({ ...editing, [group]: setKey(editing[group], id, next) })} />
+    const checked = editing ? allowed(editing[group]?.[id] ?? item.root) : selected(value, group, item);
+    const editRule = (next?: Rule) => {
+      if (editing) setDraft({ ...editing, [group]: setKey<Rule>(editing[group], id, next) });
+    };
+    const control = editing ? group === 'native' || group === 'plugins'
+      ? <RouteChoice label={label} root={item.exposure ?? (item.root ? 'direct' : 'disabled')} value={editing[group]?.[id]} change={editRule} />
+      : <RuleChoice label={label} root={item.root} value={editing[group]?.[id]} change={editRule} />
       : <Switch aria-label={label} checked={checked} disabled={disabled} onCheckedChange={next => update(id, next)} />;
     const partial = !editing && !value.plugins?.includes(id) && parts?.some(part => part.individual);
     if (parts) return <Collapsible key={id} defaultOpen={editing && query === id}>
@@ -214,7 +240,13 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
           <PackageIcon /><span className="grid min-w-0 gap-1">{label}<PartsSummary item={item} />
             {partial && <span className={hint}>{tx('resources:subagents.grants.individual')}</span>}
           </span><ChevronRightIcon className="ml-auto in-aria-expanded:rotate-90" />
-        </CollapsibleTrigger>{control}
+        </CollapsibleTrigger>
+        {!editing && value.plugins?.includes(id) && parts.some(part => part.kind === 'mcp') &&
+          <Choice disabled={disabled} hideLabel label={tx('settings:tools-page.exposure', { name: id })}
+            value={value.code_mode_plugins?.includes(id) ? 'code_mode' : 'direct'}
+            options={[[ 'direct', tx('resources:subagents.grants.on') ], ['code_mode', tx('resources:source-policy.only-code')]]}
+            onChange={mode => change({ code_mode_plugins: [...(value.code_mode_plugins ?? []).filter(key => key !== id), ...mode === 'code_mode' ? [id] : []] })} />}
+        {control}
       </div>
       <CollapsiblePanel>
         <div className="rounded-lg bg-muted px-3 divide-y divide-border">
@@ -227,7 +259,7 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
     </Collapsible>;
     return <div key={id} className={row}>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="flex-1">{label}</span>
-      {!editing && group === 'native' && checked && <Exposure name={id} value={value.tools?.native?.[id]} change={next =>
+      {!editing && group === 'native' && checked && <Exposure disabled={disabled} name={id} value={value.tools?.native?.[id]} change={next =>
         change({ tools: { ...value.tools, native: setKey(value.tools?.native, id, next) } })} />}
       {control}
     </div>;
@@ -239,16 +271,19 @@ function ResourceGroup({ panel, group, options, status, skills }: { skills: Item
       <label className="flex items-center gap-2 text-xs text-muted-foreground">{tx('resources:subagents.grants.inherit')}
         <Switch aria-label={tx('resources:subagents.grants.toggle', { p0: title })} checked={inherit} disabled={disabled || !!status}
           onCheckedChange={next => {
-            const patch = toggleInheritance(value, group, items, next, skills.filter(item => item.defaultSkill).map(item => item.id), panel.source.prospective_resources?.main?.tool_selection.mode);
-            if (bundled && Array.isArray(value.skills)) {
-              const retained = value.skills.filter(name => bundled.has(name));
-              if (retained.length) patch.skills = [...retained, ...Array.isArray(patch.skills) ? patch.skills : []];
+            const patch = toggleInheritance(value, group, items, next, skills.filter(item => item.defaultSkill).map(item => item.id));
+            if (bundled && (group === 'skills' || group === 'hooks')) {
+              const previous = value[group];
+              const next = patch[group];
+              const retained = Array.isArray(previous) ? previous.filter(name => bundled.has(name)) : [];
+              if (retained.length) patch[group] = [...retained, ...Array.isArray(next) ? next : []];
             }
             setDetached(next ? undefined : { ...value, ...patch });
             change(patch);
           }} />
       </label>
     </div>
+    {conflict && <span role="status" className="text-xs text-warning-foreground">{tx('resources:source-policy.no-code')}</span>}
     {group === 'plugins' && !inherit && !status && options.length > 0 && <span className={hint}>{tx('resources:subagents.grants.plugin-note')}</span>}
     {status ? <span role="status" className={hint}>{status}</span> : <>
       <div className="min-w-0 divide-y divide-border">

@@ -161,5 +161,5 @@ it('does not submit an empty exact MCP draft', async () => {
   expect(writes).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id: 'notes',
-    authored: { exposure: 'disabled', selection: ['read_note'] } } }, 'user-1'));
+    authored: { exposure: 'disabled', resources: true, selection: ['read_note'] } } }, 'user-1'));
 });

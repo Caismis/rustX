@@ -829,6 +829,10 @@ impl UserConfigManager {
         }
         let effective = merged.clone();
         let mut config = merged.resolve()?;
+        config.root_plugins = plugin_bindings
+            .enabled()
+            .map(|package| (package.provenance.binding.to_string(), package.root))
+            .collect();
         plugin_bindings.mount_hooks(&plugin_catalogs, &mut config.hooks)?;
         for rule in &mut config.hooks {
             if rule.document_revision.is_none() {
@@ -1220,6 +1224,12 @@ impl UserConfigManager {
             &mut resource_definitions,
         )?;
         config.agent.agents.extend(plugin_agents);
+        super::super::agent_resources::selection::apply_root_policy(
+            &mut config,
+            &skills,
+            &plugin_mcp_servers,
+            &subagents,
+        );
         revisions.extend(
             role_sources
                 .values()
@@ -1961,7 +1971,7 @@ pub(in crate::local_runtime) fn source_restrictions(
             workspace
                 && package.reference.is_none()
                 && package.mcp.is_empty()
-                && !package.disabled_resources.is_empty()
+                && (!package.disabled_resources.is_empty() || package.root.is_some())
         } else {
             !package.disabled_resources.contains("package")
         };

@@ -1,3 +1,5 @@
+import { Choice } from '../../settings/primitives/aria';
+import { toggleSource } from '../shared/sourcePolicy';
 import { packageActivation } from '../../../../../protocol/app-server/plugin-activation';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { BookOpenIcon, BotIcon, ChevronRightIcon, MoreHorizontalIcon, WebhookIcon, WorkflowIcon, WrenchIcon } from 'lucide-react';
@@ -34,7 +36,7 @@ export function PluginFacts({ entry, scope, saving }: {
 }) {
   const tx = useTranslation();
   const origin = (entry.effective_ref ?? entry.installation)?.source.scope ?? entry.owner;
-  const relationship = entry.relationship === 'disabled'
+  const relationship = entry.authored?.root?.enabled === false ? tx('resources:plugins.explicit-disable') : entry.relationship === 'disabled'
     ? (entry.owner === scope || entry.authored?.disabled_resources?.includes('package')) && tx('resources:plugins.explicit-disable')
     : tx(`resources:plugins.relationship-${entry.relationship}`);
   const invalid = entry.relationship === 'invalid';
@@ -162,7 +164,7 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
     else next.add(key);
     if (inherited) {
       void edit({ unit: 'plugin_package', binding: entry.binding,
-        authored: next.size ? { disabled_resources: [...next].sort() } : null }, followUp);
+        authored: next.size || entry.authored?.root ? { ...entry.authored, disabled_resources: [...next].sort() } : null }, followUp);
       return;
     }
     const source = entry.effective_ref?.source;
@@ -186,6 +188,12 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
         {children}
         <PluginFacts entry={entry} scope={scope} saving={saving} />
       </div>
+      {(servers.length > 0 || resources.some(item => item.resource === 'workflow')) &&
+        <Choice label={tx('resources:mcp.access-mode')} disabled={!canEdit}
+          value={entry.root?.code_mode ? 'code_mode' : 'direct'}
+          options={[[ 'direct', tx('resources:subagents.grants.on') ], ['code_mode', tx('resources:source-policy.only-code')]]}
+          onChange={mode => void edit({ unit: 'plugin_package', binding: entry.binding,
+            authored: { ...entry.authored, root: { enabled: true, code_mode: mode === 'code_mode' } } })} />}
       <Group label={tx('resources:skills.title')} count={skills.length}>
         {skills.map(skill => {
           const key = `skill:${skill.raw_name}`;
@@ -253,7 +261,7 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog, ex
       onCheckedChange={checked => {
         const activate = checked && !selected ? {
           unit: 'source_tools' as const, id: server.id,
-          authored: { selection: 'all' as const, ...server.selection, exposure: 'direct' as const },
+          authored: toggleSource(server.selection ?? { selection: 'all', exposure: 'disabled' }, true),
         } : undefined;
         if (excluded || !checked) setResource(`mcp:${server.raw_server}`, checked, activate);
         else if (activate) void edit(activate);

@@ -914,8 +914,31 @@
               "$ref": "#/$defs/PluginSourceSelector"
             }
           ]
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRootPolicy"
+            }
+          ]
         }
       },
+      "type": "object"
+    },
+    "PluginRootPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "code_mode": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "code_mode"
+      ],
       "type": "object"
     },
     "PluginSourceScope": {
@@ -1103,6 +1126,23 @@
       "properties": {
         "exposure": {
           "$ref": "#/$defs/SourceExposure"
+        },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"

@@ -1824,6 +1824,24 @@
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
         },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
         "tool_exposure": {
           "type": "object",
           "additionalProperties": {
@@ -30804,6 +30822,16 @@
         "desired_enabled": {
           "type": "boolean"
         },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRootPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "effective_ref": {
           "anyOf": [
             {
@@ -30946,6 +30974,22 @@
         "collision"
       ]
     },
+    "PluginRootPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "code_mode": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "code_mode"
+      ]
+    },
     "PluginPackageLayer": {
       "type": "object",
       "properties": {
@@ -30954,6 +30998,16 @@
           "type": [
             "boolean",
             "null"
+          ]
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRootPolicy"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "disabled_resources": {
@@ -34457,6 +34511,10 @@
     "AgentPluginChoice": {
       "type": "object",
       "properties": {
+        "code_mode": {
+          "type": "boolean",
+          "default": false
+        },
         "binding": {
           "type": "string"
         },
@@ -34976,6 +35034,18 @@
             "type": "string"
           }
         },
+        "code_mode_plugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "paused_code_native": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "icon": {
           "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
           "type": [
@@ -35083,14 +35153,14 @@
         "native": {
           "type": "object",
           "additionalProperties": {
-            "type": "boolean"
+            "$ref": "#/$defs/SourceExposure"
           },
           "default": {}
         },
         "mcp": {
           "type": "object",
           "additionalProperties": {
-            "type": "boolean"
+            "$ref": "#/$defs/SourceExposure"
           },
           "default": {}
         },
@@ -35111,7 +35181,7 @@
         "plugins": {
           "type": "object",
           "additionalProperties": {
-            "type": "boolean"
+            "$ref": "#/$defs/SourceExposure"
           },
           "default": {}
         },
@@ -35120,7 +35190,7 @@
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
-              "type": "boolean"
+              "$ref": "#/$defs/SourceExposure"
             }
           },
           "default": {}

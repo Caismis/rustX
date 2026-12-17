@@ -1296,7 +1296,7 @@ fn frozen_extensions(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
+async fn ext256_named_role_inherits_time_unless_explicitly_overridden() {
     let lab = Lab::new();
     write_config_with_root_extensions(
         &lab,
@@ -1341,39 +1341,15 @@ async fn ext256_root_extension_configuration_never_reaches_a_named_role() {
         "the root's disabled Background never narrows the child either"
     );
 
-    let silent_frozen = frozen_extensions(&resources, "research");
-    assert!(!silent_frozen.agent_status().unwrap().time.enabled);
-
-    let root_projection = EffectivePlugins::project(&runtime.native_extensions());
+    let inherited = frozen_extensions(&resources, "research");
+    assert_eq!(inherited.agent_status().unwrap().time, root.time);
+    let projected = EffectivePlugins::project(&inherited);
     assert_eq!(
-        root_projection
-            .agent_status
-            .expect("the root composes Agent Status")
-            .time
-            .timezone,
+        projected.agent_status.unwrap().time.timezone,
         Some(chrono_tz::America::New_York)
     );
-    for child in [
-        frozen_extensions(&resources, "explore"),
-        silent_frozen.clone(),
-    ] {
-        let projected = EffectivePlugins::project(&child);
-        assert_ne!(
-            projected, root_projection,
-            "a child projection is never the root's composition"
-        );
-        let Some(status) = projected.agent_status else {
-            continue;
-        };
-        assert_eq!(
-            status.time.timezone, None,
-            "the root's frozen timezone never appears in a child projection"
-        );
-        assert!(
-            status.background.enabled,
-            "nor does the root's disabled Background"
-        );
-    }
+    let explicit = EffectivePlugins::project(&frozen_extensions(&resources, "explore"));
+    assert_eq!(explicit.agent_status.unwrap().time.timezone, None);
 
     product.shutdown().await.unwrap();
 }

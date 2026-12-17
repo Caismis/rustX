@@ -31,6 +31,8 @@ pub struct AgentHookChoice {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentPluginChoice {
+    #[serde(default)]
+    pub code_mode: bool,
     pub binding: String,
     pub enabled: bool,
     pub workspace: bool,
@@ -49,7 +51,7 @@ impl AgentResourceChoices {
             .map(|rule| AgentHookChoice {
                 id: crate::runtime::hooks::lifecycle::scoped_id(rule),
                 workspace: rule.workspace,
-                enabled: rule.enabled,
+                enabled: super::super::agent_resources::selection::root_hook(config, rule),
             })
             .collect();
         let main = inventory.main.as_ref();
@@ -89,7 +91,9 @@ impl AgentResourceChoices {
                     binding: provenance.binding.to_string(),
                     workspace: provenance.reference.source.scope
                         == rustx_types::plugins::PluginSourceScope::Workspace,
-                    enabled: selected_skill || selected_server || !hooks.is_empty(),
+                    code_mode: plugin.root.code_mode,
+                    enabled: plugin.root.enabled
+                        && (selected_skill || selected_server || !hooks.is_empty()),
                     skills: plugin
                         .descriptor
                         .skills

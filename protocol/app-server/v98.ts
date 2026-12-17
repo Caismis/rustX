@@ -11687,6 +11687,15 @@ export interface ModelLayer {
 export interface SourcePolicyDocument {
   exposure: SourceExposure;
   selection: SourceToolSelection;
+  /**
+   * Explicit resource access remains independent of subsequent tool edits.
+   */
+  resources?: boolean | null;
+  /**
+   * A paused source remembers its script restriction across sessions.
+   */
+  resume_code_mode?: boolean;
+  resume_code_tools?: string[];
   tool_exposure?: {
     [k: string]: SourceExposure;
   };
@@ -11700,11 +11709,20 @@ export interface PluginPackageLayer {
    * Omitted for Workspace exclusions on an inherited User binding.
    */
   enabled?: boolean | null;
+  root?: PluginRootPolicy | null;
   disabled_resources?: string[];
   reference?: PluginSourceSelector | null;
   mcp?: {
     [k: string]: PluginMcpPolicy;
   };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRootPolicy".
+ */
+export interface PluginRootPolicy {
+  enabled: boolean;
+  code_mode: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11807,6 +11825,8 @@ export interface NamedAgentProfileDocument {
   exceptions?: AgentExceptions | null;
   hooks?: string[];
   plugins?: string[];
+  code_mode_plugins?: string[];
+  paused_code_native?: string[];
   /**
    * Presentation-only Iconify identifier (for example `lucide:shield-check`).
    */
@@ -11859,10 +11879,10 @@ export interface AgentInheritance {
  */
 export interface AgentExceptions {
   native?: {
-    [k: string]: boolean;
+    [k: string]: SourceExposure;
   };
   mcp?: {
-    [k: string]: boolean;
+    [k: string]: SourceExposure;
   };
   skills?: {
     [k: string]: boolean;
@@ -11871,11 +11891,11 @@ export interface AgentExceptions {
     [k: string]: boolean;
   };
   plugins?: {
-    [k: string]: boolean;
+    [k: string]: SourceExposure;
   };
   mcp_tools?: {
     [k: string]: {
-      [k: string]: boolean;
+      [k: string]: SourceExposure;
     };
   };
 }
@@ -21566,6 +21586,7 @@ export interface PluginInventoryEntry {
   relationship: PluginRelationship;
   shadowed_scopes: PluginBindingScope[];
   desired_enabled: boolean;
+  root?: PluginRootPolicy | null;
   effective_ref?: PluginRef | null;
   authored?: PluginPackageLayer | null;
   local_override?: SessionPluginOverride | null;
@@ -22271,6 +22292,7 @@ export interface AgentHookChoice {
  * via the `definition` "AgentPluginChoice".
  */
 export interface AgentPluginChoice {
+  code_mode?: boolean;
   binding: string;
   enabled: boolean;
   workspace: boolean;

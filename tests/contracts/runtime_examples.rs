@@ -290,6 +290,7 @@ fn plug641_p7_documented_example_loads_and_routes() {
             exposure: SourceExposure::Direct,
             selection: SourceToolSelection::Exact(tools),
             tool_exposure,
+            ..
         },
     )) = selectors.first_key_value()
     else {

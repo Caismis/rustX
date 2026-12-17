@@ -2035,9 +2035,9 @@
         "../mcp/mcpCss",
         "./ResourceAvailability",
         "./SourcePolicyFields",
+        "./sourcePolicy",
         "@/components/ui/button",
-        "@/components/ui/switch",
-        "react"
+        "@/components/ui/switch"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
@@ -2078,7 +2078,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "28258406d9d722d2bd12f320ed1efc755637ceff47a8485a33e39b399cdab8af"
+      "local_sha256": "1b40d79ff5d8b8bea0682ee0772c461f03a31b1524d3aa64c92554b963affa3c"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -3339,7 +3339,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "4249fe12ab3a14b1f94b365d883c99596af7eece30536285c33c940f3a8885bb"
+      "local_sha256": "52de0f65ce287421e873cae721ab9ec17e886eb4b23ce7b663a3751b0179dce4"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

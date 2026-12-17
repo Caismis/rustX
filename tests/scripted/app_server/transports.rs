@@ -3474,7 +3474,7 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
 async fn t16_t17_websocket_frame_handoff_precedes_physical_write_failure() {
     use tokio::io::AsyncWriteExt;
     use tokio_tungstenite::tungstenite::protocol::Role;
-    bounded(async {
+    Box::pin(bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         let connection = AppServerConnection::new(f.host.clone());
         super::protocol::initialize(&connection).await;
@@ -3540,7 +3540,7 @@ async fn t16_t17_websocket_frame_handoff_precedes_physical_write_failure() {
         drop(socket);
         connection.close();
         f.close().await;
-    })
+    }))
     .await;
 }
 

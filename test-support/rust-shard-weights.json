@@ -808,7 +808,7 @@
   "definitions::an_explicit_ask_user_selection_is_admitted_for_a_child": 2.438,
   "definitions::an_unavailable_source_cannot_hide_a_later_invalid_selector": 0.497,
   "definitions::ext256_extension_settings_are_part_of_a_role_identity": 2.29,
-  "definitions::ext256_root_extension_configuration_never_reaches_a_named_role": 2.438,
+  "definitions::ext256_named_role_inherits_time_unless_explicitly_overridden": 2.438,
   "definitions::invalid_agent_names_are_rejected_deterministically": 0.497,
   "definitions::model_semantics_inherit_the_invoking_attempt_or_freeze_the_explicit_selection": 2.29,
   "definitions::only_named_catalog_definitions_are_admitted": 2.438,

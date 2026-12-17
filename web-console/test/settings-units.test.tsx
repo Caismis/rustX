@@ -382,7 +382,7 @@ it('loads only the explicitly requested Named Agent catalog and disables a last 
   fireEvent.click(await card.findByRole('switch', { name: `${id} · measure` }));
   fireEvent.click(screen.getAllByRole('button', { name: /^Save$/ }).find(button => button.closest('[data-settings-footer]'))!);
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { tools: { sources: {
-    [id]: { exposure: 'disabled', selection: ['measure'] },
+    [id]: { exposure: 'disabled', resume_code_mode: true, selection: ['measure'] },
   } } } }, 'agent-r1'));
 });
 
@@ -862,7 +862,7 @@ it('stages exceptions, removes missing grants and snapshots only the group switc
   };
   const inherit = { native: true, mcp: true, skills: true, plugins: true, hooks: true };
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
-    authored: { inherit, exceptions: { plugins: { stale: false }, hooks: { 'workspace:check': true } } } } }];
+    authored: { inherit, exceptions: { plugins: { stale: 'disabled' }, hooks: { 'workspace:check': true } } } } }];
   const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
     onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
   fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
@@ -881,7 +881,7 @@ it('stages exceptions, removes missing grants and snapshots only the group switc
   expect(writes).not.toHaveBeenCalled();
   fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: {
-    inherit: { ...inherit, hooks: false }, hooks: ['user:audit', 'workspace:check'], exceptions: { plugins: { docs: false } },
+    inherit: { ...inherit, hooks: false }, hooks: ['user:audit', 'workspace:check'], exceptions: { plugins: { docs: 'disabled' } },
   } }, 'r1'));
 });
 
@@ -930,14 +930,14 @@ it('keeps only the selected MCP tool’s exposure when leaving all tools', async
   fireEvent.change(screen.getByLabelText('Tool name'), { target: { value: 'inspect' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add tool' }));
   expect(change).toHaveBeenCalledWith({ tools: { sources: { docs: {
-    exposure: 'direct', selection: ['inspect'], tool_exposure: { inspect: 'code_mode' },
+    exposure: 'direct', resources: true, selection: ['inspect'], tool_exposure: { inspect: 'code_mode' },
   } } } });
 });
 
 it('restores a missing MCP tool selected by an exception after detaching', async () => {
   const source = workspaceSource();
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/agent.toml', revision: 'r1',
-    authored: { inherit: { mcp: true }, exceptions: { mcp_tools: { gone: { log: true } } } } } }];
+    authored: { inherit: { mcp: true }, exceptions: { mcp_tools: { gone: { log: 'direct' } } } } } }];
   const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
     onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
   fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
@@ -958,4 +958,21 @@ it('removes a single managed Python grant without clearing other sources', () =>
   render(<AgentResources source={cfg3Source()} scope="user" active={false} disabled={false} value={value} change={change} />);
   fireEvent.click(screen.getByRole('button', { name: 'Remove python:plot on save' }));
   expect(change).toHaveBeenCalledWith({ tools: { sources: { 'python:math': policy, docs: policy } } });
+});
+
+it('keeps resource reads and restores a script-only tool after reopening a subagent', () => {
+  const change = vi.fn();
+  const initial = { exposure: 'direct' as const, selection: ['write'] as [string], resources: true,
+    tool_exposure: { write: 'code_mode' as const } };
+  const click = (policy: typeof initial) => {
+    const view = render(<Server item={{ id: 'docs', root: false }} panel={{ source: cfg3Source(), scope: 'user',
+      active: false, disabled: false, value: { tools: { sources: { docs: policy } } }, change }} query="" setRules={noop} />);
+    fireEvent.click(screen.getByRole('button', { name: 'docs' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'docs · write' }));
+    view.unmount();
+    return JSON.parse(JSON.stringify(change.mock.calls.at(-1)?.[0])).tools.sources.docs;
+  };
+  const paused = click(initial);
+  expect(paused).toMatchObject({ exposure: 'direct', resources: true, tool_exposure: { write: 'disabled' } });
+  expect(click(paused)).toEqual(initial);
 });

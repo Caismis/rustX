@@ -1,3 +1,4 @@
+import { selectTools, setExposure, toggleSource } from '../shared/sourcePolicy';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRightIcon, WaypointsIcon, XIcon } from 'lucide-react';
 import type { SourceExposure, SourcePolicyDocument } from '../../../../../protocol/app-server/v98';
@@ -24,9 +25,21 @@ export function RuleChoice({ label, root, value, change }: {
     ]} onChange={next => change(next === 'inherit' ? undefined : next === 'on')} />;
 }
 
-export function Exposure({ name, value, change }: { name: string; value?: SourceExposure; change: (next: SourceExposure) => void }) {
+export function RouteChoice({ label, root, value, change }: {
+  label: string; root?: SourceExposure; value?: SourceExposure; change: (next?: SourceExposure) => void;
+}) {
   const tx = useTranslation();
-  return <Choice<SourceExposure> hideLabel label={tx('settings:tools-page.exposure', { name })} value={value ?? 'direct'}
+  return <Choice<SourceExposure | 'inherit'> hideLabel label={label} value={value ?? 'inherit'} options={[
+    ['inherit', tx('resources:subagents.grants.follow', { p0: tx(`resources:source-policy.${root ?? 'disabled'}`) })],
+    ['direct', tx('resources:subagents.grants.always-on')],
+    ['code_mode', tx('resources:source-policy.only-code')],
+    ['disabled', tx('resources:subagents.grants.always-off')],
+  ]} onChange={next => change(next === 'inherit' ? undefined : next)} />;
+}
+
+export function Exposure({ name, value, change, disabled }: { disabled?: boolean; name: string; value?: SourceExposure; change: (next: SourceExposure) => void }) {
+  const tx = useTranslation();
+  return <Choice<SourceExposure> disabled={disabled} hideLabel label={tx('settings:tools-page.exposure', { name })} value={value ?? 'direct'}
     options={(['direct', 'code_mode', 'disabled'] as const).map(mode => [mode, tx(`resources:source-policy.${mode}`)] as const)} onChange={change} />;
 }
 
@@ -54,27 +67,35 @@ export function Server({ item, panel, rules, setRules, query }: {
   const search = rules && !matches(query, id) ? query : '';
   const visible = [...names].filter(name => matches(search, name));
   if (search && !visible.length) return null;
-  const override = (name: string, next?: boolean) => {
+  const override = (name: string, next?: SourceExposure) => {
     const tools = setKey(toolRules, name, next);
     setRules({ ...rules, mcp_tools: setKey(rules?.mcp_tools, id, Object.keys(tools).length ? tools : undefined) });
   };
   const toggle = (name: string, checked: boolean) => {
-    if (rules) return override(name, checked);
+    if (rules) return override(name, checked ? 'direct' : 'disabled');
     const next = { ...policy };
+    const paused = new Set(policy.resume_code_tools);
+    const restore = checked && paused.has(name) ? 'code_mode' : undefined;
+    if (!checked && (policy.tool_exposure?.[name] ?? policy.exposure) === 'code_mode') paused.add(name);
+    else paused.delete(name);
+    if (paused.size) next.resume_code_tools = [...paused];
+    else delete next.resume_code_tools;
     if (policy.selection === 'all') {
       if (exactDraft) {
         const exposure = policy.tool_exposure?.[name];
-        return save({ ...policy, selection: [name], tool_exposure: exposure && on(exposure) ? { [name]: exposure } : {} });
+        return save({ ...selectTools(policy, [name]), tool_exposure: exposure && on(exposure) ? { [name]: exposure } : {} });
       }
-      next.tool_exposure = setKey(policy.tool_exposure, name, checked ? undefined : 'disabled');
+      next.tool_exposure = setKey(policy.tool_exposure, name, checked ? restore : 'disabled');
     } else {
       const remaining = new Set(exact);
       if (checked) remaining.add(name);
       else remaining.delete(name);
       const [first, ...rest] = remaining;
-      if (!first) return save({ ...policy, exposure: 'disabled' });
+      if (!first) return save(policy.resources
+        ? { ...next, tool_exposure: setKey(policy.tool_exposure, name, 'disabled') }
+        : toggleSource(policy, false));
       next.selection = [first, ...rest];
-      next.tool_exposure = setKey(policy.tool_exposure, name);
+      next.tool_exposure = setKey(policy.tool_exposure, name, restore);
     }
     save(next);
   };
@@ -84,10 +105,11 @@ export function Server({ item, panel, rules, setRules, query }: {
   };
   const removeTool = (name: string) => {
     const tool_exposure = setKey(policy.tool_exposure, name);
-    if (policy.selection === 'all') return save({ ...policy, tool_exposure });
+    const resume_code_tools = policy.resume_code_tools?.filter(tool => tool !== name);
+    if (policy.selection === 'all') return save({ ...policy, tool_exposure, resume_code_tools });
     const [first, ...others] = exact.filter(tool => tool !== name);
     if (!first) return removePolicy();
-    save({ ...policy, tool_exposure, selection: [first, ...others] });
+    save({ ...policy, tool_exposure, resume_code_tools, selection: [first, ...others] });
   };
   const active = on(policy.exposure);
   const expanded = open || !!search || !!rules && query === id;
@@ -99,21 +121,25 @@ export function Server({ item, panel, rules, setRules, query }: {
       <CollapsibleTrigger render={<Button variant="ghost" type="button" className="min-w-0 h-auto px-1 flex-1 justify-start text-left whitespace-normal wrap-anywhere" />}>
         <WaypointsIcon />{id}<ChevronRightIcon className="ml-auto in-aria-expanded:rotate-90" />
       </CollapsibleTrigger>
-      {rules ? <RuleChoice label={id} root={item.root} value={rules.mcp?.[id]} change={next => setRules({ ...rules, mcp: setKey(rules.mcp, id, next) })} />
-        : <Switch aria-label={id} disabled={disabled} checked={active} onCheckedChange={checked => save({ ...policy, exposure: checked ? 'direct' : 'disabled' })} />}
+      {rules ? <RouteChoice label={id} root={policy.exposure} value={rules.mcp?.[id]} change={next => setRules({ ...rules, mcp: setKey(rules.mcp, id, next) })} />
+        : <Switch aria-label={id} disabled={disabled} checked={active} onCheckedChange={checked => save(toggleSource(policy, checked))} />}
     </div>
     <CollapsiblePanel>
       <div className="grid gap-2 min-w-0 rounded-lg bg-muted p-3">
         {!rules && <div className={row}>
-          <Exposure name={id} value={policy.exposure} change={exposure => save({ ...policy, exposure })} />
-          <Choice label={tx('settings:controls.selection')} value={exactDraft || exact.length ? 'exact' : 'all'}
+          <Exposure disabled={disabled} name={id} value={policy.exposure} change={exposure => save(setExposure(policy, exposure))} />
+          <label className="flex items-center gap-2">{tx('resources:source-policy.resources')}
+            <Switch disabled={disabled} checked={policy.resources ?? policy.selection === 'all'}
+              onCheckedChange={resources => save({ ...policy, resources })} />
+          </label>
+          <Choice disabled={disabled} label={tx('settings:controls.selection')} value={exactDraft || exact.length ? 'exact' : 'all'}
             options={[['all', tx('resources:source-policy.all')], ['exact', tx('resources:mcp.selected-tools')]]}
             onChange={mode => {
               setChoosingExact(mode === 'exact' && !exact.length);
-              if (mode === 'all') save({ ...policy, selection: 'all' });
+              if (mode === 'all') save(selectTools(policy, 'all'));
             }} />
           {exactDraft && <span className="text-xs text-muted-foreground">{tx('resources:source-policy.exact-draft')}</span>}
-          {value.tools?.sources?.[id] && <Button type="button" size="sm" variant="outline" onClick={removePolicy}>{tx('resources:source-policy.remove')}</Button>}
+          {value.tools?.sources?.[id] && <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={removePolicy}>{tx('resources:source-policy.remove')}</Button>}
           {openPermissions && owner && <Button type="button" size="sm" variant="outline" onClick={() => openPermissions(id, owner)}>{tx('resources:mcp.permissions')}</Button>}
           {!active && <span className="text-xs text-muted-foreground">{tx('resources:subagents.grants.paused')}</span>}
         </div>}
@@ -136,9 +162,9 @@ export function Server({ item, panel, rules, setRules, query }: {
             {missing && <span className="text-xs text-warning-foreground">{tx('resources:subagents.grants.missing')}</span>}
             {missing && !rules ? <Button type="button" disabled={disabled} variant="ghost" size="icon-sm"
               aria-label={tx('resources:subagents.grants.remove', { p0: label })} onClick={() => removeTool(name)}><XIcon /></Button>
-              : rules ? <RuleChoice label={label} root={active && checked} value={toolRules?.[name]} change={next => override(name, next)} />
+              : rules ? <RouteChoice label={label} root={active && checked ? policy.tool_exposure?.[name] ?? policy.exposure : 'disabled'} value={toolRules?.[name]} change={next => override(name, next)} />
               : <>
-                {checked && <Choice<SourceExposure | ''> hideLabel label={tx('settings:tools-page.exposure', { name })}
+                {checked && <Choice<SourceExposure | ''> disabled={disabled} hideLabel label={tx('settings:tools-page.exposure', { name })}
                   value={policy.tool_exposure?.[name] ?? ''} options={[
                     ['', tx('settings:tools-page.follow', { value: tx(`resources:source-policy.${policy.exposure}`) })],
                     ['direct', tx('resources:source-policy.direct')], ['code_mode', tx('resources:source-policy.code_mode')],

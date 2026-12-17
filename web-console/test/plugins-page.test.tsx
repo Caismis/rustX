@@ -54,7 +54,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
     if (op.method !== 'configuration/sourceWrite') return;
     const { mutation } = op.params;
     if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_package' && entry) {
-      const change = { desired_enabled: mutation.mutation.authored?.enabled ?? false, authored: mutation.mutation.authored };
+      const change = { root: mutation.mutation.authored?.root, desired_enabled: mutation.mutation.authored?.root?.enabled ?? mutation.mutation.authored?.enabled ?? false, authored: mutation.mutation.authored };
       if (mutation.mutation.binding === 'drawing') other = { ...other, ...change };
       else {
         await hold;
@@ -76,7 +76,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
     const paused = authored?.disabled_resources?.includes('package');
     const effective = paused ? undefined : authored?.enabled ? authored.reference ? reference : undefined : authored?.enabled === false ? undefined : entry?.effective_ref;
     const row = scope === 'workspace' && entry ? { ...entry, installation: undefined, installation_revision: undefined, authored,
-      effective_ref: effective, desired_enabled: !paused && (authored?.enabled ?? entry.desired_enabled), owner: authored?.enabled != null ? 'workspace' as const : entry.owner,
+      effective_ref: effective, root: authored?.root ?? entry.root, desired_enabled: !paused && (authored?.root?.enabled ?? authored?.enabled ?? entry.desired_enabled), owner: authored?.enabled != null ? 'workspace' as const : entry.owner,
       relationship: paused ? 'disabled' as const : authored?.enabled != null ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
         : globalEnabled ? 'override' as const : 'owned' as const : globalEnabled ? 'inherited' as const : 'unbound' as const } : entry;
     const data: PluginInventoryPage['data'] = section === 'references' && entry ? [{ kind: 'reference', item: reference }]
@@ -180,7 +180,7 @@ it.each([false, true])('projects the last plugin click while the first receipt i
   release();
   await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
   expect(writes()).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: true, root: { enabled: false } } } } },
     ...third ? [] : [{ expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } }],
   ]);
   expect(screen.getByText(third ? 'Disabled' : 'Enabled')).toBeTruthy();
@@ -275,7 +275,7 @@ it('routes Workspace edits through the selected Host and restores the inherited 
   const writes = workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write');
   expect(writes).toMatchObject([
     ['B', 'ws://fixture.invalid/', { scope: { authorityId: 'fixture-host' }, native: 'fixture-native', expected_directory: '/workspace/B',
-      expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { disabled_resources: ['package'] } } } }],
+      expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { root: { enabled: false, code_mode: false } } } } }],
     ['B', 'ws://fixture.invalid/', { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: null } } }],
   ]);
   await action('Manage global installation');
@@ -296,7 +296,7 @@ it.each([true, false])('binds the Global installation when enabling in Workspace
   fireEvent.click(button('Enable in this workspace'));
   const write = () => workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write').at(-1)?.[2];
   if (globalEnabled) {
-    await waitFor(() => expect(write()).toHaveProperty('mutation.mutation.authored', null));
+    await waitFor(() => expect(write()).toHaveProperty('mutation.mutation.authored.root.enabled', true));
     await screen.findByText('Inherited', { exact: true });
     return;
   }
@@ -422,7 +422,7 @@ it.each([false, true])('reconciles a committed disable before sending the queued
   act(() => subject.publish({ connection: 'connected', generation: subject.state.generation + 1 }));
   await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
   expect(subject.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: true, root: { enabled: false } } } } },
     { expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } },
   ]);
 });
@@ -436,7 +436,7 @@ it('accepts another toggle on the acknowledged revision during a slow catalog re
   expect(button('Enable globally').hasAttribute('data-disabled')).toBe(false);
   fireEvent.click(button('Enable globally'));
   expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: true, root: { enabled: false } } } } },
     { expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } },
   ]);
   await act(async () => { release(); });
@@ -466,7 +466,7 @@ it('keeps per-resource overrides across package switches on the list', async () 
   await waitFor(() => expect(button('Disable globally · CAD helper').hasAttribute('data-disabled')).toBe(false));
   fireEvent.click(button('Disable globally · CAD helper'));
   await waitFor(() => expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []).at(-1))
-    .toMatchObject({ mutation: { mutation: { authored: { enabled: false, disabled_resources: ['agent:agent','hook:hook','workflow:workflow'] } } } }));
+    .toMatchObject({ mutation: { mutation: { authored: { enabled: true, root: { enabled: false }, disabled_resources: ['agent:agent','hook:hook','workflow:workflow'] } } } }));
 });
 
 it('restores Code Mode and exact tool selection when toggling an MCP server', async () => {
@@ -548,7 +548,9 @@ it('keeps only local exclusions when pausing and resuming an inherited package',
   expect(server().getAttribute('aria-checked')).toBe('false');
   expect(screen.getByRole('switch', { name: 'cad:check' }).getAttribute('aria-checked')).toBe('false');
   expect(workspace.mock.calls.flatMap(([, , op]) => op.kind === 'plugin_write' ? [op.mutation] : []))
-    .toEqual([['mcp:tools'], ['mcp:tools', 'package'], ['mcp:tools']].map(disabled_resources => ({
-      kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored: { disabled_resources } },
+    .toEqual([undefined, false, true].map(enabled => ({
+      kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored: {
+        disabled_resources: ['mcp:tools'], ...(enabled !== undefined && { root: { enabled, code_mode: false } }),
+      } },
     })));
 });

@@ -178,6 +178,9 @@ fn policy(label: &str) -> SourcePolicyDocument {
         } else {
             SourceToolSelection::All
         },
+        resources: None,
+        resume_code_mode: false,
+        resume_code_tools: std::collections::BTreeSet::new(),
         tool_exposure: [(slow, Disabled)].into(),
     };
     if let Some(value) = override_echo {
@@ -483,6 +486,9 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
                     exposure,
                     selection: SourceToolSelection::exact(vec![RAW_TOOL.into(), "stale".into()])
                         .unwrap(),
+                    resources: None,
+                    resume_code_mode: false,
+                    resume_code_tools: std::collections::BTreeSet::new(),
                     tool_exposure: std::collections::BTreeMap::default(),
                 },
             );

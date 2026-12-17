@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import type { SourcePolicyDocument, SourceSettings, SourceScope, WorkflowToolChoice } from '../../../../../protocol/app-server/v98';
 import { mcpCss } from '../mcp/mcpCss';
-import { useRef } from 'react';
+import { toggleSource } from './sourcePolicy';
 import { Switch } from '@/components/ui/switch';
 import { Modal } from '../../../presentation/primitives/Modal';
 
@@ -48,7 +48,6 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
   const scopeLabel = (owner: SourceScope) => tx(owner === 'user' ? 'resources:scope.global' : 'resources:scope.workspace');
   const policy = (unit.draft ? unit.displayed : authored ?? effective) ?? disabledSourcePolicy;
   const enabled = policy.exposure !== 'disabled';
-  const lastExposure = useRef<Exclude<SourcePolicyDocument['exposure'], 'disabled'>>('direct');
   const reset = unit.authoredPresent && (
     <Button type="button" variant={serverPage ? "ghost" : "outline"} size="sm" disabled={blocked} onClick={() => unit.submit(true)}>
       {tx(scope === 'workspace' ? 'resources:source-policy.inherit' : 'resources:source-policy.remove')}
@@ -84,10 +83,7 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
   return <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5" aria-busy={saving}>
     <Switch aria-label={tx('settings:catalog.enable', { name: id })} checked={enabled}
       disabled={blocked || saving || (!enabled && quick.valid === false)}
-      onCheckedChange={checked => {
-        if (policy.exposure !== 'disabled') lastExposure.current = policy.exposure;
-        unit.apply({ ...policy, exposure: checked ? lastExposure.current : 'disabled' });
-      }} />
+      onCheckedChange={checked => unit.apply(toggleSource(policy, checked))} />
     {quick.open ? <Modal open title={id} closeLabel={tx('workflows:dialog.close')} onClose={quick.close}>
       {fields}{feedback}
     </Modal> : feedback}

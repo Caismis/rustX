@@ -3693,6 +3693,9 @@ mod mcp_race_tests {
         let code_mode = SourcePolicyDocument {
             exposure: SourceExposure::CodeMode,
             selection: crate::capabilities::selection::SourceToolSelection::All,
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: std::collections::BTreeMap::default(),
         };
         policies.insert(first.clone(), code_mode.clone());
@@ -3790,12 +3793,12 @@ mod mcp_race_tests {
                 eager.clone(),
                 SourcePolicyDocument {
                     exposure: SourceExposure::CodeMode,
-                    selection: SourceToolSelection::All,
                     tool_exposure: [
                         (first.echo(), SourceExposure::Direct),
                         (first.pulse(), SourceExposure::Disabled),
                     ]
                     .into(),
+                    ..SourcePolicyDocument::DIRECT_ALL
                 },
             );
             tools.sources.insert(
@@ -3803,7 +3806,7 @@ mod mcp_race_tests {
                 SourcePolicyDocument {
                     exposure: SourceExposure::CodeMode,
                     selection: SourceToolSelection::exact(vec![second.echo()]).unwrap(),
-                    tool_exposure: std::collections::BTreeMap::default(),
+                    ..SourcePolicyDocument::DIRECT_ALL
                 },
             );
             inputs.source_demand.sources = tools.preparation_sources().cloned().collect();
@@ -3887,6 +3890,9 @@ mod mcp_race_tests {
         let policy = |names| SourcePolicyDocument {
             exposure: SourceExposure::Direct,
             selection: SourceToolSelection::exact(names).unwrap(),
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: std::collections::BTreeMap::default(),
         };
         let profile = &mut inputs.agent_activation.profile.tools.sources;

@@ -228,6 +228,9 @@ fn coordinator(
         SourcePolicyDocument {
             exposure,
             selection: SourceToolSelection::All,
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: std::collections::BTreeMap::default(),
         },
     );

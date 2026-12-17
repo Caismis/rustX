@@ -93,26 +93,33 @@ hooks = false
 plugins = true
 
 [exceptions.native]
-edit = false
-grep = true
+edit = "disabled"
+grep = "direct"
 
 [exceptions.mcp_tools.github]
-merge = false
+merge = "code_mode"
 
 [exceptions.plugins]
-cad = false
+cad = "disabled"
 ```
 
-In an inherited group, `true` always selects the item and `false` excludes it.
+Native, MCP server, MCP tool and plugin exceptions use `direct`, `code_mode` or
+`disabled`. Skills and hooks use `true` or `false`. A script-only grant stays
+unavailable in direct mode. Turning Code Mode on makes it usable again.
 Remove the entry to follow Root again. An exclusion in `exceptions.mcp` takes
 priority over per-tool exceptions. Enabling one tool on an unselected server
 grants only that tool. Execution policies and approvals still apply.
 
 Independent groups use `tools.native`, `tools.sources`, `skills`, `hooks` and
 `plugins`. Hook IDs include their owner, such as `workspace:lint`. The child can
-run enabled pre-tool, post-tool and stop hooks. The parent checks their grants.
+select pre-tool, post-tool and stop hooks independently of Root. The parent
+checks their grants. Workspace review still applies to child-only hooks.
 A plugin switch selects a binding by name. The plugin contributes its MCP
 servers, skills and eligible hooks. It cannot grant delegation or workflow invocation.
+List selected bindings in `code_mode_plugins` to restrict their MCP calls to scripts.
+The plugin page switch changes `plugin_packages.<binding>.root.enabled`.
+The package binding must still be authorized and enabled. Its `root.code_mode`
+restricts MCP and workflow calls while preserving skill and hook selections.
 
 User profiles select user resources. Workspace profiles can also select project
 resources. When a workspace definition shadows a user resource, the user
@@ -129,7 +136,7 @@ applicable Deny still blocks access.
 selects the admitted Profile. Launch arguments cannot change the model, tools,
 exposure, or permissions. Follow-up messages cannot change those settings either.
 For a Workflow Agent, each absent override inherits that dimension from its
-selected Profile. A supplied selection replaces that dimension. An explicit
+selected Profile. A supplied tool or skill selection can only narrow that dimension. An explicit
 empty selection clears it where allowed. Child settings cannot enable Goal,
 Scheduler, delegation, or Workflow invocation.
 

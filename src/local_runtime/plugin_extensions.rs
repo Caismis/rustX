@@ -118,13 +118,19 @@ impl PluginBindingSet {
             location,
         } in self.mounted(catalogs, PluginResourceKind::Workflow)
         {
+            if !package.root.enabled {
+                continue;
+            }
             let id = WorkflowId::parse(&resource.identity).map_err(|e| e.to_string())?;
             if workflows.locations.contains_key(&id) {
                 return Err(format!("Plugin workflow conflicts with {id}"));
             }
             let bytes = resource.contents.as_bytes();
-            let doc = workflow_resources::parse_source(&id, &location.path, bytes)
+            let mut doc = workflow_resources::parse_source(&id, &location.path, bytes)
                 .map_err(|e| e.to_string())?;
+            if package.root.code_mode {
+                doc.exposure = Some(crate::capabilities::selection::ToolExposure::CodeMode);
+            }
             let program = workflow_resources::compile_document(
                 &id,
                 &location.path,
@@ -179,7 +185,7 @@ impl PluginBindingSet {
                 location,
                 valid,
             });
-            if valid && !context.config.agent.agents.contains(&name) {
+            if package.root.enabled && valid && !context.config.agent.agents.contains(&name) {
                 names.push(name);
             }
         }

@@ -674,6 +674,9 @@ mod tests {
         let policy = |exposure, selection| SourcePolicyDocument {
             exposure,
             selection,
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: std::collections::BTreeMap::default(),
         };
         for (selection, expected) in [

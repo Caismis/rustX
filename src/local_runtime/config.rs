@@ -40,6 +40,10 @@ use crate::tools::types::ToolInvocationPolicy;
 pub struct CurrentRuntimeConfig {
     #[serde(skip)]
     pub(crate) hook_workspace: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) child_only_hooks: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) root_plugins: BTreeMap<String, super::plugin_resources::PluginRootPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<crate::runtime::hooks::HookRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -128,12 +132,13 @@ pub struct AgentInheritance {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentExceptions {
-    pub native: BTreeMap<String, bool>,
-    pub mcp: BTreeMap<String, bool>,
+    pub native: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
+    pub mcp: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
     pub skills: BTreeMap<String, bool>,
     pub hooks: BTreeMap<String, bool>,
-    pub plugins: BTreeMap<String, bool>,
-    pub mcp_tools: BTreeMap<String, BTreeMap<String, bool>>,
+    pub plugins: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
+    pub mcp_tools:
+        BTreeMap<String, BTreeMap<String, crate::capabilities::selection::SourceExposure>>,
 }
 
 macro_rules! agent_profile_document {
@@ -241,6 +246,10 @@ agent_profile_document!(
         pub hooks: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub plugins: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub code_mode_plugins: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub paused_code_native: Vec<String>,
         /// Presentation-only Iconify identifier (for example `lucide:shield-check`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(max = 128))]
@@ -518,6 +527,8 @@ impl CurrentRuntimeConfig {
             model_timeout_policy: ModelTimeoutPolicyDocument::default(),
             tool_deadline_policy: ToolDeadlinePolicyDocument::default(),
             hook_workspace: None,
+            child_only_hooks: std::collections::BTreeSet::new(),
+            root_plugins: BTreeMap::new(),
             hooks: Vec::new(),
             hook_grants: Vec::new(),
             phase_budget_seconds: BTreeMap::new(),

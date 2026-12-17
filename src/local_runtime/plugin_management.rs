@@ -151,6 +151,8 @@ pub struct PluginInventoryEntry {
     pub relationship: PluginRelationship,
     pub shadowed_scopes: Vec<PluginBindingScope>,
     pub desired_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<super::plugin_resources::PluginRootPolicy>,
     pub effective_ref: Option<PluginRef>,
     pub authored: Option<PluginPackageLayer>,
     pub local_override: Option<SessionPluginOverride>,
@@ -255,7 +257,7 @@ pub enum PluginComponent {
         raw_server: String,
         transport: PluginTransport,
         runs_on: PluginMachine,
-        selection: Option<SourcePolicyDocument>,
+        selection: Option<Box<SourcePolicyDocument>>,
         selection_mode: Option<PluginSelectionMode>,
         preparation: PluginPreparation,
         preparation_diagnostic: Option<String>,
@@ -303,7 +305,7 @@ struct AdoptedPluginObservation {
 
 #[derive(Clone, PartialEq)]
 enum AdoptedPlugin {
-    Enabled(PluginRef),
+    Enabled(PluginRef, super::plugin_resources::PluginRootPolicy),
     Disabled,
 }
 
@@ -336,9 +338,10 @@ impl AdoptedPlugins {
 
 fn adopted_plugin(binding: &PluginBinding) -> Option<AdoptedPlugin> {
     match &binding.state {
-        PluginBindingState::Enabled(plugin) => {
-            Some(AdoptedPlugin::Enabled(plugin.provenance.reference.clone()))
-        }
+        PluginBindingState::Enabled(plugin) => Some(AdoptedPlugin::Enabled(
+            plugin.provenance.reference.clone(),
+            plugin.root,
+        )),
         PluginBindingState::Disabled => Some(AdoptedPlugin::Disabled),
         _ => None,
     }
@@ -835,7 +838,7 @@ impl PluginInventory {
             .and_then(|session| session.adopted.as_ref())
             .and_then(|cut| adopted_plugin_observation(cut, key))
             .filter(|adopted| {
-                matches!(adopted.binding, AdoptedPlugin::Enabled(_))
+                matches!(adopted.binding, AdoptedPlugin::Enabled(..))
                     && binding.and_then(adopted_plugin).as_ref() == Some(&adopted.binding)
             });
         for diagnostic in self
@@ -867,7 +870,7 @@ impl PluginInventory {
             .map(|_| PluginBindingScope::Session)
             .or_else(|| binding.map(|binding| binding.candidate.scope()));
         let effective_ref = binding.and_then(|binding| match adopted_plugin(binding) {
-            Some(AdoptedPlugin::Enabled(reference)) => Some(reference),
+            Some(AdoptedPlugin::Enabled(reference, _)) => Some(reference),
             _ => None,
         });
         let relationship = match binding.map(|binding| &binding.state) {
@@ -907,11 +910,16 @@ impl PluginInventory {
             },
             |choice| matches!(choice, SessionPluginOverride::Bind(_)),
         );
+        let root = binding.and_then(|b| match &b.state {
+            PluginBindingState::Enabled(p) => Some(p.root),
+            _ => None,
+        });
         PluginInventoryEntry {
+            root,
             binding: key.clone(),
             owner,
             relationship,
-            desired_enabled,
+            desired_enabled: desired_enabled && root.is_none_or(|policy| policy.enabled),
             effective_ref,
             local_override,
             authored: self.local_authoring.get(key).cloned(),
@@ -1135,7 +1143,7 @@ impl PluginInventory {
                     raw_server: server.raw_server.clone(),
                     transport,
                     runs_on,
-                    selection: selection.cloned(),
+                    selection: selection.cloned().map(Box::new),
                     selection_mode,
                     preparation,
                     preparation_diagnostic,
@@ -1146,7 +1154,7 @@ impl PluginInventory {
                         .get(key)
                         .and_then(adopted_plugin)
                         .and_then(|state| {
-                            matches!(state, AdoptedPlugin::Enabled(_))
+                            matches!(state, AdoptedPlugin::Enabled(..))
                                 .then(|| plugin_probe_revision(&provenance, &server.raw_server))
                         }),
                     provenance: provenance.clone(),
@@ -1169,7 +1177,7 @@ fn adopted_reference<'a>(
     key: &PluginBindingKey,
 ) -> Option<&'a PluginRef> {
     match &adopted_plugin_observation(cut, key)?.binding {
-        AdoptedPlugin::Enabled(reference) => Some(reference),
+        AdoptedPlugin::Enabled(reference, _) => Some(reference),
         AdoptedPlugin::Disabled => None,
     }
 }

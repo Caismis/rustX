@@ -124,7 +124,7 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     await tabTo(hooksLink); await page.keyboard.press('Enter');
     await expect(hooksLink).toHaveAttribute('aria-current', 'page');
     const hooks = page.getByRole('region', { name: 'Hooks', exact: true });
-    await tabTo(hooks.getByRole('button', { name: 'User', exact: true })); await page.keyboard.press('Enter');
+    await tabTo(hooks.getByRole('button', { name: 'Global', exact: true })); await page.keyboard.press('Enter');
     await expect(hooks.getByText('No hooks configured in this scope.')).toBeVisible();
     await tabTo(rail.getByRole('button', { name: 'MCP servers', exact: true })); await page.keyboard.press('Enter');
     await tabTo(mcp.getByRole('tab',{selected:true}));await page.keyboard.press('End');

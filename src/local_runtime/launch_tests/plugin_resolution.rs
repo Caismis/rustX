@@ -971,9 +971,14 @@ fn plugin_session_pin_keeps_policy_during_workspace_pause() {
         if paused {
             disabled.push("package");
         }
-        f.project(json!({"plugin_packages":{"kit":{"disabled_resources":disabled}}}));
+        f.project(
+            json!({"plugin_packages":{"kit":{"disabled_resources":disabled,
+            "root":{"enabled":!paused,"code_mode":paused}}}}),
+        );
         let live = manager.resolve_session(&input).unwrap();
         let pinned = live.plugin_bindings.enabled().next().unwrap();
+        assert!(pinned.root.enabled);
+        assert_eq!(pinned.root.code_mode, paused);
         assert_eq!(pinned.mcp, global.mcp);
         assert!(pinned.disabled_resources.contains("skill:review"));
         assert!(

@@ -11,8 +11,9 @@ program that fails its check stays off: it is never admitted, never keeps a
 Session from starting, and no partial program executes.
 
 Each Tool node selects one concrete ordinary Tool. Agent nodes select complete
-named profiles and may replace supported dimensions through the native override
-resolver. No Root Tool/Plugin ceiling narrows named profiles. Root gains no direct
+named profiles. A node can narrow tool and skill selection. Admission rejects
+additional tools, skills, resource reads or call routes. An exact tool list cannot
+be broadened to all tools, including tools a server might add later. No Root Tool/Plugin ceiling narrows named profiles. Root gains no direct
 access to a Workflow's internal capabilities by selecting that Workflow.
 
 Discovery and offline check/explain perform no external preparation. Workflow

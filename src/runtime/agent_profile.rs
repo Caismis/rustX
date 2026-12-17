@@ -579,6 +579,9 @@ mod tests {
             SourcePolicyDocument {
                 exposure: SourceExposure::CodeMode,
                 selection: SourceToolSelection::exact(vec!["missing".into()]).unwrap(),
+                resources: None,
+                resume_code_mode: false,
+                resume_code_tools: std::collections::BTreeSet::new(),
                 tool_exposure: BTreeMap::new(),
             },
         );

@@ -1,3 +1,5 @@
+import { Switch } from '@/components/ui/switch';
+import { selectTools, setExposure, toggleSource } from './sourcePolicy';
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
 import type { McpIcon, SourceExposure, SourcePolicyDocument, WorkflowToolSource } from '../../../../../protocol/app-server/v98';
@@ -59,7 +61,12 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
         ['direct', tx('resources:source-policy.direct')],
         ['code_mode', tx('resources:source-policy.code_mode')],
         ['disabled', tx('resources:source-policy.disabled')],
-      ]} onChange={exposure => change({ ...value, exposure })} />
+      ]} onChange={exposure => change(setExposure(value, exposure))} />
+    {!name.startsWith('python:') && <label className="flex items-center justify-between gap-2 py-2">
+      {tx('resources:source-policy.resources')}
+      <Switch disabled={disabled} checked={value.resources ?? value.selection === 'all'}
+        onCheckedChange={resources => change({ ...value, resources })} />
+    </label>}
     <Collapsible onOpenChange={open => { if (!open) request.current?.abort(); }}>
       <CollapsibleTrigger render={<Button variant="ghost" size="sm" className={serverPage ? "group my-2 w-full justify-between px-0" : undefined} />} type="button"
         aria-label={tx('resources:source-policy.tools-for', { p0: name })}>
@@ -99,18 +106,36 @@ function PolicySelection({ name, value, change, disabled, tools, serverPage, cat
     if (!options.has(tool)) options.set(tool, { name: tool, description: tools ? tx('resources:mcp.tool-not-listed') : undefined });
   }
   const saveOverrides = (selection: SourcePolicyDocument['selection']) => {
-    const next = { ...value, selection };
+    const next = selectTools(value, selection);
     if (overrides.size) next.tool_exposure = Object.fromEntries(overrides);
     else delete next.tool_exposure;
     change(next);
   };
+  const selectedTools = exact.filter(name => overrides.get(name) !== 'disabled');
   const setExact = ([first, ...rest]: string[]) => {
+    const paused = new Set(value.resume_code_tools);
+    const selection = new Set(first ? [first, ...rest] : []);
+    for (const name of exact) {
+      if (!selection.has(name) && (overrides.get(name) ?? value.exposure) === 'code_mode') paused.add(name);
+    }
+    for (const name of selection) {
+      if (paused.delete(name)) overrides.set(name, 'code_mode');
+      else if (overrides.get(name) === 'disabled') overrides.delete(name);
+    }
+    const next = { ...value };
+    if (paused.size) next.resume_code_tools = [...paused];
+    else delete next.resume_code_tools;
     if (first) {
       const selected = new Set([first, ...rest]);
       for (const key of overrides.keys()) if (!selected.has(key)) overrides.delete(key);
-      saveOverrides([first, ...rest]);
+      const policy = selectTools(next, [first, ...rest]);
+      if (overrides.size) policy.tool_exposure = Object.fromEntries(overrides);
+      else delete policy.tool_exposure;
+      change(policy);
     }
-    else if (value.exposure !== 'disabled') change({ ...value, exposure: 'disabled' });
+    else if (value.resources && exact.length) {
+      change({ ...next, tool_exposure: Object.fromEntries(exact.map(name => [name, 'disabled' as const])) });
+    } else if (value.exposure !== 'disabled') change(toggleSource(value, false));
   };
   const mode = choosingExact || Array.isArray(value.selection) ? 'exact' : 'all';
   const [extra, setExtra] = useState<string[]>([]);
@@ -119,7 +144,7 @@ function PolicySelection({ name, value, change, disabled, tools, serverPage, cat
   const add = () => {
     if (!canAdd) return;
     if (mode === 'all') setExtra([...extra, rawName]);
-    else setExact([...exact, rawName]);
+    else setExact([...selectedTools, rawName]);
     setRawName('');
   };
   const manual = <div className="flex flex-wrap gap-2 items-end">
@@ -151,16 +176,15 @@ function PolicySelection({ name, value, change, disabled, tools, serverPage, cat
           ['exact', tx('resources:mcp.selected-tools')],
         ]} onChange={next => {
           setChoosingExact(next === 'exact');
-          if (next === 'all' && value.selection !== 'all') change({ ...value, selection: 'all' });
+          if (next === 'all' && value.selection !== 'all') change(selectTools(value, 'all'));
         }} />
       {catalogActions}
     </div>
     {mode === 'all' ? <p className="m-0 text-xs text-muted-foreground">{tx(serverPage ? 'resources:mcp.all-access' : 'resources:mcp.all-tools')}</p> : <>
       {value.selection === 'all' && <p className="m-0 text-xs text-muted-foreground">{tx('resources:source-policy.exact-draft')}</p>}
       {!!options.size && <ResourceChoices compactTools selectedControl={serverPage ? override : undefined} label={tx('resources:subagents.mcp-tool-list', { p0: name })}
-        options={[...options.values()]} selected={exact} change={setExact} />}
+        options={[...options.values()]} selected={selectedTools} change={setExact} />}
     </>}
-    {!serverPage && !name.startsWith('python:') && <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.resources-help')}</p>}
     {serverPage ? <details className="mt-1 min-w-0">
       <summary className="w-fit cursor-pointer text-xs text-muted-foreground">{tx('resources:mcp.manual')}</summary>
       <div className="pt-2">{manual}</div>
