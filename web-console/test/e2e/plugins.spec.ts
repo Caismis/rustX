@@ -12,7 +12,17 @@ function writePackage(directory: string, identity: string, url?: string) {
   const skill = join(directory, 'skills/check');
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: check\ndescription: Check a drawing\n---\nCheck the fixture drawing.\n');
+  for (const folder of ['agents','workflows','hooks']) mkdirSync(join(directory, folder));
+  writeFileSync(join(directory, 'agents/reviewer.toml'), "description='Review drawings'\ninstructions='Review the latest changes'\n");
+  writeFileSync(join(directory, 'hooks/ready.toml'), "phase='stop'\nenabled=false\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['check']\n");
+  writeFileSync(join(directory, 'workflows/release.yaml'), `description: Release drawings
+block:
+  input: {type: object, properties: {}, additionalProperties: false}
+  nodes: {start: {type: start}, done: {type: return, outputs: []}}
+  edges: [{from: start, to: done}]
+`);
   writeFileSync(join(directory, 'plugin.json'), JSON.stringify({
+    extensions: { rustx: { agents: ['reviewer'], workflows: ['release'], hooks: ['ready'], icon: 'lucide:pen-tool', category: 'Design' } },
     $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: identity, version: '1.0.0', description: 'Inspect drawings',
   }));
   if (url) writeFileSync(join(directory, 'mcp.json'), JSON.stringify({
@@ -38,10 +48,11 @@ async function loopbackEndpoint(endpoint: string) {
   return { url: `http://127.0.0.1:${address.port}${upstream.pathname}`, close: () => server.close() };
 }
 
-const button = (owner: Locator | Page, name: string) => owner.getByRole('button', { name, exact: true });
+const button = (owner: Locator | Page, name: string) => owner.getByRole(/^(Enable|Disable) /.test(name) ? 'switch' : 'button', { name, exact: true });
 const heading = (owner: Locator | Page, name: string) => owner.getByRole('heading', { name, exact: true });
 
 async function more(surface: Locator, name: string) {
+  await expect(button(surface, 'More actions')).toBeEnabled();
   await button(surface, 'More actions').press('Enter');
   const menu = surface.page().getByRole('menu');
   await expect(menu.getByRole('menuitem', { disabled: false }).first()).toBeFocused();
@@ -98,7 +109,14 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByText('Disabled', { exact: true })).toBeVisible();
     await button(plugins, 'Enable globally').click();
     await expect(plugins.getByText('Enabled', { exact: true })).toBeVisible();
+    const reviewer = plugins.getByRole('switch', { name: 'reviewer' });
+    await expect(reviewer).toBeChecked();
+    await reviewer.click();
+    await expect(reviewer).not.toBeChecked();
+    await expect(plugins.getByRole('switch', { name: 'release' })).toBeChecked();
+    await expect(plugins.getByRole('switch', { name: 'ready' })).toBeVisible();
     await expect(plugins.getByText('Component errors', { exact: true })).toBeVisible();
+    await button(plugins, 'drawing').click();
     await expect(plugins.getByText('MCP not prepared', { exact: true })).toBeVisible();
     const exposure = 'Root Agent exposure for plugin:cad:drawing';
     await choose(plugins, exposure, 'Code Mode');
@@ -119,18 +137,20 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await choose(memberRules, 'Plan', 'Deny');
     await button(memberRules, 'Save approval rules').click();
     await expect(memberRules).not.toHaveAttribute('open', '');
-    await expect(button(plugins, 'Check version')).toBeEnabled();
+    await expect(button(plugins, 'More actions')).toBeEnabled();
     expect(mcp.calls).toBe(0);
-    await button(plugins, 'Check version').click();
+    await more(plugins, 'Check version');
     await expect(plugins.getByText('The declared version is unchanged.')).toBeVisible();
     await button(plugins, 'Plugins').press('Enter');
     await expect(heading(plugins, 'Plugins')).toBeFocused();
 
     const skills = await openResourceModule(page, 'skills', 'Global');
     const skillCard = skills.getByRole('listitem', { name: 'cad:check', exact: true });
-    await expect(skillCard.getByText('Defined by a plugin package')).toBeVisible();
-    await button(skillCard, 'Manage plugin · cad').click();
+    await expect(skillCard).toHaveCount(0);
+    await openResourceModule(page, 'plugins', 'Global');
+    await button(plugins, 'cad').click();
     await expect(heading(plugins, 'cad')).toBeVisible();
+    await button(plugins, 'drawing').click();
     await selection.click();
     await expect(measure).toHaveAttribute('data-value', 'code_mode');
     await memberRules.locator('summary').click();
@@ -138,12 +158,14 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
     await choose(plugins, 'Exposure for measure', 'Inherit (Direct)');
     await expect(measure).toContainText('Inherit (Direct)');
+    await button(plugins, 'Plugins').click();
     const mcpServers = await openResourceModule(page, 'mcp', 'Global');
     const serverCard = mcpServers.getByRole('listitem', { name: 'plugin:cad:drawing', exact: true });
-    await expect(serverCard.getByText('Defined by a plugin package')).toBeVisible();
-    await button(serverCard, 'Manage plugin · cad').click();
-    await expect(heading(plugins, 'cad')).toBeVisible();
-    await button(plugins, 'Plugins').click();
+    await expect(serverCard).toHaveCount(0);
+    await openResourceModule(page, 'skills', 'Workspace A');
+    await expect(skillCard).toHaveCount(0);
+    await openResourceModule(page, 'mcp', 'Workspace A');
+    await expect(serverCard).toHaveCount(0);
 
     await openResourceModule(page, 'plugins', 'Workspace A');
     await button(plugins, 'cad').click();
@@ -151,8 +173,6 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();
     await button(plugins, 'Enable in this workspace').click();
-    await expect(plugins.getByText('Overrides inherited settings', { exact: true })).toBeVisible();
-    await more(plugins, 'Restore global settings');
     await expect(plugins.getByText('Inherited', { exact: true })).toBeVisible();
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();
@@ -174,6 +194,7 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await openResourceModule(page, 'plugins', 'Workspace A');
     await importDirectory(page, plugins, 'local-check', 'incoming/local-check', true);
     await button(plugins, 'local-check').click();
+    await expect(button(plugins, 'Plugins')).toBeFocused();
     await more(plugins, 'Remove installation');
     const confirmation = page.getByRole('dialog', { name: 'Remove installation' });
     await expect(button(confirmation, 'Cancel')).toBeFocused();
@@ -196,14 +217,14 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await button(localized, 'cad').press('Enter');
     await expect(heading(localized, 'cad')).toBeVisible();
     expect(await localized.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await expect(button(localized, '检查版本')).toBeEnabled();
+    await expect(button(localized, '更多操作')).toBeEnabled();
 
     disconnected = true;
     if (!browserSocket) throw Error('Browser App Server socket was never observed');
     await browserSocket.close();
     await expect(localized.getByText('与应用服务端的连接已断开。', { exact: true })).toBeVisible();
     await expect(localized.getByText('正在显示上次获取的清单。', { exact: true })).toBeVisible();
-    await expect(button(localized, '检查版本')).toBeDisabled();
+    await expect(button(localized, '更多操作')).toBeDisabled();
   } finally {
     try { await stopDogfoodPage(page, fixture, false); }
     finally { loopback?.close(); lifetime.abort(); await mcp.close(); }

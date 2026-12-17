@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v97.ts';
+import type { AgentInspection, SourceMutation, SourceSettings } from '../../protocol/app-server/v99.ts';
 import { ToolSettings } from '../src/commands/tool-settings.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 import { paramsOf } from './support/app-server-peer.ts';

@@ -62,8 +62,8 @@ use super::resolver::ResolvedSubagentSpec;
 /// There is no compatibility decoding: a peer that does not speak exactly
 /// this version exits before composing anything.
 ///
-/// Version 46 transfers a private Job channel for Bash-capable children.
-pub(crate) const SUBAGENT_IPC_VERSION: u16 = 47;
+/// Version 48 shares a private parent channel across selected Jobs and Hooks.
+pub(crate) const SUBAGENT_IPC_VERSION: u16 = 48;
 
 /// The hard upper bound of one control frame (`kind + payload`).
 ///
@@ -156,6 +156,8 @@ pub(crate) struct SubagentChildSpec {
     pub incarnation: String,
     /// Canonical product lifecycle domain, independent of child execution allocation.
     pub product_root: PathBuf,
+    /// Trusted Server child IPC only. Never part of a persisted binding.
+    pub mcp_oauth_home: Option<PathBuf>,
     /// Durable Session owner, independent of the physical spawn incarnation.
     pub session_id: crate::runtime::identity::SessionId,
     /// The child terminal protocol. Workflow-owned children receive a
@@ -165,6 +167,10 @@ pub(crate) struct SubagentChildSpec {
 }
 
 impl SubagentChildSpec {
+    pub(crate) fn needs_parent_services(&self) -> bool {
+        self.has_bash() || !self.resolved.selection.hooks.is_empty()
+    }
+
     pub(crate) fn has_bash(&self) -> bool {
         self.resolved
             .selection
@@ -1041,6 +1047,7 @@ mod tests {
             workspace: PathBuf::from("/tmp/ws"),
             incarnation: "incarnation-test".to_owned(),
             product_root: PathBuf::from("/tmp"),
+            mcp_oauth_home: None,
             terminal: ChildTerminalMode::Normal,
         }
     }
@@ -1060,7 +1067,7 @@ mod tests {
         old_version["protocolVersion"] = serde_json::json!(30);
         let decoded = serde_json::from_value::<SubagentChildSpec>(old_version).unwrap();
         assert_ne!(decoded.protocol_version, SUBAGENT_IPC_VERSION);
-        assert_eq!(SUBAGENT_IPC_VERSION, 47);
+        assert_eq!(SUBAGENT_IPC_VERSION, 48);
     }
 
     #[test]

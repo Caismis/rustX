@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v97';
+import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v99';
 import { canonicalLocatorKey, checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { runWithCutRecovery } from '../../client/trace-content';

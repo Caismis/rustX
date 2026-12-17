@@ -40,6 +40,10 @@ use crate::tools::types::ToolInvocationPolicy;
 pub struct CurrentRuntimeConfig {
     #[serde(skip)]
     pub(crate) hook_workspace: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) child_only_hooks: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) root_plugins: BTreeMap<String, super::plugin_resources::PluginRootPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<crate::runtime::hooks::HookRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,6 +114,33 @@ impl Default for SubagentsDocument {
 /// The generation-owned subagent capacity used when the document omits it.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(default, deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Each resource group has an independent TOML switch."
+)]
+pub struct AgentInheritance {
+    pub native: bool,
+    pub mcp: bool,
+    pub skills: bool,
+    pub hooks: bool,
+    pub plugins: bool,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentExceptions {
+    pub native: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
+    pub mcp: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
+    pub skills: BTreeMap<String, bool>,
+    pub hooks: BTreeMap<String, bool>,
+    pub plugins: BTreeMap<String, crate::capabilities::selection::SourceExposure>,
+    pub mcp_tools:
+        BTreeMap<String, BTreeMap<String, crate::capabilities::selection::SourceExposure>>,
+}
+
 macro_rules! agent_profile_document {
     ($(#[$doc:meta])* $name:ident, $default_skills:expr, { $($fields:tt)* }) => {
         $(#[$doc])*
@@ -137,9 +168,6 @@ macro_rules! agent_profile_document {
             /// lifecycle, in seconds. The model cannot override or extend it.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub timeout_seconds: Option<Seconds>,
-            /// The exact source-qualified capability selection.
-            #[serde(default)]
-            pub tools: ToolSelectionDocument,
             /// Skill descriptions advertised in the prompt: "all", exact names, or [].
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub skills: Option<crate::runtime::agent_profile::AgentSkillSelection>,
@@ -156,7 +184,7 @@ macro_rules! agent_profile_document {
                 use crate::runtime::subagent::catalog::{
                     MAX_SUBAGENT_DESCRIPTION_BYTES, MAX_SUBAGENT_INSTRUCTIONS_BYTES,
                 };
-                let workflows = self.validate_scope()?;
+                let (tools, context, workflows) = self.resolve_settings()?;
                 if self.description.len() > MAX_SUBAGENT_DESCRIPTION_BYTES
                     || self.instructions.len() > MAX_SUBAGENT_INSTRUCTIONS_BYTES
                 {
@@ -167,10 +195,11 @@ macro_rules! agent_profile_document {
                     instructions: self.instructions.clone(),
                     model: self.model.clone(),
                     execution_deadline: self.execution_deadline()?,
-                    tools: self.tools.clone(),
+                    extensions: NativeAgentExtensions::resolve(&tools, &context),
+                    tools,
                     skills: self.skills.clone().unwrap_or_else($default_skills),
-                    extensions: NativeAgentExtensions::resolve(&self.tools, &self.extensions),
                     workflows: workflows.iter().cloned().collect(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: self.agents_md.inherit,
                     permissions: self.permissions,
                 })
@@ -199,6 +228,8 @@ agent_profile_document!(
         pub workflows: Vec<WorkflowId>,
         #[serde(default, rename = "context")]
         pub extensions: AgentContextDocument,
+        #[serde(default)]
+        pub tools: ToolSelectionDocument,
     }
 );
 
@@ -207,26 +238,82 @@ agent_profile_document!(
     NamedAgentProfileDocument,
     crate::runtime::agent_profile::AgentSkillSelection::default,
     {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub inherit: Option<AgentInheritance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub exceptions: Option<AgentExceptions>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub hooks: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub plugins: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub code_mode_plugins: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub paused_code_native: Vec<String>,
         /// Presentation-only Iconify identifier (for example `lucide:shield-check`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(max = 128))]
         pub icon: Option<String>,
         #[serde(default, rename = "context")]
-        pub extensions: AgentContextDocument,
+        pub extensions: super::authoring::ContextLayer,
+        #[serde(default)]
+        pub tools: super::authoring::ToolsLayer,
     }
 );
 
 impl AgentProfileDocument {
-    fn validate_scope(&self) -> Result<&[WorkflowId], String> {
+    fn resolve_settings(
+        &self,
+    ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {
         self.tools.validate_spelling()?;
-        Ok(&self.workflows)
+        Ok((self.tools.clone(), self.extensions.clone(), &self.workflows))
     }
 }
 
 impl NamedAgentProfileDocument {
-    fn validate_scope(&self) -> Result<&[WorkflowId], String> {
-        self.tools.validate_child()?;
-        Ok(&[])
+    fn resolve_settings(
+        &self,
+    ) -> Result<(ToolSelectionDocument, AgentContextDocument, &[WorkflowId]), String> {
+        if let Some(exceptions) = &self.exceptions {
+            let native = exceptions
+                .native
+                .keys()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    )
+                })
+                .collect();
+            ToolSelectionDocument {
+                native,
+                ..Default::default()
+            }
+            .validate_child()?;
+            if exceptions
+                .mcp
+                .keys()
+                .chain(exceptions.mcp_tools.keys())
+                .any(|id| id.is_empty() || id.starts_with("python:") || id.starts_with("plugin:"))
+                || exceptions
+                    .mcp_tools
+                    .values()
+                    .any(|tools| tools.keys().any(String::is_empty))
+            {
+                return Err(
+                    "MCP exceptions require a standalone server and nonempty tool names".into(),
+                );
+            }
+        }
+        let tools = self.tools.clone().resolve();
+        tools.validate_child()?;
+        Ok((
+            tools,
+            AgentContextDocument {
+                time: self.extensions.time.clone().unwrap_or_default(),
+            },
+            &[],
+        ))
     }
 
     pub(crate) fn validate_presentation(&self) -> Result<(), String> {
@@ -440,6 +527,8 @@ impl CurrentRuntimeConfig {
             model_timeout_policy: ModelTimeoutPolicyDocument::default(),
             tool_deadline_policy: ToolDeadlinePolicyDocument::default(),
             hook_workspace: None,
+            child_only_hooks: std::collections::BTreeSet::new(),
+            root_plugins: BTreeMap::new(),
             hooks: Vec::new(),
             hook_grants: Vec::new(),
             phase_budget_seconds: BTreeMap::new(),
@@ -663,12 +752,19 @@ pub(super) fn resolve_mcp_bindings(
         .map(|(server_id, document)| {
             let transport = resolve_mcp_entry(server_id, document)?;
             let mut credentials = crate::credentials::SourceCredentials {
+                auth: document.auth.clone(),
+                oauth_home: document.oauth_home.clone(),
                 environment: document.sensitive_env.clone(),
                 headers: document.sensitive_headers.clone(),
                 client_owned: document.client_owned,
                 workspace_source: document.workspace_source,
                 ..Default::default()
             };
+            if let Some(crate::mcp_oauth::McpAuth::Bearer { token }) = &document.auth {
+                credentials
+                    .headers
+                    .insert("Authorization".into(), token.clone());
+            }
             if document.client_owned
                 && let Some(endpoint) = &document.url
             {
@@ -775,6 +871,15 @@ pub(super) fn validate_unique_workflow_ids(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct McpServerDocument {
+    /// Trusted Server path, never accepted from a configuration or Client.
+    #[serde(skip)]
+    pub(crate) oauth_home: Option<PathBuf>,
+    /// HTTP authentication. Never contains a raw credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<crate::mcp_oauth::McpAuth>,
+    /// Optional display summary for the server catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Runtime-only authority supplied by the winning source's owner.
     #[serde(skip)]
     #[schemars(skip)]
@@ -858,6 +963,24 @@ impl McpServerDocument {
                 .is_some_and(|value| value.contains('\0'))
         {
             return Err("invalid stdio environment, argument or command".into());
+        }
+        if let Some(auth) = &self.auth {
+            let url = self.url.as_deref().ok_or("Authentication requires HTTP")?;
+            if self
+                .headers
+                .keys()
+                .chain(self.sensitive_headers.keys())
+                .any(|k| k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("host"))
+            {
+                return Err(
+                    "Authentication cannot be combined with Authorization or Host headers".into(),
+                );
+            }
+            if let crate::mcp_oauth::McpAuth::Oauth { grant } = auth
+                && !crate::mcp_oauth::valid(url, grant)
+            {
+                return Err("Invalid MCP OAuth connection".into());
+            }
         }
         let mut ordinary_headers = std::collections::BTreeSet::new();
         for (key, value) in &self.headers {

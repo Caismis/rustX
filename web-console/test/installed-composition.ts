@@ -170,8 +170,8 @@ try {
     await expect(skills.getByRole('listitem', { name: 'installed-guide', exact: true })).toBeVisible();
     await expect(skills).toHaveAttribute('data-catalog-authority', 'client');
     await skills.getByRole('button', { name: 'installed-guide', exact: true }).click();
-    await expect(skills.getByRole('heading', { name: 'installed-guide', exact: true })).toBeVisible();
-    await expect(skills).toContainText('Client Workspace guide.');
+    await expect(page.getByRole('dialog', { name: 'installed-guide', exact: true })).toContainText('Client Workspace guide.');
+    await page.keyboard.press('Escape');
 
     if (remote) {
       const decoy = join(cwd, 'rustx.toml');
@@ -221,9 +221,8 @@ try {
     expect(queries.length).toBeGreaterThan(0);
     expect(queries.every(query => !query.execution_session)).toBe(true);
     await skills.getByRole('button', { name: 'installed-guide', exact: true }).click();
-    await expect(skills.getByRole('heading', { name: 'installed-guide', exact: true })).toBeVisible();
-    await expect(skills).toContainText('Private Client catalog marker.');
-    await skills.getByRole('button', { name: 'Skills', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'installed-guide', exact: true })).toContainText('Private Client catalog marker.');
+    await page.keyboard.press('Escape');
     expect(machine()).toEqual(owner);
 
     await chooseWorkspace(page, 'project');

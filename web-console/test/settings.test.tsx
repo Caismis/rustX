@@ -96,8 +96,8 @@ it('C10 Workspace revocation disables mutation and preserves local draft', async
 });
 
 it.each(['target', 'connection'] as const)('C10 late response after %s replacement cannot overwrite new authority', async invalidation => {
- let release!: (result: import('../../protocol/app-server/v97').MethodResult) => void;
- const pending = new Promise<import('../../protocol/app-server/v97').MethodResult>(resolve => { release = resolve; });
+ let release!: (result: import('../../protocol/app-server/v99').MethodResult) => void;
+ const pending = new Promise<import('../../protocol/app-server/v99').MethodResult>(resolve => { release = resolve; });
  let reads = 0;
  const s = cfg3Client(async op => { if (op.method === 'configuration/sourcesRead' && ++reads === 1) return pending; });
  const host = cfg3Host(s); const ui = render(<SettingsSurface client={s.client} target={workspaceSettingsTarget('A', 'A')} host={host}/>);
@@ -248,24 +248,21 @@ it('repairs uncertain writes by rereading and never replays the mutation', async
   expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
 });
 
-it('edits an independent named-Agent whole resource with inherited model and extensions off', async () => {
+it('edits an independent named-Agent whole resource with model and resource inheritance', async () => {
   const subject = cfg3Client(); await open(subject, 'Extensions');
   await openResourceModule('subagents');
   await newSubagent('researcher');
   expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Inherit default');
-  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Research a topic' } });
-  fireEvent.change(screen.getByLabelText('System prompt'), { target: { value: 'Read and report findings.' } });
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & skills' }));
-  const availableTools = screen;
-  await chooseOption('Exposure for read', 'Direct', availableTools);
-  fireEvent.click(screen.getByRole('button', { name: 'Clear tools' }));
-  expect(availableTools.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
-  await chooseOption('Exposure for read', 'Direct', availableTools); await chooseOption('Exposure for present', 'Direct', availableTools);
-  await chooseOption('Exposure for todo', 'Direct');
-  fireEvent.click(screen.getByRole('tab', { name: 'Profile' }));
-  expect(screen.getByRole('textbox', { name: 'System prompt' })).toHaveProperty('value', 'Read and report findings.');
+  fireEvent.change(screen.getByLabelText('When to use'), { target: { value: 'Research a topic' } });
+  fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Read and report findings.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
+  for (const group of ['Built-in tools', 'MCP servers', 'Skills', 'Hooks', 'Plugins']) {
+    expect(screen.getByRole('switch', { name: group + ' inherit from main agent' }).getAttribute('aria-checked')).toBe('true');
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'New subagent' }));
+  expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveProperty('value', 'Read and report findings.');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', tools: { native: { read: 'direct', present: 'direct', todo: 'direct' } } } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } } } } }));
 });
 
 it('an invalid skill shows the native read error without an editor or an invented healthy definition',async()=>{
@@ -389,7 +386,7 @@ it('reconnect rereads native sources without replaying a dirty draft', async () 
 });
 
 it('an older authoritative read cannot replace a newer read', async () => {
-  let release: (value: import('../../protocol/app-server/v97').MethodResult) => void = () => {};
+  let release: (value: import('../../protocol/app-server/v99').MethodResult) => void = () => {};
   let count = 0;
   const subject = cfg3Client(async op => { if (op.method === 'configuration/sourcesRead' && ++count === 2) return new Promise(resolve => { release = resolve; }); });
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={subject.host ??= cfg3Host(subject)} />);
@@ -493,7 +490,7 @@ it.each([
   ['effect', 'refresh'], ['refresh', 'refresh'], ['refresh', 'write'],
 ] as const)('fences an obsolete %s read rejection after a newer %s', async (readKind, successor) => {
   let rejectRead!: (error: Error) => void;
-  const pending = new Promise<import('../../protocol/app-server/v97').MethodResult>((_, reject) => { rejectRead = reject; });
+  const pending = new Promise<import('../../protocol/app-server/v99').MethodResult>((_, reject) => { rejectRead = reject; });
   let reads = 0;
   const subject = cfg3Client(async op => {
     if (op.method === 'configuration/sourcesRead' && ++reads === 2) return pending;
@@ -565,8 +562,8 @@ it('T17 a post-commit read that observes the exact pre-save revision asks for re
 });
 
 it('retires a confirmed Provider save, including its literal credential, after the editor unmounts', async () => {
-  let release!: (result: import('../../protocol/app-server/v97').MethodResult) => void;
-  const heldWrite = new Promise<import('../../protocol/app-server/v97').MethodResult>(resolve => { release = resolve; });
+  let release!: (result: import('../../protocol/app-server/v99').MethodResult) => void;
+  const heldWrite = new Promise<import('../../protocol/app-server/v99').MethodResult>(resolve => { release = resolve; });
   const subject = cfg3Client(async operation => { if (operation.method === 'configuration/sourceWrite') return heldWrite; });
   const host = cfg3Host(subject); subject.host = host;
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);
@@ -597,8 +594,8 @@ it('retires a confirmed Provider save, including its literal credential, after t
 });
 
 it('a late acknowledgement advances the CAS base without erasing a newer draft submitted after it', async () => {
-  let release!: (result: import('../../protocol/app-server/v97').MethodResult) => void;
-  const heldWrite = new Promise<import('../../protocol/app-server/v97').MethodResult>(resolve => { release = resolve; });
+  let release!: (result: import('../../protocol/app-server/v99').MethodResult) => void;
+  const heldWrite = new Promise<import('../../protocol/app-server/v99').MethodResult>(resolve => { release = resolve; });
   const subject = cfg3Client(async operation => { if (operation.method === 'configuration/sourceWrite') return heldWrite; });
   const host = cfg3Host(subject); subject.host = host;
   render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={host} />);

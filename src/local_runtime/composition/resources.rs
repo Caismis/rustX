@@ -110,7 +110,7 @@ impl LocalRuntimeResourceLoader {
                         crate::runtime::subagent::SubagentRegistry::has_running_delegates,
                     ),
                     admitted_agents: subagents.names().into_iter().cloned().collect(),
-                    admitted_workflows: workflows.entries().keys().cloned().collect(),
+                    admitted_workflows: workflows.discovered_exposures(),
                     delegated_skills: delegated_skill_selections(config, &subagents, &workflows),
                 },
                 skill_discovery,
@@ -212,7 +212,16 @@ pub(in crate::local_runtime) fn delegated_skill_selections(
         if config.agent.workflows.contains(id) {
             for node in entry.source.agent_nodes() {
                 if let Some(definition) = agents.get(&node.profile) {
-                    selected.push(node.selection.effective_profile(definition).skills);
+                    let profile = node.selection.effective_profile(definition);
+                    if crate::runtime::workflow::validate_agent_limits(
+                        definition.profile(),
+                        &profile,
+                        None,
+                    )
+                    .is_ok()
+                    {
+                        selected.push(profile.skills);
+                    }
                 }
             }
         }
@@ -240,12 +249,16 @@ fn workflow_source_demand(
         );
         for node in program.agent_nodes() {
             if let Some(profile) = agents.get(&node.profile) {
-                sources.extend(
-                    node.selection
-                        .effective_tools(profile)
-                        .preparation_sources()
-                        .cloned(),
-                );
+                let requested = node.selection.effective_profile(profile);
+                if crate::runtime::workflow::validate_agent_limits(
+                    profile.profile(),
+                    &requested,
+                    None,
+                )
+                .is_ok()
+                {
+                    sources.extend(requested.tools.preparation_sources().cloned());
+                }
             }
         }
     }
@@ -285,7 +298,7 @@ pub(crate) fn capture_plugin_mcp_bindings(
     let mut diagnostics = Vec::new();
     for plugin in plugins.enabled() {
         let name = &plugin.provenance.reference.name;
-        for server in &plugin.descriptor.servers {
+        for server in plugin.active_servers() {
             let server_id = crate::tools::mcp::plugin_registration(name, &server.raw_server);
             if native_owns(&server_id) {
                 diagnostics.push(crate::runtime::capability_inspection::ResourceDiagnostic::resource(
@@ -443,6 +456,9 @@ mod tests {
             crate::capabilities::selection::SourcePolicyDocument {
                 exposure: crate::capabilities::selection::SourceExposure::Disabled,
                 selection: crate::capabilities::selection::SourceToolSelection::All,
+                resources: None,
+                resume_code_mode: false,
+                resume_code_tools: std::collections::BTreeSet::new(),
                 tool_exposure: std::collections::BTreeMap::new(),
             },
         );
@@ -555,6 +571,7 @@ mod tests {
                         ..Default::default()
                     },
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: false,
                     extensions: crate::extensions::NativeAgentExtensions::none(),
                     workflows: std::collections::BTreeSet::default(),

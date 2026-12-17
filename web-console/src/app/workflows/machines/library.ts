@@ -1,6 +1,6 @@
 import { WorkflowMembership, type MembershipState } from './membership';
 import { assign, enqueueActions, fromCallback, fromPromise, sendParent, setup, type ActorRefFrom, type SnapshotFrom } from 'xstate';
-import type { WorkflowDisplay, WorkflowFileDocument, WorkflowFileSummary, WorkflowLibrary } from '../../../../../protocol/app-server/v97';
+import type { ToolExposure, WorkflowDisplay, WorkflowFileDocument, WorkflowFileSummary, WorkflowLibrary } from '../../../../../protocol/app-server/v99';
 import type { WorkflowEdit } from '../../../../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../../../../shared/workspaces/host';
 import { classifyFailure, sameScope, type WorkflowFailure, type WorkflowScope, type WorkflowScopePort } from '../port';
@@ -12,7 +12,7 @@ export type LibraryObservation = Readonly<{ port: WorkflowScopePort; listing: Wo
 
 /** One file operation of the library, bound to the exact scope it started in. */
 export type LibraryOperation =
-  | { kind: 'create'; id: string; description: string; display: WorkflowDisplay }
+  | { kind: 'create'; id: string; description: string; exposure: ToolExposure; display: WorkflowDisplay }
   | { kind: 'copy'; source: string; sourceRevision: string; id: string }
   /** Replace a file's document with its edited name, description and icon,
    * against the revision that document was read at. */
@@ -78,7 +78,7 @@ export type LibraryEvent =
   | { type: 'ENABLE'; file: string; enabled: boolean }
   /** Submit confirmation `seq` with the author's form values; an edit sends
    * the edited document and the revision it was read at. */
-  | { type: 'SUBMIT'; seq: number; id?: string; description?: string; display?: WorkflowDisplay; document?: WorkflowFileDocument; revision?: string }
+  | { type: 'SUBMIT'; seq: number; id?: string; description?: string; exposure?: ToolExposure; display?: WorkflowDisplay; document?: WorkflowFileDocument; revision?: string }
   | { type: 'CANCEL'; seq: number }
   /** Open a listed file through the port that listed it. */
   | { type: 'OPEN'; file: string }
@@ -92,7 +92,7 @@ export interface LibraryOpen { type: 'OPEN'; id: string; port: WorkflowScopePort
 
 function edit(operation: LibraryOperation): WorkflowEdit {
   switch (operation.kind) {
-    case 'create': return { operation: 'create', description: operation.description, display: operation.display };
+    case 'create': return { operation: 'create', exposure: operation.exposure, description: operation.description, display: operation.display };
     case 'copy': return { operation: 'copy', source: operation.source, source_revision: operation.sourceRevision };
     case 'edit': return { operation: 'replace', document: operation.document };
     case 'delete': return { operation: 'delete' };
@@ -109,7 +109,7 @@ function operationOf(confirmation: LibraryConfirmation, event: Extract<LibraryEv
   const bound = (operation: LibraryOperation, expected: string): PendingOperation => ({ operation, port: observation.port, expected, confirmation: confirmation.seq });
   const description = event.description?.trim();
   switch (confirmation.kind) {
-    case 'create': return event.id && description && event.display?.title.trim() ? bound({ kind: 'create', id: event.id, description, display: event.display }, absent) : undefined;
+    case 'create': return event.id && description && event.display?.title.trim() ? bound({ kind: 'create', id: event.id, description, exposure: event.exposure ?? 'direct', display: event.display }, absent) : undefined;
     case 'copy': return file?.id && event.id ? bound({ kind: 'copy', source: file.id, sourceRevision: file.revision, id: event.id }, absent) : undefined;
     case 'edit': return file?.id && event.document && event.revision && event.document.description.trim() && event.document.editor?.display?.title.trim()
       ? bound({ kind: 'edit', id: file.id, revision: event.revision, document: event.document }, event.revision) : undefined;

@@ -1,5 +1,4 @@
 import { useState, type Ref } from 'react';
-import clsx from 'clsx';
 import { ChevronDownIcon, FolderIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
@@ -18,7 +17,7 @@ export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick
     <div className={catalogCss.tabs} role="tablist" aria-label={tx('resources:scope.label')}>
       {(['workspace', 'global'] as const).map(value => <button key={value} type="button" role="tab"
         aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
-        className={clsx(catalogCss.tab, 'grid place-items-center', tab === value && catalogCss.tabActive)}
+        className={catalogCss.tab}
         onClick={() => setTab(value)} onKeyDown={event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();

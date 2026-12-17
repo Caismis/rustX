@@ -176,6 +176,9 @@ async fn child_binds_only_its_frozen_exact_namespace_on_first_use() {
         SourcePolicyDocument {
             exposure: SourceExposure::CodeMode,
             selection: SourceToolSelection::exact(vec![server.control.echo()]).unwrap(),
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: std::collections::BTreeMap::new(),
         },
     );
@@ -185,7 +188,7 @@ async fn child_binds_only_its_frozen_exact_namespace_on_first_use() {
             tools: &AvailableToolCatalog::default(),
             availability: &[(source.clone(), CapabilitySourceState::Unprepared)].into(),
             skills: &crate::skills::SkillSnapshot::new(Vec::new()),
-            workflows: &std::collections::BTreeSet::new(),
+            workflows: &std::collections::BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },
     )

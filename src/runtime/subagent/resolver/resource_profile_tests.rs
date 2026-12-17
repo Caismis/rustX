@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::tests::{catalog, frozen_spec, role_with};
 use super::{FrozenAgentComposition, ResolvedSubagentSpec};
@@ -60,7 +60,7 @@ fn source_spec(
             tools: &available,
             availability: &availability,
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },
     );
@@ -107,6 +107,9 @@ fn pending_bindings_follow_only_the_admitted_script_grant() {
             SourcePolicyDocument {
                 exposure: SourceExposure::CodeMode,
                 selection: SourceToolSelection::exact(vec!["fetch".into()]).unwrap(),
+                resources: None,
+                resume_code_mode: false,
+                resume_code_tools: std::collections::BTreeSet::new(),
                 tool_exposure: BTreeMap::new(),
             },
         )]
@@ -160,6 +163,9 @@ fn lazy_profile_identifies_only_applicable_permissions_and_execution_policy() {
                 SourcePolicyDocument {
                     exposure: SourceExposure::CodeMode,
                     selection,
+                    resources: None,
+                    resume_code_mode: false,
+                    resume_code_tools: std::collections::BTreeSet::new(),
                     tool_exposure: [("hidden".into(), SourceExposure::Disabled)].into(),
                 },
             )]

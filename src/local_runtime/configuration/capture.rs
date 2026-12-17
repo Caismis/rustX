@@ -829,6 +829,11 @@ impl UserConfigManager {
         }
         let effective = merged.clone();
         let mut config = merged.resolve()?;
+        config.root_plugins = plugin_bindings
+            .enabled()
+            .map(|package| (package.provenance.binding.to_string(), package.root))
+            .collect();
+        plugin_bindings.mount_hooks(&plugin_catalogs, &mut config.hooks)?;
         for rule in &mut config.hooks {
             if rule.document_revision.is_none() {
                 rule.document_revision = rule
@@ -960,6 +965,7 @@ impl UserConfigManager {
             match definition {
                 Ok(definition) => {
                     let mut definition = definition.resolve();
+                    definition.oauth_home = Some(self.sources.home_directory.clone());
                     if matches!(
                         mcp.origins.get(&id),
                         Some(Origin::Workspace { .. } | Origin::Session { .. })
@@ -1076,29 +1082,7 @@ impl UserConfigManager {
         let bound_instructions = workspace_endpoint
             .map(|endpoint| BoundInstructions::read(endpoint, &locations.workspace, observed))
             .transpose()?;
-        let agents = super::super::agent_resources::load(
-            definitions_workspace,
-            &agent_root,
-            bound_definitions.as_ref(),
-        )
-        .map_err(LaunchFailure::resource)?;
         let session_resources = request.authoring.session_resources.as_ref();
-        let (subagents, role_sources) = match session_resources {
-            Some(resources) => super::super::agent_resources::apply_session(agents, resources)
-                .map_err(LaunchFailure::resource)?,
-            None => agents,
-        };
-        revisions.extend(
-            role_sources
-                .values()
-                .map(|source| (source.selected.clone(), source.revision.clone())),
-        );
-        for source in role_sources.values() {
-            if let (Some(path), Some(revision)) = (&source.overridden, &source.overridden_revision)
-            {
-                revisions.insert(path.clone(), revision.clone());
-            }
-        }
         let selected = config.agent.workflows.clone();
         let mut workflows = if let Some(previous) = retained.membership {
             let root = locations.workspace.join(".agents/workflows");
@@ -1130,6 +1114,7 @@ impl UserConfigManager {
                 super::super::settings::revision(Some(&bytes)),
             );
         }
+        workflows.clear_plugins();
         let session_workflows = matches!(
             provenance.get("agent.workflows"),
             Some(Origin::Session { .. })
@@ -1146,6 +1131,7 @@ impl UserConfigManager {
                 session_workflows.as_deref(),
             )
         });
+        plugin_bindings.mount_workflows(&plugin_catalogs, &mut config, &mut workflows)?;
         let skill_workspace =
             workspace_endpoint.map_or(authored_workspace, |_| Some(locations.workspace.as_path()));
         let skill_sources = skill_workspace.map_or_else(
@@ -1212,6 +1198,49 @@ impl UserConfigManager {
             }
         }
         let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
+        let context = super::super::agent_resources::selection::ResourceContext {
+            config: &config,
+            skills: &skills,
+            plugin_servers: &plugin_mcp_servers,
+        };
+        let agents = super::super::agent_resources::load_scoped(
+            definitions_workspace,
+            &agent_root,
+            bound_definitions.as_ref(),
+            Some(&context),
+        )
+        .map_err(LaunchFailure::resource)?;
+        let (mut subagents, role_sources) = match session_resources {
+            Some(resources) => {
+                super::super::agent_resources::apply_session(agents, resources, &context)
+                    .map_err(LaunchFailure::resource)?
+            }
+            None => agents,
+        };
+        let plugin_agents = plugin_bindings.mount_agents(
+            &plugin_catalogs,
+            &context,
+            &mut subagents,
+            &mut resource_definitions,
+        )?;
+        config.agent.agents.extend(plugin_agents);
+        super::super::agent_resources::selection::apply_root_policy(
+            &mut config,
+            &skills,
+            &plugin_mcp_servers,
+            &subagents,
+        );
+        revisions.extend(
+            role_sources
+                .values()
+                .map(|source| (source.selected.clone(), source.revision.clone())),
+        );
+        for source in role_sources.values() {
+            if let (Some(path), Some(revision)) = (&source.overridden, &source.overridden_revision)
+            {
+                revisions.insert(path.clone(), revision.clone());
+            }
+        }
         for name in &config.agent.agents {
             if let Some(error) = subagents.invalid().get(name) {
                 return Err(LaunchFailure::resource(error.clone()));
@@ -1281,7 +1310,7 @@ impl UserConfigManager {
             running_jobs: false,
             running_delegates: false,
             admitted_agents: subagents.names().into_iter().cloned().collect(),
-            admitted_workflows: workflows.enabled_ids().clone(),
+            admitted_workflows: workflows.enabled_exposures(),
             delegated_skills: super::super::composition::delegated_skill_selections(
                 &config, &subagents, &workflows,
             ),
@@ -1292,7 +1321,7 @@ impl UserConfigManager {
             &skills,
             &availability,
         )?;
-        let admitted_workflows = workflows.enabled_ids();
+        let admitted_workflows = workflows.enabled_exposures();
         let authority = crate::runtime::agent_profile::AgentProfileAuthority {
             tools: &available_catalog,
             availability: &availability,
@@ -1650,6 +1679,12 @@ pub(in crate::local_runtime) fn plugin_skill_packages(
         })
         .flat_map(|(plugin, root, source)| {
             plugin.descriptor.skills.iter().filter_map(move |skill| {
+                if plugin
+                    .disabled_resources
+                    .contains(&format!("skill:{}", skill.frontmatter.name))
+                {
+                    return None;
+                }
                 crate::skills::SkillPackage::from_plugin(
                     &plugin.provenance,
                     &root,
@@ -1931,6 +1966,25 @@ pub(in crate::local_runtime) fn source_restrictions(
     layer: &RuntimeLayer,
     workspace: bool,
 ) -> Result<(), LaunchFailure> {
+    for (key, package) in layer.plugin_packages.iter().flatten() {
+        let valid = if package.enabled.is_none() {
+            workspace
+                && package.reference.is_none()
+                && package.mcp.is_empty()
+                && (!package.disabled_resources.is_empty() || package.root.is_some())
+        } else {
+            !package.disabled_resources.contains("package")
+        };
+        if !valid {
+            return Err(LaunchFailure::at(
+                Some(path.into()),
+                &format!("plugin_packages.{key}"),
+                "invalid plugin binding or inherited exclusions",
+                "set enabled for bindings, or specify only disabled_resources for an inherited Workspace plugin",
+                "Only Workspace exclusions can omit enabled or exclude the whole package".into(),
+            ));
+        }
+    }
     if workspace && layer.hook_grants.is_some() {
         return Err(LaunchFailure::at(
             Some(path.into()),

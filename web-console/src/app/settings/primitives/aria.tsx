@@ -34,6 +34,7 @@ export function Choice<T extends string>({
   description,
   placeholder,
   hideLabel = false,
+  rowLabel,
 }: {
   label: string;
   value: T | null;
@@ -44,13 +45,14 @@ export function Choice<T extends string>({
   description?: ReactNode;
   placeholder?: string;
   hideLabel?: boolean;
+  rowLabel?: string;
 }) {
   const following = useContext(FollowingGlobalContext);
   const disabledSet = new Set(disabledKeys ?? []);
   const labelId = useId();
   return (
-    <div className={settingsWorkflowCss.select}>
-      {!hideLabel && <span id={labelId} className="font-medium text-[13px] text-foreground">{label}</span>}
+    <div className={rowLabel ? 'grid min-w-0 grid-cols-[minmax(0,1fr)_min(48%,12rem)] items-center gap-3 py-2.5 text-[13px]' : settingsWorkflowCss.select}>
+      {!hideLabel && <span id={labelId} className="font-medium text-[13px] text-foreground wrap-anywhere">{rowLabel ?? label}</span>}
       <CossSelect
         items={options.map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel }))}
         value={value}

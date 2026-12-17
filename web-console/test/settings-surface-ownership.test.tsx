@@ -1,7 +1,6 @@
 import { chooseOption } from './settings-harness';
 import { providerAction } from './settings-harness';
 import { waitForSettingsSave } from './settings-harness';
-import {changeJson} from './json-editor-helpers';
 import {openResourceModule} from './settings-harness';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
@@ -14,7 +13,7 @@ import type { WriteOutcome } from '../src/app/settings/machines/port';
 import { SessionConfiguration } from '../src/app/SessionConfiguration';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { OutcomeUncertain } from '../src/client/errors';
-import type { ConfigurationApplication, SourceSettings, SourceTarget } from '../../protocol/app-server/v97';
+import type { ConfigurationApplication, SourceSettings, SourceTarget } from '../../protocol/app-server/v99';
 import { cfg3Application, cfg3Source } from './cfg3-data';
 import { cfg3Client, cfg3Host, cfg3Session } from './cfg3-fixture';
 afterEach(cleanup);
@@ -416,9 +415,9 @@ it('S1-14 a confirmed MCP environment-reference save drops the submitted payload
   fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'search' } });
   fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'search-server' } });
-  fireEvent.click(screen.getByText('Environment references (optional)'));
-  const editor=await screen.findByRole('textbox',{name:'Environment variables (JSON)'});
-  changeJson(editor,JSON.stringify({TOKEN:'$TOKEN'}));
+  fireEvent.click(screen.getByRole('button',{name:'Add variable'}));
+ fireEvent.change(screen.getByLabelText('Variable name'),{target:{value:'TOKEN'}});
+ fireEvent.change(screen.getByLabelText('Environment reference'),{target:{value:'$TOKEN'}});
   expect(retained(s)).toContain('$TOKEN');
   failReads=true;
   fireEvent.click(screen.getByRole('button',{name:'Save'}));
@@ -521,14 +520,14 @@ it('S1-15 global MCP and named Agent cards are reachable from the Workspace and 
   await settingsReady();
   await openSettingsPage('Extensions');
   await openResourceModule('mcp');
-  expect(within(screen.getByRole('group', { name: 'Installed' })).getByRole('listitem', { name: 'local' })).toBeTruthy();
+  expect(within(screen.getByRole('group', { name: 'Workspace' })).getByRole('listitem', { name: 'local' })).toBeTruthy();
   expect(within(screen.getByRole('group',{name:'Available from Global'})).getByRole('listitem',{name:'search'})).toBeTruthy();
   await openSettingsPage('Extensions');
   await openResourceModule('subagents');
   await openResourceRow('reviewer');
   const reviewer = within(screen.getByRole('form', { name: 'Agent reviewer' }));
-  expect((reviewer.getByLabelText('Description') as HTMLInputElement).value).toBe('Global reviewer');
-  expect((reviewer.getByLabelText('Description') as HTMLInputElement).matches(':disabled')).toBe(false);
+  expect((reviewer.getByLabelText('When to use') as HTMLInputElement).value).toBe('Global reviewer');
+  expect((reviewer.getByLabelText('When to use') as HTMLInputElement).matches(':disabled')).toBe(false);
   expect(writes(s)).toHaveLength(0);
 });
 

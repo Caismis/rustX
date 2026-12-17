@@ -267,7 +267,7 @@ fn project_resources(
     let policy = &selection.sources[source];
     let configured = None;
     let owner = ToolOwner::McpResources;
-    if policy.selection != SourceToolSelection::All {
+    if !policy.allows_resources() {
         return ToolRoute::blocked(owner, configured, RouteStatus::MissingDependency);
     }
     if !matches!(status, Allowed | Pending) {
@@ -569,6 +569,9 @@ mod tests {
         let policy = SourcePolicyDocument {
             exposure: SourceExposure::Direct,
             selection: exact,
+            resources: None,
+            resume_code_mode: false,
+            resume_code_tools: std::collections::BTreeSet::new(),
             tool_exposure: [
                 ("read".into(), SourceExposure::CodeMode),
                 ("edit".into(), SourceExposure::Disabled),
@@ -637,6 +640,9 @@ mod tests {
             SourcePolicyDocument {
                 exposure: SourceExposure::CodeMode,
                 selection: SourceToolSelection::All,
+                resources: None,
+                resume_code_mode: false,
+                resume_code_tools: std::collections::BTreeSet::new(),
                 tool_exposure: [
                     ("read".into(), SourceExposure::Direct),
                     ("write".into(), SourceExposure::Disabled),
@@ -646,6 +652,24 @@ mod tests {
             },
         );
         let mut errors = Vec::new();
+        let mut exact = selection.clone();
+        let policy = exact.sources.get_mut(&docs).unwrap();
+        policy.selection = SourceToolSelection::exact(vec!["read".into()]).unwrap();
+        policy.tool_exposure.clear();
+        policy.resources = Some(true);
+        assert_eq!(
+            project_source(&docs, &exact, &catalog, &available, &mut errors)
+                .resources
+                .script,
+            RouteStatus::Allowed
+        );
+        exact.sources.get_mut(&other).unwrap().resources = Some(false);
+        assert_ne!(
+            project_source(&other, &exact, &catalog, &available, &mut errors)
+                .resources
+                .script,
+            RouteStatus::Allowed
+        );
         for mode in [CodeMode::Hybrid, CodeMode::Direct, CodeMode::CodeOnly] {
             selection.mode = mode;
             let routes = project_source(&docs, &selection, &catalog, &available, &mut errors);
@@ -874,7 +898,7 @@ selection = ["run_python", "inspect_dataframe"]
             SourcePolicyDocument::DIRECT_ALL
         );
         assert_eq!(
-            named.tools.sources[&source],
+            named.tools.sources.as_ref().unwrap()[&source],
             SourcePolicyDocument::DIRECT_ALL
         );
     }

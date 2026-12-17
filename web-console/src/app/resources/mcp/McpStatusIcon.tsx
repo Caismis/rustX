@@ -1,5 +1,5 @@
 import { useTranslation } from '../../../locale/react';
-import type { SourceScope } from '../../../../../protocol/app-server/v97';
+import type { SourceScope } from '../../../../../protocol/app-server/v99';
 import { useCatalogRead, useMcpCatalog, type McpCatalog } from '../../tool-catalog';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { Tooltip } from '../../../presentation/primitives/Tooltip';
@@ -17,7 +17,7 @@ export function McpStatusIcon({ entry, probe, scope, mcpCatalog }: { entry: Exte
   return <Tooltip label={label} side="top" maxWidth={256}>
     <span className={mcpCss.icon} role="img" aria-label={label}>
       <CatalogIcon icons={listing.status === 'ready' ? listing.value.server?.icons : undefined} fallback={<McpIcon />} />
-      <span className={mcpCss.dot} data-status={state} aria-hidden="true"/>
+      <span className={mcpCss.dot} hidden={state === 'unknown'} data-status={state} aria-hidden="true"/>
     </span>
   </Tooltip>;
 }

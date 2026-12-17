@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../../protocol/app-server/v97';
+import type { AttachmentTarget } from '../../../protocol/app-server/v99';
 import type { wireProbe } from './wire-probe';
 
 export function settledSave(scope: Page | Locator, title?: string) {
@@ -244,5 +244,5 @@ export async function newSubagent(surface: Locator, name: string) {
 
 export async function editMcpConnection(surface: Locator, name: string) {
   await surface.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
-  await surface.page().getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await surface.page().getByRole('menuitem', { name: 'Edit info', exact: true }).click();
 }

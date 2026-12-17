@@ -671,6 +671,7 @@ fn capture(
         .and_then(|value| value.as_ref().ok())
         .ok_or(SettingsError::Invalid)?;
     let mut definition = definition.clone().resolve();
+    definition.oauth_home = Some(owner.sources.home_directory.clone());
     if target.workspace().is_some() {
         definition.client_owned = true;
         definition.workspace_source = true;
@@ -722,7 +723,7 @@ pub(super) fn capture_plugin(
     let (key, raw_server, stdio, actual) = bindings
         .enabled()
         .find_map(|plugin| {
-            plugin.descriptor.servers.iter().find_map(|server| {
+            plugin.active_servers().find_map(|server| {
                 let registration = crate::tools::mcp::plugin_registration(
                     &plugin.provenance.reference.name,
                     &server.raw_server,

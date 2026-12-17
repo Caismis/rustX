@@ -114,7 +114,7 @@ pub struct ExecutionFixture {
     #[allow(dead_code)] // Managed Python integration tests use the exact bound source owner.
     endpoint: std::sync::Arc<LocalExecutionEndpoint>,
     child: ChildGuard,
-    manager: SessionRuntimeManager,
+    pub(crate) manager: SessionRuntimeManager,
     temporary: tempfile::TempDir,
     mount_parent: Option<MountParent>,
 }

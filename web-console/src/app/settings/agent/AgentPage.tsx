@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
-import type { AgentProjectInstructionsDocument, RuntimeLayer, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v97';
+import type { AgentProjectInstructionsDocument, RuntimeLayer, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v99';
 import { ContextFields } from '../tools/ChildToolFields';
 import { Toggle } from '../primitives/aria';
 import { Textarea } from '@/components/ui/textarea';

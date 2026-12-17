@@ -63,7 +63,7 @@ fn cfg274_reasons(catalog: &WorkflowCatalog) -> &[WorkflowAdmissionDiagnostic] {
     else {
         panic!("expected atomic disable");
     };
-    assert!(catalog.enabled_ids().is_empty());
+    assert!(catalog.enabled_exposures().is_empty());
     reasons
 }
 
@@ -102,7 +102,7 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
             tools: &available,
             availability: &ready,
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },
     );
@@ -131,6 +131,48 @@ fn cfg274_missing_role_and_required_child_exact_tool_disable_instead_of_suppress
             )
         )
     ));
+}
+
+#[test]
+fn workflow_cannot_promote_script_only_helpers_to_direct_calls() {
+    let agents = cfg274_agents(
+        "description='Review'\n[tools]\nmode='hybrid'\n[tools.native]\nbash='direct'\n[tools.sources.github]\nexposure='direct'\nselection='all'",
+    );
+    let base = agents.get(&profile("reviewer")).unwrap().profile();
+    for jobs in [true, false] {
+        let mut requested = base.clone();
+        requested.tools.mode = crate::capabilities::selection::CodeMode::Direct;
+        if jobs {
+            requested.tools.sources.clear();
+        } else {
+            requested.tools.native.clear();
+        }
+        assert!(crate::runtime::workflow::validate_agent_limits(base, &requested, None).is_err());
+    }
+}
+
+#[test]
+fn workflow_cannot_expand_a_named_agent_selection() {
+    let agents = cfg274_agents(
+        "description='Review'\nskills=[]\n[tools.native]\nread='code_mode'\n[tools.sources.github]\nexposure='direct'\nselection=['inspect']",
+    );
+    for overrides in [
+        json!({"tools":{"native":{"bash":"direct"}}}),
+        json!({"tools":{"native":{"read":"direct"}}}),
+        json!({"skills":["unexpected"]}),
+        json!({"tools":{"sources":{"github":{"exposure":"direct","selection":"all"}}}}),
+        json!({"tools":{"sources":{"github":{"exposure":"direct","selection":["inspect"],"resources":true}}}}),
+    ] {
+        let catalog = cfg274_admit_child(
+            workflow_agent_with(overrides),
+            &agents,
+            &crate::capabilities::AvailableToolCatalog::default(),
+            &crate::capabilities::CapabilityAvailability::new(),
+            &SkillSnapshot::new(Vec::new()),
+        );
+        assert!(matches!(&cfg274_reasons(&catalog)[0].reason,
+            WorkflowDependencyFailure::Materialization { detail } if detail.contains("exceeds agent access")));
+    }
 }
 
 #[test]
@@ -554,7 +596,7 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
     let definitions = vec![&workflow, &ordinary];
     let mut activation = crate::capabilities::AgentActivation {
         profile: toml::from_str("workflows=['test_workflow']").unwrap(),
-        admitted_workflows: catalog.enabled_ids(),
+        admitted_workflows: catalog.enabled_exposures(),
         ..Default::default()
     };
     let skills = SkillSnapshot::new(Vec::new());

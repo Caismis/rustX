@@ -1,4 +1,4 @@
-import type { AgentInspection } from '../../../protocol/app-server/v97.ts';
+import type { AgentInspection } from '../../../protocol/app-server/v99.ts';
 
 const dependencies = 'Derived Tools · Bash and delegation share Jobs. Agent controls follow admitted Profiles. MCP Resources require an enabled All source.';
 

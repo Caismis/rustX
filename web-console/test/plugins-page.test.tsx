@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicyDocument } from '../../protocol/app-server/v97';
+import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicyDocument } from '../../protocol/app-server/v99';
 import { OutcomeUncertain } from '../src/client/errors';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { writeMembership } from '../src/app/membership-write';
+import { extensionEntries, standaloneEntries } from '../src/app/resources/shared/inventory';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -15,21 +16,36 @@ import { chooseOption } from './settings-harness';
 afterEach(cleanup);
 
 const reference: PluginRef = { source: { scope: 'user', authority: 'user-root', binding: 'cad' }, name: 'cad', release: { kind: 'version', version: '1.2.0' } };
+it.each(['skill', 'agent', 'workflow', 'mcp'] as const)('keeps bundled %s definitions available to pickers but out of standalone catalogs', family => {
+  const { source, effective } = cfg3Client();
+  const location = { scope: 'user' as const, path: 'fixture' };
+  source.prospective_resources = { ...effective.resources, definitions: [
+    { family, name: 'bundled', location, valid: true, plugin: { binding: 'cad', reference } },
+    { family, name: 'independent', location, valid: true },
+  ] };
+  expect(extensionEntries(source, 'user', family).some(entry => entry.name === 'bundled')).toBe(true);
+  for (const scope of ['user', 'workspace'] as const) {
+    const names = standaloneEntries(source, scope, family).map(entry => entry.name);
+    expect(names).toContain('independent');
+    expect(names).not.toContain('bundled');
+  }
+});
+
 const installed: PluginInventoryEntry = {
   binding: 'cad', metadata: { name: 'CAD helper', version: '1.2.0', description: 'Inspect drawings' }, installation: reference,
   installation_revision: 'install-1', refresh_revision: 'release-1', owner: 'user', relationship: 'owned', desired_enabled: true,
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
 const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?: Promise<void>, second = false,
-  delays?: { reply?: Promise<void>; refresh?: Promise<void> }) => {
-  let entry: PluginInventoryEntry | undefined = globalEnabled ? installed : {
+  delays?: { reply?: Promise<void>; refresh?: Promise<void> }, initial = installed, exposure: SourcePolicyDocument['exposure'] = 'direct', selected = true) => {
+  let entry: PluginInventoryEntry | undefined = globalEnabled ? initial : {
     ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
     relationship: 'unbound', desired_enabled: false,
   };
   let other = { ...installed, binding: 'drawing', metadata: { name: 'Drawing' } };
   let revision = 1;
-  let selection: SourcePolicyDocument | null = { exposure: 'direct', selection: ['measure'] };
-  let skillSelected = true;
+  let selection: SourcePolicyDocument | null = { exposure, selection: ['measure'] };
+  let skillSelected = selected;
   let authored: PluginInventoryEntry['authored'];
   const subject = cfg3Client(async op => {
     if (op.method === 'plugin/list' && revision > 1) await delays?.refresh;
@@ -38,7 +54,7 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
     if (op.method !== 'configuration/sourceWrite') return;
     const { mutation } = op.params;
     if (mutation.kind === 'config' && mutation.mutation.unit === 'plugin_package' && entry) {
-      const change = { desired_enabled: mutation.mutation.authored?.enabled ?? false, authored: mutation.mutation.authored };
+      const change = { root: mutation.mutation.authored?.root, desired_enabled: mutation.mutation.authored?.root?.enabled ?? mutation.mutation.authored?.enabled ?? false, authored: mutation.mutation.authored };
       if (mutation.mutation.binding === 'drawing') other = { ...other, ...change };
       else {
         await hold;
@@ -57,15 +73,21 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
   });
   function page(scope: 'user' | 'workspace', section?: string | null): PluginInventoryPage {
     const provenance = { binding: 'cad', reference };
-    const effective = authored?.enabled ? authored.reference ? reference : undefined : authored ? undefined : entry?.effective_ref;
+    const paused = authored?.disabled_resources?.includes('package');
+    const effective = paused ? undefined : authored?.enabled ? authored.reference ? reference : undefined : authored?.enabled === false ? undefined : entry?.effective_ref;
     const row = scope === 'workspace' && entry ? { ...entry, installation: undefined, installation_revision: undefined, authored,
-      effective_ref: effective, desired_enabled: authored?.enabled ?? entry.desired_enabled, owner: authored ? 'workspace' as const : entry.owner,
-      relationship: authored ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
+      effective_ref: effective, root: authored?.root ?? entry.root, desired_enabled: !paused && (authored?.root?.enabled ?? authored?.enabled ?? entry.desired_enabled), owner: authored?.enabled != null ? 'workspace' as const : entry.owner,
+      relationship: paused ? 'disabled' as const : authored?.enabled != null ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
         : globalEnabled ? 'override' as const : 'owned' as const : globalEnabled ? 'inherited' as const : 'unbound' as const } : entry;
     const data: PluginInventoryPage['data'] = section === 'references' && entry ? [{ kind: 'reference', item: reference }]
       : section === 'skills' ? [{ kind: 'component', item: {
-      kind: 'skill', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
-    }}] : section === 'mcp' ? [{ kind: 'component', item: {
+      kind: 'skill', description: 'Check drawings', name: 'cad:check', raw_name: 'check', selected: skillSelected, provenance,
+    }}] : section === 'resources' ? ([ 'agent', 'workflow', 'hook' ] as const).map(resource => ({
+      kind: 'component' as const, item: { kind: 'resource' as const, resource, name: resource, description: resource, hook_preview: resource === 'hook' ? {
+        id: 'plugin_cad__hook', phase: 'pre_tool_use' as const, deadline_seconds: '2', handler: { type: 'command' as const, argv: ['inspect-drawings'] },
+      } : undefined,
+        identity: 'plugin_cad__' + resource, provenance },
+    })) : section === 'mcp' ? [{ kind: 'component', item: {
       kind: 'mcp', id: 'plugin:cad:tools', raw_server: 'tools', transport: 'stdio', runs_on: 'execution_client',
       selection, selection_mode: selection?.exposure === 'disabled' ? 'disabled' : selection ? 'exact' : 'absent', preparation: preparationDiagnostic ? 'unavailable' : 'unprepared',
       preparation_diagnostic: preparationDiagnostic, tool_count: 0, provenance,
@@ -88,16 +110,17 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
   const authority = new WorkspaceAuthority(host);
   render(<ResourceSurface visible module="plugins" client={subject.client} host={host} authority={authority}
     associations={new WorkspaceAssociations(subject.client, authority)} />);
-  await screen.findByRole('listitem', { name: 'CAD helper' });
+  await screen.findByRole('listitem', { name: initial.metadata?.name ?? initial.binding });
   return { ...subject, workspace };
 };
 
-const button = (name: string) => screen.getByRole('button', { name });
+const button = (name: string) => screen.getByRole(/^(Enable|Disable) /.test(name) ? 'switch' : 'button', { name });
 const detail = async () => {
   fireEvent.click(button('CAD helper'));
-  await screen.findByRole('checkbox', { name: 'cad:check' });
+  await screen.findByRole('switch', { name: 'cad:check' });
 };
 const action = async (name: string) => {
+  await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button('More actions'));
   fireEvent.click(await screen.findByRole('menuitem', { name }));
 };
@@ -155,9 +178,9 @@ it.each([false, true])('projects the last plugin click while the first receipt i
   expect(screen.getByText(third ? 'Disabled' : 'Enabled')).toBeTruthy();
   expect(writes()).toHaveLength(1);
   release();
-  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
   expect(writes()).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: true, root: { enabled: false } } } } },
     ...third ? [] : [{ expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } }],
   ]);
   expect(screen.getByText(third ? 'Disabled' : 'Enabled')).toBeTruthy();
@@ -171,13 +194,13 @@ it.each([true, false])('serializes a second plugin on the shared revision after 
   fireEvent.click(button('Disable globally'));
   fireEvent.click(button('Plugins'));
   fireEvent.click(button('Drawing'));
-  await screen.findByRole('checkbox', { name: 'cad:check' });
+  await screen.findByRole('switch', { name: 'cad:check' });
   fireEvent.click(button('Disable globally'));
   expect(screen.getByText('Disabled')).toBeTruthy();
   const writes = () => request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
   expect(writes()).toHaveLength(1);
   settle();
-  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
   expect(writes()).toMatchObject([
     { expected_revision: 'doc-1', mutation: { mutation: { binding: 'cad' } } },
     { expected_revision: accepted ? 'doc-2' : 'doc-1', mutation: { mutation: { binding: 'drawing' } } },
@@ -210,7 +233,7 @@ it('does not dispatch a queued edit under a replacement authority', async () => 
   fireEvent.click(button('Disable globally'));
   fireEvent.click(button('Enable globally'));
   act(() => subject.publish({ authorityId: 'new-authority', generation: subject.state.generation + 1 }));
-  await screen.findByRole('checkbox', { name: 'cad:check' });
+  await screen.findByRole('switch', { name: 'cad:check' });
   await act(async () => { release(); });
   expect(subject.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(1);
   expect(button('Disable globally')).toBeTruthy();
@@ -224,7 +247,7 @@ it.each([new Error('rejected'), new OutcomeUncertain()])('refreshes after $messa
   expect(screen.getByText('Disabled')).toBeTruthy();
   reject(cause);
   await screen.findByText(/rejected|Could not confirm the change/);
-  await waitFor(() => expect((button('Disable globally') as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect(button('Disable globally').hasAttribute('data-disabled')).toBe(false));
   expect(request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite')).toHaveLength(1);
 });
 
@@ -252,11 +275,11 @@ it('routes Workspace edits through the selected Host and restores the inherited 
   const writes = workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write');
   expect(writes).toMatchObject([
     ['B', 'ws://fixture.invalid/', { scope: { authorityId: 'fixture-host' }, native: 'fixture-native', expected_directory: '/workspace/B',
-      expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { enabled: false } } } }],
+      expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { root: { enabled: false, code_mode: false } } } } }],
     ['B', 'ws://fixture.invalid/', { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: null } } }],
   ]);
   await action('Manage global installation');
-  await screen.findByRole('button', { name: 'Disable globally' });
+  await screen.findByRole('switch', { name: 'Disable globally' });
 });
 
 it.each([true, false])('binds the Global installation when enabling in Workspace (previously enabled: %s)', async globalEnabled => {
@@ -272,11 +295,16 @@ it.each([true, false])('binds the Global installation when enabling in Workspace
   }
   fireEvent.click(button('Enable in this workspace'));
   const write = () => workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write').at(-1)?.[2];
+  if (globalEnabled) {
+    await waitFor(() => expect(write()).toHaveProperty('mutation.mutation.authored.root.enabled', true));
+    await screen.findByText('Inherited', { exact: true });
+    return;
+  }
   await waitFor(() => expect(write()).toMatchObject({
     mutation: { mutation: { authored: { enabled: true, reference: { scope: 'user', binding: 'cad' } } } },
   }));
   expect(write()).toHaveProperty('mutation.mutation.authored.reference', { scope: 'user', binding: 'cad' });
-  await screen.findByRole('button', { name: 'Disable in this workspace' });
+  await screen.findByRole('switch', { name: 'Disable in this workspace' });
   expect(screen.queryByText('Unavailable', { exact: true })).toBeNull();
 });
 
@@ -284,7 +312,7 @@ it('shows the Execution Client startup diagnostic next to the MCP server', async
   const message = 'Install missing-command on the Execution Client.';
   await open(true, message);
   await detail();
-  const server = screen.getByRole('heading', { name: 'tools' }).parentElement!;
+  const server = screen.getByRole('listitem', { name: 'tools' });
   expect(within(server).getByText(message)).toBeTruthy();
 });
 
@@ -294,13 +322,14 @@ it('submits exact member and permission edits and keeps the three refresh action
   await detail();
   expect(screen.getByText('MCP not prepared')).toBeTruthy();
   expect(screen.queryByText('Applied to this Session')).toBeNull();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'cad:check' }));
-  await screen.findByText('Unselected by the Agent');
+  fireEvent.click(screen.getByRole('switch', { name: 'cad:check' }));
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'cad:check' }).getAttribute('aria-checked')).toBe('false'));
+  fireEvent.click(button('tools'));
   fireEvent.click(button('Tool selection for plugin:cad:tools'));
   fireEvent.change(screen.getByLabelText('Raw tool name'), { target: { value: 'align' } });
   fireEvent.click(button('Select tool'));
   await screen.findByRole('checkbox', { name: 'align' });
-  const server = screen.getByRole('heading', { name: 'tools' }).parentElement!;
+  const server = screen.getByRole('listitem', { name: 'tools' });
   const rules = within(server).getAllByText('Permissions', { selector: 'summary' })[0].parentElement!;
   fireEvent.click(within(rules).getByText('Permissions'));
   await chooseOption('Plan', 'Deny', within(rules));
@@ -310,8 +339,8 @@ it('submits exact member and permission edits and keeps the three refresh action
     { expected_revision: 'doc-2', mutation: { mutation: { unit: 'source_tools', id: 'plugin:cad:tools', authored: { exposure: 'direct', selection: ['measure', 'align'] } } } },
     { expected_revision: 'doc-3', mutation: { mutation: { unit: 'plugin_mcp_policy', binding: 'cad', raw_server: 'tools', permissions: { plan: 'deny' } } } },
   ]));
-  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(button('Check version'));
+  await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
+  await action('Check version');
   await screen.findByText('The declared version is unchanged.');
   await action('Force reload');
   await screen.findByText('Plugin refreshed.');
@@ -324,11 +353,11 @@ it('submits exact member and permission edits and keeps the three refresh action
   await waitFor(() => expect(request.mock.calls.filter(([op]) => op.method === 'plugin/list').length).toBeGreaterThan(reads));
 });
 
-it('clicking the visible skill or tool name toggles its checkbox through its label', async () => {
+it('clicking the visible skill name toggles the same selection as the switch', async () => {
   const { request } = await open();
   await detail();
-  fireEvent.click(screen.getByText('cad:check'));
-  await screen.findByText('Unselected by the Agent');
+  fireEvent.click(screen.getByText('check'));
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'cad:check' }).getAttribute('aria-checked')).toBe('false'));
   await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
     { mutation: { mutation: { unit: 'plugin_skill_selected', name: 'cad:check', selected: false } } },
   ]));
@@ -337,6 +366,7 @@ it('clicking the visible skill or tool name toggles its checkbox through its lab
 it('disables a plugin source when its last exact tool is cleared through the visible label', async () => {
   const { request } = await open();
   await detail();
+  fireEvent.click(button('tools'));
   fireEvent.click(button('Tool selection for plugin:cad:tools'));
   const tool = await screen.findByRole('checkbox', { name: 'measure' });
   await waitFor(() => expect(tool.getAttribute('aria-checked')).toBe('true'));
@@ -390,9 +420,9 @@ it.each([false, true])('reconciles a committed disable before sending the queued
     });
   }
   act(() => subject.publish({ connection: 'connected', generation: subject.state.generation + 1 }));
-  await waitFor(() => expect((button('Check version') as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((button('More actions') as HTMLButtonElement).disabled).toBe(false));
   expect(subject.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: true, root: { enabled: false } } } } },
     { expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } },
   ]);
 });
@@ -403,12 +433,124 @@ it('accepts another toggle on the acknowledged revision during a slow catalog re
   const { request } = await open(true, undefined, undefined, false, { refresh });
   await detail();
   await act(async () => { fireEvent.click(button('Disable globally')); });
-  expect((button('Enable globally') as HTMLButtonElement).disabled).toBe(false);
+  expect(button('Enable globally').hasAttribute('data-disabled')).toBe(false);
   fireEvent.click(button('Enable globally'));
   expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : [])).toMatchObject([
-    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: false } } } },
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { enabled: true, root: { enabled: false } } } } },
     { expected_revision: 'doc-2', mutation: { mutation: { authored: { enabled: true } } } },
   ]);
   await act(async () => { release(); });
   expect(button('Disable globally')).toBeTruthy();
+});
+
+it('distinguishes invalid plugin manifests from component errors in the catalog', async () => {
+  await open(true, undefined, undefined, false, undefined, {
+    ...installed, relationship: 'invalid', skill_count: 0, mcp_count: 0,
+    diagnostics: [{ boundary: { kind: 'manifest' }, code: 'invalid', severity: 'error', relative_location: 'plugin.json', message: 'Invalid manifest' }],
+  });
+  const row = within(screen.getByRole('listitem', { name: 'CAD helper' }));
+  expect(row.getByText('Invalid')).toBeTruthy();
+  expect(row.queryByText('Component errors')).toBeNull();
+});
+
+it('keeps per-resource overrides across package switches on the list', async () => {
+  const { request } = await open();
+  await detail();
+  for (const name of ['agent', 'workflow', 'hook']) {
+    const toggle = screen.getByRole('switch', { name });
+    await waitFor(() => expect(toggle.hasAttribute('data-disabled')).toBe(false));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  }
+  fireEvent.click(button('Plugins'));
+  await waitFor(() => expect(button('Disable globally · CAD helper').hasAttribute('data-disabled')).toBe(false));
+  fireEvent.click(button('Disable globally · CAD helper'));
+  await waitFor(() => expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []).at(-1))
+    .toMatchObject({ mutation: { mutation: { authored: { enabled: true, root: { enabled: false }, disabled_resources: ['agent:agent','hook:hook','workflow:workflow'] } } } }));
+});
+
+it('restores Code Mode and exact tool selection when toggling an MCP server', async () => {
+  const { request } = await open(true, undefined, undefined, false, undefined, installed, 'code_mode');
+  await detail();
+  const toggle = () => screen.getByRole('switch', { name: 'tools' });
+  for (const checked of ['false', 'true']) {
+    if (checked === 'true') {
+      fireEvent.click(button('Plugins'));
+      await detail();
+      expect(toggle().getAttribute('aria-checked')).toBe('false');
+    }
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe(checked));
+  }
+  const writes = request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params.mutation] : []);
+  expect(writes).toMatchObject([['mcp:tools'], []].map(disabled_resources => ({
+    mutation: { unit: 'plugin_package', authored: { disabled_resources } },
+  })));
+});
+
+it('enables a skill excluded by both package and exact selection in one click', async () => {
+  const { request } = await open(true, undefined, undefined, false, undefined, {
+    ...installed, authored: { enabled: true, disabled_resources: ['skill:check'] },
+  }, 'direct', false);
+  await detail();
+  const toggle = () => screen.getByRole('switch', { name: 'cad:check' });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+  const writes = request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
+  expect(writes).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { disabled_resources: [] } } } },
+    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_skill_selected', selected: true } } },
+  ]);
+});
+
+it('shows the Global hook handler before activation without authorizing or running it', async () => {
+  const { request } = await open(false);
+  await detail();
+  fireEvent.click(button('hook'));
+  expect(await screen.findByText(/inspect-drawings/)).toBeTruthy();
+  expect(request.mock.calls.every(([op]) => op.method === 'plugin/list')).toBe(true);
+});
+
+it('toggles one inherited MCP without taking ownership of the installation', async () => {
+  const { workspace } = await open();
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByRole('button', { name: 'CAD helper' });
+  await detail();
+  const toggle = () => screen.getByRole('switch', { name: 'tools' });
+  for (const checked of ['false', 'true']) {
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe(checked));
+  }
+  expect(workspace.mock.calls.flatMap(([, , op]) => op.kind === 'plugin_write' ? [op.mutation] : []))
+    .toEqual([{ disabled_resources: ['mcp:tools'] }, null].map(authored => ({
+      kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored },
+    })));
+});
+
+it('keeps only local exclusions when pausing and resuming an inherited package', async () => {
+  const { workspace } = await open(true, undefined, undefined, false, undefined, {
+    ...installed, disabled_resources: ['skill:check'],
+  });
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByRole('button', { name: 'CAD helper' });
+  await detail();
+  const server = () => screen.getByRole('switch', { name: 'tools' });
+  fireEvent.click(server());
+  await waitFor(() => expect(server().getAttribute('aria-checked')).toBe('false'));
+  fireEvent.click(button('Disable in this workspace'));
+  await screen.findByText('Explicitly disabled here');
+  fireEvent.click(button('Enable in this workspace'));
+  await screen.findByText('Inherited', { exact: true });
+  expect(server().getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByRole('switch', { name: 'cad:check' }).getAttribute('aria-checked')).toBe('false');
+  expect(workspace.mock.calls.flatMap(([, , op]) => op.kind === 'plugin_write' ? [op.mutation] : []))
+    .toEqual([undefined, false, true].map(enabled => ({
+      kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored: {
+        disabled_resources: ['mcp:tools'], ...(enabled !== undefined && { root: { enabled, code_mode: false } }),
+      } },
+    })));
 });

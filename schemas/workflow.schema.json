@@ -91,6 +91,24 @@
         "exposure": {
           "$ref": "#/$defs/SourceExposure"
         },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
         },
@@ -139,6 +157,14 @@
         }
       },
       "type": "object"
+    },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "enum": [
+        "direct",
+        "code_mode"
+      ],
+      "type": "string"
     },
     "ToolSelectionDocument": {
       "additionalProperties": false,
@@ -2293,6 +2319,17 @@
           "type": "null"
         }
       ]
+    },
+    "exposure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolExposure"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How an Agent may call this workflow. Omission permits direct calls."
     },
     "permissions": {
       "anyOf": [

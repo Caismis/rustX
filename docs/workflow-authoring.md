@@ -474,6 +474,21 @@ consumer, search and request sequence, and refuses mismatched echoes. It hides a
 cached result synchronously when any owner changes, before effect cleanup. Older
 completions cannot validate a new generation or populate another inspector.
 
+### Invocation
+
+New Workflow and Edit info set the top-level YAML field `exposure`. The default
+`direct` permits a direct call when the Agent allows one. In hybrid mode the
+Agent can also call it from code. With `code_mode`, only scripts can call it.
+An Agent with Code Mode off cannot call a `code_mode` Workflow. An Agent in
+code-only mode calls either kind from code.
+
+New files record the chosen mode explicitly. Servers before App Server v98
+reject either value as an unknown field. Restore older files before rollback
+and disable script-only workflows until their restrictions can be enforced.
+
+The library switch controls membership separately. Neither choice grants
+permission, enables a disabled Workflow, or changes scheduled execution.
+
 ### Writing, revisions and conflicts
 
 All writes use `configuration/sourceWrite` with the mutation

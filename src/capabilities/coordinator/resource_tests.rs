@@ -77,6 +77,9 @@ async fn resource_only_sources_publish_three_helpers_only_for_source_wide_author
     let disabled = SourcePolicyDocument {
         exposure: SourceExposure::Disabled,
         selection: SourceToolSelection::All,
+        resources: None,
+        resume_code_mode: false,
+        resume_code_tools: std::collections::BTreeSet::new(),
         tool_exposure: std::collections::BTreeMap::default(),
     };
     let mut inputs = coordinator.inner.resource_inputs.lock().unwrap().clone();

@@ -1358,11 +1358,39 @@ export type Request1 =
       };
     }
   | {
+      method: 'hooks/read';
+      params: {
+        id: string;
+        target: SourceTarget;
+        execution_session?: SessionId | null;
+      };
+    }
+  | {
+      method: 'hooks/write';
+      params: {
+        id: string;
+        expected_revision: string;
+        action: HookAction;
+        target: SourceTarget;
+        execution_session?: SessionId | null;
+      };
+    }
+  | {
       method: 'mcp/sourceRead';
       params: {
         cursor?: string | null;
         target: SourceTarget;
         execution_session: SessionId;
+      };
+    }
+  | {
+      method: 'mcp/oauth';
+      params: {
+        id: McpServerId;
+        target: SourceTarget;
+        url: string;
+        grant: string;
+        action: OauthAction;
       };
     }
   | {
@@ -2273,6 +2301,95 @@ export type EffectiveFieldName =
 export type ModelRef = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookAction".
+ */
+export type HookAction =
+  | {
+      rule: HookRule;
+      kind: 'save';
+    }
+  | {
+      kind: 'delete';
+    }
+  | {
+      enabled: boolean;
+      kind: 'set_enabled';
+    }
+  | {
+      grant: WorkspaceHookGrant;
+      kind: 'authorize';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookPhase".
+ */
+export type HookPhase =
+  'session_start' | 'user_prompt_submit' | 'pre_tool_use' | 'post_tool_use' | 'stop';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookHandler".
+ */
+export type HookHandler =
+  | {
+      /**
+       * @minItems 1
+       */
+      argv: [string, ...string[]];
+      cwd?: string | null;
+      env?: {
+        [k: string]: string;
+      };
+      sensitive_env?: {
+        [k: string]: EnvironmentReference;
+      };
+      type: 'command';
+    }
+  | {
+      server: McpServerId;
+      tool: string;
+      arguments: {
+        [k: string]: unknown;
+      };
+      type: 'mcp_tool';
+    };
+/**
+ * A validated reference, written as `$ENV_VAR` only in declared secret fields.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EnvironmentReference".
+ */
+export type EnvironmentReference = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OauthAction".
+ */
+export type OauthAction =
+  | {
+      kind: 'status';
+    }
+  | {
+      client_id?: string | null;
+      scopes?: string[];
+      kind: 'begin';
+    }
+  | {
+      flow: string;
+      redirect: string;
+      kind: 'redirect';
+    }
+  | {
+      flow: string;
+      kind: 'finish';
+    }
+  | {
+      flow: string;
+      kind: 'cancel';
+    }
+  | {
+      kind: 'disconnect';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceFieldName".
  */
 export type SourceFieldName =
@@ -2302,7 +2419,8 @@ export type SourceFieldName =
   | 'agents'
   | 'user_models'
   | 'workspace_models'
-  | 'resolved_models';
+  | 'resolved_models'
+  | 'agent_resources';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowModelChoicesQuery".
@@ -2455,7 +2573,7 @@ export type PluginListTarget =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginSection".
  */
-export type PluginSection = 'references' | 'skills' | 'mcp' | 'diagnostics';
+export type PluginSection = 'references' | 'resources' | 'skills' | 'mcp' | 'diagnostics';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceMutation".
@@ -2509,12 +2627,18 @@ export type SourceMutation =
       kind: 'workflow';
     };
 /**
- * A validated reference, written as `$ENV_VAR` only in declared secret fields.
- *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "EnvironmentReference".
+ * via the `definition` "McpAuth".
  */
-export type EnvironmentReference = string;
+export type McpAuth =
+  | {
+      token: EnvironmentReference;
+      kind: 'bearer';
+    }
+  | {
+      grant: string;
+      kind: 'oauth';
+    };
 /**
  * The transport an `mcpServers` entry selects explicitly.
  *
@@ -2917,6 +3041,7 @@ export type PluginDirectorySource =
 export type WorkflowEdit =
   | {
       description: string;
+      exposure?: ToolExposure | null;
       display?: WorkflowDisplay | null;
       operation: 'create';
     }
@@ -2932,6 +3057,13 @@ export type WorkflowEdit =
   | {
       operation: 'delete';
     };
+/**
+ * A preference cannot enable or disable its owning group.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolExposure".
+ */
+export type ToolExposure = 'direct' | 'code_mode';
 /**
  * A connection holds one upload. It expires after 60 seconds of inactivity.
  * Creation or replacement consumes the ID once, including on validation failure.
@@ -3542,6 +3674,15 @@ export type MethodResult =
       type: 'model_probe';
     }
   | {
+      rule: HookRule;
+      revision: string;
+      grant?: WorkspaceHookGrant | null;
+      type: 'hook_detail';
+    }
+  | {
+      type: 'hook_written';
+    }
+  | {
       rules: CatalogRule[];
       type: 'hook_catalog';
     }
@@ -3551,6 +3692,10 @@ export type MethodResult =
       next_cursor?: string | null;
       source?: SourceView | null;
       type: 'mcp_source';
+    }
+  | {
+      result: OauthResult;
+      type: 'mcp_oauth';
     }
   | {
       result: McpProbeResult;
@@ -5188,13 +5333,6 @@ export type ObservationSource = 'live' | 'durable_only';
  * via the `definition` "SettingsEvidence".
  */
 export type SettingsEvidence = ('live_session' | 'frozen_child') | 'historical_partial';
-/**
- * A preference cannot enable or disable its owning group.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolExposure".
- */
-export type ToolExposure = 'direct' | 'code_mode';
 /**
  * Identifies one immutable process-local runtime resource generation.
  *
@@ -7219,6 +7357,17 @@ export type PluginApplicationState = 'saved' | 'pending' | 'applied' | 'unknown'
  */
 export type PluginComponent =
   | {
+      resource: PluginResourceKind;
+      identity: string;
+      hook_preview?: HookRule | null;
+      disabled_by_package?: boolean;
+      name: string;
+      description: string;
+      provenance: PluginProvenance;
+      kind: 'resource';
+    }
+  | {
+      description: string;
       name: string;
       raw_name: string;
       selected?: boolean | null;
@@ -7247,6 +7396,11 @@ export type PluginComponent =
       provenance: PluginProvenance;
       kind: 'tool';
     };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginResourceKind".
+ */
+export type PluginResourceKind = 'agent' | 'workflow' | 'hook';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginTransport".
@@ -7282,39 +7436,6 @@ export type CredentialSourceView =
        */
       variable: string;
       type: 'environment';
-    };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HookPhase".
- */
-export type HookPhase =
-  'session_start' | 'user_prompt_submit' | 'pre_tool_use' | 'post_tool_use' | 'stop';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HookHandler".
- */
-export type HookHandler =
-  | {
-      /**
-       * @minItems 1
-       */
-      argv: [string, ...string[]];
-      cwd?: string | null;
-      env?: {
-        [k: string]: string;
-      };
-      sensitive_env?: {
-        [k: string]: EnvironmentReference;
-      };
-      type: 'command';
-    }
-  | {
-      server: McpServerId;
-      tool: string;
-      arguments: {
-        [k: string]: unknown;
-      };
-      type: 'mcp_tool';
     };
 /**
  * Values are never included: provenance cannot expose credentials or environment values.
@@ -7364,7 +7485,61 @@ export type HandlerKind = 'command' | 'mcp_tool';
  * via the `definition` "CatalogStatus".
  */
 export type CatalogStatus =
-  'active' | 'missing_grant' | 'verification_required' | 'target_changed' | 'handler_unavailable';
+  | 'disabled'
+  | 'active'
+  | 'missing_grant'
+  | 'verification_required'
+  | 'target_changed'
+  | 'handler_unavailable';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "OauthResult".
+ */
+export type OauthResult =
+  | {
+      url: string;
+      flow: string;
+      kind: 'login';
+    }
+  | {
+      kind: 'connected';
+    }
+  | {
+      kind: 'disconnected';
+    }
+  | {
+      kind: 'revocation_unavailable';
+    }
+  | {
+      kind: 'failed';
+    }
+  | {
+      kind: 'storage_unavailable';
+    }
+  | {
+      kind: 'storage_corrupt';
+    }
+  | {
+      kind: 'storage_write_failed';
+    }
+  | {
+      kind: 'invalid_redirect';
+    }
+  | {
+      kind: 'received';
+    }
+  | {
+      kind: 'unsupported';
+    }
+  | {
+      kind: 'client_required';
+    }
+  | {
+      kind: 'denied';
+    }
+  | {
+      kind: 'expired';
+    };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "McpProbeOutcome".
@@ -8190,7 +8365,7 @@ export type WorkflowNodeDefinition =
        * The native named profile to resolve at `AgentRun` admission.
        */
       profile: string;
-      tools?: ToolSelectionDocument3;
+      tools?: ToolSelectionDocument1;
       skills?: string[];
       context?: AgentContextDocument;
       /**
@@ -11207,6 +11382,28 @@ export interface ModelProbeSource {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookRule".
+ */
+export interface HookRule {
+  enabled?: boolean;
+  id: string;
+  phase: HookPhase;
+  handler: HookHandler;
+  deadline_seconds: string;
+  tool_id?: ToolId | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkspaceHookGrant".
+ */
+export interface WorkspaceHookGrant {
+  workspace: string;
+  rule_id: string;
+  execution_digest: string;
+  tool_contract_digest?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SourceFieldRef".
  */
 export interface SourceFieldRef {
@@ -11322,6 +11519,11 @@ export interface McpWrite {
  * via the `definition` "McpAuthoring".
  */
 export interface McpAuthoring {
+  /**
+   * HTTP authentication. Never contains a raw credential.
+   */
+  auth?: McpAuth | null;
+  description?: string | null;
   sensitive_env?: {
     [k: string]: EnvironmentReference;
   } | null;
@@ -11485,6 +11687,15 @@ export interface ModelLayer {
 export interface SourcePolicyDocument {
   exposure: SourceExposure;
   selection: SourceToolSelection;
+  /**
+   * Explicit resource access remains independent of subsequent tool edits.
+   */
+  resources?: boolean | null;
+  /**
+   * A paused source remembers its script restriction across sessions.
+   */
+  resume_code_mode?: boolean;
+  resume_code_tools?: string[];
   tool_exposure?: {
     [k: string]: SourceExposure;
   };
@@ -11494,11 +11705,24 @@ export interface SourcePolicyDocument {
  * via the `definition` "PluginPackageLayer".
  */
 export interface PluginPackageLayer {
-  enabled: boolean;
+  /**
+   * Omitted for Workspace exclusions on an inherited User binding.
+   */
+  enabled?: boolean | null;
+  root?: PluginRootPolicy | null;
+  disabled_resources?: string[];
   reference?: PluginSourceSelector | null;
   mcp?: {
     [k: string]: PluginMcpPolicy;
   };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PluginRootPolicy".
+ */
+export interface PluginRootPolicy {
+  enabled: boolean;
+  code_mode: boolean;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -11597,11 +11821,18 @@ export interface AppServerPolicy {
  * via the `definition` "NamedAgentProfileDocument".
  */
 export interface NamedAgentProfileDocument {
+  inherit?: AgentInheritance | null;
+  exceptions?: AgentExceptions | null;
+  hooks?: string[];
+  plugins?: string[];
+  code_mode_plugins?: string[];
+  paused_code_native?: string[];
   /**
    * Presentation-only Iconify identifier (for example `lucide:shield-check`).
    */
   icon?: string | null;
-  context?: AgentContextDocument;
+  context?: ContextLayer;
+  tools?: ToolsLayer;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -11621,7 +11852,6 @@ export interface NamedAgentProfileDocument {
    * lifecycle, in seconds. The model cannot override or extend it.
    */
   timeout_seconds?: string | null;
-  tools?: ToolSelectionDocument;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
    */
@@ -11634,22 +11864,60 @@ export interface NamedAgentProfileDocument {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentContextDocument".
+ * via the `definition` "AgentInheritance".
  */
-export interface AgentContextDocument {
-  time?: TimePreference;
+export interface AgentInheritance {
+  native?: boolean;
+  mcp?: boolean;
+  skills?: boolean;
+  hooks?: boolean;
+  plugins?: boolean;
 }
 /**
- * The exact source-qualified capability selection.
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentExceptions".
  */
-export interface ToolSelectionDocument {
-  mode?: CodeMode;
+export interface AgentExceptions {
   native?: {
     [k: string]: SourceExposure;
   };
+  mcp?: {
+    [k: string]: SourceExposure;
+  };
+  skills?: {
+    [k: string]: boolean;
+  };
+  hooks?: {
+    [k: string]: boolean;
+  };
+  plugins?: {
+    [k: string]: SourceExposure;
+  };
+  mcp_tools?: {
+    [k: string]: {
+      [k: string]: SourceExposure;
+    };
+  };
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ContextLayer".
+ */
+export interface ContextLayer {
+  time?: TimePreference | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolsLayer".
+ */
+export interface ToolsLayer {
+  mode?: CodeMode | null;
+  native?: {
+    [k: string]: SourceExposure;
+  } | null;
   sources?: {
     [k: string]: SourcePolicyDocument;
-  };
+  } | null;
 }
 /**
  * Whether to include the automatically discovered AGENTS.md guidance chain.
@@ -17776,7 +18044,7 @@ export interface AgentInspection {
    * empty or all five controls.
    */
   agent_controls: ToolInspection[];
-  tool_selection: ToolSelectionDocument1;
+  tool_selection: ToolSelectionDocument;
   routes: EffectiveToolRoutes;
   skills: SkillProvenance[];
   agents: SubagentName[];
@@ -17799,7 +18067,7 @@ export interface ToolInspection {
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ToolSelectionDocument".
  */
-export interface ToolSelectionDocument1 {
+export interface ToolSelectionDocument {
   mode?: CodeMode;
   native?: {
     [k: string]: SourceExposure;
@@ -21318,9 +21586,12 @@ export interface PluginInventoryEntry {
   relationship: PluginRelationship;
   shadowed_scopes: PluginBindingScope[];
   desired_enabled: boolean;
+  root?: PluginRootPolicy | null;
   effective_ref?: PluginRef | null;
   authored?: PluginPackageLayer | null;
   local_override?: SessionPluginOverride | null;
+  global_binding?: PluginBindingKey | null;
+  disabled_resources?: string[];
   skill_count: number;
   mcp_count: number;
   diagnostics: PluginDiagnostic[];
@@ -21331,6 +21602,8 @@ export interface PluginInventoryEntry {
  * via the `definition` "PluginMetadata".
  */
 export interface PluginMetadata {
+  category?: string | null;
+  icon?: string | null;
   name: string;
   version?: string | null;
   description?: string | null;
@@ -21484,27 +21757,6 @@ export interface ProviderView {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HookRule".
- */
-export interface HookRule {
-  id: string;
-  phase: HookPhase;
-  handler: HookHandler;
-  deadline_seconds: string;
-  tool_id?: ToolId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkspaceHookGrant".
- */
-export interface WorkspaceHookGrant {
-  workspace: string;
-  rule_id: string;
-  execution_digest: string;
-  tool_contract_digest?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentProfileLayer".
  */
 export interface AgentProfileLayer {
@@ -21516,26 +21768,6 @@ export interface AgentProfileLayer {
   agents?: SubagentName[] | null;
   workflows?: WorkflowId[] | null;
   agents_md?: AgentProjectInstructionsDocument | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolsLayer".
- */
-export interface ToolsLayer {
-  mode?: CodeMode | null;
-  native?: {
-    [k: string]: SourceExposure;
-  } | null;
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  } | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ContextLayer".
- */
-export interface ContextLayer {
-  time?: TimePreference | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -21554,6 +21786,7 @@ export interface AgentProfileDocument {
   agents?: SubagentName[];
   workflows?: WorkflowId[];
   context?: AgentContextDocument;
+  tools?: ToolSelectionDocument;
   /**
    * The bounded model-facing routing description. Empty defaults stay omitted
    * in native source projections and complete-resource serialization.
@@ -21573,7 +21806,6 @@ export interface AgentProfileDocument {
    * lifecycle, in seconds. The model cannot override or extend it.
    */
   timeout_seconds?: string | null;
-  tools?: ToolSelectionDocument2;
   /**
    * Skill descriptions advertised in the prompt: "all", exact names, or [].
    */
@@ -21585,16 +21817,11 @@ export interface AgentProfileDocument {
   permissions?: ResourcePermissionSet | null;
 }
 /**
- * Complete tool selection shared by Root, Named and Workflow Agents.
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentContextDocument".
  */
-export interface ToolSelectionDocument2 {
-  mode?: CodeMode;
-  native?: {
-    [k: string]: SourceExposure;
-  };
-  sources?: {
-    [k: string]: SourcePolicyDocument;
-  };
+export interface AgentContextDocument {
+  time?: TimePreference;
 }
 /**
  * Whether to include the automatically discovered AGENTS.md guidance chain.
@@ -21792,6 +22019,8 @@ export interface EffectiveCollection {
  * via the `definition` "CatalogRule".
  */
 export interface CatalogRule {
+  enabled?: boolean;
+  revision: string;
   id: string;
   phase: HookPhase;
   handler: HandlerKind;
@@ -21976,6 +22205,7 @@ export interface BoundedSourceSettings {
  * via the `definition` "SourceSettings".
  */
 export interface SourceSettings {
+  agent_resources?: AgentResourceChoices | null;
   target: SourceTarget;
   process_policy_impacts: {
     [k: string]: ProcessPolicyImpact;
@@ -22038,6 +22268,37 @@ export interface SourceSettings {
   user_mcp: SourceView;
   workspace_mcp?: SourceView | null;
   agents: AgentSourceView[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentResourceChoices".
+ */
+export interface AgentResourceChoices {
+  hooks: AgentHookChoice[];
+  plugins: AgentPluginChoice[];
+  skills: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentHookChoice".
+ */
+export interface AgentHookChoice {
+  id: string;
+  enabled: boolean;
+  workspace: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentPluginChoice".
+ */
+export interface AgentPluginChoice {
+  code_mode?: boolean;
+  binding: string;
+  enabled: boolean;
+  workspace: boolean;
+  skills: string[];
+  mcp: string[];
+  hooks: string[];
 }
 /**
  * The safe public catalog view served to Runtime Clients.
@@ -22447,9 +22708,9 @@ export interface WorkflowVocabulary {
  * via the `definition` "WorkflowAgentChoices".
  */
 export interface WorkflowAgentChoices {
-  main?: ToolSelectionDocument1 | null;
+  main?: ToolSelectionDocument | null;
   agents: {
-    [k: string]: ToolSelectionDocument1;
+    [k: string]: ToolSelectionDocument;
   };
   sources: ToolSourceId[];
   skills: string[];
@@ -22784,6 +23045,10 @@ export interface WorkflowFileDocument {
    */
   permissions?: ResourcePermissionSet | null;
   block: WorkflowBlock;
+  /**
+   * How an Agent may call this workflow. Omission permits direct calls.
+   */
+  exposure?: ToolExposure | null;
   editor?: WorkflowEditorMetadata | null;
 }
 /**
@@ -22984,7 +23249,7 @@ export interface WorkflowReviewAction {
 /**
  * Complete tool selection shared by Root, Named and Workflow Agents.
  */
-export interface ToolSelectionDocument3 {
+export interface ToolSelectionDocument1 {
   mode?: CodeMode;
   native?: {
     [k: string]: SourceExposure;

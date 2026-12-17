@@ -1,6 +1,6 @@
 import type {
   PluginProvenance, RuntimeClientSnapshot, ResourceFamily, SourceInspection, SourceScope, SourceSettings, WorkflowInspection,
-} from '../../../../../protocol/app-server/v97';
+} from '../../../../../protocol/app-server/v99';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { resourceCapability, toolSourceId, type ResourceCapability } from '../../settings/capability';
 import type { ExtensionFamily } from '../../settings/projection';
@@ -75,6 +75,12 @@ function selectedOf(resources: CapabilityInspection, family: ResourceFamily, nam
   const id = toolSourceId(family, name);
   const sources = main.tool_selection.sources;
   return !!sources && Object.hasOwn(sources, id) && sources[id].exposure !== 'disabled';
+}
+
+/** Only standalone resources have their own management page. Capability
+ * pickers still use the full inventory, including installed plugins. */
+export function standaloneEntries(source: SourceSettings | undefined, scope: SourceScope, family: ResourceFamily, ownership: 'all' | 'owned' = 'all') {
+  return extensionEntries(source, scope, family, ownership).filter(entry => !entry.plugin);
 }
 
 /** Every resource identity of one family, with each native fact kept apart.

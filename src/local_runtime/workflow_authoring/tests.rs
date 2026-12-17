@@ -87,6 +87,7 @@ model = "a"
             id,
             "missing",
             WorkflowEdit::Create {
+                exposure: None,
                 description: description.into(),
                 display: None,
             },
@@ -129,6 +130,59 @@ fn with_note(mut document: WorkflowFileDocument, text: &str) -> WorkflowFileDocu
         "id":"note", "block":[], "text":text, "theme":"yellow", "position":{"x":10.0,"y":20.5}, "dimensions":{"width":240.0,"height":160.0}
     }]})).unwrap());
     document
+}
+
+#[test]
+fn workflow_exposure_survives_creation_and_replacement() {
+    use crate::capabilities::selection::ToolExposure;
+    let roots = Roots::new();
+    let target = SourceTarget::User;
+    let revision = roots
+        .write(
+            &target,
+            "review",
+            "missing",
+            WorkflowEdit::Create {
+                description: "Review".into(),
+                display: None,
+                exposure: Some(ToolExposure::CodeMode),
+            },
+        )
+        .unwrap();
+    let mut document = roots.read(&target, "review").document.unwrap();
+    assert_eq!(document.exposure, Some(ToolExposure::CodeMode));
+    roots.copy(&target, "review", "duplicate").unwrap();
+    let local = workspace(&roots.a);
+    roots.create(&local, "review", "Local");
+    let exposures = roots.discover(Some(&roots.a)).discovered_exposures();
+    assert_eq!(exposures[&id("review")], ToolExposure::Direct);
+    assert_eq!(exposures[&id("duplicate")], ToolExposure::CodeMode);
+    let before = roots
+        .discover(None)
+        .get(&id("review"))
+        .unwrap()
+        .tool_identity();
+    document.exposure = Some(ToolExposure::Direct);
+    roots
+        .write(
+            &target,
+            "review",
+            &revision,
+            WorkflowEdit::Replace { document },
+        )
+        .unwrap();
+    assert_eq!(
+        before,
+        roots
+            .discover(None)
+            .get(&id("review"))
+            .unwrap()
+            .tool_identity()
+    );
+    assert_eq!(
+        roots.read(&target, "review").document.unwrap().exposure,
+        Some(ToolExposure::Direct)
+    );
 }
 
 #[test]
@@ -602,6 +656,7 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
             "fresh",
             "missing",
             WorkflowEdit::Create {
+                exposure: None,
                 description: "again".into(),
                 display: None,
             }
@@ -614,6 +669,7 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
             "fresh",
             &revision,
             WorkflowEdit::Create {
+                exposure: None,
                 description: "again".into(),
                 display: None,
             }
@@ -626,6 +682,7 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
             "empty",
             "missing",
             WorkflowEdit::Create {
+                exposure: None,
                 description: " ".into(),
                 display: None,
             },
@@ -635,6 +692,28 @@ fn create_writes_the_native_minimal_program_and_never_overwrites() {
     assert!(empty.document.is_some());
     assert_eq!(empty.diagnostic.unwrap().path, "description");
     assert_eq!(roots.read(&target, "fresh").revision, revision);
+}
+
+#[test]
+fn switching_invocation_keeps_unfinished_workflow_instructions_and_diagnostic() {
+    let roots = Roots::new();
+    let target = SourceTarget::User;
+    let instructions = "x".repeat(4097);
+    let revision = roots.create(&target, "draft", &instructions);
+    let mut document = roots.read(&target, "draft").document.unwrap();
+    document.exposure = Some(crate::capabilities::selection::ToolExposure::CodeMode);
+    roots
+        .write(
+            &target,
+            "draft",
+            &revision,
+            WorkflowEdit::Replace { document },
+        )
+        .unwrap();
+    let draft = roots.read(&target, "draft");
+    assert_eq!(draft.document.unwrap().description, instructions);
+    assert_eq!(draft.diagnostic.unwrap().path, "description");
+    assert!(roots.discover(None).get(&id("draft")).is_none());
 }
 
 #[test]
@@ -705,6 +784,7 @@ fn create_records_display_for_people_apart_from_the_model_description() {
             "weekly",
             "missing",
             WorkflowEdit::Create {
+                exposure: None,
                 description: "Summarize weekly notes".into(),
                 display: Some(display.clone()),
             },
@@ -732,6 +812,7 @@ fn create_records_display_for_people_apart_from_the_model_description() {
             "rejected",
             "missing",
             WorkflowEdit::Create {
+                exposure: None,
                 description: "Rejected".into(),
                 display: Some(invalid),
             },
@@ -970,6 +1051,7 @@ fn redirected_and_oversized_workflow_files_are_refused_without_outside_writes() 
                 "leak",
                 "missing",
                 WorkflowEdit::Create {
+                    exposure: None,
                     description: "escape".into(),
                     display: None,
                 }
@@ -1611,6 +1693,7 @@ fn coincident_workspace_and_user_scopes_allow_creation_and_copy() {
                 SourceMutation::Workflow {
                     id: id("shared_scope"),
                     edit: WorkflowEdit::Create {
+                        exposure: None,
                         description: "Created through the Workspace.".into(),
                         display: None,
                     },

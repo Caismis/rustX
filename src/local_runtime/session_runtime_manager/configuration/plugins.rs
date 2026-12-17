@@ -169,7 +169,7 @@ impl SessionRuntimeManager {
         if membership && let Ok((revision, document)) = result {
             return Ok(self.publish_membership(&mut application, target, revision, document));
         }
-        self.finish_plugin_transaction(
+        self.finish_source_transaction(
             target,
             endpoint.is_some(),
             application,
@@ -189,7 +189,7 @@ impl SessionRuntimeManager {
                 authored: Some(policy),
                 ..
             } = &mut mutation
-            && policy.enabled
+            && policy.enabled == Some(true)
             && let Some(selector) = policy.reference.as_mut()
             && selector.scope == PluginSourceScope::User
         {
@@ -222,8 +222,14 @@ impl SessionRuntimeManager {
         if !settings::apply(&mut document.layer, mutation, inherited.as_ref())? {
             return Ok((document.revision, document.content_revision));
         }
-        let candidate = settings::encode(document.layer)?;
         let path = endpoint.workspace().join("rustx.toml");
+        crate::local_runtime::configuration::capture::source_restrictions(
+            &path,
+            &document.layer,
+            true,
+        )
+        .map_err(|_| SettingsError::Invalid)?;
+        let candidate = settings::encode(document.layer)?;
         let deadline = directory::deadline();
         let result = endpoint.read_workspace_source(&path, deadline, |connection, relative| {
             connection.write_file(
@@ -381,7 +387,7 @@ impl SessionRuntimeManager {
                 .and_then(|inventory| inventory.directory_revision)
                 .ok_or(SettingsError::Committed)
         });
-        self.finish_plugin_transaction(
+        self.finish_source_transaction(
             target,
             endpoint.is_some(),
             application.unwrap_or_else(|| self.applications.lock()),
@@ -390,7 +396,7 @@ impl SessionRuntimeManager {
         .map(|receipt| (receipt, diagnostics))
     }
 
-    pub(super) fn finish_plugin_transaction(
+    pub(super) fn finish_source_transaction(
         &self,
         target: &SourceTarget,
         bound_source: bool,
@@ -603,7 +609,7 @@ impl SessionRuntimeManager {
                 session.view.settings_revision
             });
             if force || release_changed {
-                self.finish_plugin_transaction(
+                self.finish_source_transaction(
                     &source,
                     source_endpoint.is_some(),
                     self.applications.lock(),
@@ -634,7 +640,7 @@ impl SessionRuntimeManager {
                 )?;
             }
             if force || release_changed {
-                self.finish_plugin_transaction(
+                self.finish_source_transaction(
                     &source,
                     source_endpoint.is_some(),
                     self.applications.lock(),

@@ -52,6 +52,17 @@
           "description": "The root lexical execution scope.",
           "$ref": "#/$defs/WorkflowBlock"
         },
+        "exposure": {
+          "description": "How an Agent may call this workflow. Omission permits direct calls.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExposure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "editor": {
           "anyOf": [
             {
@@ -1813,6 +1824,24 @@
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
         },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
         "tool_exposure": {
           "type": "object",
           "additionalProperties": {
@@ -2008,6 +2037,14 @@
           "maxLength": 64,
           "pattern": "^[A-Za-z0-9_-]+$"
         }
+      ]
+    },
+    "ToolExposure": {
+      "description": "A preference cannot enable or disable its owning group.",
+      "type": "string",
+      "enum": [
+        "direct",
+        "code_mode"
       ]
     },
     "WorkflowEditorMetadata": {
@@ -11894,6 +11931,50 @@
         {
           "type": "object",
           "properties": {
+            "rule": {
+              "$ref": "#/$defs/HookRule"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "grant": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkspaceHookGrant"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "hook_detail"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "rule",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "hook_written"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "rules": {
               "type": "array",
               "items": {
@@ -11948,6 +12029,23 @@
           "required": [
             "type",
             "authority"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
+              "$ref": "#/$defs/OauthResult"
+            },
+            "type": {
+              "type": "string",
+              "const": "mcp_oauth"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
           ]
         },
         {
@@ -20319,14 +20417,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "ToolExposure": {
-      "description": "A preference cannot enable or disable its owning group.",
-      "type": "string",
-      "enum": [
-        "direct",
-        "code_mode"
-      ]
     },
     "WorkflowSnapshot": {
       "type": "object",
@@ -30732,6 +30822,16 @@
         "desired_enabled": {
           "type": "boolean"
         },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRootPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "effective_ref": {
           "anyOf": [
             {
@@ -30761,6 +30861,23 @@
               "type": "null"
             }
           ]
+        },
+        "global_binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disabled_resources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
         },
         "skill_count": {
           "type": "integer",
@@ -30804,6 +30921,18 @@
     "PluginMetadata": {
       "type": "object",
       "properties": {
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -30845,11 +30974,48 @@
         "collision"
       ]
     },
-    "PluginPackageLayer": {
+    "PluginRootPolicy": {
       "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "code_mode": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "code_mode"
+      ]
+    },
+    "PluginPackageLayer": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Omitted for Workspace exclusions on an inherited User binding.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginRootPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disabled_resources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
         },
         "reference": {
           "anyOf": [
@@ -30868,10 +31034,7 @@
           }
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "enabled"
-      ]
+      "additionalProperties": false
     },
     "PluginSourceSelector": {
       "type": "object",
@@ -31032,6 +31195,54 @@
         {
           "type": "object",
           "properties": {
+            "resource": {
+              "$ref": "#/$defs/PluginResourceKind"
+            },
+            "identity": {
+              "type": "string"
+            },
+            "hook_preview": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookRule"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "disabled_by_package": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "provenance": {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            "kind": {
+              "type": "string",
+              "const": "resource"
+            }
+          },
+          "required": [
+            "kind",
+            "resource",
+            "identity",
+            "name",
+            "description",
+            "provenance"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -31054,6 +31265,7 @@
           },
           "required": [
             "kind",
+            "description",
             "name",
             "raw_name",
             "provenance"
@@ -31167,6 +31379,126 @@
           ]
         }
       ]
+    },
+    "PluginResourceKind": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "workflow",
+        "hook"
+      ]
+    },
+    "HookRule": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/HookPhase"
+        },
+        "handler": {
+          "$ref": "#/$defs/HookHandler"
+        },
+        "deadline_seconds": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
+        },
+        "tool_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "phase",
+        "handler",
+        "deadline_seconds"
+      ]
+    },
+    "HookHandler": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "sensitive_env": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/EnvironmentReference"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "command"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "argv"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "server": {
+              "$ref": "#/$defs/McpServerId"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "type": {
+              "type": "string",
+              "const": "mcp_tool"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "server",
+            "tool",
+            "arguments"
+          ]
+        }
+      ]
+    },
+    "EnvironmentReference": {
+      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
+      "type": "string",
+      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$"
     },
     "PluginTransport": {
       "type": "string",
@@ -31713,115 +32045,6 @@
           ]
         }
       ]
-    },
-    "HookRule": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "phase": {
-          "$ref": "#/$defs/HookPhase"
-        },
-        "handler": {
-          "$ref": "#/$defs/HookHandler"
-        },
-        "deadline_seconds": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "tool_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "phase",
-        "handler",
-        "deadline_seconds"
-      ]
-    },
-    "HookHandler": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "argv": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1
-            },
-            "cwd": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "env": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            },
-            "sensitive_env": {
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/EnvironmentReference"
-              }
-            },
-            "type": {
-              "type": "string",
-              "const": "command"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "argv"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "server": {
-              "$ref": "#/$defs/McpServerId"
-            },
-            "tool": {
-              "type": "string"
-            },
-            "arguments": {
-              "type": "object",
-              "additionalProperties": true
-            },
-            "type": {
-              "type": "string",
-              "const": "mcp_tool"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "server",
-            "tool",
-            "arguments"
-          ]
-        }
-      ]
-    },
-    "EnvironmentReference": {
-      "description": "A validated reference, written as `$ENV_VAR` only in declared secret fields.",
-      "type": "string",
-      "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$"
     },
     "WorkspaceHookGrant": {
       "type": "object",
@@ -32637,6 +32860,14 @@
             }
           }
         },
+        "tools": {
+          "$ref": "#/$defs/ToolSelectionDocument",
+          "default": {
+            "mode": "hybrid",
+            "native": {},
+            "sources": {}
+          }
+        },
         "description": {
           "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
           "type": "string"
@@ -32663,15 +32894,6 @@
             "null"
           ],
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "tools": {
-          "description": "The exact source-qualified capability selection.",
-          "$ref": "#/$defs/ToolSelectionDocument",
-          "default": {
-            "mode": "hybrid",
-            "native": {},
-            "sources": {}
-          }
         },
         "skills": {
           "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
@@ -33005,6 +33227,12 @@
     "CatalogRule": {
       "type": "object",
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        },
         "id": {
           "type": "string"
         },
@@ -33036,6 +33264,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "revision",
         "id",
         "phase",
         "handler",
@@ -33054,6 +33283,7 @@
     "CatalogStatus": {
       "type": "string",
       "enum": [
+        "disabled",
         "active",
         "missing_grant",
         "verification_required",
@@ -33120,6 +33350,23 @@
       "description": "Secret-field presence is retained even for empty tables, so project authority\ncannot be widened by replacing an authored empty table with a default map.",
       "type": "object",
       "properties": {
+        "auth": {
+          "description": "HTTP authentication. Never contains a raw credential.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAuth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sensitive_env": {
           "type": [
             "object",
@@ -33210,6 +33457,44 @@
       },
       "additionalProperties": false
     },
+    "McpAuth": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/EnvironmentReference"
+            },
+            "kind": {
+              "type": "string",
+              "const": "bearer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "oauth"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
+      ]
+    },
     "McpTransportType": {
       "description": "The transport an `mcpServers` entry selects explicitly.",
       "oneOf": [
@@ -33242,6 +33527,200 @@
         }
       },
       "additionalProperties": false
+    },
+    "OauthResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "flow": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "login"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "url",
+            "flow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connected"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disconnected"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revocation_unavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storage_unavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storage_corrupt"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storage_write_failed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "invalid_redirect"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "received"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unsupported"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "client_required"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "denied"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "expired"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "McpProbeResult": {
       "type": "object",
@@ -33639,7 +34118,8 @@
         "agents",
         "user_models",
         "workspace_models",
-        "resolved_models"
+        "resolved_models",
+        "agent_resources"
       ]
     },
     "SourcePageItem": {
@@ -33780,6 +34260,16 @@
     "SourceSettings": {
       "type": "object",
       "properties": {
+        "agent_resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentResourceChoices"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "target": {
           "$ref": "#/$defs/SourceTarget"
         },
@@ -33969,6 +34459,97 @@
         "runtime_root",
         "user_mcp",
         "agents"
+      ]
+    },
+    "AgentResourceChoices": {
+      "type": "object",
+      "properties": {
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentHookChoice"
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentPluginChoice"
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "hooks",
+        "plugins",
+        "skills"
+      ]
+    },
+    "AgentHookChoice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "workspace"
+      ]
+    },
+    "AgentPluginChoice": {
+      "type": "object",
+      "properties": {
+        "code_mode": {
+          "type": "boolean",
+          "default": false
+        },
+        "binding": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": "boolean"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "binding",
+        "enabled",
+        "workspace",
+        "skills",
+        "mcp",
+        "hooks"
       ]
     },
     "ProcessPolicyImpact": {
@@ -34421,6 +35002,50 @@
       "description": "A complete named Agent resource profile.",
       "type": "object",
       "properties": {
+        "inherit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentInheritance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exceptions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentExceptions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "code_mode_plugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "paused_code_native": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "icon": {
           "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
           "type": [
@@ -34430,12 +35055,12 @@
           "maxLength": 128
         },
         "context": {
-          "$ref": "#/$defs/AgentContextDocument",
-          "default": {
-            "time": {
-              "enabled": false
-            }
-          }
+          "$ref": "#/$defs/ContextLayer",
+          "default": {}
+        },
+        "tools": {
+          "$ref": "#/$defs/ToolsLayer",
+          "default": {}
         },
         "description": {
           "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
@@ -34463,15 +35088,6 @@
             "null"
           ],
           "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
-        },
-        "tools": {
-          "description": "The exact source-qualified capability selection.",
-          "$ref": "#/$defs/ToolSelectionDocument",
-          "default": {
-            "mode": "hybrid",
-            "native": {},
-            "sources": {}
-          }
         },
         "skills": {
           "description": "Skill descriptions advertised in the prompt: \"all\", exact names, or [].",
@@ -34501,6 +35117,83 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentInheritance": {
+      "type": "object",
+      "properties": {
+        "native": {
+          "type": "boolean",
+          "default": false
+        },
+        "mcp": {
+          "type": "boolean",
+          "default": false
+        },
+        "skills": {
+          "type": "boolean",
+          "default": false
+        },
+        "hooks": {
+          "type": "boolean",
+          "default": false
+        },
+        "plugins": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgentExceptions": {
+      "type": "object",
+      "properties": {
+        "native": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {}
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {}
+        },
+        "skills": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "hooks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {}
+        },
+        "plugins": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {}
+        },
+        "mcp_tools": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/SourceExposure"
+            }
+          },
+          "default": {}
         }
       },
       "additionalProperties": false
@@ -43879,7 +44572,6 @@
           ]
         },
         {
-          "description": "Read a redacted Workspace MCP document from its authenticated Client.",
           "type": "object",
           "properties": {
             "method": {
@@ -43919,6 +44611,93 @@
           "properties": {
             "method": {
               "type": "string",
+              "const": "hooks/read"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "hooks/write"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "expected_revision": {
+                  "type": "string"
+                },
+                "action": {
+                  "$ref": "#/$defs/HookAction"
+                },
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "expected_revision",
+                "action",
+                "target"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "Read a redacted Workspace MCP document from its authenticated Client.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
               "const": "mcp/sourceRead"
             },
             "params": {
@@ -43941,6 +44720,48 @@
               "required": [
                 "target",
                 "execution_session"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "Browser authorization and local credential management.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "mcp/oauth"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/McpServerId"
+                },
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "grant": {
+                  "type": "string"
+                },
+                "action": {
+                  "$ref": "#/$defs/OauthAction"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "target",
+                "url",
+                "grant",
+                "action"
               ]
             }
           },
@@ -46001,6 +46822,184 @@
         "user_revision"
       ]
     },
+    "HookAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "rule": {
+              "$ref": "#/$defs/HookRule"
+            },
+            "kind": {
+              "type": "string",
+              "const": "save"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "delete"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "set_enabled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "enabled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "$ref": "#/$defs/WorkspaceHookGrant"
+            },
+            "kind": {
+              "type": "string",
+              "const": "authorize"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
+      ]
+    },
+    "OauthAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "begin"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "redirect": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "redirect"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "flow",
+            "redirect"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "finish"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "flow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "flow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disconnect"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "WorkflowModelChoicesQuery": {
       "oneOf": [
         {
@@ -46098,6 +47097,7 @@
       "type": "string",
       "enum": [
         "references",
+        "resources",
         "skills",
         "mcp",
         "diagnostics"
@@ -47232,6 +48232,16 @@
           "properties": {
             "description": {
               "type": "string"
+            },
+            "exposure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolExposure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "display": {
               "anyOf": [

@@ -8,13 +8,13 @@ import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail
 import {McpPermissionDetail} from '../src/app/resources/shared/McpPermissionDetail';
 import {chooseOption,renderEditor} from './settings-harness';
 import {cfg3Source} from './cfg3-data';
-import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v97';
+import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v99';
 afterEach(cleanup);
 const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });
 const noop=()=>{};
 const mcpDetail=(source:SourceSettings,scope:SourceScope,name:string)=><>
- <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} scopeControl={<span>{scope}</span>} close={noop}/>
+ <McpEditor source={source} scope={scope} focus={{kind:'mcp',name}} close={noop}/>
  <AvailabilityDetail source={source} scope={scope} revision="cfg-1" family="mcp" name={name}/>
 </>;
 it('MCP authoring is independent of root permissions and keeps its pinned source revision',async()=>{
@@ -94,7 +94,7 @@ it('switching transport in the MCP form preserves server permissions and per-too
   search: { definition: { type: 'stdio', command: 'server', args: ['--v'], permissions, tools }, retained_env: ['TOKEN'], retained_headers: [] },
  };
  const { writes } = await renderEditor(mcpDetail(source, 'workspace', 'search'), { source, context: source });
- await chooseOption('Type', 'HTTP');
+ fireEvent.click(screen.getByRole('button',{name:'URL'}));
  fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://mcp.example.com/mcp' } });
  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
  await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
@@ -161,5 +161,5 @@ it('does not submit an empty exact MCP draft', async () => {
   expect(writes).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('checkbox', { name: 'read_note' }));
   await waitFor(() => expect(writes).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id: 'notes',
-    authored: { exposure: 'disabled', selection: ['read_note'] } } }, 'user-1'));
+    authored: { exposure: 'disabled', resources: true, selection: ['read_note'] } } }, 'user-1'));
 });

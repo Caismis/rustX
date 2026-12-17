@@ -818,7 +818,7 @@ impl LocalConversationCore {
             let mut workflows = paths.workflows.as_ref().clone();
             let model_timeout_policy = runtime_config.timeout_policy()?;
             let tool_deadline_policy = runtime_config.tool_deadline_policy()?;
-            let subagents = crate::runtime::subagent::SubagentRegistry::new(
+            let mut subagents = crate::runtime::subagent::SubagentRegistry::new(
                 crate::runtime::subagent::SubagentRegistryConfig {
                     conversation_id: tool_runtime.conversation_id().clone(),
                     agent_id: runtime_config.agent_id.clone(),
@@ -860,6 +860,7 @@ impl LocalConversationCore {
                 },
             )
             .with_execution_scope(tool_runtime.workspace().execution_scope().cloned());
+            subagents.hooks.clone_from(&tool_runtime.hooks);
             let workflow_runtime = WorkflowRuntime::new(
                 subagents.clone(),
                 tool_runtime.durable_store(),
@@ -914,7 +915,7 @@ impl LocalConversationCore {
                     running_jobs: false,
                     running_delegates: false,
                     admitted_agents: subagent_catalog.names().into_iter().cloned().collect(),
-                    admitted_workflows: workflows.entries().keys().cloned().collect(),
+                    admitted_workflows: workflows.discovered_exposures(),
                     delegated_skills: delegated_skill_selections(
                         &runtime_config,
                         &subagent_catalog,

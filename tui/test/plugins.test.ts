@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { TUI, type Component } from '@earendil-works/pi-tui';
-import type { MethodResult, PluginComponent, PluginInventoryEntry, PluginInventoryItem, PluginList, PluginRef } from '../../protocol/app-server/v97.ts';
+import type { MethodResult, PluginComponent, PluginInventoryEntry, PluginInventoryItem, PluginList, PluginRef } from '../../protocol/app-server/v99.ts';
 import { RustxTuiApp } from '../src/ui/app.ts';
 import { PopupFrame } from '../src/ui/components/popup-frame.ts';
 import { plainText } from '../src/ui/theme.ts';
@@ -14,12 +14,12 @@ const reference: PluginRef = {source: {scope: 'user', authority: 'server-1', bin
 const provenance = {binding: 'cad', reference};
 const registration = 'plugin:cad:tools';
 const components: PluginComponent[] = [
-  {kind: 'skill', name: 'cad:check', raw_name: 'check', selected: true, provenance},
+  {kind: 'skill', description: 'Check drawings', name: 'cad:check', raw_name: 'check', selected: true, provenance},
   {kind: 'mcp', id: registration, raw_server: 'tools', transport: 'streamable_http', runs_on: 'server', preparation: 'unavailable', preparation_diagnostic: 'Install missing-command on the Execution Client.', selection: { exposure: 'disabled', selection: ['inspect'] }, selection_mode: 'disabled', tool_count: 1, provenance},
   {kind: 'tool', id: registration, raw_tool: 'measure', exposed_name: 'cad__tools__measure', selected: false, provenance},
 ];
 
-async function openPanel(t: TestContext, connected = true) {
+async function openPanel(t: TestContext, connected = true, mode: 'all' | 'exact' = 'exact') {
   const h = await harness();
   let document = 'doc-1';
   let holdList = false;
@@ -27,7 +27,7 @@ async function openPanel(t: TestContext, connected = true) {
   function inventory(request: PluginList): MethodResult {
     const { section, target } = request;
     const data: PluginInventoryItem[] = !section ? [{kind: 'entry', item: entry}] : section === 'references' ? [{kind: 'reference', item: reference}] : components.filter(item => section === 'skills' ? item.kind === 'skill' : section === 'mcp' && item.kind !== 'skill').map(item => ({kind: 'component', item}));
-    return {type: 'plugins', page: { target, revision: 'cut', authority: target.kind === 'workspace' ? 'client' : 'server', document_revision: document, directory_revision: 'directory', diagnostics: [], data, skill_selection_mode: 'exact', session: target.kind === 'session' ? {session_id: target.session_id, settings_revision: 7, desired_application: {input_revision:'settings', attempt:'1'}} : null }};
+    return {type: 'plugins', page: { target, revision: 'cut', authority: target.kind === 'workspace' ? 'client' : 'server', document_revision: document, directory_revision: 'directory', diagnostics: [], data, skill_selection_mode: mode, session: target.kind === 'session' ? {session_id: target.session_id, settings_revision: 7, desired_application: {input_revision:'settings', attempt:'1'}} : null }};
   }
   h.transport.scriptedReply = request => {
     if (request.method === 'plugin/list' && !holdList) return inventory(request.params);
@@ -101,8 +101,8 @@ test('Workspace member edits and package actions use the listed document CAS. Co
     ['Clear Skill', {unit:'plugin_skill_selected',name:'cad:check',selected:false}],
     ['Select tool measure', {unit:'source_tools',id:registration,authored:{ exposure:'disabled',selection:['inspect','measure'] }}],
     ['Root Agent Code Mode', {unit:'source_tools',id:registration,authored:{ exposure:'code_mode',selection:['inspect'] }}],
-    ['Disable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:false}}],
-    ['Enable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true}}],
+    ['Disable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true,root:{enabled:false,code_mode:false}}}],
+    ['Enable in Workspace', {unit:'plugin_package',binding:'cad',authored:{enabled:true,root:{enabled:true,code_mode:false}}}],
   ] as const).entries()) {
     await h.action(label); const write = await h.transport.nextPending('configuration/sourceWrite');
     assert.deepEqual(write.params, {...address, expected_revision:index ? 'doc-2' : 'doc-1', mutation:{kind:'config',mutation}});
@@ -125,7 +125,7 @@ test('Workspace enable follows the User installation without pinning it', async 
   await h.action('Enable in Workspace');
   const write = await h.transport.nextPending('configuration/sourceWrite');
   const mutation = {
-    kind:'config', mutation:{unit:'plugin_package',binding:'cad',authored:{enabled:true,reference:{scope:'user',binding:'cad'}}},
+    kind:'config', mutation:{unit:'plugin_package',binding:'cad',authored:{enabled:true,root:{enabled:true,code_mode:false},reference:{scope:'user',binding:'cad'}}},
   };
   assert.equal(write.method, 'configuration/sourceWrite');
   assert.deepEqual(write.params.mutation, mutation);
@@ -174,4 +174,50 @@ test('a delayed inventory cannot replace the current scope', async t => {
   h.hold(false); h.key('\t'); await turn();
   h.transport.respond(old.id, h.inventory({target:{kind:'user'},limit:32})); await turn();
   assert.match(h.screen(), /Plugins · Workspace/); assert.match(h.screen(), /client · \/work\/project/);
+});
+
+test('Workspace disable keeps inherited resource exclusions and source', async t => {
+  const h = await openPanel(t);
+  delete h.entry.installation;
+  h.entry.effective_ref = reference;
+  h.entry.relationship = 'inherited';
+  h.entry.disabled_resources = ['hook:check'];
+  h.key('\t'); await turn(); await h.details();
+  await h.action('Disable in Workspace');
+  const write = await h.transport.nextPending('configuration/sourceWrite');
+  assert.equal(write.method, 'configuration/sourceWrite');
+  assert.deepEqual(write.params.mutation, {
+    kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad',
+      authored: { root: { enabled: false, code_mode: false } } },
+  });
+});
+
+for (const mode of ['all', 'exact'] as const) {
+  test(`TUI can lift a Web skill exclusion in ${mode} mode`, async t => {
+    const h = await openPanel(t, true, mode);
+    h.entry.effective_ref = reference;
+    h.entry.authored = { enabled: true, disabled_resources: ['skill:check', 'hook:lint'] };
+    await h.details();
+    assert.match(h.screen(), /cad:check.*disabled in package/);
+    await h.action('Enable skill');
+    const write = await h.transport.nextPending('configuration/sourceWrite');
+    assert.equal(write.method, 'configuration/sourceWrite');
+    assert.deepEqual(write.params.mutation, { kind: 'config', mutation: {
+      unit: 'plugin_package', binding: 'cad', authored: { enabled: true, disabled_resources: ['hook:lint'] },
+    } });
+  });
+}
+
+test('an inherited MCP switch preserves the Workspace call mode without claiming the package', async t => {
+  const h = await openPanel(t);
+  h.entry.relationship = 'inherited';
+  h.entry.authored = { root: { enabled: true, code_mode: true } };
+  h.entry.effective_ref = reference;
+  h.key('\t'); await turn(); await h.details();
+  await h.action('Disable mcp');
+  const write = await h.transport.nextPending('configuration/sourceWrite');
+  assert.equal(write.method, 'configuration/sourceWrite');
+  assert.deepEqual(write.params.mutation, { kind: 'config', mutation: {
+    unit: 'plugin_package', binding: 'cad', authored: { root: { enabled: true, code_mode: true }, disabled_resources: ['mcp:tools'] },
+  } });
 });

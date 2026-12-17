@@ -490,6 +490,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
             execution_deadline: None,
             tools: rustx::capabilities::selection::ToolSelectionDocument::default(),
             skills: rustx::runtime::agent_profile::AgentSkillSelection::default(),
+            hooks: std::collections::BTreeMap::new(),
             inherit_project_instructions: false,
             permissions: None,
             extensions: rustx::extensions::NativeAgentExtensions::none(),

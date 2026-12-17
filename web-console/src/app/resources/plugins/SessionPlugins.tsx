@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import type { PluginInventoryEntry, PluginPin, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v97';
+import type { PluginInventoryEntry, PluginPin, PluginRef, PluginSection, SessionPluginOverride } from '../../../../../protocol/app-server/v99';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -93,6 +93,7 @@ function SessionChoice({ entry, refs, enabled, save }: {
         })}</option>)}
       </select>
     </label>
+    {ref && <p className="m-0 text-xs text-muted-foreground">{tx('resources:plugins.session-hooks')}</p>}
     <Button size="sm" type="submit" variant="outline" disabled={!enabled || choice === authored || (!ref && choice !== 'inherit' && choice !== 'disabled')}>{tx('resources:plugins.session-save')}</Button>
   </form>;
 }

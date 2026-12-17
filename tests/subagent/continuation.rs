@@ -76,7 +76,7 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
     );
     let session = SESSION_TOML.replace(
         "native = {read = 'direct', find = 'direct', grep = 'direct'}",
-        "[subagents.roles.explore.tools.sources]\nfixture = {exposure = \"code_mode\", selection = [\"echo\"]}",
+        "mode = 'hybrid'\n[subagents.roles.explore.tools.sources]\nfixture = {exposure = \"code_mode\", selection = [\"echo\"]}",
     );
     let mut process = spawn_parent(
         root.path(),

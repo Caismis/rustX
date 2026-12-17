@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readSourceSettings } from '../../protocol/app-server/source-observation.ts';
-import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v97.ts';
+import type { SourceTarget, ToolSelectionDocument } from '../../protocol/app-server/v99.ts';
 import { readWorkflowSource, type WorkflowRequest } from '../../protocol/app-server/workflow-documents.ts';
 import { AppServerHost } from '../src/app-server/host.ts';
 import { CommandDispatcher } from '../src/commands/dispatcher.ts';
@@ -102,7 +102,11 @@ permissions = { plan = "deny", automatic = "ask", full_access = "default" }
     assert.ok(root && child, source.prospective_diagnostic ?? 'Missing native profile inspection');
     assert.ok(local?.authored, local?.diagnostic ?? 'Missing Workspace reviewer');
     assert.equal(child.source, file);
-    assert.deepEqual(child.tool_selection, local.authored.tools);
+    assert.deepEqual(child.tool_selection, {
+      mode: local.authored.tools?.mode ?? root.tool_selection.mode,
+      native: local.authored.tools?.native ?? {},
+      sources: local.authored.tools?.sources ?? {},
+    });
     const body = await open()('agent reviewer');
     const routes = effectiveTools(child, 'Saved · future Agent', source.prospective_approval_mode);
     assert.ok(body.startsWith(`${routes}\n${JSON.stringify(local.authored, null, 2)}\n`), body);

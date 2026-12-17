@@ -1,4 +1,4 @@
-import type { WorkflowVocabulary } from '../../../../../../../protocol/app-server/v97';
+import type { WorkflowVocabulary } from '../../../../../../../protocol/app-server/v99';
 import { CommandRejected, replaceNode } from '../../../document/commands';
 import { encodeField, nodeField, type ArrayEdit, type FieldAddress, type FieldStep } from '../../../document/fields';
 import { blockAt, nodeAt, type BlockPath, type NodeDefinition, type WorkflowDocument } from '../../../document/model';

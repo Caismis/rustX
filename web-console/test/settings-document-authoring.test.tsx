@@ -3,7 +3,7 @@ import {showSettings,openResourceModule,newSubagent} from './settings-harness';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v97';
+import type { Model, Request1, SourceSettings } from '../../protocol/app-server/v99';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { waitForSettingsRevision, openResourceRow, enableWorkspaceCustomization, SettingsSurface } from './settings-harness';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
@@ -106,7 +106,7 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   await newSubagent('helper');
   const agent = within(screen.getByRole('form', { name: 'New subagent' }));
-  fireEvent.change(agent.getByLabelText('Description'), { target: { value: 'independent' } });
+  fireEvent.change(agent.getByLabelText('When to use'), { target: { value: 'independent' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s)[1].params).toMatchObject({ expected_revision: 'missing', mutation: { kind: 'agent', name: 'helper', authored: { description: 'independent' } } });

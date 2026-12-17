@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Request } from '../../../protocol/app-server/v97';
+import type { Request } from '../../../protocol/app-server/v99';
 import { choose, editMcpConnection, openResourceModule } from './shell-actions';
 
 const fixture = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp-details`;
@@ -68,16 +68,18 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
       && request.params.mutation.mutation.unit === 'source_tools' ? [request.params.mutation.mutation.authored] : []).at(-1);
   await expect.poll(lastPolicy).toEqual({ exposure: 'direct', selection: ['previous_tool', 'read_note'],
     tool_exposure: { previous_tool: 'disabled', read_note: 'code_mode' } });
-  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toBeChecked();
+  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).not.toBeChecked();
   await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
   await tools.click();
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect(await listRequests(page)).toHaveLength(1);
   await back.click();
-  await surface.getByRole('button', { name: 'Permissions notes', exact: true }).click();
+  await surface.getByRole('button', { name: 'Actions for notes', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Permissions', exact: true }).click();
   await expect(surface.getByRole('tab', { name: 'Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await listRequests(page)).toHaveLength(1);
   await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
+  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).not.toBeChecked();
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).toBeChecked();
   await expect(selection.getByRole('combobox', { name: 'Exposure for read_note' })).toHaveAttribute('data-value', 'code_mode');
   await choose(selection, 'Exposure for read_note', 'Inherit (Direct)');
@@ -217,4 +219,25 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
   expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('tool-approvals-narrow.png') });
   expect(errors).toEqual([]);
+});
+
+test('MCP permissions separate automatic access changes from saved approvals', async ({ page }) => {
+  await page.goto(fixture);
+  const surface = await openResourceModule(page, 'mcp', 'Global');
+  await editMcpConnection(surface, 'notes');
+  const remove = surface.getByRole('button', { name: 'Remove MCP notes' });
+  await expect(remove).toBeVisible();
+  await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
+  await expect(remove).toBeHidden();
+  const panel = surface.getByRole('tabpanel', { name: 'Permissions' });
+  await expect(panel.getByText('Saved automatically')).toBeVisible();
+  await expect(panel.getByText('Save to apply')).toBeVisible();
+  const raw = panel.getByLabel('Raw tool name');
+  await panel.getByRole('button', { name: 'Tool selection for notes' }).click();
+  await expect(raw).toBeHidden();
+  await panel.getByText('Enter a tool name manually').click();
+  await expect(raw).toBeVisible();
+  await expect(listRequests(page)).resolves.toHaveLength(0);
+  await surface.getByRole('tab', { name: 'Connection', exact: true }).click();
+  await expect(remove).toBeVisible();
 });

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useSelector } from '@xstate/react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v97';
+import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v99';
 import { ModelsPage } from '../src/app/settings/models/ModelsPage';
 import { AgentEditor } from '../src/app/resources/subagents/AgentEditor';
 import { McpEditor } from '../src/app/resources/mcp/McpEditor';
@@ -32,7 +32,7 @@ function Surface({ actor, kind }: { actor: ReturnType<typeof settingsAuthority>[
   if (kind === 'model') editor = <ModelsPage client={client} source={source} scope="user" revision={source.user.revision}
     target={userSettingsTarget} models={[]} profiles={{}} focus={{ kind: 'provider', id: 'transport' }} onFocus={() => {}} />;
   else if (kind === 'mcp') editor = <McpEditor source={source} scope="user" focus={{ kind: 'mcp' }}
-    scopeControl={null} close={close} />;
+    close={close} />;
   else editor = <AgentEditor source={source} target={userSettingsTarget} models={[]} profiles={{}}
     name={kind === 'edit-agent' ? 'helper' : undefined} discover={false} onClose={close} />;
   return <InSettings actor={actor} source={source}><SettingsFeedback><PageTransactionProvider>{editor}{kind === 'mcp' ? <PageTransactionFooter /> : null}</PageTransactionProvider></SettingsFeedback></InSettings>;
@@ -43,7 +43,7 @@ function McpCreations({ actor }: { actor: ReturnType<typeof settingsAuthority>['
   const [open, setOpen] = useState(false);
   if (!source) return null;
   return <InSettings actor={actor} source={source}><SettingsFeedback>
-    {open ? <PageTransactionProvider><McpEditor source={source} scope="user" focus={{ kind: 'mcp' }} scopeControl={null}
+    {open ? <PageTransactionProvider><McpEditor source={source} scope="user" focus={{ kind: 'mcp' }}
       close={() => setOpen(false)} /><PageTransactionFooter /></PageTransactionProvider>
       : <button onClick={() => setOpen(true)}>New MCP</button>}
   </SettingsFeedback></InSettings>;
@@ -127,7 +127,7 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'helper-server' } });
   } else {
     if (kind === 'new-agent') fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'helper' } });
-    fireEvent.change(await screen.findByLabelText('Description'), { target: { value: 'After' } });
+    fireEvent.change(await screen.findByLabelText('When to use'), { target: { value: 'After' } });
   }
   const form = kind === 'model' ? screen.getByRole('dialog', { name: 'Add Model' }) : screen.getByRole('form');
   const save = kind === 'model' ? within(form).getByRole('button', { name: /^Save/ })
@@ -161,7 +161,7 @@ async function exercise(kind: Editor, exact: boolean, newerDraft = false) {
     expect((kind === 'model' ? screen.getByRole('dialog', { name: 'Add Model' }) : screen.getByRole('form'))).toBe(form);
     if (kind === 'model') expect(screen.getByRole('dialog', { name: 'Add Model' })).toBeTruthy();
     if (newerDraft) {
-      const label = kind === 'model' ? 'Model ID' : kind === 'mcp' ? 'Command' : 'Description';
+      const label = kind === 'model' ? 'Model ID' : kind === 'mcp' ? 'Command' : 'When to use';
       const value = kind === 'model' ? 'newer-model' : kind === 'mcp' ? 'newer-server' : 'Newer description';
       if (kind === 'new-agent') fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'helper' } });
       fireEvent.change(screen.getByLabelText(label), { target: { value } });

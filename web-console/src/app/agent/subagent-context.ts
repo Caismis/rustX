@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { RuntimeClientAgent, AgentStatistics } from '../../../../protocol/app-server/v97';
+import type { RuntimeClientAgent, AgentStatistics } from '../../../../protocol/app-server/v99';
 import type { AppServerClient } from '../../client/app-server';
 import type { WorkflowChild } from '../../bindings/workflow-children';
 import type { useAgentCatalog } from './useAgentCatalog';

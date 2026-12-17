@@ -419,6 +419,11 @@ impl AuxiliaryModelAuthoring {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpAuthoring {
+    /// HTTP authentication. Never contains a raw credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<crate::mcp_oauth::McpAuth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensitive_env: Option<BTreeMap<String, crate::credentials::EnvironmentReference>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,6 +450,9 @@ pub struct McpAuthoring {
 impl McpAuthoring {
     pub(super) fn resolve(self) -> McpServerDocument {
         McpServerDocument {
+            auth: self.auth,
+            oauth_home: None,
+            description: self.description,
             client_owned: false,
             workspace_source: false,
             sensitive_env: self.sensitive_env.unwrap_or_default(),

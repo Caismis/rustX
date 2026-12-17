@@ -337,15 +337,16 @@ test('390 × 844: section menu, list → detail → back, long identities and no
 
   const agents=await openResourceModule(page,'subagents','Workspace A');
   await agents.getByRole('listitem',{name:'reviewer',exact:true}).getByRole('button',{name:'reviewer',exact:true}).click();
-  await expect(agents.getByRole('heading', { name: 'Edit subagent', exact: true })).toBeVisible();
-  await expect(agents.getByLabel('Description',{exact:true})).toBeVisible();
+  await expect(agents.getByRole('heading', { name: 'reviewer', exact: true })).toBeVisible();
+  await expect(agents.getByLabel('When to use',{exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await expectAccessible(page, '[data-resource-module="subagents"]');
   await expectStableScreenshot(page,'subagent-narrow-dark.png');
-  await agents.getByRole('tab', { name: 'Advanced', exact: true }).click();
-  await expect(agents.getByRole('heading', { name: 'Advanced options' })).toBeVisible();
-  await agents.getByRole('tab', { name: 'Tools & skills', exact: true }).click();
-  await expect(agents.getByRole('group', { name: 'Skills', exact: true }).getByRole('checkbox', { name: 'review' })).toBeChecked();
+  await agents.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await expect(agents.getByRole('heading', { name: 'Advanced' })).toBeVisible();
+  await agents.getByRole('button', { name: 'reviewer', exact: true }).click();
+  await agents.getByRole('button', { name: 'Resources', exact: true }).click();
+  await expect(agents.getByRole('switch', { name: 'review', exact: true })).toBeChecked();
   await expect(agents.getByText('Delegated Agents', { exact: true })).toHaveCount(0);
   await expect(agents.getByText('Project guidance files', { exact: true })).toHaveCount(0);
   await openSettingsPage(page,'Extensions');

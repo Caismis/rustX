@@ -816,7 +816,7 @@ mod tests {
             "the complete nested public surface was audited"
         );
         let types = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v97.ts"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("protocol/app-server/v99.ts"),
         )
         .unwrap();
         for domain in [
@@ -838,6 +838,29 @@ mod tests {
         format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"session/setModel","params":{{"target":{{"session_id":"s","conversation_id":"c","runtime_incarnation":"1","attachment_id":"a"}},"config":{{"model":"p/m","requestParams":{params}}}}}}}"#
         )
+    }
+
+    #[test]
+    fn hook_editor_preserves_fractional_deadlines_and_literal_mcp_arguments() {
+        use crate::app_server::protocol::{Request, Response};
+        let rule = serde_json::json!({
+            "id":"audit","enabled":false,"phase":"stop","deadline_seconds":"1.125",
+            "handler":{"type":"mcp_tool","server":"audit","tool":"record",
+                "arguments":{"deadline_seconds":12,"value":"001"}}
+        });
+        let save = serde_json::json!({
+            "jsonrpc":"2.0","id":"save","method":"hooks/write",
+            "params":{"target":{"kind":"user"},"id":"audit","expected_revision":"",
+                "action":{"kind":"save","rule":rule}}
+        });
+        let request: Request = serde_json::from_value(save.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), save);
+        let detail = serde_json::json!({
+            "jsonrpc":"2.0","id":"read","result":{"type":"hook_detail",
+                "rule":rule,"revision":"v1","grant":null}
+        });
+        let response: Response = serde_json::from_value(detail.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), detail);
     }
 
     #[test]

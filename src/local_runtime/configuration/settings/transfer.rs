@@ -192,7 +192,7 @@ impl ResourceTransfer {
                         TransferRejection::NameTaken,
                     ));
                 }
-                let definition = original
+                let mut definition = original
                     .mcp_servers
                     .remove(id)
                     .ok_or(SettingsError::Invalid)?;
@@ -202,6 +202,9 @@ impl ResourceTransfer {
                     return Err(SettingsError::TransferRejected(
                         TransferRejection::ProtectedMcpValues,
                     ));
+                }
+                if let Some(crate::mcp_oauth::McpAuth::Oauth { grant }) = &mut definition.auth {
+                    *grant = uuid::Uuid::new_v4().to_string();
                 }
                 resolve_mcp_entry(name, &definition.clone().resolve())
                     .map_err(|_| SettingsError::Invalid)?;
@@ -439,6 +442,16 @@ impl UserConfigManager {
             resource
                 .finish_catalog_write(self, source_target, false, retired)
                 .map_err(|_| SettingsError::Committed)?;
+            if let ResourceTransfer::Mcp { source, .. } = resource {
+                crate::mcp_oauth::retire_changed(
+                    &self.sources.home_directory,
+                    source,
+                    Some(original),
+                    remainder.as_deref(),
+                    (!to_workspace).then_some(endpoint),
+                )
+                .map_err(|_| SettingsError::Committed)?;
+            }
         }
         Ok(revision(Some(&candidate)))
     }
@@ -715,6 +728,18 @@ impl UserConfigManager {
             resource
                 .finish_catalog_write(self, source_target, false, retired)
                 .map_err(|_| SettingsError::Committed)?;
+            if from == SourceScope::User
+                && let ResourceTransfer::Mcp { source, .. } = resource
+            {
+                crate::mcp_oauth::retire_changed(
+                    &self.sources.home_directory,
+                    source,
+                    Some(&original),
+                    remainder.as_deref(),
+                    None,
+                )
+                .map_err(|_| SettingsError::Committed)?;
+            }
         }
         Ok(revision(Some(&candidate)))
     }
@@ -869,6 +894,26 @@ block:
         ResourceTransfer::Mcp {
             source: crate::runtime::identity::McpServerId::new("review"),
             destination: crate::runtime::identity::McpServerId::new("review-copy"),
+        }
+    }
+
+    #[test]
+    fn mcp_transfer_never_transfers_oauth_grants() {
+        let source=b"[mcp_servers.review]\nurl='https://example.org'\nauth={ kind='oauth', grant='41cfeff8-6113-41d6-8fed-01dd066d9024' }\n";
+        for moving in [false, true] {
+            let (rest, merged) = mcp_transfer()
+                .candidates(
+                    source,
+                    None,
+                    Path::new("mcp.toml"),
+                    SourceScope::Workspace,
+                    moving,
+                )
+                .unwrap();
+            assert_eq!(rest.is_some(), moving);
+            let text = String::from_utf8(merged).unwrap();
+            assert!(text.contains("oauth") && text.contains("review-copy"));
+            assert!(!text.contains("41cfeff8"));
         }
     }
 

@@ -9,7 +9,7 @@ import { WorkspaceHostError, WorkspaceRegisteredElsewhere, settlementFailureKind
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
   constructor(private readonly base = '/product-host') {}
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v97.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v99.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
     return this.observeFile(scope, { read, file }, changed, signal);
   }
   observeWorkspaceFile(scope: WorkspaceAuthorityScope, call: import('../../shared/workspaces/workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal) {
@@ -198,7 +198,7 @@ async function responseFailure(response: Response) {
   return hostFailure(await response.json());
 }
 
-interface HostFailure { registeredPath?: string; message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v97.ts').ErrorData } }
+interface HostFailure { registeredPath?: string; message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v99.ts').ErrorData } }
 function hostFailure(failure: HostFailure) {
   if (failure.kind === 'registered-elsewhere' && typeof failure.registeredPath === 'string') return new WorkspaceRegisteredElsewhere(failure.registeredPath);
   const nativeError = failure.nativeError ?? (() => {

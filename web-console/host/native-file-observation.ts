@@ -1,7 +1,7 @@
 import type { DeliveryRead } from '../shared/workspaces/host.ts';
 import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import { NativeFileReadError, validateDeliveryRead } from './file-read.ts';
-import type { SessionFileReference } from '../../protocol/app-server/v97.ts';
+import type { SessionFileReference } from '../../protocol/app-server/v99.ts';
 import type { PreviewObservation } from '../shared/file-observation.ts';
 export async function observeNativeDelivery(endpoint: string, credential: string, read: DeliveryRead, roots: string[], changed: () => void, signal: AbortSignal): Promise<PreviewObservation & { file: SessionFileReference }> {
   signal.throwIfAborted();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, SessionSummary } from '../../protocol/app-server/v97';
+import type { MethodResult, SessionSummary } from '../../protocol/app-server/v99';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
@@ -63,7 +63,7 @@ it('opens Client-only Skills without a Server Workspace source observation', asy
   } finally { stop(); }
 });
 
-it('loads the next Client plugin MCP page without replacing earlier rows', async () => {
+it('shows only standalone Client MCP servers and never follows plugin pagination', async () => {
   const subject = cfg3Client(async op => {
     if (op.method !== 'mcp/sourceRead') return;
     const document = mcpDocument('native', 'rev');
@@ -76,10 +76,10 @@ it('loads the next Client plugin MCP page without replacing earlier rows', async
   const stop = associations.start();
   try {
     render(surface('mcp', first));
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more plugin MCP servers' }));
-    expect(await screen.findByRole('listitem', { name: 'tail' })).toBeTruthy();
-    expect(screen.getByRole('listitem', { name: 'head' })).toBeTruthy();
+    expect(await screen.findByRole('listitem', { name: 'native' })).toBeTruthy();
+    expect(screen.queryByRole('listitem', { name: 'head' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Load more plugin MCP servers' })).toBeNull();
+    expect(subject.request.mock.calls.some(([op]) => op.method === 'mcp/sourceRead' && op.params.cursor)).toBe(false);
   } finally { stop(); }
 });
 
@@ -108,7 +108,8 @@ it('uses the selected Client MCP revision and ignores a late document from the f
     expect(workspaceReads()).toBe(before);
     ui.rerender(surface('mcp', second));
     const row = await screen.findByRole('listitem', { name: 'client-server' });
-    fireEvent.click(within(row).getByRole('button', { name: 'Test connection client-server' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Actions for client-server' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Test connection' }));
     await waitFor(() => {
       const probes = subject.request.mock.calls.flatMap(([op]) => op.method === 'mcp/probe' ? [op.params] : []);
       expect(probes).toEqual([{
@@ -522,5 +523,39 @@ it('distinguishes reverse-order results for two copies of the same Skill', async
     fireEvent.click(within(notices[0]).getByRole('button', { name: 'Close' }));
     expect(screen.getByRole('alert').textContent).toContain('first-copy');
     expect(observed.mock.calls.filter(([, , operation]) => operation.kind === 'transfer')).toHaveLength(2);
+  } finally { stop(); }
+});
+
+it('reads a projected Global skill through its Client when the Global list fails', async () => {
+  const location = '/client/cache/global-guide/SKILL.md';
+  const skill = {
+    catalog: { name: 'global-guide', description: 'Global guide', location },
+    provenance: { name: 'global-guide', source: 'user' as const, location, shadowed: [] },
+    metadata_revision: 'global-1', disable_model_invocation: false, enabled_by_default: true,
+  };
+  const subject = cfg3Client(async op => {
+    if (op.method === 'skills/list') {
+      if (op.params.target.kind === 'user') throw new Error('Global list unavailable');
+      return { type: 'skills', authority: 'client', page: {
+        revision: 'projected', diagnostics: [], diagnostics_truncated: false, data: [skill],
+      } };
+    }
+    if (op.method === 'skills/read') {
+      return { type: 'skill_content', content: { skill, kind: 'instructions', revision: 'body',
+        data_base64: btoa('Projected instructions'), next_offset: null } };
+    }
+  });
+  const { associations, surface } = mountResources(subject, true);
+  const stop = associations.start();
+  try {
+    render(surface('skills', first));
+    await screen.findByText(/Global list unavailable/);
+    fireEvent.click(await screen.findByRole('button', { name: 'global-guide' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'global-guide' }));
+    await dialog.findByText('Projected instructions');
+    expect(dialog.getByText(location)).toBeTruthy();
+    expect(subject.request.mock.calls.find(([op]) => op.method === 'skills/read')?.[0]).toMatchObject({
+      params: { target: { kind: 'workspace', directory: cwd }, execution_session: first.id },
+    });
   } finally { stop(); }
 });

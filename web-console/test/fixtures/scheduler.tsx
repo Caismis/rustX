@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import type { CatalogRule } from '../../../protocol/app-server/v97';
+import type { CatalogRule } from '../../../protocol/app-server/v99';
 import { App } from '../../src/app/App';
 import { schedulerFixture, task, workflowFixture, nodeA } from '../scheduler-fixture';
 import { localeController } from '../../src/locale/controller';
@@ -33,11 +33,28 @@ f.server.workspaceHost.configureWorkspace = async (id, endpoint, operation) => {
   return { kind: operation.kind, projection };
 };
 if (params.has('hooks')) {
-  // One unbreakable tool identity exercises the stacked-card table layout.
   const rules: CatalogRule[] = [
-    { id: 'review', phase: 'pre_tool_use', handler: 'command', tool_id: `mcp:repository:${'long_tool_name_'.repeat(6)}check`, source: 'user', source_file: '/home/me/.config/rustx/hooks/review.hook.toml', status: 'active' },
-    { id: 'unavailable', phase: 'stop', handler: 'mcp_tool', source: 'user', source_file: '/home/me/.config/rustx/hooks/check.hook.toml', status: 'handler_unavailable' },
+    { revision:'r1', id: 'review', phase: 'pre_tool_use', handler: 'command', tool_id: `mcp:repository:${'long_tool_name_'.repeat(6)}check`, source: 'user', source_file: '/home/me/rustx/.agents/hooks/review.toml', status: 'active' },
+    { revision:'r2', id: 'report', enabled:false, phase: 'stop', handler: 'mcp_tool', source: 'user', source_file: '/home/me/rustx/.agents/hooks/report.toml', status: 'disabled' },
   ];
+  f.server.handlers.set('hooks/read', request => {
+    if (request.method !== 'hooks/read') throw Error('Unexpected request');
+    if (request.params.id === 'report') return { type: 'hook_detail', revision: 'r2', grant: null, rule: {
+      id: 'report', enabled: false, phase: 'stop', deadline_seconds: '5',
+      handler: { type: 'mcp_tool', server: 'audit', tool: 'record', arguments: { text: '${event.assistant}' } },
+    } };
+    return { type: 'hook_detail', revision: 'r1', grant: null, rule: {
+      id: 'review', phase: 'pre_tool_use', tool_id: rules[0].tool_id, deadline_seconds: '2',
+      handler: { type: 'command', argv: ['./scripts/review', '--strict'] },
+    } };
+  });
+  f.server.handlers.set('tools/catalog', request => {
+    const listing = request.method === 'tools/catalog' && request.params.source === 'audit';
+    return { type: 'workflow_tool_catalog', catalog: { sources: [{
+      kind: 'mcp', scope: 'user', source_id: 'audit', state: listing ? 'listed' : 'pending',
+      tools: listing ? [{ name: 'record', description: '', input_schema: {}, result: { type: 'text' } }] : [],
+    }] } };
+  });
   f.server.handlers.set('hooks/list', () => ({ type: 'hook_catalog', rules }));
 }
 await f.server.connect();

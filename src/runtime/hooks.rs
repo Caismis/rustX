@@ -13,6 +13,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HookRule {
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     pub id: String,
     pub phase: HookPhase,
     pub handler: HookHandler,
@@ -23,15 +25,19 @@ pub struct HookRule {
     #[serde(skip)]
     pub workspace: bool,
     #[serde(skip)]
+    pub(crate) plugin: Option<rustx_types::plugins::PluginBindingKey>,
+    #[serde(skip)]
     pub(crate) document: Option<PathBuf>,
     #[serde(skip)]
     pub(crate) document_revision: Option<String>,
 }
 
 /// One standalone hook; its identity is exclusively the source file stem.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HookFileDocument {
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     pub phase: HookPhase,
     pub handler: HookHandler,
     #[schemars(range(min = 0.001, max = 9_223_372_036_854_775.807))]
@@ -40,15 +46,38 @@ pub struct HookFileDocument {
     pub tool_id: Option<ToolId>,
 }
 
+fn enabled() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes a reference to skip_serializing_if"
+)]
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HookAction {
+    Save { rule: HookRule },
+    Delete,
+    SetEnabled { enabled: bool },
+    Authorize { grant: WorkspaceHookGrant },
+}
+
 impl HookFileDocument {
     pub(crate) fn into_rule(self, id: String) -> Result<HookRule, String> {
         let rule = HookRule {
             id,
+            enabled: self.enabled,
             phase: self.phase,
             handler: self.handler,
             deadline_seconds: self.deadline_seconds,
             tool_id: self.tool_id,
             workspace: false,
+            plugin: None,
             document: None,
             document_revision: None,
         };
@@ -123,6 +152,7 @@ pub enum HandlerKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogStatus {
+    Disabled,
     Active,
     MissingGrant,
     VerificationRequired,
@@ -133,7 +163,8 @@ pub enum CatalogStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogRule {
-    #[serde(skip)]
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     pub(crate) revision: String,
     pub id: String,
     pub phase: HookPhase,
@@ -146,6 +177,14 @@ pub struct CatalogRule {
 }
 
 impl HookRule {
+    pub(crate) fn editor_revision(&self) -> String {
+        let source = self
+            .document
+            .as_ref()
+            .map(|path| path.as_os_str().as_encoded_bytes());
+        lifecycle::fingerprint(&(source, self))
+    }
+
     pub(crate) fn catalog(
         &self,
         target: &crate::local_runtime::configuration::settings::SourceTarget,
@@ -155,7 +194,9 @@ impl HookRule {
             HookHandler::Command { .. } => HandlerKind::Command,
             HookHandler::McpTool { .. } => HandlerKind::McpTool,
         };
-        let status = if let Some(workspace) = target.workspace() {
+        let status = if !self.enabled {
+            CatalogStatus::Disabled
+        } else if let Some(workspace) = target.workspace() {
             if grants
                 .iter()
                 .any(|grant| grant.workspace == workspace && grant.rule_id == self.id)
@@ -168,7 +209,8 @@ impl HookRule {
             CatalogStatus::Active
         };
         CatalogRule {
-            revision: lifecycle::fingerprint(self),
+            enabled: self.enabled,
+            revision: self.editor_revision(),
             id: self.id.clone(),
             phase: self.phase,
             handler,
@@ -210,14 +252,15 @@ impl HookRule {
                     ) == id.as_str()
             })
     }
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.id.is_empty()
-            || self.id.len() > 128
-            || !self
-                .id
+    pub(crate) fn valid_id(id: &str) -> bool {
+        (1..=128).contains(&id.len())
+            && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if !Self::valid_id(&self.id) {
             return Err(
                 "hook id must contain 1 to 128 ASCII letters, digits, '.', '_' or '-'".into(),
             );
@@ -298,7 +341,8 @@ fn reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 
 pub(crate) type DispatchAuthority = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
-pub(super) struct HookResult {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HookResult {
     outcome: HookOutcome,
     evidence: Option<rustx_types::hooks::HookEvidence>,
 }
@@ -419,6 +463,9 @@ pub(crate) fn mcp_authority(
     config: &crate::local_runtime::config::CurrentRuntimeConfig,
     rule: &HookRule,
 ) -> Option<String> {
+    if !rule.enabled {
+        return None;
+    }
     let HookHandler::McpTool { server, .. } = &rule.handler else {
         return None;
     };

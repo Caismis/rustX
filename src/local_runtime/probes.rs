@@ -136,7 +136,9 @@ pub(super) fn plan(launch: &ProspectiveSessionConfig, prepare: bool) -> ProbePla
             network: admitted,
             prepare_environment: false,
             resolve_credentials: admitted
-                && (!source.sensitive_env.is_empty() || !source.sensitive_headers.is_empty()),
+                && (source.auth.is_some()
+                    || !source.sensitive_env.is_empty()
+                    || !source.sensitive_headers.is_empty()),
             deadline_seconds: PROBE_TIMEOUT.as_secs(),
         });
     }

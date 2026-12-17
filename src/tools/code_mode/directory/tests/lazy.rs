@@ -36,6 +36,9 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
     let policy = SourcePolicyDocument {
         exposure: SourceExposure::CodeMode,
         selection: SourceToolSelection::exact(vec![echo.clone(), pulse.clone()]).unwrap(),
+        resources: None,
+        resume_code_mode: false,
+        resume_code_tools: std::collections::BTreeSet::new(),
         tool_exposure: [(pulse.clone(), SourceExposure::Disabled)].into(),
     };
     let mut binding = first.binding();
@@ -58,6 +61,9 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
                 SourcePolicyDocument {
                     exposure: SourceExposure::CodeMode,
                     selection: SourceToolSelection::All,
+                    resources: None,
+                    resume_code_mode: false,
+                    resume_code_tools: std::collections::BTreeSet::new(),
                     tool_exposure: BTreeMap::new(),
                 },
                 other.binding(),

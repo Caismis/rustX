@@ -1,9 +1,11 @@
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v97';
+import { createPortal } from 'react-dom';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v99';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { UnitOutcomeNotice, useUnitEditing, type UnitEditing } from '../../settings/forms/bridge';
-import { Choice } from '../../settings/primitives/aria';
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SlidersHorizontalIcon } from 'lucide-react';
 import { SettingsNotice } from '../../settings/SettingsFeedback';
 import { resourceCatalogCss } from './resourceCatalogCss';
 
@@ -12,8 +14,8 @@ type Selection = 'all' | string[];
 /** Root-agent policy is independent of which skills happen to be discovered
  * today. Per-card toggles author exact lists; this control also exposes the
  * dynamic all policy and removal of a Workspace override. */
-export function SkillSelectionPolicy({ source, scope, revision, skillNames }: {
-  source: SourceSettings; scope: SourceScope; revision: string; skillNames?: string[];
+export function SkillSelectionPolicy({ slot, disabled, source, scope, revision, skillNames }: {
+  slot?: HTMLElement | null; disabled?: boolean; source: SourceSettings; scope: SourceScope; revision: string; skillNames?: string[];
 }) {
   const tx = useTranslation();
   const authored = (scope === 'user' ? source.user : source.workspace)?.authored?.agent?.skills ?? undefined;
@@ -25,21 +27,33 @@ export function SkillSelectionPolicy({ source, scope, revision, skillNames }: {
   const blocked = unit.draft || unit.reviewNeeded || !unit.writable || !unit.admitted || unit.busy;
   const canFreeze = selection !== 'all' || skillNames !== undefined;
   const catalogIncomplete = selection === 'all' && skillNames === undefined;
-  return <section className={resourceCatalogCss.skillPolicy} aria-label={tx('resources:skills.selection')} aria-busy={unit.busy || unit.awaitingObservation || catalogIncomplete}>
-    <Choice label={tx('resources:skills.selection')} value={mode} disabled={blocked}
-      disabledKeys={canFreeze ? undefined : ['selected']}
-      options={[
-        ...(scope === 'workspace' ? [['inherit', tx('resources:skills.inherit')] as const] : []),
-        ['all', tx('resources:skills.all')], ['selected', tx('resources:skills.selected')], ['none', tx('settings:copy.none')],
-      ]} onChange={next => {
-        if (blocked || next === 'selected' && !canFreeze) return;
-        if (next === 'inherit') { if (unit.authoredPresent) unit.submit(true); }
-        else unit.apply(next === 'all' ? 'all' : next === 'none' ? [] : selection === 'all' ? skillNames! : selection);
-      }} />
+  const options = [
+    ...(scope === 'workspace' ? [{ value: 'inherit', label: tx('resources:skills.inherit') }] : []),
+    { value: 'all', label: tx('resources:skills.all') },
+    { value: 'selected', label: tx('resources:skills.selected') },
+    { value: 'none', label: tx('resources:skills.none') },
+  ];
+  const picker = <section aria-label={tx('resources:skills.selection')} aria-busy={unit.busy || unit.awaitingObservation || catalogIncomplete}>
+    <Select items={options} value={mode} disabled={disabled || blocked} onValueChange={next => {
+      if (!next || blocked || next === 'selected' && !canFreeze) return;
+      if (next === 'inherit') { if (unit.authoredPresent) unit.submit(true); }
+      else unit.apply(next === 'all' ? 'all' : next === 'none' ? [] : selection === 'all' ? skillNames! : selection);
+    }}>
+      <SelectTrigger aria-label={tx('resources:skills.selection')} size="sm" className="min-w-0 text-[13px] sm:text-[13px]">
+        <SlidersHorizontalIcon aria-hidden="true" className="size-3.5" />
+        <SelectValue>{mode === 'all' ? tx('resources:skills.all-short') : undefined}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup>
+        {options.map(({ value, label }) => <SelectItem key={value} value={value} disabled={value === 'selected' && !canFreeze}>{label}</SelectItem>)}
+      </SelectPopup>
+    </Select>
+  </section>;
+  return <>
+    {slot ? createPortal(picker, slot) : picker}
     <FailedIntentRecovery unit={unit} />
     <SettingsNotice text={unit.reviewNeeded && unit.outcome.kind !== 'conflict' ? tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere') : undefined} />
     <UnitOutcomeNotice title={tx('resources:skills.title')} outcome={unit.outcome}/>
-  </section>;
+  </>;
 }
 
 /** A refused quick gesture keeps its draft intent — the control it disabled

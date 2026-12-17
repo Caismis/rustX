@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v97';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v99';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
@@ -7,8 +7,8 @@ import type { CatalogView } from '../../../presentation/catalog/CatalogControls'
 import { transferActions } from '../shared/ResourceTransfer';
 import { IconEditOutline16 } from '../../../presentation/primitives/icons';
 import { ResourceAvailability } from '../shared/ResourceAvailability';
-import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
-import { extensionEntries } from '../shared/inventory';
+import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
+import { standaloneEntries } from '../shared/inventory';
 import { AgentIcon } from './AgentIcon';
 
 export function SubagentList({ source, scope, revision, query, group, view, onOpen, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride }: {
@@ -21,11 +21,10 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   const tx = useTranslation();
   const documents = new Map(source.agents.map(agent => [`${agent.scope}:${agent.name}`, agent.source]));
   const needle = query.trim().toLocaleLowerCase();
-  const entries = extensionEntries(source, scope, 'agent', 'owned').map(entry => {
+  const entries = standaloneEntries(source, scope, 'agent', 'owned').map(entry => {
     const document = documents.get(`${entry.owner}:${entry.name}`);
     return { ...entry, document, profile: document?.authored };
   }).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.model?.model ?? ''}`.toLocaleLowerCase().includes(needle));
-  const model = (entry: typeof entries[number]) => entry.valid === false ? '—' : entry.profile?.model?.model ?? tx('resources:subagents.inherit-model');
   const description = (entry: typeof entries[number]) => entry.valid === false ? tx('resources:subagents.invalid-definition')
     : entry.profile?.description?.trim() || tx('resources:subagents.no-description');
   const availability = (entry: typeof entries[number]) => workspaceAvailability?.(entry.name, entry.valid) ?? (revision && <ResourceAvailability family="agent" source={source}
@@ -44,11 +43,11 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
       }} />;
   };
   if (!entries.length && (needle || !group)) return group ? null : <p className={catalogCss.state}>{tx(needle ? 'resources:no-results' : 'resources:empty')}</p>;
-  const title = group ?? tx('resources:subagents.own-group');
-  return <ResourceGroup label={title} count={entries.length} view={view}
+  const title = group ?? tx(scope === 'user' ? 'resources:scope.global' : 'resources:scope.workspace');
+  return <CatalogGroup label={title} count={entries.length} view={view}
     empty={<p role="status">{tx('resources:empty')}</p>}>
-    {entries.map(entry => <ResourceCard key={entry.name} name={entry.name} subtitle={model(entry)}
-      icon={<AgentIcon icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0]}
-      onOpen={() => onOpen(entry.name)} availability={availability(entry)} menu={menu(entry)} />)}
-  </ResourceGroup>;
+    {entries.map(entry => <CatalogItem key={entry.name} name={entry.name}
+      icon={<AgentIcon size={18} icon={entry.profile?.icon} />} description={description(entry)} diagnostic={entry.diagnostics[0]}
+      onOpen={() => onOpen(entry.name)} controls={<>{availability(entry)}{menu(entry)}</>} />)}
+  </CatalogGroup>;
 }

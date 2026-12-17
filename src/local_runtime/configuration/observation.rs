@@ -37,8 +37,9 @@ pub enum SourceFieldName {
     UserModels,
     WorkspaceModels,
     ResolvedModels,
+    AgentResources,
 }
-const FIELDS: [SourceFieldName; 24] = [
+const FIELDS: [SourceFieldName; 25] = [
     SourceFieldName::Target,
     SourceFieldName::ProcessPolicyImpacts,
     SourceFieldName::ProcessBindings,
@@ -63,6 +64,7 @@ const FIELDS: [SourceFieldName; 24] = [
     SourceFieldName::UserMcp,
     SourceFieldName::WorkspaceMcp,
     SourceFieldName::Agents,
+    SourceFieldName::AgentResources,
 ];
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -216,7 +218,7 @@ fn field(
         );
     }
     macro_rules! fields {($($variant:ident:$member:ident),+)=>{match name {$(SourceFieldName::$variant=>encode(&source.$member,offset,limit)),+, _=>unreachable!("derived model field handled above")}};}
-    fields!(Target:target,ProcessPolicyImpacts:process_policy_impacts,ProcessBindings:process_bindings,Application:application,ProspectiveApprovalMode:prospective_approval_mode,ProspectiveResources:prospective_resources,ProspectiveDiagnostic:prospective_diagnostic,AbsentResourceRevision:absent_resource_revision,ResourceRevisions:resource_revisions,Resolved:resolved,SessionModels:session_models,Provenance:provenance,User:user,Workspace:workspace,UserRepair:user_repair,WorkspaceRepair:workspace_repair,RepairSequence:repair_sequence,UserResourceRoot:user_resource_root,GlobalGuidance:global_guidance,WorkspaceResourceRoot:workspace_resource_root,RuntimeRoot:runtime_root,UserMcp:user_mcp,WorkspaceMcp:workspace_mcp,Agents:agents)
+    fields!(Target:target,ProcessPolicyImpacts:process_policy_impacts,ProcessBindings:process_bindings,Application:application,ProspectiveApprovalMode:prospective_approval_mode,ProspectiveResources:prospective_resources,ProspectiveDiagnostic:prospective_diagnostic,AbsentResourceRevision:absent_resource_revision,ResourceRevisions:resource_revisions,Resolved:resolved,SessionModels:session_models,Provenance:provenance,User:user,Workspace:workspace,UserRepair:user_repair,WorkspaceRepair:workspace_repair,RepairSequence:repair_sequence,UserResourceRoot:user_resource_root,GlobalGuidance:global_guidance,WorkspaceResourceRoot:workspace_resource_root,RuntimeRoot:runtime_root,UserMcp:user_mcp,WorkspaceMcp:workspace_mcp,Agents:agents,AgentResources:agent_resources)
 }
 pub(crate) fn bounded(source: &SourceSettings) -> Result<BoundedSourceSettings, String> {
     let revision = revision(source)?;

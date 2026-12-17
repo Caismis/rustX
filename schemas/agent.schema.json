@@ -1,13 +1,78 @@
 {
   "$defs": {
-    "AgentContextDocument": {
+    "AgentExceptions": {
       "additionalProperties": false,
       "properties": {
-        "time": {
-          "$ref": "#/$defs/TimePreference",
-          "default": {
-            "enabled": false
-          }
+        "hooks": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "mcp": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "mcp_tools": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SourceExposure"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "native": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "plugins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceExposure"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "skills": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "AgentInheritance": {
+      "additionalProperties": false,
+      "properties": {
+        "hooks": {
+          "default": false,
+          "type": "boolean"
+        },
+        "mcp": {
+          "default": false,
+          "type": "boolean"
+        },
+        "native": {
+          "default": false,
+          "type": "boolean"
+        },
+        "plugins": {
+          "default": false,
+          "type": "boolean"
+        },
+        "skills": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -170,6 +235,19 @@
       ],
       "type": "string"
     },
+    "ContextLayer": {
+      "additionalProperties": false,
+      "properties": {
+        "time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePreference"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ModelLayer": {
       "additionalProperties": false,
       "properties": {
@@ -324,6 +402,23 @@
         "exposure": {
           "$ref": "#/$defs/SourceExposure"
         },
+        "resources": {
+          "description": "Explicit resource access remains independent of subsequent tool edits.",
+          "type": [
+            "boolean"
+          ]
+        },
+        "resume_code_mode": {
+          "description": "A paused source remembers its script restriction across sessions.",
+          "type": "boolean"
+        },
+        "resume_code_tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "selection": {
           "$ref": "#/$defs/SourceToolSelection"
         },
@@ -372,27 +467,31 @@
       },
       "type": "object"
     },
-    "ToolSelectionDocument": {
+    "ToolsLayer": {
       "additionalProperties": false,
-      "description": "Complete tool selection shared by Root, Named and Workflow Agents.",
       "properties": {
         "mode": {
-          "$ref": "#/$defs/CodeMode",
-          "default": "hybrid"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeMode"
+            }
+          ]
         },
         "native": {
           "additionalProperties": {
             "$ref": "#/$defs/SourceExposure"
           },
-          "default": {},
-          "type": "object"
+          "type": [
+            "object"
+          ]
         },
         "sources": {
           "additionalProperties": {
             "$ref": "#/$defs/SourcePolicyDocument"
           },
-          "default": {},
-          "type": "object"
+          "type": [
+            "object"
+          ]
         }
       },
       "type": "object"
@@ -409,23 +508,45 @@
       },
       "description": "The project-instruction policy of this agent."
     },
+    "code_mode_plugins": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "context": {
-      "$ref": "#/$defs/AgentContextDocument",
-      "default": {
-        "time": {
-          "enabled": false
-        }
-      }
+      "$ref": "#/$defs/ContextLayer",
+      "default": {}
     },
     "description": {
       "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
       "type": "string"
+    },
+    "exceptions": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentExceptions"
+        }
+      ]
+    },
+    "hooks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "icon": {
       "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
       "maxLength": 128,
       "type": [
         "string"
+      ]
+    },
+    "inherit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentInheritance"
+        }
       ]
     },
     "instructions": {
@@ -440,6 +561,12 @@
       ],
       "description": "The explicit model this agent runs on. Omit to inherit the invoking\nattempt's frozen effective model configuration."
     },
+    "paused_code_native": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "permissions": {
       "anyOf": [
         {
@@ -447,6 +574,12 @@
         }
       ],
       "description": "Source-default three-mode permission object (Issue #544)."
+    },
+    "plugins": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "skills": {
       "anyOf": [
@@ -466,13 +599,8 @@
       ]
     },
     "tools": {
-      "$ref": "#/$defs/ToolSelectionDocument",
-      "default": {
-        "mode": "hybrid",
-        "native": {},
-        "sources": {}
-      },
-      "description": "The exact source-qualified capability selection."
+      "$ref": "#/$defs/ToolsLayer",
+      "default": {}
     }
   },
   "title": "NamedAgentProfileDocument",

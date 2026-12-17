@@ -159,6 +159,18 @@ impl SubagentSpawnPlan {
         SubagentChildSpec {
             protocol_version: super::ipc::SUBAGENT_IPC_VERSION,
             product_root: self.product_root.root().to_path_buf(),
+            mcp_oauth_home: resolved
+                .materialization
+                .sources
+                .values()
+                .find_map(|binding| {
+                    matches!(
+                        binding.credentials.auth,
+                        Some(crate::mcp_oauth::McpAuth::Oauth { .. })
+                    )
+                    .then(|| binding.credentials.oauth_home.clone())
+                    .flatten()
+                }),
             session_id: self.session_id.clone(),
             subagent_id: subagent_id.clone(),
             child_conversation_id: child_conversation_id.clone(),
@@ -726,11 +738,13 @@ pub(crate) async fn spawn_staged(
             }),
         };
     }
-    if let Some(relay) = relay {
+    if relay.is_some() || spec.needs_parent_services() {
         let ready: std::io::Result<()> = async {
-            relay.transfer(&staged.control).await?;
-            staged.runtime_root.execution_relay = Some(relay.start()?);
-            if spec.has_bash() {
+            if let Some(relay) = relay {
+                relay.transfer(&staged.control).await?;
+                staged.runtime_root.execution_relay = Some(relay.start()?);
+            }
+            if spec.needs_parent_services() {
                 let registry = agents.ok_or(std::io::ErrorKind::NotConnected)?;
                 staged.runtime_root.job_relay =
                     Some(super::ipc::jobs::Relay::start(&staged.control, registry, spec).await?);
@@ -3103,6 +3117,7 @@ mod tests {
 
             protocol_version: crate::runtime::subagent::ipc::SUBAGENT_IPC_VERSION,
             product_root: dir.path().to_path_buf(),
+            mcp_oauth_home: None,
             subagent_id: crate::runtime::identity::SubagentId::new(
                 "conv_57d68983-5497-771e-8aaa-5f1356061697",
             ),

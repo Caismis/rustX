@@ -500,6 +500,7 @@ mod tests {
                 execution_deadline: None,
                 tools: crate::capabilities::selection::ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions,
                 extensions: crate::extensions::NativeAgentExtensions::none(),

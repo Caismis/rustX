@@ -341,6 +341,7 @@ impl PluginIndex {
                 refreshes,
                 descriptor: Some(Arc::new(PluginDescriptor {
                     manifest,
+                    resources: Vec::new(),
                     skills: Vec::new(),
                     servers: Vec::new(),
                     diagnostics: diagnostics.clone(),

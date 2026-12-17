@@ -268,9 +268,10 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
             "[agent.context.time]\nenabled = true",
             "[agent.context.time]\nenabled = false",
         )
-        .replace(
+        .replacen(
             "native = {read = 'direct'}",
-            "native = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
+            "mode = 'hybrid'\nnative = {read = 'direct', write = 'direct', edit = 'direct', bash = 'direct'}",
+            1,
         );
     // The Client starts a real preparation before Bash's FIFO reader
     // completes. Session drain must reap the physical probe.

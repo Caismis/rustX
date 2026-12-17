@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
 import { ChevronDownIcon, SearchIcon } from 'lucide-react';
-import type { McpIcon, SourceScope } from '../../../../../protocol/app-server/v97';
+import type { McpIcon } from '../../../../../protocol/app-server/v99';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -8,22 +8,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { subagentsCss } from './subagentsCss';
 
-export function resourceScopes(scope: SourceScope): readonly SourceScope[] {
-  return scope === 'workspace' ? ['workspace', 'user'] : ['user'];
-}
-
-export function ScopedChoices({ owner, children }: { owner: SourceScope; children: ReactNode }) {
-  const tx = useTranslation();
-  const label = tx(owner === 'workspace' ? 'resources:scope.workspace' : 'resources:scope.global');
-  return <section aria-label={label} className={subagentsCss.scopedChoices}>
-    <span className={subagentsCss.scopeHeading}>{label}</span>
-    {children}
-  </section>;
-}
-
 type ResourceOption = { name: string; description?: string; icons?: McpIcon[] };
 
-function ToolChoiceRow({ option, checked, onChange }: {
+function ToolChoiceRow({ option, checked, onChange, control }: {
+  control?: ReactNode;
   option: ResourceOption; checked: boolean; onChange: (checked: boolean) => void;
 }) {
   const tx = useTranslation();
@@ -33,9 +21,11 @@ function ToolChoiceRow({ option, checked, onChange }: {
   return <div className={subagentsCss.toolChoiceRow} data-expanded={expanded || undefined}>
     <label className={subagentsCss.toolChoiceLabel}>
       <Checkbox checked={checked} aria-label={name} onCheckedChange={onChange} />
-      <CatalogIcon icons={option.icons} size={14} />
       <span className={subagentsCss.toolChoiceText}>
-        <span className={subagentsCss.toolChoiceName}>{name}</span>
+        <span className="flex min-w-0 items-start gap-1.5">
+          <CatalogIcon icons={option.icons} size={14} />
+          <span className={subagentsCss.toolChoiceName}>{name}</span>
+        </span>
         {description && <span id={descriptionId} className={subagentsCss.toolChoiceDescription}>{description}</span>}
       </span>
     </label>
@@ -43,10 +33,12 @@ function ToolChoiceRow({ option, checked, onChange }: {
       aria-label={tx('resources:subagents.tool-description', { name })} onClick={() => setExpanded(!expanded)}>
       <ChevronDownIcon className="size-3.5 text-muted-foreground transition-transform" aria-hidden="true" />
     </Button>}
+    {control && <div className="col-span-full min-w-0 px-3 pb-2 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:w-44 sm:p-1">{control}</div>}
   </div>;
 }
 
-export function ResourceChoices({ label, options, selected, change, compactTools = false }: {
+export function ResourceChoices({ label, options, selected, change, compactTools = false, selectedControl }: {
+  selectedControl?: (name: string) => ReactNode;
   label: string;
   options: readonly ResourceOption[];
   selected: readonly string[];
@@ -74,7 +66,7 @@ export function ResourceChoices({ label, options, selected, change, compactTools
     </div>}
     {matching.length ? <div className={compactTools ? subagentsCss.toolChoiceList : subagentsCss.resourceChoices}>
       {matching.map(option => compactTools
-        ? <ToolChoiceRow key={option.name} option={option} checked={checked.has(option.name)} onChange={include => update(option.name, include)} />
+        ? <ToolChoiceRow control={checked.has(option.name) && selectedControl?.(option.name)} key={option.name} option={option} checked={checked.has(option.name)} onChange={include => update(option.name, include)} />
         : <label key={option.name} className={subagentsCss.resourceChoice} title={option.description}>
           <Checkbox aria-label={option.name} checked={checked.has(option.name)}
             onCheckedChange={checkedNow => update(option.name, checkedNow)} />

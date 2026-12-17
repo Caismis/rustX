@@ -85,6 +85,9 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
             SourcePolicyDocument {
                 exposure: SourceExposure::Disabled,
                 selection: exact,
+                resources: None,
+                resume_code_mode: false,
+                resume_code_tools: std::collections::BTreeSet::new(),
                 tool_exposure: std::collections::BTreeMap::default(),
             },
             false,

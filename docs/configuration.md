@@ -32,6 +32,8 @@ facts and keep unsaved drafts.
 │   ├── agents/<name>.toml
 │   ├── hooks/<rule-id>.toml
 │   └── workflows/<name>.yaml
+├── credentials/
+│   └── mcp-auth.json
 └── runtime/
     └── sessions/
         ├── catalog.json
@@ -565,6 +567,59 @@ Each optional `skills/<name>/SKILL.md` declares its directory name in YAML
 frontmatter. Optional `mcp.json` declares `mcpServers` using the 1.0.0 MCP
 schema. Bundled scripts and assets can live beside these files.
 
+A package can declare additional rustX resources in `plugin.json`. The following
+example uses the same file formats as standalone resources.
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cad",
+  "version": "2",
+  "extensions": {
+    "rustx": {
+      "category": "Design",
+      "icon": "lucide:pen-tool",
+      "agents": ["reviewer"],
+      "workflows": ["release"],
+      "hooks": ["check"]
+    }
+  }
+}
+```
+
+The loader reads `agents/reviewer.toml`, `workflows/release.yaml` and
+`hooks/check.toml` relative to the package. Lists, category and bundled Lucide
+icon are optional. Undeclared files stay private to the package. Each name
+starts with a lowercase ASCII letter and uses lowercase letters, digits,
+underscores or hyphens. Runtime identities use `plugin_<manifest-name>__<name>`
+with dots replaced by underscores and a 64-byte limit on the full ID.
+A workflow in this example can call `plugin_cad__reviewer`. Conflicting
+standalone identities prevent activation. A child selecting a plugin receives
+eligible skills, MCP servers and hooks only.
+
+Manage these resources in Plugins. The package switch preserves individual
+choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
+in `[plugin_packages.cad]` leaves the workflow enabled. Use `workflow:release`
+to disable it too. A workflow still needs all of its dependencies to pass
+admission. `skill:review` excludes a skill when the root selects all skills.
+With an exact root selection the Web skill switch edits that list. In the TUI,
+package exclusions and root selection are separate actions. `mcp:tools` stops
+the bundled server without changing its exposure, tool selection or permissions.
+
+A Workspace entry containing only `disabled_resources` excludes those components
+from the inherited User package. It leaves the source, permissions and hook
+authority unchanged. The special exclusion `package` pauses an inherited
+package while keeping its other exclusions. Resuming removes only `package`.
+Remove the last exclusion to restore full inheritance. A binding with a source
+or permission policy must specify `enabled`. Explicit Session
+pins do not mount hooks. Use the inherited User or Workspace binding for hooks.
+
+Only enable trusted packages. A User binding can run enabled User hooks.
+Workspace bindings require a separate User grant for each hook, including
+when they refer to a User installation. Review the command or MCP call in
+the plugin details before activation. Opening the preview does not run or
+authorize it. A hook disabled by its file cannot run.
+
 Install a directory under `~/rustx/.agents/plugins/<binding>` on the Server
 for User scope, or `<workspace>/.agents/plugins/<binding>` on the Execution
 Client for Workspace scope. Use a real directory for the installation slot.
@@ -766,6 +821,11 @@ at `~/rustx/.agents/hooks/<rule-id>.toml` or
 standalone rule's ID. Write the remaining rule fields at the top level of the
 file. The editor schema is `schemas/hook.schema.json`.
 
+In **Hooks**, select a rule to edit it. New rules and copies use separate
+files. Edits keep each rule in its original file. Set `enabled = false` to
+pause a rule. Paused rules stay in the list and make no requests for MCP tools.
+Rules default to enabled.
+
 The runtime matches User rules first, then Workspace rules. Within each
 scope, it reads inline rules in declaration order, followed by standalone
 files in lexical filename order. IDs must be unique within a scope across
@@ -833,8 +893,12 @@ transport definition before hook-only demand and the published tool contract
 before invocation. Authorized MCP hooks prepare their exact targets independently
 of Agent source policy and add no Agent Tools or Resources. Hook file changes
 apply to later admissions. Existing obligations keep their frozen rule and target,
-subject to current authorization. The Hooks sidebar lists each rule's declaring file and
-authorization status. Conversation Trace contains the execution evidence.
+subject to current authorization. Disabling a rule prevents pending dispatch.
+
+Review a Workspace hook before allowing it to run. The Server checks the
+target again when you confirm. For an MCP hook, load the server’s tool list
+first. The editor uses the saved tool definition and never starts the server
+to inspect a hook. The Hooks menu shows the rule’s source path. Conversation Trace contains the execution evidence.
 
 Grant digests are lowercase SHA-256 of the compact JSON bytes emitted by
 the native typed serializer. For a command, hash the array containing the
@@ -931,8 +995,10 @@ and out of the automatic prompt. Child Agents receive frozen Skill metadata.
 See [Skill discovery](skill-discovery.md).
 
 Named Agents use complete TOML profiles at `agents/<name>.toml` with description,
-instructions, optional model selection, Native/source Tools, Skills, Plugins,
-project guidance and optional `timeout_seconds`. There is no `worktree` table:
+instructions, optional model selection, tools, skills, hooks, plugins,
+project guidance and optional `timeout_seconds`. See
+[resource inheritance](agent-profiles.md#resource-inheritance) for group switches
+and exceptions. There is no `worktree` table:
 every Agent runs in the Session's shared workspace, and an authored `worktree`
 table is refused (#462). See [`agent.schema.json`](../schemas/agent.schema.json).
 There is no Root Tool or Plugin ceiling. Root's explicit `agent.agents` array
@@ -958,7 +1024,8 @@ sensitive_headers = { Authorization = "$SEARCH_AUTHORIZATION" }
 ```
 
 The bounded schema accepts `type` (`stdio` or `http`), `command`, `args`, literal
-`env`, `sensitive_env`, `cwd`, `url`, literal `headers`, and `sensitive_headers`.
+`env`, `sensitive_env`, `cwd`, `url`, literal `headers`, `sensitive_headers`, and HTTP `auth`.
+See [HTTP MCP sign-in](mcp-oauth.md) for OAuth and Bearer setup.
 Transport-specific combinations are validated; a sole `command` or `url` can
 identify its transport. There is no `enabled` activation field. Relative source
 paths are resolved by their native definition owner. Secrets use explicit

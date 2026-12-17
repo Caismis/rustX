@@ -103,6 +103,9 @@
       "multipleOf": 0.001,
       "type": "number"
     },
+    "enabled": {
+      "type": "boolean"
+    },
     "handler": {
       "$ref": "#/$defs/HookHandler"
     },

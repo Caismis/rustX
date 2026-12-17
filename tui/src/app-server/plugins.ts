@@ -1,4 +1,4 @@
-import type { PluginInventoryPage, PluginInventoryItem, PluginList, PluginSection } from '../../../protocol/app-server/v97.ts';
+import type { PluginInventoryPage, PluginInventoryItem, PluginList, PluginSection } from '../../../protocol/app-server/v99.ts';
 import { AppServerClient, AppServerRequestError } from './client.ts';
 
 /** Assemble one inventory cut. A cursor covers one section, but the revision covers them all. */
@@ -27,7 +27,7 @@ export async function readPluginInventory(client: AppServerClient, target: Plugi
       await read();
       const entries = data.flatMap(item => item.kind === 'entry' ? [item.item] : []);
       const entry = entries.find(row => row.binding === binding);
-      if (entry) for (const section of ['references', 'skills', 'mcp', 'diagnostics'] as const) await read(section);
+      if (entry) for (const section of ['references', 'skills', 'mcp', 'resources', 'diagnostics'] as const) await read(section);
       return {
         page: head!, entries, entry,
         references: data.flatMap(item => item.kind === 'reference' ? [item.item] : []),

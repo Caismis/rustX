@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v97.ts';
+import type { Request1 } from './v99.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -105,8 +105,11 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/uploadStatus': { effect: 'read' },
   'configuration/sourcesRead': { effect: 'read' },
   'model/probe': { effect: 'side_effecting' },
+  'hooks/read': { effect: 'read', unbounded: true },
+  'hooks/write': { effect: 'side_effecting', unbounded: true },
   'hooks/list': { effect: 'read' },
   'mcp/sourceRead': { effect: 'read', unbounded: true },
+  'mcp/oauth': { effect: 'side_effecting', unbounded: true },
   'mcp/probe': { effect: 'read', unbounded: true },
   'session/effectiveConfiguration': { effect: 'read' },
   'session/effectiveConfigurationValueRead': { effect: 'read' },

@@ -2,7 +2,7 @@ import { blake3 } from '@noble/hashes/blake3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { useMemo, useSyncExternalStore } from 'react';
 import { randomUuid } from '../../../../protocol/app-server/random';
-import type { ScheduleValue, ScheduleMutation, ScheduleCommand, ScheduleCommandResult } from '../../../../protocol/app-server/v97';
+import type { ScheduleValue, ScheduleMutation, ScheduleCommand, ScheduleCommandResult } from '../../../../protocol/app-server/v99';
 import type { SessionSummary } from '../../client/contracts';
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain, RpcFailure, RequestNotDispatched } from '../../client/errors';

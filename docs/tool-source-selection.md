@@ -38,7 +38,8 @@ exposure = "code_mode"
 Workspace entries override User entries by native name. Set `disabled` to
 remove a grant. Delete the Workspace key to inherit again. Each external
 source policy replaces the whole policy for its source. Named Profiles have
-independent grants. A Workflow Agent can replace its Profile's tool selection.
+independent grants. A Workflow Agent may replace its Profile's selection only with a
+subset of its tools, invocation routes and resource grants.
 Deterministic Workflow steps retain their own execution grants.
 
 The runtime supplies `codemode` in Hybrid and Code Only. Scripts cannot call
@@ -131,8 +132,10 @@ scope. Later refreshes do not replace it. Calls still check live contracts.
 
 ## MCP Resources
 
-An enabled All binding can grant Resources even if the server has no tools.
-Exact grants none. A direct helper needs both a direct group route and a direct
+Set `resources` to allow or deny resource reads independently of tool selection.
+When omitted, All includes resources and Exact excludes them. The editor preserves
+the previous choice when switching between All and Exact. A disabled source grants
+nothing. The switch saves `resume_code_mode = true` on a paused script-only source. A direct helper needs both a direct group route and a direct
 server. In `hybrid` and `code_only`, scripts can use either enabled server exposure.
 A direct override for `get_issue` in the example leaves GitHub Resources
 script-only. Each call checks the named server before connecting. Only that

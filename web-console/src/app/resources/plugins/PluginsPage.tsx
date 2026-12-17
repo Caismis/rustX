@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import clsx from 'clsx';
-import { PlusIcon, RefreshCwIcon } from 'lucide-react';
-import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v97';
+import { ListFilterIcon } from 'lucide-react';
+import type { ComponentProps } from 'react';
+import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v99';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
-import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
+import { CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
-import { CatalogHeader } from '../../../presentation/catalog/CatalogHeader';
-import { IconPluginPinwheelOutline16 } from '../../../presentation/primitives/icons';
+import { CatalogAction, CatalogHeader } from '../../../presentation/catalog/CatalogHeader';
+import { Menu } from '../../../presentation/primitives/Menu';
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
 import type { WorkspaceAuthority } from '../../../workspaces/authority';
@@ -18,14 +18,14 @@ import { bindToolCatalog } from '../../tool-catalog';
 import type { CatalogScope } from '../../../client/tool-catalog';
 import { sameEndpoint } from '../../../../shared/workspaces/endpoint';
 import type { PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../../shared/workspaces/host';
-import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
+import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import { ResourceScopeControls } from '../shared/ResourceScopeControls';
 import type { PluginFocus } from '../types';
-import { PluginDetail, PluginDiagnostics, PluginFacts } from './PluginDetail';
+import { PluginActions, PluginDetail, PluginDiagnostics, PluginIcon } from './PluginDetail';
 import { PluginDirectoryForm, type PluginClientSource } from './PluginDirectoryForm';
 import { pluginList, useActivations, usePluginCatalog, usePluginConnection } from './usePluginCatalog';
 
-const sections: readonly PluginSection[] = ['references', 'skills', 'mcp', 'diagnostics'];
+const sections: readonly PluginSection[] = ['references', 'skills', 'mcp', 'resources', 'diagnostics'];
 const user = { kind: 'user' } as const;
 type Scope = 'global' | 'workspace';
 type PluginOperation = WorkspacePluginOperation extends infer Operation
@@ -121,7 +121,7 @@ export function PluginsPage({ visible, client, host, authority, associations, in
   const scopeLabel = scope === 'global' ? tx('resources:scope.global') : workspace?.displayName ?? tx('resources:scope.workspace');
   const key = JSON.stringify([scope, scope === 'workspace' ? [hostId, id, location, bound?.cwd] : null, endpoint, native, state.authorityRevision]);
   const activations = useActivations(key, client, read);
-  return <PluginInventory key={key} activations={activations}
+  return <PluginInventory executionSession={bound?.id} key={key} activations={activations}
     client={client} visible={visible} read={read} hostCall={hostCall} directTarget={directTarget} toolCatalog={toolCatalog} scope={scope}
     scopeLabel={scopeLabel} unavailable={tx(scope === 'global' || workspaceId ? 'resources:scope.unavailable'
       : catalog?.workspaces.length ? 'resources:scope.required' : 'resources:scope.empty')} clientSource={clientSource} focus={focus} setFocus={setFocus} awaiting={awaiting}
@@ -134,8 +134,8 @@ export function PluginsPage({ visible, client, host, authority, associations, in
     openGlobal={binding => { setScope('global'); setFocus({ scope: 'user', binding }); }} />;
 }
 
-function PluginInventory({ activations, client, visible, read, hostCall, directTarget, toolCatalog, scope, scopeLabel, unavailable, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
-  activations: ReturnType<typeof useActivations>; client: AppServerClient; visible: boolean; read?: List; hostCall?: HostCall; directTarget?: PluginListTarget; toolCatalog?: CatalogScope;
+function PluginInventory({ executionSession, activations, client, visible, read, hostCall, directTarget, toolCatalog, scope, scopeLabel, unavailable, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
+  executionSession?: string; activations: ReturnType<typeof useActivations>; client: AppServerClient; visible: boolean; read?: List; hostCall?: HostCall; directTarget?: PluginListTarget; toolCatalog?: CatalogScope;
   scope: Scope; scopeLabel: string; unavailable: string; clientSource?: PluginClientSource; focus?: PluginFocus; setFocus: (focus: PluginFocus | undefined) => void;
   scopeControls: React.ReactNode; openGlobal: (binding: string) => void; awaiting: boolean;
 }) {
@@ -161,6 +161,8 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
   const matching = !linkedSource || observedSource?.scope === linkedSource.scope
     && observedSource?.authority === linkedSource.authority && observedSource?.binding === linkedSource.binding;
   const entry = matching ? focused : undefined;
+  const [filter, setFilter] = useState('all');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [view, setView] = useState<CatalogView>('cards');
   const [importing, setImporting] = useState(false);
@@ -189,7 +191,7 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
     }
     throw new Error(tx('resources:scope.unavailable'));
   };
-  const send = (mutation: PluginSourceMutation, revision: string, current: () => boolean) => {
+  const send = (mutation: PluginSourceMutation, revision: string, current: () => boolean, followUp?: PluginSourceMutation) => {
     if (mutation.kind !== 'config' || !page || page.target.kind === 'session' || !read) return dispatch(mutation, revision, current);
     const target = page.target;
     return writeMembership(client, target, 'plugin', revision, async () => {
@@ -199,12 +201,15 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
         throw new Error(tx('resources:scope.unavailable'));
       }
       return fresh.document_revision;
-    }, expected => dispatch(mutation, expected, current));
+    }, async expected => {
+      const receipt = await dispatch(mutation, expected, current);
+      return followUp && current() ? dispatch(followUp, receipt.revision, current) : receipt;
+    });
   };
-  const write = (mutation: PluginSourceMutation, after: (diagnostics: PluginDiagnostic[]) => void) => {
+  const write = (mutation: PluginSourceMutation, after: (diagnostics: PluginDiagnostic[]) => void, followUp?: PluginSourceMutation) => {
     const revision = mutation.kind === 'config' ? page?.document_revision : page?.directory_revision;
     if (!page || !revision) return Promise.resolve(false);
-    return catalog.run(current => send(mutation, revision, current), receipt => after(receipt.diagnostics ?? []));
+    return catalog.run(current => send(mutation, revision, current, followUp), receipt => after(receipt.diagnostics ?? []));
   };
   const directory = (operation: PluginDirectoryOperation, after: (diagnostics: PluginDiagnostic[]) => void) => write({ kind: 'plugin_directory', operation }, after);
   const refresh = (binding: string, expected_revision: string, force: boolean) => {
@@ -238,41 +243,55 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
   </>;
   const needle = query.trim().toLocaleLowerCase();
   const matches = rows.filter(row => {
+    if (filter !== 'all' && row.desired_enabled !== (filter === 'enabled')) return false;
     const origin = (row.effective_ref ?? row.installation)?.source.scope ?? row.owner;
     return [row.binding, row.metadata?.name, row.metadata?.version, row.metadata?.description,
       origin && tx(`resources:plugins.origin-${origin}`)].some(value => value?.toLocaleLowerCase().includes(needle));
+  });
+  const groupLabel = tx(`resources:scope.${scope}`);
+  const groups = new Map<string, typeof matches>();
+  for (const row of matches) {
+    const label = row.metadata?.category ?? groupLabel;
+    const group = groups.get(label) ?? [];
+    group.push(row);
+    groups.set(label, group);
+  }
+  if (!groups.size) groups.set(groupLabel, []);
+  const open = (id: string) => { setNotice(undefined); setFocus({ scope: targetScope, binding: id }); };
+  const actions = (row: typeof rows[number], observed: NonNullable<typeof page>, fromList = false): ComponentProps<typeof PluginActions> => ({
+    entry: row, page: observed, details: fromList ? undefined : details, enabled: editable, scope: targetScope, scopeLabel,
+    saving: pending?.has(row.binding), canActivate: catalog.editable || !!acknowledged,
+    activate: mutation => {
+      setNotice(undefined);
+      if (observed.document_revision) void activations.enqueue(mutation, row.desired_enabled, acknowledged ?? observed.document_revision, send, !!pending);
+    },
+    edit: (mutation, followUp) => write({ kind: 'config', mutation }, () => setNotice('saved'), followUp && { kind: 'config', mutation: followUp }),
+    refresh: force => { if (row.refresh_revision) refresh(row.binding, row.refresh_revision, force); },
+    remove: () => row.installation_revision ? directory({ kind: 'remove', binding: row.binding, expected_installation: row.installation_revision }, () => {
+      setNotice('removed'); back();
+    }) : Promise.resolve(false),
+    open: fromList ? () => open(row.binding) : undefined, global: openGlobal,
   });
   const title = tx('resources:plugins.title');
   return <section className={`primary-page ${catalogCss.surface}`} aria-label={title} hidden={!visible} inert={!visible}
     data-resource-module="plugins" data-lifecycle={page ? 'ready' : catalog.readError ? 'failed' : 'loading'}>
     {entry && page ? <div ref={detail} className="flex flex-col flex-1 min-h-0 min-w-0" key={entry.binding}>
-      <PluginDetail entry={entry} page={page} details={details} enabled={editable} scope={targetScope} scopeLabel={scopeLabel}
-        saving={pending?.has(entry.binding)} canActivate={catalog.editable || !!acknowledged} activate={mutation => {
-          setNotice(undefined);
-          if (page.document_revision) void activations.enqueue(mutation, entry.desired_enabled, acknowledged ?? page.document_revision, send, !!pending);
-        }}
-        edit={mutation => write({ kind: 'config', mutation }, () => setNotice('saved'))}
-        refresh={force => { if (entry.refresh_revision) refresh(entry.binding, entry.refresh_revision, force); }}
-        remove={() => entry.installation_revision ? directory({ kind: 'remove', binding: entry.binding, expected_installation: entry.installation_revision }, () => {
-          setNotice('removed'); back();
-        }) : Promise.resolve(false)}
-        back={back} global={openGlobal} toolCatalog={visible ? toolCatalog : undefined}>{messages}</PluginDetail>
+      <PluginDetail client={client} executionSession={executionSession} actions={actions(entry, page)} back={back} toolCatalog={visible ? toolCatalog : undefined}>{messages}</PluginDetail>
     </div> : <div className={catalogCss.library}>
-      <CatalogHeader title={title} titleRef={heading}>
-        <Button variant="default" size="sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
-          <PlusIcon className="size-3.5" aria-hidden="true" />
-          <span>{tx('resources:plugins.import')}</span>
-        </Button>
+      <CatalogHeader title={title} titleRef={heading} query={query} onQuery={setQuery}
+        refreshLabel={tx('resources:plugins.reload-list')} refreshDisabled={!read || !catalog.connected || catalog.busy || !!activation?.saving}
+        onRefresh={() => { setNotice(undefined); catalog.refresh(); }}>
+        <CatalogAction action="import" label={tx('resources:plugins.import')} disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)} />
       </CatalogHeader>
       <div className={catalogCss.controls}>
         {scopeControls}
-        <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
-          <CatalogSearch label={tx('resources:search')} value={query} onChange={setQuery} />
+        <div className={catalogCss.controlsRight}>
+          <Menu open={filterOpen} onClose={() => setFilterOpen(false)} autoFocus
+            items={(['all', 'enabled', 'disabled'] as const).map(id => ({ id, label: tx(`resources:plugins.${id}`) }))}
+            onSelect={id => { setFilter(id); setFilterOpen(false); }}
+            anchor={<Button variant={filter === 'all' ? 'ghost' : 'secondary'} size="icon-sm" aria-label={tx('resources:plugins.filter')}
+              aria-expanded={filterOpen} aria-haspopup="menu" onClick={() => setFilterOpen(!filterOpen)}><ListFilterIcon /></Button>} />
           <CatalogViewSwitch view={view} onChange={setView} />
-          <Button type="button" variant="outline" size="icon-sm" aria-label={tx('resources:plugins.reload-list')}
-            disabled={!read || !catalog.connected || catalog.busy || activation?.saving} onClick={() => { setNotice(undefined); catalog.refresh(); }}>
-            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-          </Button>
         </div>
       </div>
       <div role="tabpanel" aria-label={tx(`resources:scope.${scope}`)}>
@@ -281,12 +300,16 @@ function PluginInventory({ activations, client, visible, read, hostCall, directT
         {binding && page && !catalog.loading && !entry && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.reference-unavailable', { p0: binding })}</p>}
         {(awaiting || catalog.loading) && !page ? <CatalogListSkeleton label={tx('resources:loading')} /> : page && <>
           <PluginDiagnostics diagnostics={page.diagnostics} />
-          <ResourceGroup label={scopeLabel} count={matches.length} view={view} empty={tx(needle ? 'settings:catalog.no-results' : 'resources:plugins.empty')}>
-            {matches.map(row => <ResourceCard key={row.binding} name={row.metadata?.name ?? row.binding}
-              subtitle={row.metadata?.version ?? tx('resources:plugins.unversioned')} icon={<IconPluginPinwheelOutline16 />}
-              description={row.metadata?.description ?? ''} onOpen={() => { setNotice(undefined); setFocus({ scope: targetScope, binding: row.binding }); }}
-              actions={<div className="grid gap-1 text-xs text-muted-foreground"><PluginFacts entry={row} scope={targetScope} />{pending?.has(row.binding) && <span role="status">{tx('settings:catalog.saving')}</span>}<span>{tx('resources:plugins.counts', { p0: row.skill_count, p1: row.mcp_count })}</span></div>} />)}
-          </ResourceGroup>
+          {[...groups].map(([group, items]) => <CatalogGroup key={group} label={group} count={items.length} view={view}
+            empty={tx(needle || filter !== 'all' ? 'settings:catalog.no-results' : 'resources:plugins.empty')}>
+            {items.map(row => <CatalogItem key={row.binding} name={row.metadata?.name ?? row.binding}
+              subtitle={row.relationship === 'inherited' ? tx('resources:plugins.relationship-inherited') : undefined} icon={<PluginIcon entry={row} />}
+              diagnostic={row.relationship === 'invalid' || row.relationship === 'unavailable' || row.relationship === 'collision'
+                ? tx(`resources:plugins.relationship-${row.relationship}`) : row.diagnostics.some(item => item.severity === 'error')
+                  ? tx('resources:plugins.component-errors') : undefined}
+              description={row.metadata?.description || row.metadata?.version || row.binding} onOpen={() => open(row.binding)}
+              controls={<PluginActions {...actions(row, page, true)} />} />)}
+          </CatalogGroup>)}
         </>}
       </div>
       {importing && <PluginDirectoryForm scope={scopeLabel} clientSource={clientSource} busy={catalog.busy} editable={editable && !!page?.directory_revision}

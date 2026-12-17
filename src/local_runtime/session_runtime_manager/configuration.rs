@@ -1,3 +1,5 @@
+mod hook_editor;
+mod hook_grant;
 mod membership;
 pub(crate) mod plugins;
 
@@ -52,6 +54,10 @@ struct PrefetchedPython {
 }
 
 impl SessionRuntimeManager {
+    pub(crate) fn mcp_home(&self) -> &std::path::Path {
+        &self.configuration.sources.home_directory
+    }
+
     pub(super) fn prepare_runtime_catalog_observer(
         &self,
         resident: &std::sync::Arc<super::ResidentRuntime>,
@@ -1207,6 +1213,7 @@ impl SessionRuntimeManager {
             result.provenance.clear();
             result.prospective_approval_mode = None;
             result.prospective_resources = None;
+            result.agent_resources = None;
             let credentials = &owner.credentials;
             let input = super::super::configuration::SessionConfigInput::new(directory);
             let capture = owner
@@ -1253,6 +1260,11 @@ impl SessionRuntimeManager {
                     result.resolved = Some(settings::redact(capture.effective));
                     result.provenance = capture.provenance;
                     result.prospective_approval_mode = Some(capture.config.approval_mode);
+                    result.agent_resources = Some(settings::AgentResourceChoices::collect(
+                        &capture.config,
+                        &capture.plugin_bindings,
+                        &capture.inspection,
+                    ));
                     result.prospective_resources = Some(capture.inspection);
                     result.prospective_diagnostic = None;
                     result.resource_revisions.extend(capture.source_revisions);
@@ -1365,7 +1377,7 @@ impl SessionRuntimeManager {
                     &name,
                     &expected,
                 );
-                return owner.finish_plugin_transaction(
+                return owner.finish_source_transaction(
                     &target,
                     true,
                     owner.applications.lock(),
@@ -1433,7 +1445,7 @@ impl SessionRuntimeManager {
                                 current,
                             ));
                         }
-                        return owner.finish_plugin_transaction(
+                        return owner.finish_source_transaction(
                             &target,
                             true,
                             owner.applications.lock(),
@@ -1451,7 +1463,7 @@ impl SessionRuntimeManager {
                         .starts_with(crate::tools::mcp::names::PLUGIN_MCP_NAMESPACE) =>
                 {
                     if bytes.is_none() && authored.is_none() {
-                        return owner.finish_plugin_transaction(
+                        return owner.finish_source_transaction(
                             &target,
                             true,
                             owner.applications.lock(),
@@ -1535,6 +1547,14 @@ impl SessionRuntimeManager {
                     && candidate.as_deref() != bytes
                 {
                     owner.configuration.invalidate_mcp_catalog(&target, id);
+                    crate::mcp_oauth::retire_changed(
+                        owner.mcp_home(),
+                        id,
+                        bytes,
+                        candidate.as_deref(),
+                        Some(&endpoint),
+                    )
+                    .map_err(|_| SettingsError::Committed)?;
                 }
                 if authors_config && write.is_ok() {
                     owner.configuration.repair_bound_source(&endpoint);
@@ -1548,7 +1568,7 @@ impl SessionRuntimeManager {
                     );
                 }
             }
-            owner.finish_plugin_transaction(&target, true, application, write)
+            owner.finish_source_transaction(&target, true, application, write)
         })
         .await
     }

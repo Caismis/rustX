@@ -65,6 +65,7 @@ pub struct PluginList {
 #[serde(rename_all = "snake_case")]
 pub enum PluginSection {
     References,
+    Resources,
     Skills,
     Mcp,
     Diagnostics,
@@ -115,7 +116,7 @@ pub enum PluginDirectorySource {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginInventoryPage {
     pub target: PluginListTarget,
     pub authority: PluginObservation,
@@ -130,7 +131,7 @@ pub struct PluginInventoryPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "item", rename_all = "snake_case")]
 pub enum PluginInventoryItem {
     Entry(Box<PluginInventoryEntry>),
@@ -150,9 +151,14 @@ pub struct PluginInventoryEntry {
     pub relationship: PluginRelationship,
     pub shadowed_scopes: Vec<PluginBindingScope>,
     pub desired_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<super::plugin_resources::PluginRootPolicy>,
     pub effective_ref: Option<PluginRef>,
     pub authored: Option<PluginPackageLayer>,
     pub local_override: Option<SessionPluginOverride>,
+    pub global_binding: Option<PluginBindingKey>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_resources: std::collections::BTreeSet<String>,
     pub skill_count: usize,
     pub mcp_count: usize,
     pub diagnostics: Vec<PluginDiagnostic>,
@@ -161,6 +167,8 @@ pub struct PluginInventoryEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginMetadata {
+    pub category: Option<String>,
+    pub icon: Option<String>,
     pub name: String,
     pub version: Option<String>,
     pub description: Option<String>,
@@ -223,10 +231,22 @@ pub enum PluginSelectionMode {
     Exact,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginComponent {
+    Resource {
+        resource: crate::plugins::PluginResourceKind,
+        identity: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook_preview: Option<Box<crate::runtime::hooks::HookRule>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        disabled_by_package: bool,
+        name: String,
+        description: String,
+        provenance: PluginProvenance,
+    },
     Skill {
+        description: String,
         name: String,
         raw_name: String,
         selected: Option<bool>,
@@ -237,7 +257,7 @@ pub enum PluginComponent {
         raw_server: String,
         transport: PluginTransport,
         runs_on: PluginMachine,
-        selection: Option<SourcePolicyDocument>,
+        selection: Option<Box<SourcePolicyDocument>>,
         selection_mode: Option<PluginSelectionMode>,
         preparation: PluginPreparation,
         preparation_diagnostic: Option<String>,
@@ -285,7 +305,7 @@ struct AdoptedPluginObservation {
 
 #[derive(Clone, PartialEq)]
 enum AdoptedPlugin {
-    Enabled(PluginRef),
+    Enabled(PluginRef, super::plugin_resources::PluginRootPolicy),
     Disabled,
 }
 
@@ -318,9 +338,10 @@ impl AdoptedPlugins {
 
 fn adopted_plugin(binding: &PluginBinding) -> Option<AdoptedPlugin> {
     match &binding.state {
-        PluginBindingState::Enabled(plugin) => {
-            Some(AdoptedPlugin::Enabled(plugin.provenance.reference.clone()))
-        }
+        PluginBindingState::Enabled(plugin) => Some(AdoptedPlugin::Enabled(
+            plugin.provenance.reference.clone(),
+            plugin.root,
+        )),
         PluginBindingState::Disabled => Some(AdoptedPlugin::Disabled),
         _ => None,
     }
@@ -607,7 +628,7 @@ impl PluginInventory {
             return None;
         }
         let (scope, slot, authority) = match &self.bindings.bindings.get(key)?.candidate {
-            PluginCandidate::Authored { scope, policy } if policy.enabled => policy
+            PluginCandidate::Authored { scope, policy } if policy.enabled == Some(true) => policy
                 .reference
                 .as_ref()
                 .map_or((*scope, key, None), |source| {
@@ -817,7 +838,7 @@ impl PluginInventory {
             .and_then(|session| session.adopted.as_ref())
             .and_then(|cut| adopted_plugin_observation(cut, key))
             .filter(|adopted| {
-                matches!(adopted.binding, AdoptedPlugin::Enabled(_))
+                matches!(adopted.binding, AdoptedPlugin::Enabled(..))
                     && binding.and_then(adopted_plugin).as_ref() == Some(&adopted.binding)
             });
         for diagnostic in self
@@ -849,7 +870,7 @@ impl PluginInventory {
             .map(|_| PluginBindingScope::Session)
             .or_else(|| binding.map(|binding| binding.candidate.scope()));
         let effective_ref = binding.and_then(|binding| match adopted_plugin(binding) {
-            Some(AdoptedPlugin::Enabled(reference)) => Some(reference),
+            Some(AdoptedPlugin::Enabled(reference, _)) => Some(reference),
             _ => None,
         });
         let relationship = match binding.map(|binding| &binding.state) {
@@ -881,7 +902,7 @@ impl PluginInventory {
         let desired_enabled = local_override.as_ref().map_or_else(
             || {
                 binding.is_some_and(|binding| match &binding.candidate {
-                    PluginCandidate::Authored { policy, .. } => policy.enabled,
+                    PluginCandidate::Authored { policy, .. } => policy.enabled == Some(true),
                     PluginCandidate::Session(choice) => {
                         matches!(choice, SessionPluginOverride::Bind(_))
                     }
@@ -889,11 +910,16 @@ impl PluginInventory {
             },
             |choice| matches!(choice, SessionPluginOverride::Bind(_)),
         );
+        let root = binding.and_then(|b| match &b.state {
+            PluginBindingState::Enabled(p) => Some(p.root),
+            _ => None,
+        });
         PluginInventoryEntry {
+            root,
             binding: key.clone(),
             owner,
             relationship,
-            desired_enabled,
+            desired_enabled: desired_enabled && root.is_none_or(|policy| policy.enabled),
             effective_ref,
             local_override,
             authored: self.local_authoring.get(key).cloned(),
@@ -908,11 +934,20 @@ impl PluginInventory {
                 .into_iter()
                 .flat_map(|binding| binding.shadowed.iter().map(PluginCandidate::scope))
                 .collect(),
-            metadata: descriptor.map(|descriptor| PluginMetadata {
-                name: descriptor.manifest.name.clone(),
-                version: descriptor.manifest.version.clone(),
-                description: descriptor.manifest.description.as_deref().map(preview),
-            }),
+            metadata: descriptor.map(PluginMetadata::from),
+            global_binding: self
+                .catalogs
+                .user
+                .installations
+                .get(key)
+                .and_then(|i| i.reference.as_ref())
+                .map(|r| r.source.binding.clone()),
+            disabled_resources: binding
+                .and_then(|b| match &b.state {
+                    PluginBindingState::Enabled(p) => Some(p.disabled_resources.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
             skill_count: descriptor.map_or(0, |descriptor| descriptor.skills.len()),
             mcp_count: descriptor.map_or(0, |descriptor| descriptor.servers.len()),
             diagnostics: self.diagnostics(key).into_iter().take(3).collect(),
@@ -934,6 +969,26 @@ impl PluginInventory {
                 .diagnostics(key)
                 .into_iter()
                 .map(PluginInventoryItem::Diagnostic)
+                .collect(),
+            PluginSection::Resources => self
+                .descriptor(key)
+                .into_iter()
+                .flat_map(|(descriptor, reference)| {
+                    descriptor.resources.iter().map(move |r| {
+                        PluginInventoryItem::Component(PluginComponent::Resource {
+                            resource: r.kind,
+                            identity: r.identity.clone(),
+                            hook_preview: r.hook_preview(),
+                            disabled_by_package: r.disabled_by_package,
+                            name: r.name.clone(),
+                            description: preview(&r.description),
+                            provenance: PluginProvenance {
+                                binding: key.clone(),
+                                reference: reference.clone(),
+                            },
+                        })
+                    })
+                })
                 .collect(),
             PluginSection::Skills | PluginSection::Mcp => self
                 .components(key, section == PluginSection::Skills)
@@ -990,6 +1045,7 @@ impl PluginInventory {
                         })
                     };
                     PluginComponent::Skill {
+                        description: preview(&skill.frontmatter.description),
                         name,
                         raw_name: skill.frontmatter.name.clone(),
                         selected,
@@ -1087,7 +1143,7 @@ impl PluginInventory {
                     raw_server: server.raw_server.clone(),
                     transport,
                     runs_on,
-                    selection: selection.cloned(),
+                    selection: selection.cloned().map(Box::new),
                     selection_mode,
                     preparation,
                     preparation_diagnostic,
@@ -1098,7 +1154,7 @@ impl PluginInventory {
                         .get(key)
                         .and_then(adopted_plugin)
                         .and_then(|state| {
-                            matches!(state, AdoptedPlugin::Enabled(_))
+                            matches!(state, AdoptedPlugin::Enabled(..))
                                 .then(|| plugin_probe_revision(&provenance, &server.raw_server))
                         }),
                     provenance: provenance.clone(),
@@ -1121,7 +1177,7 @@ fn adopted_reference<'a>(
     key: &PluginBindingKey,
 ) -> Option<&'a PluginRef> {
     match &adopted_plugin_observation(cut, key)?.binding {
-        AdoptedPlugin::Enabled(reference) => Some(reference),
+        AdoptedPlugin::Enabled(reference, _) => Some(reference),
         AdoptedPlugin::Disabled => None,
     }
 }
@@ -1194,7 +1250,7 @@ pub(crate) fn mcp_definitions(
                 .join(source.binding.as_str())
                 .join("mcp.json")
         });
-        plugin.descriptor.servers.iter().filter_map(move |server| {
+        plugin.active_servers().filter_map(move |server| {
             Some(ResourceDefinition {
                 family: ResourceFamily::Mcp,
                 name: crate::tools::mcp::plugin_registration(
@@ -1222,3 +1278,27 @@ pub(crate) fn plugin_probe_revision(provenance: &PluginProvenance, raw_server: &
 }
 
 pub(crate) mod directory;
+
+impl From<&PluginDescriptor> for PluginMetadata {
+    fn from(descriptor: &PluginDescriptor) -> Self {
+        Self {
+            category: descriptor
+                .manifest
+                .rustx
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 96)
+                .map(str::to_owned),
+            icon: descriptor
+                .manifest
+                .rustx
+                .icon
+                .clone()
+                .filter(|s| s.starts_with("lucide:") && s.len() <= 128),
+            name: descriptor.manifest.name.clone(),
+            version: descriptor.manifest.version.clone(),
+            description: descriptor.manifest.description.as_deref().map(preview),
+        }
+    }
+}

@@ -1470,7 +1470,7 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
         .await
         .unwrap();
     let resources = loaded.inspect_runtime().unwrap().runtime_resources();
-    assert!(resources.workflows().enabled_ids().is_empty());
+    assert!(resources.workflows().enabled_exposures().is_empty());
     let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
     assert!(matches!(&resources.workflows().entries()[&id].admission,
         crate::runtime::workflow::WorkflowAdmission::Disabled(diagnostics)
@@ -1554,7 +1554,7 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
                 .unwrap();
             let resources = loaded.inspect_runtime().unwrap().runtime_resources();
             assert!(
-                resources.workflows().enabled_ids().is_empty(),
+                resources.workflows().enabled_exposures().is_empty(),
                 "{case}, reload={reload}"
             );
             let id = crate::runtime::workflow::WorkflowId::parse("inspect").unwrap();
@@ -1858,7 +1858,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
             let agent = resources.subagents().get(&reviewer).unwrap();
             assert_eq!(agent.instructions(), agent_text);
             let workflows = resources.workflows();
-            assert_eq!(workflows.enabled_ids(), std::collections::BTreeSet::from([workflow_id.clone()]));
+            assert_eq!(workflows.enabled_exposures().keys().collect::<Vec<_>>(), [&workflow_id]);
             assert_eq!(workflows.get(&workflow_id).unwrap().description(), workflow_description);
         };
         assert_definitions("Client-only Agent", "Client-only Workflow");
@@ -2110,7 +2110,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let catalog = || runtime.runtime_resources();
-        let ready = || catalog().workflows().enabled_ids().contains(&review);
+        let ready = || catalog().workflows().enabled_exposures().contains_key(&review);
         let description = || catalog().workflows().get(&review).unwrap().description().to_owned();
         assert!(ready());
         assert_eq!(description(), "Workspace review");
@@ -5605,6 +5605,190 @@ async fn coverage_lost_invalidates_complete_repairs_unchanged_plan_and_delivers_
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
         assert!(client.wait().await.unwrap().success());
         proxy_join.join().unwrap();
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_oauth_remote_callback_is_bound_to_one_connection_and_workspace_authority() {
+    use super::super::protocol::{call, initialize};
+    use crate::app_server::{
+        connection::AppServerConnection,
+        protocol::{Method, MethodResult},
+    };
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    use crate::mcp_oauth::{Grant, OauthAction as Action, OauthResult as Outcome};
+    use std::os::unix::fs::PermissionsExt;
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let home = fixture.manager.mcp_home();
+        for dir in [home.to_path_buf(), home.join("rustx")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (url, _) = crate::mcp_oauth::tests::provider().await;
+        let grant = uuid::Uuid::new_v4().to_string();
+        let request = |action| Method::McpOauth {
+            id: crate::runtime::identity::McpServerId::new("docs"),
+            target: SourceTarget::User,
+            url: url.clone(),
+            grant: grant.clone(),
+            action,
+        };
+        let owner = AppServerConnection::new(fixture.host.clone());
+        let other = AppServerConnection::new(fixture.host.clone());
+        initialize(&owner).await;
+        initialize(&other).await;
+        let MethodResult::McpOauth {
+            result: Outcome::Login { flow, url: login },
+        } = call(
+            &owner,
+            1,
+            request(Action::Begin {
+                client_id: None,
+                scopes: vec![],
+            }),
+        )
+        .await
+        else {
+            panic!("begin")
+        };
+        let login = url::Url::parse(&login).unwrap();
+        let fields: std::collections::HashMap<_, _> = login.query_pairs().collect();
+        let redirect = request(Action::Redirect {
+            flow: flow.clone(),
+            redirect: format!(
+                "{}?code=auth-code&state={}",
+                fields["redirect_uri"], fields["state"]
+            ),
+        });
+        assert!(matches!(
+            call(&other, 1, redirect.clone()).await,
+            MethodResult::McpOauth {
+                result: Outcome::Expired
+            }
+        ));
+        let (finished, received) = tokio::join!(
+            call(&owner, 2, request(Action::Finish { flow })),
+            call(&owner, 3, redirect)
+        );
+        assert!(matches!(
+            received,
+            MethodResult::McpOauth {
+                result: Outcome::Received
+            }
+        ));
+        assert!(matches!(
+            finished,
+            MethodResult::McpOauth {
+                result: Outcome::Connected
+            }
+        ));
+        owner.close();
+        assert!(matches!(
+            call(&other, 2, request(Action::Status)).await,
+            MethodResult::McpOauth {
+                result: Outcome::Connected
+            }
+        ));
+        let mut targets = vec![];
+        for path in &fixture.workspaces {
+            let registration = fixture.manager.require_registered_workspace(path).unwrap();
+            let scope = fixture
+                .manager
+                .workspace_observation(registration.id)
+                .await
+                .unwrap();
+            let endpoint = scope.endpoint().unwrap();
+            let target = Grant::new(home, "docs", &url, &grant, Some(&endpoint)).unwrap();
+            assert_eq!(target.token().await, Err(Outcome::Disconnected));
+            targets.push(target);
+        }
+        crate::mcp_oauth::tests::authorize(&targets[0], true).await;
+        assert_eq!(targets[1].token().await, Err(Outcome::Disconnected));
+        assert!(matches!(
+            call(&other, 3, request(Action::Disconnect)).await,
+            MethodResult::McpOauth {
+                result: Outcome::Disconnected
+            }
+        ));
+        assert!(targets[0].token().await.is_ok());
+        other.close();
+        fixture.close().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_oauth_edit_publishes_during_an_unrelated_refresh_on_the_same_stripe() {
+    use crate::local_runtime::configuration::settings::{McpWrite, SourceMutation, SourceTarget};
+    use crate::mcp_oauth::{
+        Grant,
+        tests::{authorize, gated_refresh, provider},
+    };
+    use crate::runtime::identity::McpServerId;
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let manager = &fixture.manager;
+        let home = manager.mcp_home();
+        let (url, _) = provider().await;
+        let grant = uuid::Uuid::new_v4().to_string();
+        let account = Grant::new(home, "docs", &url, &grant, None).unwrap();
+        let target = SourceTarget::User;
+        let edit = |authored| SourceMutation::Mcp {
+            id: McpServerId::new("docs"),
+            authored,
+        };
+        let before = manager.source_settings(&target).await.unwrap();
+        manager
+            .write_source_settings(
+                &target,
+                before.user_mcp.revision,
+                edit(Some(McpWrite {
+                    definition: serde_json::from_value(serde_json::json!({
+                        "url": url, "auth": {"kind":"oauth","grant":grant}
+                    }))
+                    .unwrap(),
+                    retained_env: vec![],
+                    retained_headers: vec![],
+                })),
+            )
+            .await
+            .unwrap();
+        let revision = manager
+            .source_settings(&target)
+            .await
+            .unwrap()
+            .user_mcp
+            .revision;
+        authorize(&account, true).await;
+        let (_, release, refresh) = gated_refresh(home, &account).await;
+        let publication = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            manager
+                .write_source_settings(&target, revision, edit(None))
+                .await
+                .unwrap();
+            let observed = manager.source_settings(&target).await.unwrap();
+            assert!(
+                !observed
+                    .user_mcp
+                    .authored
+                    .unwrap_or_default()
+                    .contains_key(&McpServerId::new("docs"))
+            );
+            let _ = manager
+                .applications
+                .lock()
+                .view(&target.application_scope());
+        })
+        .await;
+        release.notify_one();
+        publication.unwrap();
+        assert_eq!(refresh.await.unwrap().unwrap(), "access-next");
+        assert_eq!(
+            account.token().await,
+            Err(crate::mcp_oauth::OauthResult::Disconnected)
+        );
+        fixture.close().await;
     }))
     .await;
 }

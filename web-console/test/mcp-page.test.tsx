@@ -5,7 +5,7 @@ import {afterEach,expect,it} from 'vitest';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {cfg3Client,cfg3Host} from './cfg3-fixture';
 import {cfg3SourceApplication} from './cfg3-data';
-import {SettingsSurface,settingsContext,settingsReady,openSettingsPage,chooseOption} from './settings-harness';
+import {SettingsSurface,settingsContext,settingsReady,openSettingsPage} from './settings-harness';
 import {userSettingsTarget} from '../src/app/settings/projection';
 import {formatMcpJson,parseMcpJson} from '../src/app/resources/mcp/json';
 afterEach(cleanup);
@@ -16,12 +16,15 @@ it('MCP has its own navigation and saves a new HTTP server before returning to t
  expect(screen.queryByRole('tab',{name:'All'})).toBeNull();
  fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'exa'}});
- await chooseOption('Type','HTTP');
+ fireEvent.change(screen.getByLabelText('Description (optional)'),{target:{value:'Search the web'}});
+ fireEvent.click(screen.getByRole('button',{name:'URL'}));
  fireEvent.change(screen.getByLabelText('URL'),{target:{value:'https://mcp.example.com/mcp'}});
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
 
  await screen.findByRole('listitem',{name:'exa'});
+ expect(screen.getByText('Search the web')).toBeTruthy();
  await openResourceRow('exa');
+ expect(screen.getByLabelText('Description (optional)')).toHaveProperty('value','Search the web');
  expect((screen.getByLabelText('URL') as HTMLInputElement).value).toBe('https://mcp.example.com/mcp');
  expect(writes(s)[0]).toMatchObject({target:{kind:'user'},expected_revision:'mcp-1',mutation:{kind:'mcp',id:'exa',authored:{definition:{type:'http',url:'https://mcp.example.com/mcp'}}}});
  await openSettingsPage('Extensions');
@@ -51,7 +54,7 @@ it('canceling creation does not write a server',async()=>{
  fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
  expect(screen.getByText('No MCP servers installed')).toBeTruthy();expect(writes(s)).toHaveLength(0);
 });
-it('uses a compact argument input and JSON reference editor without generic unit controls',async()=>{
+it('uses a compact argument input and reference rows without generic unit controls',async()=>{
  const s=await open();fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
  expect(screen.queryByText(/New User definition/)).toBeNull();
  expect(screen.queryByRole('button',{name:'Add Arguments'})).toBeNull();
@@ -59,22 +62,25 @@ it('uses a compact argument input and JSON reference editor without generic unit
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'compact'}});
  fireEvent.change(screen.getByLabelText('Command'),{target:{value:'npx'}});
  fireEvent.change(screen.getByLabelText('Arguments (space-separated)'),{target:{value:'-y server --path "/a b" ""'}});
- changeJson(await screen.findByLabelText('Environment variables (JSON)'), '{"TOKEN":"$TOKEN"}');
+ fireEvent.click(screen.getByRole('button',{name:'Add variable'}));
+ fireEvent.change(screen.getByLabelText('Variable name'),{target:{value:'TOKEN'}});
+ fireEvent.change(screen.getByLabelText('Environment reference'),{target:{value:'$TOKEN'}});
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
  await screen.findByRole('listitem',{name:'compact'});
  expect(writes(s)[0].mutation).toMatchObject({id:'compact',authored:{definition:{command:'npx',args:['-y','server','--path','/a b',''],sensitive_env:{TOKEN:'$TOKEN'}}}});
 });
-it('invalid reference JSON cannot save an earlier valid draft or escape through JSON mode',async()=>{
+it('invalid reference rows cannot save an earlier valid draft or escape through JSON mode',async()=>{
  const s=await open();fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'invalid-map'}});
  fireEvent.change(screen.getByLabelText('Command'),{target:{value:'server'}});
- const refs=await screen.findByLabelText('Environment variables (JSON)');
- changeJson(refs, '{"TOKEN":"$TOKEN"}');
- changeJson(refs, '{"TOKEN":');
+ fireEvent.click(screen.getByRole('button',{name:'Add variable'}));
+ fireEvent.change(screen.getByLabelText('Variable name'),{target:{value:'TOKEN'}});
+ fireEvent.change(screen.getByLabelText('Environment reference'),{target:{value:'$TOKEN'}});
+ fireEvent.change(screen.getByLabelText('Environment reference'),{target:{value:'literal'}});
  expect((screen.getByRole('button',{name:'JSON'}) as HTMLButtonElement).disabled).toBe(true);
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
  expect(writes(s)).toHaveLength(0);
- changeJson(refs, '{}');
+ fireEvent.click(screen.getByRole('button',{name:'Delete'}));
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
  await screen.findByRole('listitem',{name:'invalid-map'});
  expect(writes(s)[0].mutation).toMatchObject({authored:{definition:{sensitive_env:{}}}});
@@ -94,7 +100,7 @@ it('shows the complete form immediately and keeps fields entered before the name
  expect(screen.getByLabelText('Command')).toBeTruthy();
  expect(screen.getByText('Arguments (space-separated)')).toBeTruthy();
  expect(screen.queryByLabelText('Working directory')).toBeNull();
- expect(screen.getByText('Environment references (optional)')).toBeTruthy();
+ expect(screen.getByText('Add variable')).toBeTruthy();
  expect(save().disabled).toBe(true);
  fireEvent.change(screen.getByLabelText('Command'),{target:{value:'npx'}});
  expect(save().disabled).toBe(false);
@@ -153,7 +159,7 @@ it('retained raw JSON cannot overwrite a newly observed MCP source revision', as
  s.source.user_mcp.authored!.docs.definition.command = 'external-command';
  s.source.user_mcp.authored!.docs.retained_env = ['NEW_TOKEN'];
  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
- await screen.findByText('stdio · external-command');
+ await screen.findByText('external-command');
  await openServer();
  expect((screen.getByLabelText('Command') as HTMLInputElement).value).toBe('external-command');
  expect(writes(s)).toHaveLength(1);
@@ -253,10 +259,12 @@ it('a duplicate name cannot overwrite a server and resolving it preserves the ne
 it('HTTP authors header references without literal credential fields',async()=>{
  const s=await open();fireEvent.click(screen.getByRole('button',{name:'＋ New MCP server'}));
  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'headers-server'}});
- await chooseOption('Type','HTTP');
+ fireEvent.click(screen.getByRole('button',{name:'URL'}));
  fireEvent.change(screen.getByLabelText('URL'),{target:{value:'https://example.com/mcp'}});
  expect(screen.queryByText('Environment variables (optional)')).toBeNull();
- changeJson(await screen.findByLabelText('HTTP headers (JSON)'), JSON.stringify({Authorization:'$TOKEN'}));
+ fireEvent.click(screen.getByRole('button',{name:'Add header'}));
+ fireEvent.change(screen.getByLabelText('Header name'),{target:{value:'Authorization'}});
+ fireEvent.change(screen.getByLabelText('Environment reference'),{target:{value:'$TOKEN'}});
  fireEvent.click(screen.getByRole('button',{name:'Save'}));
  await screen.findByRole('listitem',{name:'headers-server'});
  expect(writes(s)[0].mutation).toMatchObject({kind:'mcp',authored:{definition:{sensitive_headers:{Authorization:'$TOKEN'}}}});

@@ -71,6 +71,7 @@ pub struct AgentProfile {
     pub skills: AgentSkillSelection,
     pub extensions: NativeAgentExtensions,
     pub workflows: BTreeSet<WorkflowId>,
+    pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     /// Source-default three-mode permission object for Agent control tools.
     pub permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
@@ -87,7 +88,7 @@ pub struct AgentProfileAuthority<'a> {
     pub tools: &'a AvailableToolCatalog,
     pub availability: &'a CapabilityAvailability,
     pub skills: &'a SkillSnapshot,
-    pub workflows: &'a BTreeSet<WorkflowId>,
+    pub workflows: &'a BTreeMap<WorkflowId, selection::ToolExposure>,
     pub scope: AgentScope,
 }
 
@@ -180,6 +181,7 @@ pub struct ResolvedAgentProfile {
     pub extensions: NativeAgentExtensions,
     pub agents: BTreeSet<SubagentName>,
     pub workflows: BTreeSet<WorkflowId>,
+    pub hooks: BTreeMap<String, String>,
     pub inherit_project_instructions: bool,
     pub diagnostics: Vec<AgentProfileDiagnostic>,
 }
@@ -189,6 +191,8 @@ pub struct ResolvedAgentProfile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrozenAgentSelection {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hooks: BTreeMap<String, String>,
     pub tools: ToolSelectionDocument,
     pub routes: ToolRouteProjection,
     pub diagnostics: Vec<AgentProfileDiagnostic>,
@@ -236,6 +240,7 @@ impl ResolvedAgentProfile {
 
     pub(crate) fn frozen_selection(&self) -> FrozenAgentSelection {
         FrozenAgentSelection {
+            hooks: self.hooks.clone(),
             tools: self.tool_selection.clone(),
             routes: self.routes.clone(),
             diagnostics: self
@@ -470,17 +475,17 @@ pub fn resolve_agent_profile(
                 capability: ScopeCapability::Workflow(id.clone()),
             });
             ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::OutOfScope)
-        } else if !authority.workflows.contains(id) {
-            diagnostics.push(AgentProfileDiagnostic::WorkflowUnavailable { id: id.clone() });
-            ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::Unresolved)
-        } else {
+        } else if let Some(&exposure) = authority.workflows.get(id) {
             workflows.insert(id.clone());
             ToolRoute::project(
                 ToolOwner::Workflow,
-                None,
-                SourceExposure::Direct,
+                Some(exposure.into()),
+                exposure.into(),
                 profile.tools.mode,
             )
+        } else {
+            diagnostics.push(AgentProfileDiagnostic::WorkflowUnavailable { id: id.clone() });
+            ToolRoute::blocked(ToolOwner::Workflow, None, RouteStatus::Unresolved)
         };
         routes
             .registered
@@ -520,6 +525,7 @@ pub fn resolve_agent_profile(
         extensions,
         agents: BTreeSet::new(),
         workflows,
+        hooks: profile.hooks.clone(),
         inherit_project_instructions: profile.inherit_project_instructions,
         diagnostics,
     }
@@ -573,6 +579,9 @@ mod tests {
             SourcePolicyDocument {
                 exposure: SourceExposure::CodeMode,
                 selection: SourceToolSelection::exact(vec!["missing".into()]).unwrap(),
+                resources: None,
+                resume_code_mode: false,
+                resume_code_tools: std::collections::BTreeSet::new(),
                 tool_exposure: BTreeMap::new(),
             },
         );
@@ -641,11 +650,13 @@ mod tests {
     }
     fn profile(names: &[&str]) -> AgentProfile {
         (NamedAgentProfileDocument {
-            tools: ToolSelectionDocument {
-                native: names
-                    .iter()
-                    .map(|name| ((*name).into(), SourceExposure::Direct))
-                    .collect(),
+            tools: crate::local_runtime::authoring::ToolsLayer {
+                native: Some(
+                    names
+                        .iter()
+                        .map(|name| ((*name).into(), SourceExposure::Direct))
+                        .collect(),
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -665,7 +676,7 @@ mod tests {
                 tools,
                 availability,
                 skills: &SkillSnapshot::new(Vec::new()),
-                workflows: &BTreeSet::new(),
+                workflows: &BTreeMap::new(),
                 scope,
             },
         )
@@ -1181,7 +1192,7 @@ mod composition_tests {
             tools: &tools,
             availability: &CapabilityAvailability::new(),
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::Root,
         };
         let root = resolve_agent_profile(&profile, &authority);
@@ -1259,7 +1270,7 @@ mod composition_tests {
             tools: &tools,
             availability: &CapabilityAvailability::new(),
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::Root,
         };
         let root_document = crate::local_runtime::config::AgentProfileDocument {
@@ -1349,7 +1360,7 @@ mod composition_tests {
             tools: &tools,
             availability: &CapabilityAvailability::new(),
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::Root,
         };
         let resolve = |names: &[&str]| {
@@ -1380,7 +1391,7 @@ mod composition_tests {
                 tools: &AvailableToolCatalog::default(),
                 availability: &CapabilityAvailability::new(),
                 skills: &SkillSnapshot::new(Vec::new()),
-                workflows: &BTreeSet::new(),
+                workflows: &BTreeMap::new(),
                 scope: AgentScope::Root,
             },
         );

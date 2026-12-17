@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v97';
+import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v99';
 import { BaseTransport } from '../../tui/src/app-server/transport.ts';
 import { workspaceHandler } from '../host/http';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
@@ -59,7 +59,7 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
       const request = record as { id: string; method: string; params: CatalogParams };
       const reply = (result: unknown) => this.deliver({ jsonrpc: '2.0', id: request.id, result });
       if (request.method === 'initialize') {
-        reply({ type: 'initialized', authority_id: authorityId, protocol_version: 97, capabilities });
+        reply({ type: 'initialized', authority_id: authorityId, protocol_version: 99, capabilities });
         return;
       }
       expect(request.method).toBe('tools/catalog');
@@ -176,10 +176,11 @@ it('opens the Agent tool list without discovery and cancels an explicit read whe
       associations={new WorkspaceAssociations(subject.client, authority)} initialWorkspace={catalog.workspaces[0].id} />);
     fireEvent.click(await resources.findByRole('button', { name: 'New subagent' }));
     const form = within(await resources.findByRole('form', { name: 'New subagent' }));
-    fireEvent.click(form.getByRole('tab', { name: 'Tools & skills' }));
+    fireEvent.click(form.getByRole('button', { name: 'Resources' }));
+    fireEvent.click(form.getByRole('switch', { name: 'MCP servers inherit from main agent' }));
     expect(await form.findByText('source-7')).toBeDefined();
     expect(requests).toEqual([]);
-    fireEvent.click(form.getByRole('button', { name: 'Tool selection for source-0' }));
+    fireEvent.click(form.getByRole('button', { name: 'source-0' }));
     fireEvent.click(form.getByRole('button', { name: 'Load tool catalog' }));
     await waitFor(() => expect(listings.has('source-0')).toBe(true));
     expect(active()).toEqual([1, 1]);
@@ -187,9 +188,11 @@ it('opens the Agent tool list without discovery and cancels an explicit read whe
     listings.get('source-0')!();
     await form.findByText('This server returned no tools.');
     expect(requests.map(request => request.source)).toEqual(['source-0']);
-    fireEvent.click(form.getByRole('button', { name: 'Tool selection for source-1' }));
+    fireEvent.click(form.getByRole('button', { name: 'source-0' }));
+    fireEvent.click(form.getByRole('button', { name: 'source-1' }));
     fireEvent.click(form.getByRole('button', { name: 'Load tool catalog' }));
     await waitFor(() => expect(listings.has('source-1')).toBe(true));
+    fireEvent.click(resources.getByRole('button', { name: 'New subagent' }));
     fireEvent.click(resources.getByRole('button', { name: 'Subagents' }));
     expect(resources.queryByRole('form', { name: 'New subagent' })).toBeNull();
     await waitFor(() => expect(active()).toEqual([0, 0]));

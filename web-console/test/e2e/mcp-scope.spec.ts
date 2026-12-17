@@ -10,7 +10,9 @@ test('MCP keeps its resource scope separate from Settings and opens global defin
  await openResourceModule(page,'mcp','Workspace A');
  const inherited=mcp.getByRole('group',{name:'Available from Global',exact:true});
  await expect(inherited.getByRole('listitem',{name:'exa',exact:true})).toBeVisible();
- await expect(inherited.getByRole('button',{name:'Test connection exa',exact:true})).toBeDisabled();
+ await inherited.getByRole('button',{name:'Actions for exa',exact:true}).click();
+ await expect(page.getByRole('menuitem',{name:'Test connection',exact:true})).toHaveCount(0);
+ await page.keyboard.press('Escape');
  const search=mcp.getByRole('searchbox');
  await search.fill('missing');
  await expect(inherited).toHaveCount(0);
@@ -34,11 +36,11 @@ test('MCP module shares compact typography and fits a narrow page',async({page})
  const mcp=await openResourceModule(page,'mcp','Global');
  await mcp.getByRole('button',{name:'MCP exa',exact:true}).click();
  await mcp.getByRole('tab',{name:'Connection',exact:true}).click();
- await expect(mcp.locator('h3')).toHaveCSS('font-size','20px');
+ await expect(mcp.locator('h1')).toHaveCSS('font-size','22px');
  await expect(mcp.getByRole('button',{name:'Form',exact:true})).toHaveAttribute('aria-pressed','true');
  await mcp.getByRole('button',{name:'JSON',exact:true}).click();
  await page.setViewportSize({width:390,height:850});
- await expect(mcp.getByRole('heading', { name: 'Edit MCP server', exact: true })).toHaveCSS('font-size','20px');
+ await expect(mcp.getByRole('heading', { name: 'exa', exact: true })).toHaveCSS('font-size','22px');
  await captureEvidence(mcp,'mcp-editor-narrow');
  const bounds=await mcp.evaluate(el=>({client:el.clientWidth,scroll:el.scrollWidth}));
  expect(bounds.scroll).toBeLessThanOrEqual(bounds.client);

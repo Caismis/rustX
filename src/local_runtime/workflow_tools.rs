@@ -510,14 +510,14 @@ fn capture(
         }
         None => super::mcp_resources::load(&user_root, directory),
     };
-    let mut plans = mcp_plans(&mcp);
+    let mut plans = mcp_plans(&mcp, &owner.sources.home_directory);
     let (_, plugins) = owner.configured_plugin_components(target, endpoint.as_deref())?;
     for plugin in plugins.enabled() {
         let scope = match plugin.provenance.reference.source.scope {
             rustx_types::plugins::PluginSourceScope::User => SourceScope::User,
             rustx_types::plugins::PluginSourceScope::Workspace => SourceScope::Workspace,
         };
-        for server in &plugin.descriptor.servers {
+        for server in plugin.active_servers() {
             let source = crate::tools::mcp::plugin_registration(
                 &plugin.provenance.reference.name,
                 &server.raw_server,
@@ -573,7 +573,7 @@ fn capture(
     Ok((plans, workspace))
 }
 
-fn mcp_plans(mcp: &super::mcp_resources::McpCatalog) -> Vec<Plan> {
+fn mcp_plans(mcp: &super::mcp_resources::McpCatalog, home: &std::path::Path) -> Vec<Plan> {
     let credentials = crate::credentials::CredentialSnapshot::capture();
     mcp.definitions
         .iter()
@@ -583,7 +583,7 @@ fn mcp_plans(mcp: &super::mcp_resources::McpCatalog) -> Vec<Plan> {
             let binding = definition
                 .as_ref()
                 .ok()
-                .and_then(|definition| mcp_binding(id, definition, scope, &credentials));
+                .and_then(|definition| mcp_binding(id, definition, scope, &credentials, home));
             Plan {
                 source_id: id.to_string(),
                 kind: WorkflowToolSourceKind::Mcp,
@@ -604,8 +604,10 @@ fn mcp_binding(
     definition: &super::authoring::McpAuthoring,
     scope: SourceScope,
     host_credentials: &crate::credentials::CredentialSnapshot,
+    home: &std::path::Path,
 ) -> Option<McpServerBinding> {
     let mut definition = definition.clone().resolve();
+    definition.oauth_home = Some(home.into());
     if scope == SourceScope::Workspace {
         definition.client_owned = true;
         definition.workspace_source = true;

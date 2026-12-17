@@ -499,6 +499,61 @@ impl AppServerConnection {
                 )
                 .await
             }
+            Method::HooksRead {
+                id,
+                target,
+                execution_session,
+            } => {
+                self.with_catalog_execution(
+                    target,
+                    execution_session.clone(),
+                    request_owner,
+                    move |manager, target, execution, owner| async move {
+                        let _owner = owner;
+                        let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
+                        let (rule, revision, grant) = manager
+                            .hook_detail(target, endpoint, execution_session.as_ref(), id)
+                            .await
+                            .map_err(source_settings_error)?;
+                        Ok(MethodResult::HookDetail {
+                            rule,
+                            revision,
+                            grant,
+                        })
+                    },
+                )
+                .await
+            }
+            Method::HooksWrite {
+                id,
+                expected_revision,
+                action,
+                target,
+                execution_session,
+            } => {
+                self.with_catalog_execution(
+                    target,
+                    execution_session.clone(),
+                    request_owner,
+                    move |manager, target, execution, owner| async move {
+                        let _owner = owner;
+                        let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
+                        manager
+                            .write_hook(
+                                target,
+                                endpoint,
+                                execution_session.as_ref(),
+                                id,
+                                expected_revision,
+                                action,
+                            )
+                            .await
+                            .map_err(source_settings_error)?;
+                        Ok(MethodResult::HookWritten)
+                    },
+                )
+                .await
+            }
             Method::McpSourceRead {
                 target,
                 execution_session,
@@ -556,6 +611,43 @@ impl AppServerConnection {
                     next_cursor,
                     source: Some(source),
                 })
+            }
+            Method::McpOauth {
+                id,
+                target,
+                url,
+                grant,
+                action,
+            } => {
+                if target.workspace().is_some()
+                    && (!url.starts_with("https://")
+                        || !crate::tools::mcp::streamable_http::workspace_endpoint_allowed(&url))
+                    || !crate::mcp_oauth::valid(&url, &grant)
+                    || id.as_str().trim().is_empty()
+                {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                let login = self.oauth.clone();
+                self.with_catalog_execution(
+                    target,
+                    None,
+                    request_owner,
+                    move |manager, target, execution, _owner| async move {
+                        let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
+                        let account = crate::mcp_oauth::Grant::new(
+                            manager.mcp_home(),
+                            id.as_str(),
+                            &url,
+                            &grant,
+                            endpoint.as_deref(),
+                        )
+                        .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
+                        Ok(MethodResult::McpOauth {
+                            result: login.handle(account, action).await,
+                        })
+                    },
+                )
+                .await
             }
             Method::McpProbe {
                 target,
@@ -921,9 +1013,11 @@ impl AppServerConnection {
                         edit: match edit {
                             WorkflowEdit::Create {
                                 description,
+                                exposure,
                                 display,
                             } => WorkflowEdit::Create {
                                 description,
+                                exposure,
                                 display,
                             },
                             WorkflowEdit::Replace { document } => WorkflowEdit::Replace {

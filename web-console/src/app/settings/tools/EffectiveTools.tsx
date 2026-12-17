@@ -1,4 +1,4 @@
-import type { AgentInspection, ExecutionPermissionMode, WorkflowAgentInspection } from '../../../../../protocol/app-server/v97';
+import type { AgentInspection, ExecutionPermissionMode, WorkflowAgentInspection } from '../../../../../protocol/app-server/v99';
 import { useTranslation } from '../../../locale/react';
 
 type Route = AgentInspection['routes']['native'][string];
@@ -46,8 +46,8 @@ export function EffectiveTools({ inspection, mode, workflow, context = 'saved' }
     );
   });
   return <details className="min-w-0 rounded-lg border border-border p-3 text-muted-foreground">
-    <summary className="cursor-pointer text-sm font-medium text-foreground">{tx('settings:tools-page.effective')} · {tx(`settings:tools-page.${context}`)}</summary>
-    <p className="my-2 text-xs">{tx('settings:tools-page.boundary')}</p>
+    <summary className="cursor-pointer text-sm font-medium text-foreground">{tx(context === 'instance' ? 'settings:tools-page.current' : `settings:tools-page.${context}`)}</summary>
+    {context === 'saved' && routes && <p className="my-2 text-xs">{tx('settings:tools-page.boundary')}</p>}
     {context === 'instance' && <p className="my-2 text-xs [overflow-wrap:anywhere]">{declarations
       ? <>{tx('settings:tools-page.declared')} · <code>{declarations.join(', ') || tx('settings:tools-page.none')}</code></>
       : tx('settings:tools-page.unknown')}</p>}

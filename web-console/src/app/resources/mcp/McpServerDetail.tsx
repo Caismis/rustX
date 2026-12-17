@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v97';
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v99';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
@@ -20,18 +20,18 @@ interface Props {
   scope: SourceScope;
   revision?: string;
   focus: McpFocus & { name: string };
-  scopeControl: ReactNode;
   onClose: () => void;
   mcpCatalog: McpCatalog;
   listingAuthority: string;
   listingAvailable: boolean;
 }
 
-export function McpServerDetail({ source, scope, revision, focus, scopeControl, onClose, mcpCatalog, listingAuthority, listingAvailable }: Props) {
+export function McpServerDetail({ source, scope, revision, focus, onClose, mcpCatalog, listingAuthority, listingAvailable }: Props) {
   const tx = useTranslation();
   const initialSection = focus.mode === 'permissions' ? 'permissions' : focus.mode === 'connection' ? 'connection' : 'tools';
   const [section, setSection] = useState<Section>(initialSection);
   const [openedConnection, setOpenedConnection] = useState(initialSection === 'connection');
+  const [modeSlot, setModeSlot] = useState<HTMLDivElement | null>(null);
   const [query, setQuery] = useState('');
   const catalog = useMcpCatalog(listingAvailable ? mcpCatalog : undefined, scope, focus.name);
   const listing = useCatalogRead(catalog);
@@ -64,11 +64,14 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
       setSection(next);
     }}>
       {/* Automatic activation matches the pre-refactor react-aria Tabs behavior: arrow keys move focus and activate the tab at once. */}
-      <TabsList activateOnFocus aria-label={tx('resources:mcp.detail-tabs')}>
-        <TabsTab nativeButton={false} render={<div />} value="tools">{tx('resources:mcp.tools')}</TabsTab>
-        <TabsTab nativeButton={false} render={<div />} value="permissions">{tx('resources:mcp.permissions')}</TabsTab>
-        <TabsTab nativeButton={false} render={<div />} value="connection">{tx('settings:mcp.connection')}</TabsTab>
-      </TabsList>
+      <div className={mcpCss.editorHeader}>
+        <TabsList activateOnFocus aria-label={tx('resources:mcp.detail-tabs')}>
+          <TabsTab nativeButton={false} render={<div />} value="tools">{tx('resources:mcp.tools')}</TabsTab>
+          <TabsTab nativeButton={false} render={<div />} value="permissions">{tx('resources:mcp.permissions')}</TabsTab>
+          <TabsTab nativeButton={false} render={<div />} value="connection">{tx('settings:mcp.connection')}</TabsTab>
+        </TabsList>
+        <div ref={setModeSlot} hidden={section !== 'connection'} />
+      </div>
       <TabsPanel value="tools" className={mcpCss.serverPanel}>
         <div className={mcpCss.sectionHead}>
           <h4 className={`${mcpCss.sectionTitle} flex items-center gap-2`}><CatalogIcon icons={result?.server?.icons} />{tools ? tx('resources:mcp.tools-count', { count: tools.length }) : tx('resources:mcp.tools')}</h4>
@@ -100,7 +103,7 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
           catalog={catalog} />
       </TabsPanel>
       {openedConnection && <TabsPanel value="connection" className={mcpCss.serverPanel} keepMounted>
-        <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} scopeControl={scopeControl} close={onClose} />
+        <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} modeSlot={modeSlot} active={section === 'connection'} close={onClose} />
       </TabsPanel>}
     </Tabs>
   );

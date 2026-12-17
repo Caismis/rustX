@@ -4,7 +4,7 @@ import { createActor } from 'xstate';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AppServerClient } from '../src/client/app-server';
 import { ConnectionController } from '../src/connection/controller';
-import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v97';
+import type { SourceMutation, SourceSettings } from '../../protocol/app-server/v99';
 import { mutationOutcome, settingsTargetMachine, type SettingsTargetContext } from '../src/app/settings/machines/settings-target';
 import type { ConfigurationPort, WriteOutcome } from '../src/app/settings/machines/port';
 import { SettingsActorContext } from '../src/app/settings/machines/react';
@@ -143,7 +143,7 @@ export async function openResourceRow(name: string) {
   const card = screen.queryByRole('listitem', { name });
   if (resourceModule === 'mcp' && card) {
     fireEvent.click(within(card).getByRole('button', { name: `Actions for ${name}` }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit info' }));
     return;
   }
   const provider = screen.queryByRole('button', { name: `${name} →` });
