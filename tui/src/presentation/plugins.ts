@@ -33,6 +33,7 @@ export function diagnosticLabel(item: PluginDiagnostic): string {
 }
 
 function componentLines(item: PluginComponent): string[] {
+  if (item.kind === 'resource') return [`  ${item.resource} · ${item.name} · ${item.hook_phase ?? item.description}`];
   if (item.kind === 'mcp') {
     const policy = item.selection;
     const selection = policy ? `${policy.exposure} / ${policy.selection === 'all' ? 'all tools' : policy.selection.join(', ')}`

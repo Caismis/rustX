@@ -410,7 +410,7 @@ export function HooksPage({ client, session }: Props) {
   );
 }
 
-function HookReview({ rule }: { rule: HookRule }) {
+export function HookReview({ rule }: { rule: HookRule }) {
   const tx = useTranslation();
   const handler = rule.handler;
   const fields: [string, string][] = [

@@ -198,6 +198,17 @@ impl UserConfigManager {
                 inline: None,
             }
         };
+        if workspace && source.rule.is_none() && id.starts_with("plugin_") {
+            let (catalogs, bindings) = self.configured_plugin_components(target, bound)?;
+            let mut hooks = Vec::new();
+            bindings
+                .mount_hooks(&catalogs, &mut hooks)
+                .map_err(|_| SettingsError::Invalid)?;
+            if let Some(rule) = hooks.into_iter().find(|r| r.workspace && r.id == id) {
+                source.rule = Some(rule);
+                return Ok(source);
+            }
+        }
         if let Some(rule) = &mut source.rule {
             rule.workspace = workspace;
             rule.document = Some(if !workspace && source.inline.is_none() {
@@ -234,6 +245,11 @@ impl UserConfigManager {
         action: HookAction,
     ) -> Result<String, SettingsError> {
         let mut source = self.hook_source(target, bound, id)?;
+        if source.rule.as_ref().is_some_and(|r| r.plugin.is_some())
+            && !matches!(action, HookAction::Authorize { .. })
+        {
+            return Err(SettingsError::Invalid);
+        }
         let actual = source
             .rule
             .as_ref()

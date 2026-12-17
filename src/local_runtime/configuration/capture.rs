@@ -829,6 +829,7 @@ impl UserConfigManager {
         }
         let effective = merged.clone();
         let mut config = merged.resolve()?;
+        plugin_bindings.mount_hooks(&plugin_catalogs, &mut config.hooks)?;
         for rule in &mut config.hooks {
             if rule.document_revision.is_none() {
                 rule.document_revision = rule
@@ -1109,6 +1110,7 @@ impl UserConfigManager {
                 super::super::settings::revision(Some(&bytes)),
             );
         }
+        workflows.clear_plugins();
         let session_workflows = matches!(
             provenance.get("agent.workflows"),
             Some(Origin::Session { .. })
@@ -1125,6 +1127,7 @@ impl UserConfigManager {
                 session_workflows.as_deref(),
             )
         });
+        plugin_bindings.mount_workflows(&plugin_catalogs, &mut config, &mut workflows)?;
         let skill_workspace =
             workspace_endpoint.map_or(authored_workspace, |_| Some(locations.workspace.as_path()));
         let skill_sources = skill_workspace.map_or_else(
@@ -1203,13 +1206,20 @@ impl UserConfigManager {
             Some(&context),
         )
         .map_err(LaunchFailure::resource)?;
-        let (subagents, role_sources) = match session_resources {
+        let (mut subagents, role_sources) = match session_resources {
             Some(resources) => {
                 super::super::agent_resources::apply_session(agents, resources, &context)
                     .map_err(LaunchFailure::resource)?
             }
             None => agents,
         };
+        let plugin_agents = plugin_bindings.mount_agents(
+            &plugin_catalogs,
+            &context,
+            &mut subagents,
+            &mut resource_definitions,
+        )?;
+        config.agent.agents.extend(plugin_agents);
         revisions.extend(
             role_sources
                 .values()
@@ -1659,6 +1669,12 @@ pub(in crate::local_runtime) fn plugin_skill_packages(
         })
         .flat_map(|(plugin, root, source)| {
             plugin.descriptor.skills.iter().filter_map(move |skill| {
+                if plugin
+                    .disabled_resources
+                    .contains(&format!("skill:{}", skill.frontmatter.name))
+                {
+                    return None;
+                }
                 crate::skills::SkillPackage::from_plugin(
                     &plugin.provenance,
                     &root,

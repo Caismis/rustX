@@ -570,3 +570,136 @@ Native instructions
             .any(|binding| binding.skill_id.as_str() == "cad:review")
     );
 }
+
+fn install_extensions(agents: &Path) {
+    install(agents, "kit", "kit", "1", "review");
+    let root = agents.join("plugins/kit");
+    let path = root.join("plugin.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["extensions"] = json!({"rustx":{"agents":["reviewer","../outside"],"workflows":["release"],"hooks":["check","missing"]}});
+    fs::write(path, manifest.to_string()).unwrap();
+    for dir in ["agents", "hooks", "workflows"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    fs::write(
+        root.join("agents/reviewer.toml"),
+        "description='Review code'\ninstructions='Inspect changes'\n[inherit]\nplugins=true\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("hooks/check.toml"),
+        "phase='pre_tool_use'\ndeadline_seconds=1\n[handler]\ntype='command'\nargv=['check']\n",
+    )
+    .unwrap();
+    fs::write(root.join("workflows/release.yaml"),"description: Release\nblock:\n  input: {type: object, properties: {}, additionalProperties: false}\n  nodes: {start: {type: start}, done: {type: return, outputs: []}}\n  edges: [{from: start, to: done}]\n").unwrap();
+}
+
+#[test]
+fn plugin_resources_follow_package_and_individual_switches() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    install_extensions(&f.host.home_directory.join("rustx/.agents"));
+    configuration(&f, json!({"kit":{"enabled":true}}));
+    let live = manager.resolve_session(&workspace).unwrap();
+    let kit = live.plugin_bindings.enabled().next().unwrap();
+    assert_eq!(
+        kit.descriptor.resources.len(),
+        3,
+        "{:?}",
+        kit.descriptor.diagnostics
+    );
+    assert_eq!(kit.descriptor.diagnostics.len(), 2);
+    let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
+    let id = crate::runtime::workflow::WorkflowId::parse("plugin_kit__release").unwrap();
+    assert!(live.config.agent.agents.contains(&name));
+    assert!(live.config.agent.workflows.contains(&id));
+    assert!(live.workflows.executable(&id).is_ok());
+    assert_eq!(live.config.hooks[0].id, "plugin_kit__check");
+    let child = live.subagents.get(&name).unwrap().profile();
+    assert_eq!(child.hooks.len(), 1);
+    assert!(child.workflows.is_empty());
+    assert_eq!(
+        live.inspection
+            .definitions
+            .iter()
+            .filter(|r| r.plugin.is_some())
+            .count(),
+        3
+    );
+    configuration(
+        &f,
+        json!({"kit":{"enabled":true,"disabled_resources":["agent:reviewer","hook:check","skill:review"]}}),
+    );
+    let reduced = manager.resolve_session(&workspace).unwrap();
+    assert!(reduced.config.hooks.is_empty() && reduced.subagents.get(&name).is_none());
+    assert!(reduced.workflows.executable(&id).is_ok());
+    assert_eq!(
+        reduced
+            .inspection
+            .definitions
+            .iter()
+            .filter(|r| r.plugin.is_some())
+            .count(),
+        1
+    );
+    configuration(&f, json!({"kit":{"enabled":false}}));
+    let off = manager.resolve_session(&workspace).unwrap();
+    assert!(
+        off.workflows.get(&id).is_none()
+            && off.config.hooks.is_empty()
+            && off.subagents.get(&name).is_none()
+    );
+}
+
+#[test]
+fn workspace_plugin_hook_needs_a_user_grant() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    install_extensions(&workspace.cwd.join(".agents"));
+    configuration(&f, json!({}));
+    f.project(json!({"plugin_packages":{"kit":{"enabled":true}}}));
+    let live = manager.resolve_session(&workspace).unwrap();
+    let hook = &live.config.hooks[0];
+    assert!(hook.workspace);
+    assert_eq!(
+        hook.catalog(
+            &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
+                directory: workspace.cwd.clone()
+            },
+            &live.config.hook_grants
+        )
+        .status,
+        crate::runtime::hooks::CatalogStatus::MissingGrant
+    );
+}
+
+#[test]
+fn plugin_agent_never_replaces_a_standalone_identity() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    let root = f.host.home_directory.join("rustx/.agents");
+    install_extensions(&root);
+    std::fs::create_dir_all(root.join("agents")).unwrap();
+    std::fs::write(
+        root.join("agents/plugin_kit__reviewer.toml"),
+        "description='Native'\ninstructions='Read'",
+    )
+    .unwrap();
+    configuration(&f, json!({"kit":{"enabled":true}}));
+    assert!(
+        manager
+            .resolve_session(&workspace)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("conflicts")
+    );
+    configuration(
+        &f,
+        json!({"kit":{"enabled":true,"disabled_resources":["agent:reviewer"]}}),
+    );
+    let live = manager.resolve_session(&workspace).unwrap();
+    let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
+    assert_eq!(live.subagents.get(&name).unwrap().description(), "Native");
+}

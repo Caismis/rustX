@@ -147,4 +147,56 @@ mod tests {
         write(revision, HookAction::Delete).await.unwrap();
         assert!(read().await.is_err());
     }
+
+    #[tokio::test]
+    async fn plugin_hook_uses_bound_authorization_without_creating_a_standalone_rule() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join(".agents/plugins/kit");
+        std::fs::create_dir_all(root.join("hooks")).unwrap();
+        std::fs::write(root.join("plugin.json"),serde_json::json!({
+            "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"kit","extensions":{"rustx":{"hooks":["gate"]}}
+        }).to_string()).unwrap();
+        std::fs::write(root.join("hooks/gate.toml"),"phase='stop'\ndeadline_seconds=2\n[handler]\ntype='command'\nargv=['/bin/echo','ok']\n").unwrap();
+        std::fs::write(
+            workspace.path().join("rustx.toml"),
+            "[plugin_packages.kit]\nenabled=true\n",
+        )
+        .unwrap();
+        let client = ExecutionFixture::new(workspace.path());
+        let manager = &client.manager;
+        let endpoint = client.scope.endpoint().unwrap();
+        let target = SourceTarget::Workspace {
+            directory: endpoint.workspace().to_owned(),
+        };
+        let id = "plugin_kit__gate";
+        let (rule, revision, grant) = manager
+            .hook_detail(target.clone(), Some(endpoint.clone()), None, id.into())
+            .await
+            .unwrap();
+        assert!(rule.workspace && rule.plugin.is_some());
+        let write = |action| {
+            manager.write_hook(
+                target.clone(),
+                Some(endpoint.clone()),
+                None,
+                id.into(),
+                revision.clone(),
+                action,
+            )
+        };
+        assert!(write(HookAction::Delete).await.is_err());
+        write(HookAction::Authorize {
+            grant: grant.unwrap(),
+        })
+        .await
+        .unwrap();
+        assert!(
+            manager
+                .hook_catalog(target, Some(endpoint), None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(root.join("hooks/gate.toml").exists());
+    }
 }

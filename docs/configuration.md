@@ -567,6 +567,49 @@ Each optional `skills/<name>/SKILL.md` declares its directory name in YAML
 frontmatter. Optional `mcp.json` declares `mcpServers` using the 1.0.0 MCP
 schema. Bundled scripts and assets can live beside these files.
 
+A package can declare additional rustX resources in `plugin.json`. The following
+example uses the same file formats as standalone resources.
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cad",
+  "version": "2",
+  "extensions": {
+    "rustx": {
+      "category": "Design",
+      "icon": "lucide:pen-tool",
+      "agents": ["reviewer"],
+      "workflows": ["release"],
+      "hooks": ["check"]
+    }
+  }
+}
+```
+
+The loader reads `agents/reviewer.toml`, `workflows/release.yaml` and
+`hooks/check.toml` relative to the package. Lists, category and bundled Lucide
+icon are optional. Undeclared files stay private to the package. Each name
+starts with a lowercase ASCII letter and uses lowercase letters, digits,
+underscores or hyphens. Runtime identities use `plugin_<manifest-name>__<name>`
+with dots replaced by underscores and a 64-byte limit on the full ID.
+A workflow in this example can call `plugin_cad__reviewer`. Conflicting
+standalone identities prevent activation. A child selecting a plugin receives
+eligible skills, MCP servers and hooks only.
+
+Manage these resources in Plugins. The package switch preserves individual
+choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
+in `[plugin_packages.cad]` leaves the workflow enabled. Use `workflow:release`
+to disable it too. A workflow still needs all of its dependencies to pass
+admission. `skill:review` excludes a skill when the root selects all skills.
+With an exact root selection the skill switch edits that list. MCP tool selection
+and permissions use the existing source and package policies.
+
+Only enable trusted packages. A User binding can run enabled User hooks.
+Workspace bindings require a separate User grant for each hook, including
+when they refer to a User installation. Review the command or MCP call in
+the plugin details. A hook disabled by its file cannot run.
+
 Install a directory under `~/rustx/.agents/plugins/<binding>` on the Server
 for User scope, or `<workspace>/.agents/plugins/<binding>` on the Execution
 Client for Workspace scope. Use a real directory for the installation slot.

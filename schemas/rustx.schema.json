@@ -889,6 +889,13 @@
     "PluginPackageLayer": {
       "additionalProperties": false,
       "properties": {
+        "disabled_resources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "enabled": {
           "type": "boolean"
         },

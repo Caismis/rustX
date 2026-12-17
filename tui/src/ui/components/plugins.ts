@@ -226,6 +226,21 @@ export class PluginPanel implements PopupContent {
             choose: () => this.#config({ unit: 'source_tools', id: item.id, authored: null }) });
         }
         if (item.probe_revision && (item.runs_on !== 'execution_client' || this.#options.session)) choices.push({label: `Browse tool catalog · ${item.id}`, choose: () => { void this.#browse(item); }});
+      } else if (item.kind === 'resource') {
+        const entry = inventory.entry;
+        if (!entry?.desired_enabled || !entry.effective_ref || item.disabled_by_package) continue;
+        const key = `${item.resource}:${item.name}`;
+        const disabled = new Set(entry.authored?.disabled_resources ?? entry.disabled_resources);
+        const enable = disabled.has(key);
+        if (enable) disabled.delete(key);
+        else disabled.add(key);
+        const source = entry.effective_ref.source;
+        const reference = entry.authored?.reference ?? (source.scope === 'user' && this.#scope === 'workspace'
+          ? { scope: source.scope, binding: source.binding } : undefined);
+        choices.push({ label: `${enable ? 'Enable' : 'Disable'} ${item.resource} · ${item.name}`, choose: () => this.#config({
+          unit: 'plugin_package', binding: entry.binding,
+          authored: { ...entry.authored, enabled: true, reference, disabled_resources: [...disabled].sort() },
+        }) });
       } else {
         const server = inventory.components.find((component): component is Registration => component.kind === 'mcp' && component.id === item.id);
         if (server?.selection_mode != null) choices.push(this.#toolChoice(server, item.raw_tool));

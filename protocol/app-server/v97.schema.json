@@ -30823,6 +30823,23 @@
             }
           ]
         },
+        "global_binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginBindingKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disabled_resources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
         "skill_count": {
           "type": "integer",
           "format": "uint",
@@ -30865,6 +30882,18 @@
     "PluginMetadata": {
       "type": "object",
       "properties": {
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -30911,6 +30940,13 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "disabled_resources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
         },
         "reference": {
           "anyOf": [
@@ -31093,6 +31129,54 @@
         {
           "type": "object",
           "properties": {
+            "resource": {
+              "$ref": "#/$defs/PluginResourceKind"
+            },
+            "identity": {
+              "type": "string"
+            },
+            "hook_phase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "disabled_by_package": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "provenance": {
+              "$ref": "#/$defs/PluginProvenance"
+            },
+            "kind": {
+              "type": "string",
+              "const": "resource"
+            }
+          },
+          "required": [
+            "kind",
+            "resource",
+            "identity",
+            "name",
+            "description",
+            "provenance"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -31115,6 +31199,7 @@
           },
           "required": [
             "kind",
+            "description",
             "name",
             "raw_name",
             "provenance"
@@ -31227,6 +31312,14 @@
             "provenance"
           ]
         }
+      ]
+    },
+    "PluginResourceKind": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "workflow",
+        "hook"
       ]
     },
     "PluginTransport": {
@@ -46922,6 +47015,7 @@
       "type": "string",
       "enum": [
         "references",
+        "resources",
         "skills",
         "mcp",
         "diagnostics"

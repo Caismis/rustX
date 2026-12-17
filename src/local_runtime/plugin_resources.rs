@@ -21,6 +21,8 @@ pub type PluginPackageLayers = BTreeMap<PluginBindingKey, PluginPackageLayer>;
 #[serde(deny_unknown_fields)]
 pub struct PluginPackageLayer {
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_resources: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<PluginSourceSelector>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -91,6 +93,7 @@ impl PluginCandidate {
 #[derive(Debug, Clone)]
 pub struct EffectivePlugin {
     pub provenance: PluginProvenance,
+    pub disabled_resources: std::collections::BTreeSet<String>,
     pub cache_key: PluginCacheKey,
     pub descriptor: Arc<PluginDescriptor>,
     pub mcp: BTreeMap<String, PluginMcpPolicy>,
@@ -309,12 +312,14 @@ impl PluginBindingSet {
             &PluginBindingKey,
             &PluginCacheKey,
             &BTreeMap<String, PluginMcpPolicy>,
+            &std::collections::BTreeSet<String>,
             Option<uuid::Uuid>,
         ) {
             (
                 &plugin.provenance.binding,
                 &plugin.cache_key,
                 &plugin.mcp,
+                &plugin.disabled_resources,
                 plugin.retained.as_ref().map(|retained| retained.pair),
             )
         }
@@ -368,7 +373,7 @@ fn resolve_candidate(
             (
                 selector.map_or(*scope, |selector| selector.scope),
                 selector.map_or(binding, |selector| &selector.binding),
-                Some(&policy.mcp),
+                Some(policy),
                 selector,
                 None,
             )
@@ -438,7 +443,7 @@ fn resolve_candidate(
                 *scope == reference.source.scope && binding == &reference.source.binding,
                 |selector| matches_selector(selector, &reference),
             );
-            (policy.enabled && matches).then_some(&policy.mcp)
+            (policy.enabled && matches).then_some(policy)
         })
     });
     let effective = EffectivePlugin {
@@ -448,7 +453,8 @@ fn resolve_candidate(
         },
         cache_key,
         descriptor: Arc::clone(descriptor),
-        mcp: policy.cloned().unwrap_or_default(),
+        mcp: policy.map_or_default(|p| p.mcp.clone()),
+        disabled_resources: policy.map_or_default(|p| p.disabled_resources.clone()),
         retained: None,
     };
     (

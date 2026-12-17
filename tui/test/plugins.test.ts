@@ -14,7 +14,7 @@ const reference: PluginRef = {source: {scope: 'user', authority: 'server-1', bin
 const provenance = {binding: 'cad', reference};
 const registration = 'plugin:cad:tools';
 const components: PluginComponent[] = [
-  {kind: 'skill', name: 'cad:check', raw_name: 'check', selected: true, provenance},
+  {kind: 'skill', description: 'Check drawings', name: 'cad:check', raw_name: 'check', selected: true, provenance},
   {kind: 'mcp', id: registration, raw_server: 'tools', transport: 'streamable_http', runs_on: 'server', preparation: 'unavailable', preparation_diagnostic: 'Install missing-command on the Execution Client.', selection: { exposure: 'disabled', selection: ['inspect'] }, selection_mode: 'disabled', tool_count: 1, provenance},
   {kind: 'tool', id: registration, raw_tool: 'measure', exposed_name: 'cad__tools__measure', selected: false, provenance},
 ];

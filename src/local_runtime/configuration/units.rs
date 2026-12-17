@@ -68,7 +68,18 @@ impl IndependentPolicy {
             && effective.tool_deadline_policy == self.effective.tool_deadline_policy
             && effective.mcp_startup_policy == self.effective.mcp_startup_policy;
         let old_provenance = provenance.clone();
+        // Plugin commands belong to the adopted package generation.
+        let package_hooks = config
+            .hooks
+            .drain(..)
+            .filter(|rule| rule.plugin.is_some())
+            .collect::<Vec<_>>();
         config.hooks.clone_from(&self.config.hooks);
+        config.hooks.extend(
+            package_hooks
+                .into_iter()
+                .filter(|rule| !self.config.hooks.iter().any(|native| native.id == rule.id)),
+        );
         config.hook_grants.clone_from(&self.config.hook_grants);
         config
             .phase_budget_seconds

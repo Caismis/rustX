@@ -61,6 +61,7 @@ impl WorkflowAdmissionDiagnostic {
 /// One immutable catalog; enabled identities are derived, never separately authored.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCatalog {
+    pub(crate) plugins: BTreeMap<WorkflowId, rustx_types::plugins::PluginProvenance>,
     deployment_policy: super::WorkflowPolicy,
     pub(crate) locations: BTreeMap<WorkflowId, crate::runtime::resources::ResourceLocation>,
     pub(crate) discovery_diagnostics: Vec<crate::runtime::resources::RuntimeResourceLoadError>,
@@ -73,6 +74,30 @@ pub struct WorkflowCatalog {
 }
 
 impl WorkflowCatalog {
+    pub(crate) fn clear_plugins(&mut self) {
+        for id in self.plugins.keys() {
+            self.entries.remove(id);
+            self.locations.remove(id);
+        }
+        self.plugins.clear();
+    }
+
+    pub(crate) fn insert_plugin(
+        &mut self,
+        program: WorkflowProgram,
+        location: crate::runtime::resources::ResourceLocation,
+        provenance: rustx_types::plugins::PluginProvenance,
+    ) {
+        self.plugins.insert(program.id.clone(), provenance);
+        self.locations.insert(program.id.clone(), location);
+        self.entries.insert(
+            program.id.clone(),
+            WorkflowEntry {
+                source: Arc::new(program),
+                admission: WorkflowAdmission::Disabled(vec![]),
+            },
+        );
+    }
     pub(crate) fn set_invalid(
         &mut self,
         invalid: BTreeMap<WorkflowId, crate::runtime::resources::RuntimeResourceLoadError>,
@@ -126,6 +151,7 @@ impl WorkflowCatalog {
             }
         }
         Ok(Self {
+            plugins: BTreeMap::new(),
             deployment_policy,
             entries,
             session_grants: BTreeSet::new(),

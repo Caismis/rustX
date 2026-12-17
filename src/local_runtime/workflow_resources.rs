@@ -259,7 +259,7 @@ pub(super) fn apply_session(
     Ok(effective)
 }
 
-pub(super) fn parse_source(
+pub(crate) fn parse_source(
     id: &WorkflowId,
     path: &Path,
     bytes: &[u8],
@@ -324,7 +324,7 @@ pub(super) fn compile_definition(
     map_compile_error(id, path, WorkflowProgram::compile(id.clone(), definition))
 }
 
-fn compile_document(
+pub(super) fn compile_document(
     id: &WorkflowId,
     path: &Path,
     source_revision: String,

@@ -411,6 +411,10 @@ pub struct AgentCatalog {
 }
 
 impl AgentCatalog {
+    pub(crate) fn insert_plugin(&mut self, definition: NamedAgentDefinition) {
+        self.agents
+            .insert(definition.name().clone(), Arc::new(definition));
+    }
     pub(crate) fn set_invalid(
         &mut self,
         invalid: BTreeMap<SubagentName, crate::runtime::resources::RuntimeResourceLoadError>,

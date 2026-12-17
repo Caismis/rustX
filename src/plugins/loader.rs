@@ -16,6 +16,7 @@ pub(super) trait PluginReader {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginDescriptor {
     pub manifest: PluginManifest,
+    pub resources: Vec<super::PluginResource>,
     pub skills: Vec<PluginSkill>,
     pub servers: Vec<PluginMcp>,
     pub diagnostics: Vec<PluginDiagnostic>,
@@ -104,6 +105,7 @@ pub(super) fn load_descriptor(
         }
     };
     PluginDescriptor {
+        resources: super::extensions::read(reader, &manifest, &mut diagnostics),
         manifest,
         skills,
         servers,

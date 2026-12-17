@@ -380,7 +380,7 @@ impl CapabilityInspection {
                 .locations
                 .iter()
                 .map(|(id, location)| ResourceDefinition {
-                    plugin: None,
+                    plugin: workflows.plugins.get(id).cloned(),
                     family: ResourceFamily::Workflow,
                     name: id.to_string(),
                     location: location.clone(),
