@@ -128,8 +128,9 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
 
     const skills = await openResourceModule(page, 'skills', 'Global');
     const skillCard = skills.getByRole('listitem', { name: 'cad:check', exact: true });
-    await expect(skillCard.getByText('Defined by a plugin package')).toBeVisible();
-    await button(skillCard, 'Manage plugin · cad').click();
+    await expect(skillCard).toHaveCount(0);
+    await openResourceModule(page, 'plugins', 'Global');
+    await button(plugins, 'cad').click();
     await expect(heading(plugins, 'cad')).toBeVisible();
     await selection.click();
     await expect(measure).toHaveAttribute('data-value', 'code_mode');
@@ -138,12 +139,14 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'direct');
     await choose(plugins, 'Exposure for measure', 'Inherit (Direct)');
     await expect(measure).toContainText('Inherit (Direct)');
+    await button(plugins, 'Plugins').click();
     const mcpServers = await openResourceModule(page, 'mcp', 'Global');
     const serverCard = mcpServers.getByRole('listitem', { name: 'plugin:cad:drawing', exact: true });
-    await button(serverCard, 'Actions for plugin:cad:drawing').click();
-    await page.getByRole('menuitem', { name: 'Manage plugin · cad' }).click();
-    await expect(heading(plugins, 'cad')).toBeVisible();
-    await button(plugins, 'Plugins').click();
+    await expect(serverCard).toHaveCount(0);
+    await openResourceModule(page, 'skills', 'Workspace A');
+    await expect(skillCard).toHaveCount(0);
+    await openResourceModule(page, 'mcp', 'Workspace A');
+    await expect(serverCard).toHaveCount(0);
 
     await openResourceModule(page, 'plugins', 'Workspace A');
     await button(plugins, 'cad').click();

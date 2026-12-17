@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { ResourceDefinition, SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v97';
+import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v97';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -101,7 +101,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const candidateCwd = sessionCandidate?.cwd;
   const boundSource = useReadSnapshot<{
     authority?: WorkspaceCatalogAuthority; source?: SourceSettings['user_mcp'];
-    plugins?: ResourceDefinition[]; loadPlugins?: () => void; error?: string;
+    error?: string;
   }>((signal, publish) => {
     if (!candidateId || !candidateCwd) return;
     const hostAuthority = authority.capture();
@@ -118,23 +118,16 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         && live.connection === 'connected' && live.generation === before.generation
         && live.endpoint === before.endpoint && live.authorityRevision === before.authorityRevision;
     };
-    let loading = false;
-    const read = async (cursor?: string, previous: ResourceDefinition[] = []) => {
-      if (loading || !current()) return;
-      loading = true;
+    const read = async () => {
+      if (!current()) return;
       try {
         const page = await client.request({ method: 'mcp/sourceRead', params: {
-          target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId, cursor,
+          target: { kind: 'workspace', directory: candidateCwd }, execution_session: candidateId,
         } }, 'mcp_source', undefined, current, signal);
         if (!current()) return;
-        const plugins = previous.concat(page.plugins ?? []);
-        const next = page.next_cursor;
-        publish({ authority: page.authority, source: page.source ?? undefined, plugins,
-          loadPlugins: next ? () => void read(next, plugins) : undefined });
+        publish({ authority: page.authority, source: page.source ?? undefined });
       } catch (error) {
         if (current()) publish({ error: String(error) });
-      } finally {
-        loading = false;
       }
     };
     void read();
@@ -364,7 +357,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         </SourceContext></SettingsActorContext>
       : undefined;
     return module === 'mcp'
-      ? <McpPage source={shown} openPlugin={openPlugin} scope={owner} revision={revision} onFocus={next => focusMcp(next, owner)}
+      ? <McpPage source={shown} scope={owner} revision={revision} onFocus={next => focusMcp(next, owner)}
         mcpCatalog={listTools} listingAuthority={listingAuthority}
         query={query} view={view} group={group} probeStates={inherited ? undefined : probes.states}
         testConnection={probes.testConnection} probeAvailable={!inherited && probes.available}
@@ -412,7 +405,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       {editorSource && mcpFocus ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
         <McpAuthClient value={client}><McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
-          focus={mcpFocus} onCreated={name => focusMcp({kind:'mcp', name, mode:'connection'}, editorTarget.kind)} openPlugin={openPlugin} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
+          focus={mcpFocus} onCreated={name => focusMcp({kind:'mcp', name, mode:'connection'}, editorTarget.kind)} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
           mcpCatalog={mcpCatalog} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
           listingAvailable={visible && editorEditable && !!focusedMcp} /></McpAuthClient>
         </PageTransactionProvider>
@@ -449,7 +442,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
                 onCatalogState={observeSkills} onFocusChange={setSkillFocused} bodyDisabled={authoringConfirmed && !!source && !editable} />
             </SourceContext>
           </SettingsActorContext> : sessionCandidate && !authoringConfirmed && module === 'mcp' ? (
-            boundSource?.authority === 'client' && boundSource.source ? <McpPage workspaceDocument={boundSource.source} pluginDefinitions={boundSource.plugins} loadPlugins={boundSource.loadPlugins} openPlugin={openPlugin} scope="workspace" query={query} view={view}
+            boundSource?.authority === 'client' && boundSource.source ? <McpPage workspaceDocument={boundSource.source} scope="workspace" query={query} view={view}
               probeStates={probes.states} testConnection={probes.testConnection} probeAvailable={probes.available} />
               : boundSource?.error ? <CatalogAlert>{boundSource.error}</CatalogAlert>
                 : <CatalogListSkeleton label={tx('resources:loading')} />

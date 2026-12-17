@@ -8,7 +8,7 @@ import { transferActions } from '../shared/ResourceTransfer';
 import { IconEditOutline16 } from '../../../presentation/primitives/icons';
 import { ResourceAvailability } from '../shared/ResourceAvailability';
 import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
-import { extensionEntries } from '../shared/inventory';
+import { standaloneEntries } from '../shared/inventory';
 import { AgentIcon } from './AgentIcon';
 
 export function SubagentList({ source, scope, revision, query, group, view, onOpen, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride }: {
@@ -21,7 +21,7 @@ export function SubagentList({ source, scope, revision, query, group, view, onOp
   const tx = useTranslation();
   const documents = new Map(source.agents.map(agent => [`${agent.scope}:${agent.name}`, agent.source]));
   const needle = query.trim().toLocaleLowerCase();
-  const entries = extensionEntries(source, scope, 'agent', 'owned').map(entry => {
+  const entries = standaloneEntries(source, scope, 'agent', 'owned').map(entry => {
     const document = documents.get(`${entry.owner}:${entry.name}`);
     return { ...entry, document, profile: document?.authored };
   }).filter(({ name, profile }) => `${name} ${profile?.description ?? ''} ${profile?.model?.model ?? ''}`.toLocaleLowerCase().includes(needle));

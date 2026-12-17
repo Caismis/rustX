@@ -79,6 +79,8 @@ Run `pnpm lint` in `web-console` for token, typography and disclosure ownership.
 
 Subagents, Workflows, MCP servers, Plugins and Hooks share the same landing page design. Skills use the same components. Keep scope, authority, drafts and mutations with the existing feature owners. Use real scope or installation groups and preserve their ordering.
 
+Manage plugin-provided skills, MCP servers, subagents, workflows and other bundled resources only in Plugins. Standalone catalogs exclude plugin resources from lists, counts and search results in every scope. Use native provenance to identify them. Keep the complete capability inventory for runtime selection and tool pickers.
+
 | Element | Contract at the default text size |
 | --- | --- |
 | Page | Center a 768px content column. Use 32px side gutters and 36px top padding on desktop, 16px and 24px on phones. |

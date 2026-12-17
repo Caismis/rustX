@@ -5,6 +5,7 @@ import type { PluginInventoryEntry, PluginInventoryPage, PluginRef, SourcePolicy
 import { OutcomeUncertain } from '../src/client/errors';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { writeMembership } from '../src/app/membership-write';
+import { extensionEntries, standaloneEntries } from '../src/app/resources/shared/inventory';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -15,6 +16,21 @@ import { chooseOption } from './settings-harness';
 afterEach(cleanup);
 
 const reference: PluginRef = { source: { scope: 'user', authority: 'user-root', binding: 'cad' }, name: 'cad', release: { kind: 'version', version: '1.2.0' } };
+it.each(['skill', 'agent', 'workflow', 'mcp'] as const)('keeps bundled %s definitions available to pickers but out of standalone catalogs', family => {
+  const { source, effective } = cfg3Client();
+  const location = { scope: 'user' as const, path: 'fixture' };
+  source.prospective_resources = { ...effective.resources, definitions: [
+    { family, name: 'bundled', location, valid: true, plugin: { binding: 'cad', reference } },
+    { family, name: 'independent', location, valid: true },
+  ] };
+  expect(extensionEntries(source, 'user', family).some(entry => entry.name === 'bundled')).toBe(true);
+  for (const scope of ['user', 'workspace'] as const) {
+    const names = standaloneEntries(source, scope, family).map(entry => entry.name);
+    expect(names).toContain('independent');
+    expect(names).not.toContain('bundled');
+  }
+});
+
 const installed: PluginInventoryEntry = {
   binding: 'cad', metadata: { name: 'CAD helper', version: '1.2.0', description: 'Inspect drawings' }, installation: reference,
   installation_revision: 'install-1', refresh_revision: 'release-1', owner: 'user', relationship: 'owned', desired_enabled: true,

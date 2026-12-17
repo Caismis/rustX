@@ -77,6 +77,12 @@ function selectedOf(resources: CapabilityInspection, family: ResourceFamily, nam
   return !!sources && Object.hasOwn(sources, id) && sources[id].exposure !== 'disabled';
 }
 
+/** Only standalone resources have their own management page. Capability
+ * pickers still use the full inventory, including installed plugins. */
+export function standaloneEntries(source: SourceSettings | undefined, scope: SourceScope, family: ResourceFamily, ownership: 'all' | 'owned' = 'all') {
+  return extensionEntries(source, scope, family, ownership).filter(entry => !entry.plugin);
+}
+
 /** Every resource identity of one family, with each native fact kept apart.
  *
  * Enumeration is a native fact: `CapabilityInspection.definitions` names the
