@@ -3,9 +3,11 @@ import { useSelector } from '@xstate/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { CodeXmlIcon, ZapIcon } from 'lucide-react';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Modal } from '../../../../presentation/primitives/Modal';
 import { useTranslation } from '../../../../locale/react';
-import type { WorkflowFileDocument } from '../../../../../../protocol/app-server/v97';
+import type { ToolExposure, WorkflowFileDocument } from '../../../../../../protocol/app-server/v97';
 import type { LibraryConfirmation, WorkflowLibraryActor } from '../../machines/library';
 import { setDisplay } from '../../document/presentation';
 import { classifyFailure, type WorkflowFailure } from '../../port';
@@ -126,9 +128,9 @@ function InfoDialog({ confirmation, scopeLabel, library, busy }: { confirmation:
   }, [editing, file?.id, confirmation.observation.port]);
   const dismiss = () => { if (!busy) library.send({ type: 'CANCEL', seq: confirmation.seq }); };
   const title = tx(editing ? 'workflows:dialog.edit-title' : 'workflows:dialog.new-title');
-  if (editing && (!source || 'failure' in source)) return <Modal open onClose={dismiss} title={title} closeLabel={tx('workflows:dialog.close')} className="w-[min(800px,100%)]"
+  if (editing && (!source || 'failure' in source)) return <Modal open onClose={dismiss} title={title} closeLabel={tx('workflows:dialog.close')} className="w-[min(504px,100%)]"
     footer={<div><Button variant="outline" size="sm" onClick={dismiss}>{tx('workflows:dialog.cancel')}</Button></div>}>
-    <div className="px-6">
+    <div className="min-w-0">
       {source ? <p className="m-0 text-xs text-destructive-foreground" role="alert"><FailureText failure={source.failure} /></p> : <p className={catalogCss.muted} role="status">{tx('workflows:dialog.loading')}</p>}
     </div>
   </Modal>;
@@ -145,6 +147,8 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
   const [id, setId] = useState(confirmation.file?.id ?? '');
   const [description, setDescription] = useState(source?.document.description ?? '');
   const [title, setTitle] = useState(shown?.title ?? '');
+  const originalExposure = source?.document.exposure ?? 'direct';
+  const [exposure, setExposure] = useState<ToolExposure>(originalExposure);
   const [summary, setSummary] = useState(shown?.description ?? '');
   const [icon, setIcon] = useState(shown?.icon ?? DEFAULT_WORKFLOW_ICON);
   const [touched, setTouched] = useState(false);
@@ -153,49 +157,65 @@ function InfoForm({ confirmation, scopeLabel, library, busy, title: heading, sou
   const taken = new Set(listing.files.flatMap(file => file.id ? [file.id] : []));
   const display = { title: title.trim(), icon, ...(summary.trim() ? { description: summary.trim() } : {}) };
   const problem = source ? undefined : idProblem(id, taken);
-  const ready = !problem && description.trim() !== '' && title.trim() !== '';
+  const bytes = new TextEncoder();
+  const titleTooLong = bytes.encode(display.title).length > 128;
+  const summaryTooLong = bytes.encode(display.description).length > 1024;
+  const descriptionTooLong = bytes.encode(description.trim()).length > 4096;
+  const ready = !problem && description.trim() !== '' && display.title !== '' && !titleTooLong && !summaryTooLong && !descriptionTooLong;
+  const lengthError = <small className={fieldError} role="alert">{tx('workflows:dialog.too-long')}</small>;
   const submit = () => library.send(source
-    ? { type: 'SUBMIT', seq: confirmation.seq, revision: source.revision, document: setDisplay({ ...source.document, description: description.trim() }, display) }
-    : { type: 'SUBMIT', seq: confirmation.seq, id, description, display });
+    ? { type: 'SUBMIT', seq: confirmation.seq, revision: source.revision, document: setDisplay({
+        ...source.document, ...(exposure === originalExposure ? {} : { exposure }), description: description.trim(),
+      }, display) }
+    : { type: 'SUBMIT', seq: confirmation.seq, id, description, exposure, display });
   const dismiss = () => { if (!busy) library.send({ type: 'CANCEL', seq: confirmation.seq }); };
   const action = source ? (busy ? 'workflows:dialog.saving' : 'workflows:dialog.save') : (busy ? 'workflows:dialog.creating' : 'workflows:dialog.create');
-  return <Modal open onClose={dismiss} title={heading} closeLabel={tx('workflows:dialog.close')} description={tx(source ? 'workflows:dialog.edit-body' : 'workflows:dialog.new-body')} className="w-[min(800px,100%)]"
+  return <Modal open onClose={dismiss} title={heading} closeLabel={tx('workflows:dialog.close')} className="w-[min(504px,100%)]"
     footer={<div className="flex items-center gap-2"><Button variant="outline" size="sm" onClick={dismiss} disabled={busy}>{tx('workflows:dialog.cancel')}</Button>
       <Button variant="default" size="sm" disabled={!ready || blocked} onClick={submit}>{tx(action)}</Button></div>}>
-    <form className="flex flex-col gap-3.5 px-6" onSubmit={event => { event.preventDefault(); if (ready && !blocked) submit(); }}>
-      <div className="grid grid-cols-2 gap-7 max-[720px]:grid-cols-1 max-[720px]:gap-5">
-        <section className="flex flex-col gap-3.5 min-w-0">
-          <p className="m-0 pb-2 border-b border-border text-xs font-medium text-muted-foreground">{tx('workflows:dialog.for-people')}</p>
-          <div className="flex gap-3 items-start">
-            <WorkflowIconPicker value={icon} onChange={setIcon} disabled={blocked} className="mt-5" />
-            <label className={`${fieldLabel} flex-1`}>
-              <span>{tx('workflows:dialog.title')}</span>
-              <Input value={title} data-modal-autofocus maxLength={128} disabled={blocked} placeholder={tx('workflows:dialog.title-placeholder')}
-                onChange={event => { setTitle(event.target.value); setTouched(true); if (!source && !idEdited) setId(suggestedId(event.target.value)); }} />
-              <small className={touched && !title.trim() ? fieldError : fieldHint}>{touched && !title.trim() ? tx('workflows:dialog.title-required') : tx('workflows:dialog.title-hint')}</small>
-            </label>
-          </div>
-          <label className={fieldLabel}>
-            <span>{tx('workflows:dialog.summary')}</span>
-            <Textarea rows={3} value={summary} maxLength={1024} onChange={event => setSummary(event.target.value)} disabled={blocked} placeholder={tx('workflows:dialog.summary-placeholder')} />
-          </label>
-        </section>
-        <section className="flex flex-col gap-3.5 min-w-0">
-          <p className="m-0 pb-2 border-b border-border text-xs font-medium text-muted-foreground">{tx('workflows:dialog.for-model')}</p>
-          <label className={fieldLabel}>
-            <span>{tx('workflows:dialog.id')}</span>
-            <Input className="font-mono" value={id} spellCheck={false} placeholder={tx('workflows:dialog.id-placeholder')} aria-invalid={touched && !!problem} aria-describedby="workflow-id-hint" readOnly={!!source}
-              onChange={event => { setId(event.target.value.trim()); setTouched(true); setIdEdited(true); }} disabled={blocked} />
-            <small id="workflow-id-hint" className={touched && problem ? fieldError : fieldHint}>{touched && problem ? tx(problem) : tx(source ? 'workflows:dialog.id-fixed' : 'workflows:dialog.id-hint')}</small>
-          </label>
-          <label className={fieldLabel}>
-            <span>{tx('workflows:dialog.description')}</span>
-            <Textarea rows={3} value={description} placeholder={tx('workflows:dialog.description-placeholder')} onChange={event => { setDescription(event.target.value); setTouched(true); }} disabled={blocked} />
-            <small className={touched && !description.trim() ? fieldError : fieldHint}>{touched && !description.trim() ? tx('workflows:dialog.description-required') : tx('workflows:dialog.description-hint')}</small>
-          </label>
-        </section>
+    <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (ready && !blocked) submit(); }}>
+      <div className="flex items-start gap-3">
+        <WorkflowIconPicker value={icon} onChange={setIcon} disabled={blocked} className="mt-5" />
+        <label className={`${fieldLabel} flex-1`}>
+          <span>{tx('workflows:dialog.title')}</span>
+          <Input value={title} data-modal-autofocus aria-invalid={titleTooLong} disabled={blocked} placeholder={tx('workflows:dialog.title-placeholder')}
+            onChange={event => { setTitle(event.target.value); setTouched(true); if (!source && !idEdited) setId(suggestedId(event.target.value)); }} />
+          {titleTooLong && lengthError}
+          {touched && !title.trim() && <small className={fieldError}>{tx('workflows:dialog.title-required')}</small>}
+        </label>
       </div>
-      <Facts scopeLabel={scopeLabel} target={confirmation.file?.relative_path ?? relative(id || '<id>')} directory={listing.directory} />
+      <label className={fieldLabel}>
+        <span>{tx('workflows:dialog.summary')}</span>
+        <Textarea rows={1} className="min-h-8 max-sm:min-h-9 max-h-32" value={summary} aria-invalid={summaryTooLong} onChange={event => setSummary(event.target.value)} disabled={blocked} placeholder={tx('workflows:dialog.summary-placeholder')} />
+        {summaryTooLong && lengthError}
+      </label>
+      <label className={fieldLabel}>
+        <span>{tx('workflows:dialog.id')}</span>
+        <Input className="font-mono read-only:bg-muted" value={id} spellCheck={false} placeholder={tx('workflows:dialog.id-placeholder')} aria-invalid={touched && !!problem} aria-describedby={source ? undefined : 'workflow-id-hint'} readOnly={!!source}
+          onChange={event => { setId(event.target.value.trim()); setTouched(true); setIdEdited(true); }} disabled={blocked} />
+        {!source && <small id="workflow-id-hint" className={touched && problem ? fieldError : fieldHint}>{touched && problem ? tx(problem) : tx('workflows:dialog.id-hint')}</small>}
+      </label>
+      <div className={fieldLabel}>
+        <span id="workflow-exposure">{tx('workflows:dialog.exposure')}</span>
+        <SegmentedControl role="group" aria-labelledby="workflow-exposure" aria-describedby="workflow-exposure-hint">
+          {(['direct', 'code_mode'] as const).map(mode => <SegmentedControlItem key={mode} type="button" disabled={blocked}
+            aria-pressed={exposure === mode} onClick={() => setExposure(mode)}>
+            {mode === 'direct' ? <ZapIcon aria-hidden="true" /> : <CodeXmlIcon aria-hidden="true" />}
+            {tx(`workflows:dialog.${mode}`)}
+          </SegmentedControlItem>)}
+        </SegmentedControl>
+        <small id="workflow-exposure-hint" className={fieldHint}>{tx(`workflows:dialog.${exposure}-hint`)}</small>
+      </div>
+      <label className={fieldLabel}>
+        <span>{tx('workflows:dialog.description')}</span>
+        <Textarea rows={3} aria-invalid={descriptionTooLong} value={description} placeholder={tx('workflows:dialog.description-placeholder')} onChange={event => { setDescription(event.target.value); setTouched(true); }} disabled={blocked} />
+        {descriptionTooLong && lengthError}
+        {touched && !description.trim() && <small className={fieldError}>{tx('workflows:dialog.description-required')}</small>}
+      </label>
+      {!source && <details className={fieldHint}>
+        <summary className="cursor-pointer">{tx('workflows:dialog.target')} · {scopeLabel}</summary>
+        <Facts scopeLabel={scopeLabel} target={relative(id || '<id>')} directory={listing.directory} />
+      </details>}
       <OperationError confirmation={confirmation} />
     </form>
   </Modal>;

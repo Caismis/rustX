@@ -278,7 +278,7 @@ impl RuntimeResourceSnapshot {
                 tools: self.capability.available_tools(),
                 availability: &self.capability_availability,
                 skills: self.capability.skills(),
-                workflows: &self.workflows.enabled_ids(),
+                workflows: &self.workflows.enabled_exposures(),
                 scope: AgentScope::Root,
             },
         )
@@ -314,7 +314,7 @@ impl RuntimeResourceSnapshot {
                 tools: self.capability.available_tools(),
                 availability: &self.capability_availability,
                 skills: self.capability.skills(),
-                workflows: &self.workflows.enabled_ids(),
+                workflows: &self.workflows.enabled_exposures(),
                 scope: AgentScope::Root,
             },
         );
@@ -343,7 +343,7 @@ impl RuntimeResourceSnapshot {
         use crate::runtime::agent_profile::{
             AgentProfileAuthority, AgentScope, resolve_agent_profile,
         };
-        let workflows = self.workflows.enabled_ids();
+        let workflows = self.workflows.enabled_exposures();
         let authority = AgentProfileAuthority {
             tools: self.capability.available_tools(),
             availability: &self.capability_availability,
@@ -805,7 +805,7 @@ impl PreparedRuntimeResources {
             capability,
         } = self;
         let capability_availability = capability.availability().clone();
-        let enabled = workflows.enabled_ids();
+        let enabled = workflows.enabled_exposures();
         let authority = crate::runtime::agent_profile::AgentProfileAuthority {
             tools: capability.available_tools(),
             availability: &capability_availability,

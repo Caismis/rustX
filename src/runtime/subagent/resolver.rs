@@ -794,7 +794,7 @@ impl SubagentResolver {
                     tools: capability.available_tools(),
                     availability: resources.capability_availability(),
                     skills: capability.skills(),
-                    workflows: &resources.workflows().enabled_ids(),
+                    workflows: &resources.workflows().enabled_exposures(),
                     scope: AgentScope::OneShotChild,
                 },
             );
@@ -1643,7 +1643,7 @@ mod tests {
                 tools: available,
                 availability,
                 skills: &skills,
-                workflows: &BTreeSet::new(),
+                workflows: &std::collections::BTreeMap::new(),
                 scope: AgentScope::OneShotChild,
             },
         );
@@ -1815,7 +1815,7 @@ mod tests {
                 tools: &available,
                 availability: &availability,
                 skills: &skills,
-                workflows: &BTreeSet::new(),
+                workflows: &std::collections::BTreeMap::new(),
                 scope: AgentScope::OneShotChild,
             };
             let profile = resolve_agent_profile(definition.profile(), &authority);
@@ -1883,7 +1883,7 @@ mod tests {
                 tools: &available,
                 availability: &ready(),
                 skills: &skills,
-                workflows: &BTreeSet::new(),
+                workflows: &std::collections::BTreeMap::new(),
                 scope: AgentScope::OneShotChild,
             },
         );

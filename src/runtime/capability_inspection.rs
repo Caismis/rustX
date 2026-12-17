@@ -574,7 +574,7 @@ selection = ["inspect", "raw.name"]
                 tools: &crate::capabilities::AvailableToolCatalog::metadata([]),
                 availability: &availability,
                 skills: &skills,
-                workflows: &std::collections::BTreeSet::new(),
+                workflows: &std::collections::BTreeMap::new(),
                 scope: AgentScope::OneShotChild,
             },
         );
@@ -643,7 +643,7 @@ selection = ["inspect", "raw.name"]
                     tools: &tools,
                     availability: &availability,
                     skills: &skills,
-                    workflows: &std::collections::BTreeSet::new(),
+                    workflows: &std::collections::BTreeMap::new(),
                     scope: AgentScope::OneShotChild,
                 },
             );

@@ -14,7 +14,8 @@ pub struct AgentActivation {
     pub running_jobs: bool,
     pub running_delegates: bool,
     pub admitted_agents: BTreeSet<crate::runtime::subagent::SubagentName>,
-    pub admitted_workflows: BTreeSet<crate::runtime::workflow::WorkflowId>,
+    pub admitted_workflows:
+        BTreeMap<crate::runtime::workflow::WorkflowId, super::selection::ToolExposure>,
     /// Skill selections of admitted Named Agents/Workflow nodes for capture
     /// comparison. Each Agent prepares its own selected dependency environment.
     pub delegated_skills: Vec<crate::runtime::agent_profile::AgentSkillSelection>,
@@ -27,7 +28,7 @@ impl Default for AgentActivation {
             running_jobs: false,
             running_delegates: false,
             admitted_agents: BTreeSet::new(),
-            admitted_workflows: BTreeSet::new(),
+            admitted_workflows: BTreeMap::new(),
             delegated_skills: Vec::new(),
         }
     }
@@ -575,6 +576,50 @@ mod tests {
     }
 
     #[test]
+    fn workflow_exposure_respects_agent_mode_and_never_falls_back_to_direct() {
+        use crate::capabilities::selection::ToolExposure;
+        let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
+        let mut workflow = definition("review", ToolOrigin::Builtin);
+        workflow.id = crate::tools::native::workflow_tool_id(&id);
+        let available = [ToolRegistration::plain(workflow, Arc::new(NoopTool))];
+        let mut intent = profile(&[]);
+        intent.profile.workflows = vec![id.clone()];
+        for (mode, exposure, direct, script) in [
+            (
+                CodeMode::Direct,
+                ToolExposure::Direct,
+                vec!["review"],
+                vec![],
+            ),
+            (CodeMode::Direct, ToolExposure::CodeMode, vec![], vec![]),
+            (
+                CodeMode::Hybrid,
+                ToolExposure::Direct,
+                vec!["review", WRAPPER],
+                vec!["review"],
+            ),
+            (
+                CodeMode::Hybrid,
+                ToolExposure::CodeMode,
+                vec![WRAPPER],
+                vec!["review"],
+            ),
+            (
+                CodeMode::CodeOnly,
+                ToolExposure::CodeMode,
+                vec![WRAPPER],
+                vec!["review"],
+            ),
+        ] {
+            intent.admitted_workflows.insert(id.clone(), exposure);
+            intent.profile.tools.mode = mode;
+            let (catalog, active) = select_tools(&available, &[], &intent).unwrap();
+            assert_eq!(names(&active), direct);
+            assert_eq!(names(&catalog.script_registry), script);
+        }
+    }
+
+    #[test]
     fn only_exposes_admitted_host_and_workflow_executors_to_scripts() {
         let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
         let mut workflow = definition("review", ToolOrigin::Builtin);
@@ -593,7 +638,9 @@ mod tests {
         intent.profile.workflows = vec![id.clone()];
         let (pending, _) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&pending.script_registry), ["lookup"]);
-        intent.admitted_workflows.insert(id);
+        intent
+            .admitted_workflows
+            .insert(id, crate::capabilities::selection::ToolExposure::Direct);
         let (catalog, direct) = select_tools(&available, &[], &intent).unwrap();
         assert_eq!(names(&direct), [WRAPPER]);
         assert_eq!(names(&catalog.script_registry), ["lookup", "review"]);
@@ -851,7 +898,10 @@ mod tests {
         let mut intent = profile(&[]);
         intent.profile.tools.mode = CodeMode::Direct;
         intent.admitted_agents.insert(agent.clone());
-        intent.admitted_workflows.insert(workflow.clone());
+        intent.admitted_workflows.insert(
+            workflow.clone(),
+            crate::capabilities::selection::ToolExposure::Direct,
+        );
         assert!(select_tools(&available, &[], &intent).unwrap().1.is_empty());
         intent.profile.workflows = vec![workflow];
         let (catalog, active) = select_tools(&available, &[], &intent).unwrap();

@@ -80,7 +80,7 @@ impl WorkflowCatalog {
         servers: &crate::tools::mcp::McpServerBindings,
         leaf: &dyn Fn(&crate::tools::types::ToolDefinition) -> bool,
     ) {
-        let workflows = self.entries.keys().cloned().collect();
+        let workflows = self.discovered_exposures();
         let authority = AgentProfileAuthority {
             tools: available,
             availability,

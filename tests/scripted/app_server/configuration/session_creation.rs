@@ -1470,7 +1470,7 @@ async fn disabled_workflow_missing_agent_does_not_block_session_creation() {
         .await
         .unwrap();
     let resources = loaded.inspect_runtime().unwrap().runtime_resources();
-    assert!(resources.workflows().enabled_ids().is_empty());
+    assert!(resources.workflows().enabled_exposures().is_empty());
     let id = crate::runtime::workflow::WorkflowId::parse("review").unwrap();
     assert!(matches!(&resources.workflows().entries()[&id].admission,
         crate::runtime::workflow::WorkflowAdmission::Disabled(diagnostics)
@@ -1554,7 +1554,7 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
                 .unwrap();
             let resources = loaded.inspect_runtime().unwrap().runtime_resources();
             assert!(
-                resources.workflows().enabled_ids().is_empty(),
+                resources.workflows().enabled_exposures().is_empty(),
                 "{case}, reload={reload}"
             );
             let id = crate::runtime::workflow::WorkflowId::parse("inspect").unwrap();
@@ -1858,7 +1858,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
             let agent = resources.subagents().get(&reviewer).unwrap();
             assert_eq!(agent.instructions(), agent_text);
             let workflows = resources.workflows();
-            assert_eq!(workflows.enabled_ids(), std::collections::BTreeSet::from([workflow_id.clone()]));
+            assert_eq!(workflows.enabled_exposures().keys().collect::<Vec<_>>(), [&workflow_id]);
             assert_eq!(workflows.get(&workflow_id).unwrap().description(), workflow_description);
         };
         assert_definitions("Client-only Agent", "Client-only Workflow");
@@ -2110,7 +2110,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let catalog = || runtime.runtime_resources();
-        let ready = || catalog().workflows().enabled_ids().contains(&review);
+        let ready = || catalog().workflows().enabled_exposures().contains_key(&review);
         let description = || catalog().workflows().get(&review).unwrap().description().to_owned();
         assert!(ready());
         assert_eq!(description(), "Workspace review");

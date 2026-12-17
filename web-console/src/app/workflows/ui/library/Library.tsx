@@ -206,7 +206,7 @@ const WorkflowRow = memo(function WorkflowRow({ file, library, scope, view, sett
     else onTransfer?.(scope.kind, file, action === 'copy-scope' ? 'copy' : 'move');
   };
 
-  return <CatalogItem name={name} subtitle={file.id && file.id !== name ? file.id : undefined}
+  return <CatalogItem name={name} subtitle={view === 'list' && file.id && file.id !== name ? file.id : undefined}
     icon={unreadable(file) ? <IconFile size={20} /> : <WorkflowIcon icon={file.display?.icon} size={20} />}
     description={file.display?.description || file.description || (view === 'list' ? '' : file.relative_path)}
     onOpen={open} disabled={!settled || !file.id || !file.revision}

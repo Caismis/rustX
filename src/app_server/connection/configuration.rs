@@ -1013,9 +1013,11 @@ impl AppServerConnection {
                         edit: match edit {
                             WorkflowEdit::Create {
                                 description,
+                                exposure,
                                 display,
                             } => WorkflowEdit::Create {
                                 description,
+                                exposure,
                                 display,
                             },
                             WorkflowEdit::Replace { document } => WorkflowEdit::Replace {

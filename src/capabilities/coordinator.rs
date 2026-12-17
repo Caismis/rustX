@@ -506,7 +506,7 @@ impl PreparedCapabilityCandidate {
             agents,
             &self.effective_mcp_servers,
         );
-        let enabled = workflows.enabled_ids();
+        let enabled = workflows.enabled_exposures();
         self.resource_inputs
             .agent_activation
             .admitted_workflows

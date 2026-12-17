@@ -580,7 +580,7 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["alpha", "zeta"]
             );
-            assert!(catalog.enabled_ids().is_empty());
+            assert!(catalog.enabled_exposures().is_empty());
             for name in names {
                 std::fs::write(root.join(format!("{name}.yaml")), "invalid: [").unwrap();
             }

@@ -88,6 +88,9 @@ fn compile_program(
         digest,
         id,
         description: definition.description,
+        exposure: document
+            .exposure
+            .unwrap_or(crate::capabilities::selection::ToolExposure::Direct),
         tools: collect_tool_selectors(&block),
         block,
         execution_bound,

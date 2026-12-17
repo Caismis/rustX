@@ -258,8 +258,10 @@ describe('new Workflow display', () => {
     fireEvent.change(dialog().getByLabelText(/^Description \(optional\)/), { target: { value: 'Collects the week into a report' } });
     expect(create.disabled).toBe(true);
     fireEvent.change(dialog().getByLabelText(/^Model description/), { target: { value: 'Summarize weekly notes' } });
+    expect(dialog().getByRole('button', { name: 'Direct' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(dialog().getByRole('button', { name: 'Code Mode' }));
     fireEvent.click(create);
-    expect(a.writes[0]).toMatchObject({ id: 'weekly-report', edit: { operation: 'create', description: 'Summarize weekly notes',
+    expect(a.writes[0]).toMatchObject({ id: 'weekly-report', edit: { operation: 'create', exposure: 'code_mode', description: 'Summarize weekly notes',
       display: { title: 'Weekly Report', description: 'Collects the week into a report', icon: 'lucide:workflow' } } });
   });
 
@@ -301,7 +303,7 @@ describe('Workflow cards', () => {
   it('edits a file\'s info from its full document and replaces it at the revision it read', async () => {
     const { a, show } = mount();
     const long = 'x'.repeat(600);
-    a.source = { revision: 'sha256:read', document: { description: long, block: { input: { type: 'object' }, nodes: {workflow_start:{type:'start'}, ...{}}, edges: [{from:'workflow_start',to:'done'}, ...[]] },
+    a.source = { revision: 'sha256:read', document: { exposure: 'code_mode', description: long, block: { input: { type: 'object' }, nodes: {workflow_start:{type:'start'}, ...{}}, edges: [{from:'workflow_start',to:'done'}, ...[]] },
       editor: { display: { title: 'Flow', icon: 'lucide:rocket' }, nodes: [], entries: [], branches: [], notes: [], orders: [] } } } as never;
     show();
     a.lists[0].resolve(listing(a));
@@ -313,12 +315,18 @@ describe('Workflow cards', () => {
     const edit = within(screen.getByRole('dialog', { name: 'Edit Workflow info' }));
     expect((edit.getByLabelText(/^Model description/) as HTMLTextAreaElement).value).toBe(long);
     expect((edit.getByLabelText(/^Workflow ID/) as HTMLInputElement).readOnly).toBe(true);
+    expect(edit.getByRole('button', { name: 'Code Mode' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(edit.getByRole('button', { name: 'Direct' }));
     fireEvent.change(edit.getByLabelText(/^Name/), { target: { value: 'Weekly flow' } });
-    fireEvent.change(edit.getByLabelText(/^Description \(optional\)/), { target: { value: 'For Fridays' } });
+    const summary = edit.getByLabelText(/^Description \(optional\)/);
+    fireEvent.change(summary, { target: { value: '周'.repeat(342) } });
+    expect(edit.getByRole('alert').textContent).toContain('Shorten');
+    expect((edit.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(summary, { target: { value: 'For Fridays\nAfter lunch' } });
     fireEvent.click(edit.getByRole('button', { name: 'Save' }));
     expect(a.writes).toHaveLength(1);
-    expect(a.writes[0]).toMatchObject({ id: 'flow', expected: 'sha256:read', edit: { operation: 'replace', document: { description: long,
-      editor: { display: { title: 'Weekly flow', description: 'For Fridays', icon: 'lucide:rocket' } } } } });
+    expect(a.writes[0]).toMatchObject({ id: 'flow', expected: 'sha256:read', edit: { operation: 'replace', document: { exposure: 'direct', description: long,
+      editor: { display: { title: 'Weekly flow', description: 'For Fridays\nAfter lunch', icon: 'lucide:rocket' } } } } });
   });
 });
 

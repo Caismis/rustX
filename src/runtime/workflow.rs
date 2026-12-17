@@ -88,6 +88,7 @@ pub struct WorkflowProgram {
     digest: String,
     id: WorkflowId,
     description: String,
+    exposure: crate::capabilities::selection::ToolExposure,
     block: WorkflowBlockProgram,
     execution_bound: usize,
     agent_bound: usize,

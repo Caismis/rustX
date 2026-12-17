@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::tests::{catalog, frozen_spec, role_with};
 use super::{FrozenAgentComposition, ResolvedSubagentSpec};
@@ -60,7 +60,7 @@ fn source_spec(
             tools: &available,
             availability: &availability,
             skills: &skills,
-            workflows: &BTreeSet::new(),
+            workflows: &BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },
     );

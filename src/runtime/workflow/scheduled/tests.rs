@@ -297,7 +297,7 @@ chat_reasoning_replay = "omit"
             tools: &available,
             availability: &availability,
             skills: &skills,
-            workflows: &catalog.enabled_ids(),
+            workflows: &catalog.enabled_exposures(),
             scope: AgentScope::Root,
         },
     )

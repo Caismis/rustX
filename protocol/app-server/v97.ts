@@ -3041,6 +3041,7 @@ export type PluginDirectorySource =
 export type WorkflowEdit =
   | {
       description: string;
+      exposure?: ToolExposure | null;
       display?: WorkflowDisplay | null;
       operation: 'create';
     }
@@ -3056,6 +3057,13 @@ export type WorkflowEdit =
   | {
       operation: 'delete';
     };
+/**
+ * A preference cannot enable or disable its owning group.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolExposure".
+ */
+export type ToolExposure = 'direct' | 'code_mode';
 /**
  * A connection holds one upload. It expires after 60 seconds of inactivity.
  * Creation or replacement consumes the ID once, including on validation failure.
@@ -5325,13 +5333,6 @@ export type ObservationSource = 'live' | 'durable_only';
  * via the `definition` "SettingsEvidence".
  */
 export type SettingsEvidence = ('live_session' | 'frozen_child') | 'historical_partial';
-/**
- * A preference cannot enable or disable its owning group.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolExposure".
- */
-export type ToolExposure = 'direct' | 'code_mode';
 /**
  * Identifies one immutable process-local runtime resource generation.
  *
@@ -23022,6 +23023,10 @@ export interface WorkflowFileDocument {
    */
   permissions?: ResourcePermissionSet | null;
   block: WorkflowBlock;
+  /**
+   * How an Agent may call this workflow. Omission permits direct calls.
+   */
+  exposure?: ToolExposure | null;
   editor?: WorkflowEditorMetadata | null;
 }
 /**

@@ -1300,7 +1300,7 @@ impl UserConfigManager {
             running_jobs: false,
             running_delegates: false,
             admitted_agents: subagents.names().into_iter().cloned().collect(),
-            admitted_workflows: workflows.enabled_ids().clone(),
+            admitted_workflows: workflows.enabled_exposures(),
             delegated_skills: super::super::composition::delegated_skill_selections(
                 &config, &subagents, &workflows,
             ),
@@ -1311,7 +1311,7 @@ impl UserConfigManager {
             &skills,
             &availability,
         )?;
-        let admitted_workflows = workflows.enabled_ids();
+        let admitted_workflows = workflows.enabled_exposures();
         let authority = crate::runtime::agent_profile::AgentProfileAuthority {
             tools: &available_catalog,
             availability: &availability,

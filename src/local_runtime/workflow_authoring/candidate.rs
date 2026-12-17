@@ -21,6 +21,8 @@ pub enum WorkflowEdit<D = Box<WorkflowFileDocument>> {
     /// `description` is for models; `display` is how people see the file.
     Create {
         description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exposure: Option<rustx_types::capabilities::selection::ToolExposure>,
         #[serde(default)]
         display: Option<crate::workflow_file::WorkflowDisplay>,
     },
@@ -98,12 +100,15 @@ pub(in crate::local_runtime) fn candidate_from_source(
     match edit {
         WorkflowEdit::Create {
             description,
+            exposure,
             display,
         } => {
             if original.is_some() {
                 return Err(SettingsError::Invalid);
             }
-            encode(&minimal(&description, display)?).map(Some)
+            let mut document = minimal(&description, display)?;
+            document.exposure = exposure;
+            encode(&document).map(Some)
         }
         WorkflowEdit::Replace { document } => {
             if original.is_none() {
