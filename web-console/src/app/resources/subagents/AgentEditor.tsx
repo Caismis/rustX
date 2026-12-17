@@ -203,7 +203,7 @@ export function AgentEditor({
                 disabled={!editable || busy || !unit.writable} label={tx('resources:subagents.choose-icon')}
                 onReset={() => update({ icon: undefined })}
                 className={clsx(catalogCss.fileTile, subagentsCss.editorIcon)}>
-                <AgentIcon icon={value.icon} size={18} />
+                <AgentIcon className="text-primary" icon={value.icon} size={18} />
               </IconPicker>
             )}
             <h1 className="text-2xl font-semibold wrap-anywhere">

@@ -2,7 +2,7 @@ import { presentationWarning } from '../../document/diagnostics';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, PlusIcon, SearchIcon } from 'lucide-react';
+import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, SearchIcon } from 'lucide-react';
 import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v98';
 import { useTranslation } from '../../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -11,7 +11,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { CatalogGroup, CatalogItem } from '../../../../presentation/catalog/CatalogItem';
-import { CatalogHeader } from '../../../../presentation/catalog/CatalogHeader';
+import { CatalogAction, CatalogHeader } from '../../../../presentation/catalog/CatalogHeader';
 import { CardMenu } from '../../../../presentation/catalog/CardMenu';
 import { TransferDialog, transferActions, type TransferIntent } from '../../../resources/shared/ResourceTransfer';
 import { CatalogViewSwitch, type CatalogView } from '../../../../presentation/catalog/CatalogControls';
@@ -101,11 +101,8 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
         library.send({ type: 'REFRESH' });
         if (showingWorkspace) globalLibrary.send({ type: 'REFRESH' });
       }}>
-      <Button variant="default" disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
-        onClick={() => library.send({ type: 'CONFIRM', kind: 'create' })}>
-        <PlusIcon className="size-3.5" aria-hidden="true" />
-        <span>{tx('workflows:library.new')}</span>
-      </Button>
+      <CatalogAction label={tx('workflows:library.new')} disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
+        onClick={() => library.send({ type: 'CONFIRM', kind: 'create' })} />
     </CatalogHeader>
     <div className={catalogCss.controls}>
       <div className={catalogCss.controlsLeft}>
@@ -122,7 +119,7 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
     </div>
     {showingWorkspace && catalog && !workspaces.length ? <p className={catalogCss.state}>{tx('workflows:library.no-workspaces')}</p>
       : showingWorkspace && scope.kind === 'user' ? <p className={catalogCss.state} role="status">{tx('workflows:scope.choose-workspace')}</p>
-      : <WorkflowFiles library={library} state={state} scopeLabel={scopeLabel} query={query} view={view} revoked={revoked}
+      : <WorkflowFiles groupLabel={tx(`resources:scope.${tab}`)} library={library} state={state} scopeLabel={scopeLabel} query={query} view={view} revoked={revoked}
         onTransfer={onTransfer} transferDisabled={transferDisabled} />}
     {showingWorkspace && workspace && <section className={catalogCss.scopeGroup} aria-label={tx('resources:scope.inherited')}>
       <WorkflowFiles groupLabel={tx('resources:scope.inherited')} library={globalLibrary} state={globalState} scopeLabel={tx('workflows:scope.global-files')} query={query} view={view}
@@ -137,8 +134,8 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
 
 type StartTransfer = (scope: WorkflowScope['kind'], file: WorkflowFileSummary, operation: TransferIntent['operation']) => void;
 
-function WorkflowFiles({ library, state, scopeLabel, groupLabel = scopeLabel, query, view, revoked, onTransfer, transferDisabled }: {
-  library: WorkflowLibraryActor; state: WorkflowLibrarySnapshot; scopeLabel: string; groupLabel?: string; query: string; view: CatalogView; revoked?: boolean;
+function WorkflowFiles({ library, state, scopeLabel, groupLabel, query, view, revoked, onTransfer, transferDisabled }: {
+  library: WorkflowLibraryActor; state: WorkflowLibrarySnapshot; scopeLabel: string; groupLabel: string; query: string; view: CatalogView; revoked?: boolean;
   onTransfer?: StartTransfer;
   transferDisabled: boolean;
 }) {

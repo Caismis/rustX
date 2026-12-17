@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ListFilterIcon, PlusIcon } from 'lucide-react';
+import { ListFilterIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
 import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v98';
 import type { AppServerClient } from '../../../client/app-server';
@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
-import { CatalogHeader } from '../../../presentation/catalog/CatalogHeader';
+import { CatalogAction, CatalogHeader } from '../../../presentation/catalog/CatalogHeader';
 import { Menu } from '../../../presentation/primitives/Menu';
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
@@ -248,14 +248,15 @@ function PluginInventory({ executionSession, activations, client, visible, read,
     return [row.binding, row.metadata?.name, row.metadata?.version, row.metadata?.description,
       origin && tx(`resources:plugins.origin-${origin}`)].some(value => value?.toLocaleLowerCase().includes(needle));
   });
+  const groupLabel = tx(`resources:scope.${scope}`);
   const groups = new Map<string, typeof matches>();
   for (const row of matches) {
-    const label = row.metadata?.category ?? scopeLabel;
+    const label = row.metadata?.category ?? groupLabel;
     const group = groups.get(label) ?? [];
     group.push(row);
     groups.set(label, group);
   }
-  if (!groups.size) groups.set(scopeLabel, []);
+  if (!groups.size) groups.set(groupLabel, []);
   const open = (id: string) => { setNotice(undefined); setFocus({ scope: targetScope, binding: id }); };
   const actions = (row: typeof rows[number], observed: NonNullable<typeof page>, fromList = false): ComponentProps<typeof PluginActions> => ({
     entry: row, page: observed, details: fromList ? undefined : details, enabled: editable, scope: targetScope, scopeLabel,
@@ -280,20 +281,17 @@ function PluginInventory({ executionSession, activations, client, visible, read,
       <CatalogHeader title={title} titleRef={heading} query={query} onQuery={setQuery}
         refreshLabel={tx('resources:plugins.reload-list')} refreshDisabled={!read || !catalog.connected || catalog.busy || !!activation?.saving}
         onRefresh={() => { setNotice(undefined); catalog.refresh(); }}>
-        <Button variant="default" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
-          <PlusIcon className="size-3.5" aria-hidden="true" />
-          <span>{tx('resources:plugins.import')}</span>
-        </Button>
+        <CatalogAction action="import" label={tx('resources:plugins.import')} disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)} />
       </CatalogHeader>
       <div className={catalogCss.controls}>
         {scopeControls}
         <div className={catalogCss.controlsRight}>
-          <CatalogViewSwitch view={view} onChange={setView} />
           <Menu open={filterOpen} onClose={() => setFilterOpen(false)} autoFocus
             items={(['all', 'enabled', 'disabled'] as const).map(id => ({ id, label: tx(`resources:plugins.${id}`) }))}
             onSelect={id => { setFilter(id); setFilterOpen(false); }}
             anchor={<Button variant={filter === 'all' ? 'ghost' : 'secondary'} size="icon-sm" aria-label={tx('resources:plugins.filter')}
               aria-expanded={filterOpen} aria-haspopup="menu" onClick={() => setFilterOpen(!filterOpen)}><ListFilterIcon /></Button>} />
+          <CatalogViewSwitch view={view} onChange={setView} />
         </div>
       </div>
       <div role="tabpanel" aria-label={tx(`resources:scope.${scope}`)}>

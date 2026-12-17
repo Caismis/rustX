@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertCircleIcon, WebhookIcon, EllipsisIcon, PlusIcon, PencilIcon, CopyIcon, FileTextIcon, Trash2Icon } from 'lucide-react';
+import { AlertCircleIcon, WebhookIcon, EllipsisIcon, PencilIcon, CopyIcon, FileTextIcon, Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from '@/components/ui/menu';
 import { Switch } from '@/components/ui/switch';
@@ -17,7 +17,7 @@ import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmente
 import { CatalogGroup, CatalogItem } from '../../presentation/catalog/CatalogItem';
 import { CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
-import { CatalogHeader } from '../../presentation/catalog/CatalogHeader';
+import { CatalogAction, CatalogHeader } from '../../presentation/catalog/CatalogHeader';
 import { CatalogListSkeleton } from '../../presentation/primitives/Skeleton';
 
 interface Props {
@@ -123,7 +123,7 @@ export function HooksPage({ client, session }: Props) {
     scope === 'user'
       ? { target: { kind: 'user' as const } }
       : { target: { kind: 'workspace' as const, directory: directory! }, execution_session: sessionId };
-  const label = scope === 'user' ? tx('resources:hooks.user') : [tx('resources:scope.workspace'), directory].join(' · ');
+  const label = scope === 'user' ? tx('resources:scope.global') : [tx('resources:scope.workspace'), directory].join(' · ');
   const close = () => setState({ owner });
   const dismiss = () => {
     if (!busy) setState({ owner, editor });
@@ -209,17 +209,14 @@ export function HooksPage({ client, session }: Props) {
               refreshDisabled={!available || busy}
               onRefresh={() => setRefresh((value) => value + 1)}
             >
-              <Button disabled={!rules || busy} onClick={() => setState({ owner, editor: {} })}>
-                <PlusIcon />
-                {tx('resources:hooks.new')}
-              </Button>
+              <CatalogAction label={tx('resources:hooks.new')} disabled={!rules || busy} onClick={() => setState({ owner, editor: {} })} />
             </CatalogHeader>
             {!dialog && feedback}
 
             <div className={catalogCss.controls}>
               <div className={catalogCss.controlsLeft}>
                 <div className={catalogCss.tabs} role="group" aria-label={tx('resources:scope.label')}>
-                  {(['user', 'workspace'] as const).map((value) => (
+                  {(['workspace', 'user'] as const).map((value) => (
                     <button
                       key={value}
                       className={catalogCss.tab}
@@ -228,7 +225,7 @@ export function HooksPage({ client, session }: Props) {
                       aria-pressed={scope === value}
                       onClick={() => setScope(value)}
                     >
-                      {tx(value === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')}
+                      {tx(value === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')}
                     </button>
                   ))}
                 </div>
@@ -288,7 +285,7 @@ export function HooksPage({ client, session }: Props) {
               </Empty>
             ) : (
               <CatalogGroup
-                label={tx(scope === 'user' ? 'resources:hooks.user' : 'resources:scope.workspace')}
+                label={tx(scope === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')}
                 count={filteredRules.length}
                 view={view}
                 empty={null}

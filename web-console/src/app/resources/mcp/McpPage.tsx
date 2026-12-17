@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { CableIcon, MoreHorizontalIcon, SlidersHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
+import { CableIcon, MoreHorizontalIcon, SlidersHorizontalIcon, ShieldIcon } from 'lucide-react';
 import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v98';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { CatalogAction } from '../../../presentation/catalog/CatalogHeader';
 import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
 import { transferActions } from '../shared/ResourceTransfer';
@@ -31,11 +32,7 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   const tx = useTranslation();
   const [menu, setMenu] = useState(false);
   return <div className={mcpCss.actions}>
-    <Button variant="default" disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
-      aria-label={`＋ ${tx('settings:mcp.new')}`}>
-      <PlusIcon className="size-3.5" aria-hidden="true" />
-      <span>{tx('settings:mcp.new')}</span>
-    </Button>
+    <CatalogAction label={`＋ ${tx('settings:mcp.new')}`} disabled={disabled} onClick={() => onFocus({kind:'mcp'})} />
     <Menu open={menu} onClose={() => setMenu(false)} autoFocus
       items={[{id:'import', label:tx('settings:mcp.import'), icon:<IconDownloadOutline16 />}]}
       onSelect={() => { setMenu(false); onFocus({kind:'mcp',mode:'json'}); }}
@@ -132,7 +129,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   if (group && needle && !matches.length) return null;
   return <div data-mcp-page="">
     {document.state !== 'structured' && <CatalogAlert>{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</CatalogAlert>}
-    <CatalogGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
+    <CatalogGroup label={group ?? tx(scope === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')} count={matches.length} view={view}
       empty={<><p className="m-0">{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p className="m-0">{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>
       {matches.map(renderCard)}
     </CatalogGroup>

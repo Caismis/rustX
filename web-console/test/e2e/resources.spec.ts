@@ -337,7 +337,7 @@ test('skill directories copy, move and delete from their exact scopes', async ({
     await expect(page).toHaveTitle(/rustX/);
     const skills = await openResourceModule(page, 'skills', 'Workspace A');
     const global = skills.getByRole('group', {name: 'Available from Global', exact: true});
-    const installed = skills.getByRole('group', {name: 'Installed here', exact: true});
+    const installed = skills.getByRole('group', {name: 'Workspace', exact: true});
     const card = (group: Locator, name: string) => group.getByRole('listitem', {name, exact: true});
     const action = async (row: Locator, name: string) => {
       const menuButton = row.getByRole('button', {name: /^Actions for /});

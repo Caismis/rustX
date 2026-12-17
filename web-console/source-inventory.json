@@ -2188,7 +2188,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "02ebf242b6170fb96d0c91d15cd57f8a91d9416f8401d0408207bccf7f045631"
+      "local_sha256": "91a134fb5ccffd464cf870a9a869b4d96f681be38569f2a7dd5f1a7d91d29b01"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3339,7 +3339,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "541db3adb2db88336fca689c7febd798ec4a244fc0bad8c3a32ed77a0460f61d"
+      "local_sha256": "4249fe12ab3a14b1f94b365d883c99596af7eece30536285c33c940f3a8885bb"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

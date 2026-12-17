@@ -467,7 +467,7 @@ async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents'
     fireEvent.click(screen.getByRole('button', { name: module === 'mcp' ? 'MCP servers' : 'Subagents' }));
   }
   await screen.findByRole('heading', { name: listHeading });
-  const ownGroup = screen.queryByRole('group', { name: module === 'mcp' ? 'Installed' : 'Workspace' });
+  const ownGroup = screen.queryByRole('group', { name: 'Workspace' });
   const owned = ownGroup && within(ownGroup).queryByRole('listitem', { name });
   if (owned) {
     if (module === 'mcp') {

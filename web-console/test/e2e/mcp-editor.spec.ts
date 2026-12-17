@@ -173,8 +173,8 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
   await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp-probe`);
   await openResourceModule(page,'mcp','Global');
   const region=page.getByRole('region',{name:'MCP servers',exact:true});
-  const surface=region.getByRole('group',{name:'Installed',exact:true});
   for (const scope of ['User','Workspace A']) {
+    const surface=region.getByRole('group',{name:scope === 'User' ? 'Global' : 'Workspace',exact:true});
     if(scope !== 'User') {
       await openResourceModule(page,'mcp','Workspace A');
     }

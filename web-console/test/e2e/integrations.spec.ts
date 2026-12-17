@@ -50,7 +50,7 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
     settings=await openResourceModule(page,'mcp','Workspace A');
     const globalMcp = settings.getByRole('group', { name: 'Available from Global', exact: true });
-    const installedMcp = settings.getByRole('group', { name: 'Installed', exact: true });
+    const installedMcp = settings.getByRole('group', { name: 'Workspace', exact: true });
     const globalMcpFile = join(fixture.directory, 'home/rustx/.agents/mcp.toml');
     const workspaceMcpFile = join(fixture.workspaceA, '.agents/mcp.toml');
     await editMcpConnection(globalMcp, 'local-fixture');

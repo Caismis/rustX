@@ -13,8 +13,7 @@ import { useTranslation } from '../../locale/react';
 import { CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
 import { CatalogAlert } from '../../presentation/catalog/CatalogFeedback';
-import { CatalogHeader } from '../../presentation/catalog/CatalogHeader';
-import { PlusIcon } from 'lucide-react';
+import { CatalogAction, CatalogHeader } from '../../presentation/catalog/CatalogHeader';
 import { Button } from '@/components/ui/button';
 import { CatalogListSkeleton, DetailFormSkeleton } from '../../presentation/primitives/Skeleton';
 import { SettingsBackButton, SettingsPageShell } from '../../presentation/settings/SettingsPageShell';
@@ -427,7 +426,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         searchLabel={module === 'mcp' ? tx('settings:mcp.search') : undefined}
         refreshDisabled={!available || busy || transport.connection !== 'connected'} onRefresh={refresh}>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="default" aria-label={tx('resources:subagents.new')} disabled={!editable} onClick={() => setNewAgent({ draft: { inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } } })}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.editor.create')}</span></Button>}
+        {module === 'subagents' && <CatalogAction label={tx('resources:subagents.new')} disabled={!editable} onClick={() => setNewAgent({ draft: { inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } } })} />}
       </CatalogHeader>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
         {!skillFocused && <div className={catalogCss.controls}>

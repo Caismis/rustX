@@ -520,7 +520,7 @@ it('S1-15 global MCP and named Agent cards are reachable from the Workspace and 
   await settingsReady();
   await openSettingsPage('Extensions');
   await openResourceModule('mcp');
-  expect(within(screen.getByRole('group', { name: 'Installed' })).getByRole('listitem', { name: 'local' })).toBeTruthy();
+  expect(within(screen.getByRole('group', { name: 'Workspace' })).getByRole('listitem', { name: 'local' })).toBeTruthy();
   expect(within(screen.getByRole('group',{name:'Available from Global'})).getByRole('listitem',{name:'search'})).toBeTruthy();
   await openSettingsPage('Extensions');
   await openResourceModule('subagents');

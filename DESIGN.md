@@ -84,11 +84,11 @@ Manage plugin-provided skills, MCP servers, subagents, workflows and other bundl
 | Element | Contract at the default text size |
 | --- | --- |
 | Page | Center a 768px content column. Use 32px side gutters and 36px top padding on desktop, 16px and 24px on phones. |
-| Header | Use `CatalogHeader` with one 24/32px semibold title, a 240px search field, Refresh and the available primary action. Allow the controls to wrap. |
-| Scope and filters | Place scope choices and the optional workspace selector on the left. Align filters and the grid/list switch on the right. Leave 32px before results. |
-| Groups | Use a 16/24px semibold heading with a secondary count. Leave 16px before entries and 32px between groups. |
+| Header | Use `CatalogHeader` with one 24/32px semibold title, a 240px search field, Refresh and a short New or Import action where supported. Keep the full resource-specific accessible name. Allow the controls to wrap. |
+| Scope and filters | Place Workspace before Global and the optional workspace selector on the left. Align filters immediately before the grid/list switch on the right. Leave 32px before results. |
+| Groups | Label owned groups Workspace or Global. Preserve inherited and category labels. Use a 16/24px semibold heading with a secondary count. Leave 16px before entries and 32px between groups. |
 | Grid | Use two equal columns with a 40px gap when at least 720px is available. Use one column below that width. List view stays single-column with quiet dividers. |
-| Entry | Use `CatalogItem` without a persistent outer frame. Center a 36px icon tile, leave 12px before the text, then align independent controls at the trailing edge. A typical two-line row is 60px high with 8px between rows. |
+| Entry | Use `CatalogItem` without a persistent outer frame. Center a 36px icon tile with a muted monochrome glyph, leave 12px before the text, then align independent controls at the trailing edge. A typical two-line row is 60px high with 8px between rows. |
 | Text | Use a 14/20px semibold name and a 13/20px secondary summary separated by 4px. Truncate summaries first. Keep diagnostics and recovery actions readable as the row grows. |
 | Details | Open the existing editor or detail from the identity. Keep switches and menus independently focusable. Open hooks in a full-page editor. Show the phase, tool selector and handler on the second line. Keep source details and workspace review in the actions menu. MCP entries show a description or the URL / launch command. Keep just activation and the actions menu at the trailing edge. Open detailed tool availability from that menu. Show workflow paths and timestamps in list view. Keep full technical values reachable on narrow screens. |
 

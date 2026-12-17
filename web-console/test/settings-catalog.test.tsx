@@ -37,7 +37,7 @@ it('scope menu preserves the resource category, and leaving a definition draft t
   fireEvent.click(screen.getByRole('tab',{name:'Workspace'}));
   fireEvent.click(screen.getByRole('button',{name:'Choose Workspace'}));
   fireEvent.click(await screen.findByRole('menuitem',{name:'A'}));
-  await screen.findByRole('group',{name:'Installed'});
+  await screen.findByRole('group',{name:'Workspace'});
   fireEvent.click(screen.getByRole('tab',{name:'Global'}));
   await screen.findByRole('listitem',{name:'search'});
   await openResourceRow('search');

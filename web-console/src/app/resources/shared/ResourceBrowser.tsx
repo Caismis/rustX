@@ -180,7 +180,7 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
       <CatalogListSkeleton label={tx('resources:loading')} />
     ) : (
       <>
-        <CatalogGroup label={tx('resources:scope.owned')} count={owned.length} view={view}
+        <CatalogGroup label={tx(scope === 'user' ? 'resources:scope.global' : 'resources:scope.workspace')} count={owned.length} view={view}
           empty={<p role="status">{tx(needle ? 'resources:no-results' : 'resources:empty')}</p>}>
           {owned.map(renderCard)}
         </CatalogGroup>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MethodResult } from '../../protocol/app-server/v98';
 import { HooksPage } from '../src/app/resources/HooksPage';
 import { cfg3Client } from './cfg3-fixture';
@@ -49,6 +49,9 @@ it('shows an empty User catalog and an unavailable Workspace without issuing a W
   });
   render(<HooksPage client={subject.client} />);
   expect(await screen.findByText('No hooks configured in this scope.')).toBeTruthy();
+  const scopes = within(screen.getByRole('group', { name: 'Resource scope' })).getAllByRole('button');
+  expect(scopes.map(button => button.textContent)).toEqual(['Workspace', 'Global']);
+  expect(screen.getByRole('button', { name: 'New hook' }).textContent).toBe('New');
   const reads = subject.request.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: 'Workspace' }));
   expect(screen.getByText('Hook catalog unavailable for this scope.')).toBeTruthy();
