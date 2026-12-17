@@ -703,3 +703,32 @@ fn plugin_agent_never_replaces_a_standalone_identity() {
     let name = crate::runtime::subagent::SubagentName::parse("plugin_kit__reviewer").unwrap();
     assert_eq!(live.subagents.get(&name).unwrap().description(), "Native");
 }
+
+#[test]
+fn invalid_plugin_graph_does_not_block_sibling_resources() {
+    let f = Fixture::new();
+    let (manager, workspace) = f.request.session_input(&f.host).unwrap();
+    let root = f.host.home_directory.join("rustx/.agents");
+    install_extensions(&root);
+    let path = root.join("plugins/kit/workflows/release.yaml");
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace("to: done", "to: missing"),
+    )
+    .unwrap();
+    configuration(&f, json!({"kit":{"enabled":true}}));
+    let live = manager.resolve_session(&workspace).unwrap();
+    let kit = live.plugin_bindings.enabled().next().unwrap();
+    assert_eq!(kit.descriptor.diagnostics.len(), 3);
+    assert_eq!(kit.descriptor.resources.len(), 2);
+    assert_eq!(live.config.agent.workflows.len(), 0);
+    assert!(
+        live.config
+            .agent
+            .agents
+            .iter()
+            .any(|id| id.as_str() == "plugin_kit__reviewer")
+    );
+}

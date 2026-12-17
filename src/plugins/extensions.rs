@@ -96,17 +96,7 @@ pub(super) fn read(
                 Agent => crate::local_runtime::agent_resources::parse(&contents)
                     .ok()
                     .map(|doc| doc.description),
-                Workflow => WorkflowId::parse(&identity)
-                    .ok()
-                    .and_then(|id| {
-                        crate::local_runtime::workflow_resources::parse_source(
-                            &id,
-                            path,
-                            contents.as_bytes(),
-                        )
-                        .ok()
-                    })
-                    .map(|doc| doc.definition.description),
+                Workflow => workflow_description(&identity, path, &contents),
                 Hook => crate::toml_authoring::parse::<HookFileDocument>(contents.as_bytes())
                     .ok()
                     .and_then(|doc| doc.into_rule(identity.clone()).ok())
@@ -138,4 +128,15 @@ pub(super) fn read(
         }
     }
     result
+}
+
+fn workflow_description(identity: &str, path: &Path, contents: &str) -> Option<String> {
+    let id = WorkflowId::parse(identity).ok()?;
+    let doc =
+        crate::local_runtime::workflow_resources::parse_source(&id, path, contents.as_bytes())
+            .ok()?;
+    let description = doc.definition.description.clone();
+    // Validate the graph before admitting it alongside unrelated resources.
+    crate::runtime::workflow::WorkflowProgram::compile_document(id, "validation", doc).ok()?;
+    Some(description)
 }

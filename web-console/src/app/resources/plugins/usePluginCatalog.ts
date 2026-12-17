@@ -157,7 +157,7 @@ async function reconcileActivations(queue: ActivationQueue, failures: Activation
     }
     failures.delete(id);
     queue.saved.set(id, row.item.desired_enabled);
-    queue.pending.set(id, { ...intent, authored: { ...row.item.authored, enabled: intent.authored.enabled,
+    queue.pending.set(id, { ...intent, authored: { disabled_resources: row.item.disabled_resources, ...row.item.authored, enabled: intent.authored.enabled,
       reference: row.item.authored?.reference ?? intent.authored.reference } });
   }
   return page.document_revision;

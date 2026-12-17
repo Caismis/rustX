@@ -37,15 +37,15 @@ const installed: PluginInventoryEntry = {
   effective_ref: reference, authored: { enabled: true }, shadowed_scopes: [], skill_count: 1, mcp_count: 1, diagnostics: [],
 };
 const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?: Promise<void>, second = false,
-  delays?: { reply?: Promise<void>; refresh?: Promise<void> }, initial = installed) => {
+  delays?: { reply?: Promise<void>; refresh?: Promise<void> }, initial = installed, exposure: SourcePolicyDocument['exposure'] = 'direct', selected = true) => {
   let entry: PluginInventoryEntry | undefined = globalEnabled ? initial : {
     ...installed, authored: undefined, effective_ref: undefined, owner: undefined,
     relationship: 'unbound', desired_enabled: false,
   };
   let other = { ...installed, binding: 'drawing', metadata: { name: 'Drawing' } };
   let revision = 1;
-  let selection: SourcePolicyDocument | null = { exposure: 'direct', selection: ['measure'] };
-  let skillSelected = true;
+  let selection: SourcePolicyDocument | null = { exposure, selection: ['measure'] };
+  let skillSelected = selected;
   let authored: PluginInventoryEntry['authored'];
   const subject = cfg3Client(async op => {
     if (op.method === 'plugin/list' && revision > 1) await delays?.refresh;
@@ -459,4 +459,33 @@ it('keeps per-resource overrides across package switches on the list', async () 
   fireEvent.click(button('Disable globally · CAD helper'));
   await waitFor(() => expect(request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []).at(-1))
     .toMatchObject({ mutation: { mutation: { authored: { enabled: false, disabled_resources: ['agent:agent','hook:hook','workflow:workflow'] } } } }));
+});
+
+it('restores Code Mode and exact tool selection when toggling an MCP server', async () => {
+  const { request } = await open(true, undefined, undefined, false, undefined, installed, 'code_mode');
+  await detail();
+  const toggle = () => screen.getByRole('switch', { name: 'tools' });
+  for (const checked of ['false', 'true']) {
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe(checked));
+  }
+  const writes = request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params.mutation] : []);
+  expect(writes).toMatchObject(['disabled', 'code_mode'].map(exposure => ({
+    mutation: { authored: { exposure, selection: ['measure'] } },
+  })));
+});
+
+it('enables a skill excluded by both package and exact selection in one click', async () => {
+  const { request } = await open(true, undefined, undefined, false, undefined, {
+    ...installed, authored: { enabled: true, disabled_resources: ['skill:check'] },
+  }, 'direct', false);
+  await detail();
+  const toggle = () => screen.getByRole('switch', { name: 'cad:check' });
+  fireEvent.click(toggle());
+  await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+  const writes = request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
+  expect(writes).toMatchObject([
+    { expected_revision: 'doc-1', mutation: { mutation: { authored: { disabled_resources: [] } } } },
+    { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_skill_selected', selected: true } } },
+  ]);
 });

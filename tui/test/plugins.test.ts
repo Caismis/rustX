@@ -175,3 +175,19 @@ test('a delayed inventory cannot replace the current scope', async t => {
   h.transport.respond(old.id, h.inventory({target:{kind:'user'},limit:32})); await turn();
   assert.match(h.screen(), /Plugins · Workspace/); assert.match(h.screen(), /client · \/work\/project/);
 });
+
+test('Workspace disable keeps inherited resource exclusions and source', async t => {
+  const h = await openPanel(t);
+  delete h.entry.installation;
+  h.entry.effective_ref = reference;
+  h.entry.relationship = 'inherited';
+  h.entry.disabled_resources = ['hook:check'];
+  h.key('\t'); await turn(); await h.details();
+  await h.action('Disable in Workspace');
+  const write = await h.transport.nextPending('configuration/sourceWrite');
+  assert.equal(write.method, 'configuration/sourceWrite');
+  assert.deepEqual(write.params.mutation, {
+    kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad',
+      authored: { enabled: false, reference: { scope: 'user', binding: 'cad' }, disabled_resources: ['hook:check'] } },
+  });
+});

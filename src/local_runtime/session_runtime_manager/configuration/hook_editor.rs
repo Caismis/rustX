@@ -190,12 +190,13 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(
+        assert_eq!(
             manager
                 .hook_catalog(target, Some(endpoint), None)
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
         assert!(root.join("hooks/gate.toml").exists());
     }

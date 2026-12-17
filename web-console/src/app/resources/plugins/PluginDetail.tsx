@@ -22,7 +22,7 @@ import { SourcePolicyFields } from '../shared/SourcePolicyFields';
 import type { PluginSourceMutation } from '../../../../shared/workspaces/host';
 
 type ConfigEdit = Extract<PluginSourceMutation, { kind: 'config' }>['mutation'];
-type Edit = (mutation: ConfigEdit) => Promise<boolean>;
+type Edit = (mutation: ConfigEdit, followUp?: ConfigEdit) => Promise<boolean>;
 type Mcp = Extract<PluginComponent, { kind: 'mcp' }>;
 type Tool = Extract<PluginComponent, { kind: 'tool' }>;
 const actionRow = 'flex flex-wrap items-center gap-2';
@@ -152,7 +152,7 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
   const title = entry.metadata?.name ?? entry.binding;
   const canEdit = enabled && !!page.document_revision && entry.desired_enabled && !!entry.effective_ref;
   const disabled = new Set(entry.authored?.disabled_resources ?? entry.disabled_resources);
-  const setResource = (key: string, checked: boolean) => {
+  const setResource = (key: string, checked: boolean, followUp?: ConfigEdit) => {
     const next = new Set(disabled);
     if (checked) next.delete(key);
     else next.add(key);
@@ -160,7 +160,7 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
     const reference = entry.authored?.reference ?? (source && source.scope !== scope
       ? { scope: source.scope, binding: source.binding } : undefined);
     void edit({ unit: 'plugin_package', binding: entry.binding,
-      authored: { ...entry.authored, enabled: true, reference, disabled_resources: [...next].sort() } });
+      authored: { ...entry.authored, enabled: true, reference, disabled_resources: [...next].sort() } }, followUp);
   };
   const components = details?.flatMap(row => row.kind === 'component' ? [row.item] : []) ?? [];
   const diagnostics = details?.flatMap(row => row.kind === 'diagnostic' ? [row.item] : []) ?? entry.diagnostics;
@@ -182,8 +182,11 @@ export function PluginDetail({ client, executionSession, actions, back, toolCata
           const key = `skill:${skill.raw_name}`;
           const exact = page.skill_selection_mode === 'exact';
           const checked = !disabled.has(key) && skill.selected === true;
-          const change = (value: boolean) => exact && !disabled.has(key)
-            ? void edit({ unit: 'plugin_skill_selected', name: skill.name, selected: value }) : setResource(key, value);
+          const change = (value: boolean) => {
+            const membership = { unit: 'plugin_skill_selected' as const, name: skill.name, selected: value };
+            if (exact && !disabled.has(key)) void edit(membership);
+            else setResource(key, value, exact && value && !skill.selected ? membership : undefined);
+          };
           const locked = !canEdit || skill.selected == null;
           return <CatalogItem key={key} disabled={locked} onOpen={() => change(!checked)} name={skill.raw_name} icon={<BookOpenIcon />} description={skill.description}
             controls={<Switch aria-label={skill.name} checked={checked} disabled={locked} onCheckedChange={change} />} />;
@@ -231,13 +234,17 @@ function PluginMcp({ entry, server, tools, scope, enabled, edit, toolCatalog }: 
   const permissions = (name?: string) => <PluginPermissions key={JSON.stringify(name ? policy?.tools?.[name] : policy?.permissions)}
     enabled={enabled && !!entry.authored} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
     save={permissions => edit({ unit: 'plugin_mcp_policy', binding: entry.binding, raw_server: server.raw_server, raw_tool: name, permissions })} />;
+  const previousExposure = useRef<'direct' | 'code_mode'>('direct');
   const selected = server.selection && server.selection.exposure !== 'disabled';
   return <CatalogItem name={server.raw_server} description={tx(`resources:plugins.transport-${server.transport}`)}
     icon={<CatalogIcon icons={listing.status === 'ready' ? listing.value.server?.icons : undefined} fallback={<WrenchIcon />} />}
     diagnostic={server.preparation_diagnostic ?? undefined}
     controls={<Switch aria-label={server.raw_server} checked={!!selected} disabled={!enabled}
-      onCheckedChange={checked => void edit({ unit: 'source_tools', id: server.id,
-        authored: { selection: 'all', ...server.selection, exposure: checked ? 'direct' : 'disabled' } })} />}
+      onCheckedChange={checked => {
+        if (!checked) previousExposure.current = server.selection?.exposure === 'code_mode' ? 'code_mode' : 'direct';
+        void edit({ unit: 'source_tools', id: server.id,
+          authored: { selection: 'all', ...server.selection, exposure: checked ? previousExposure.current : 'disabled' } });
+      }} />}
     disclosure={{ label: server.raw_server, content: <CatalogPanel><div className="grid gap-3">
     <p className={catalogCss.muted}><span>{tx(`resources:plugins.preparation-${server.preparation}`)}</span> · {tx(`resources:plugins.${server.runs_on === 'server' ? 'server' : 'execution-client'}`)}</p>
     {permissions()}

@@ -191,7 +191,7 @@ function PluginInventory({ executionSession, activations, client, visible, read,
     }
     throw new Error(tx('resources:scope.unavailable'));
   };
-  const send = (mutation: PluginSourceMutation, revision: string, current: () => boolean) => {
+  const send = (mutation: PluginSourceMutation, revision: string, current: () => boolean, followUp?: PluginSourceMutation) => {
     if (mutation.kind !== 'config' || !page || page.target.kind === 'session' || !read) return dispatch(mutation, revision, current);
     const target = page.target;
     return writeMembership(client, target, 'plugin', revision, async () => {
@@ -201,12 +201,15 @@ function PluginInventory({ executionSession, activations, client, visible, read,
         throw new Error(tx('resources:scope.unavailable'));
       }
       return fresh.document_revision;
-    }, expected => dispatch(mutation, expected, current));
+    }, async expected => {
+      const receipt = await dispatch(mutation, expected, current);
+      return followUp && current() ? dispatch(followUp, receipt.revision, current) : receipt;
+    });
   };
-  const write = (mutation: PluginSourceMutation, after: (diagnostics: PluginDiagnostic[]) => void) => {
+  const write = (mutation: PluginSourceMutation, after: (diagnostics: PluginDiagnostic[]) => void, followUp?: PluginSourceMutation) => {
     const revision = mutation.kind === 'config' ? page?.document_revision : page?.directory_revision;
     if (!page || !revision) return Promise.resolve(false);
-    return catalog.run(current => send(mutation, revision, current), receipt => after(receipt.diagnostics ?? []));
+    return catalog.run(current => send(mutation, revision, current, followUp), receipt => after(receipt.diagnostics ?? []));
   };
   const directory = (operation: PluginDirectoryOperation, after: (diagnostics: PluginDiagnostic[]) => void) => write({ kind: 'plugin_directory', operation }, after);
   const refresh = (binding: string, expected_revision: string, force: boolean) => {
@@ -261,7 +264,7 @@ function PluginInventory({ executionSession, activations, client, visible, read,
       setNotice(undefined);
       if (observed.document_revision) void activations.enqueue(mutation, row.desired_enabled, acknowledged ?? observed.document_revision, send, !!pending);
     },
-    edit: mutation => write({ kind: 'config', mutation }, () => setNotice('saved')),
+    edit: (mutation, followUp) => write({ kind: 'config', mutation }, () => setNotice('saved'), followUp && { kind: 'config', mutation: followUp }),
     refresh: force => { if (row.refresh_revision) refresh(row.binding, row.refresh_revision, force); },
     remove: () => row.installation_revision ? directory({ kind: 'remove', binding: row.binding, expected_installation: row.installation_revision }, () => {
       setNotice('removed'); back();

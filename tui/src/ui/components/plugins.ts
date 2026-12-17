@@ -179,15 +179,22 @@ export class PluginPanel implements PopupContent {
     const choices: Choice[] = [];
     const add = (label: string, choose: () => void) => choices.push({ label, choose });
     if (this.#scope === 'session' ? page.session?.session_id === this.#options.session?.sessionId : page.document_revision) {
+      const inherited = this.#scope === 'workspace' && entry.effective_ref?.source.scope === 'user'
+        ? { scope: entry.effective_ref.source.scope, binding: entry.effective_ref.source.binding } : undefined;
+      const settings = {
+        ...(entry.disabled_resources?.length && { disabled_resources: entry.disabled_resources }),
+        ...(inherited && { reference: inherited }),
+        ...entry.authored,
+      };
       if (this.#scope !== 'session') {
         const user = this.#scope === 'workspace' && inventory.references.find(ref => ref.source.scope === 'user');
-        const reference = entry.authored?.reference ?? (!entry.installation && user
+        const reference = settings.reference ?? (!entry.installation && user
           ? { scope: user.source.scope, binding: user.source.binding } : undefined);
         if (entry.installation || reference) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding,
-          authored: { ...entry.authored, enabled: true, ...(reference && { reference }) } }));
+          authored: { ...settings, enabled: true, ...(reference && { reference }) } }));
       }
       for (const ref of inventory.references) add(`Bind in ${scope} · ${referenceLabel(ref)}`, () => this.#bind(ref));
-      add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: {...entry.authored, enabled: false}}));
+      add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: {...settings, enabled: false}}));
       if (entry.local_override || entry.authored) add(`Restore inheritance in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit(null) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: null}));
     }
     if (entry.refresh_revision) for (const force of [false, true]) add(`${force ? 'Force reload' : 'Check version'} in ${scope}`, () => {
