@@ -56,12 +56,9 @@ function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools,
   );
   const fields = (
       <section className="grid gap-2 min-w-0" aria-label={tx('resources:mcp.availability')} aria-busy={saving}>
-        {serverPage && <div className="grid gap-1">
-          <div className={mcpCss.permissionHeading}>
-            <h3 className={mcpCss.permissionTitle}>{tx('resources:mcp.access')}</h3>
-            <span className={mcpCss.hintCls}>{tx('resources:mcp.auto-save')}</span>
-          </div>
-          <p className={mcpCss.hintCls}>{tx('resources:mcp.availability-help')}</p>
+        {serverPage && <div className={mcpCss.permissionHeading}>
+          <h3 className={mcpCss.permissionTitle}>{tx('resources:mcp.access')}</h3>
+          <span className={mcpCss.hintCls}>{tx('resources:mcp.auto-save')}</span>
         </div>}
         {(!serverPage || scope === 'workspace') && <p className="m-0 text-xs text-muted-foreground">
           {scopeLabel(definitionOwner)} · {inheritance ? tx('resources:source-policy.inherits') : authored

@@ -44,7 +44,7 @@ export function SourcePolicyFields({ name, agent, value: authored, change, disab
     : tx('resources:source-policy.exact-count', { count: value.selection.length });
   const catalogActions = catalog && <div className="flex min-w-0 flex-wrap items-center gap-2">
     {listed && <CatalogIcon icons={listed.server?.icons} />}
-    {listing.status !== 'idle' && <span role="status" className="text-xs text-muted-foreground">
+    {listing.status !== 'idle' && <span role="status" className={listed?.tools.length && !failed && listing.status === 'ready' ? 'sr-only' : 'text-xs text-muted-foreground'}>
       {tx(listing.status === 'loading' ? 'resources:subagents.loading-mcp-tools'
         : failed ? 'resources:subagents.mcp-tools-failed'
           : listed?.tools.length ? 'resources:source-policy.catalog-listed' : 'resources:subagents.mcp-empty')}

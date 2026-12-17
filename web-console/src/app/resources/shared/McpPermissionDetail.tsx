@@ -49,7 +49,6 @@ export function McpPermissionDetail({
           <h3 className={mcpCss.permissionTitle}>{tx('resources:mcp.approval-rules')}</h3>
           <span className={mcpCss.hintCls}>{tx('resources:mcp.save-manually')}</span>
         </div>
-        <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-help')}</p>
         {mcp.state === 'structured' && authored ? <UnitForm<McpWrite>
           embedded={embedded}
           title={tx('resources:mcp.permissions')}
