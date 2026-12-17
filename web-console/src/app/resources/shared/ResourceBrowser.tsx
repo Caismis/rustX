@@ -17,7 +17,6 @@ import { ResourceAvailability, SkillSelectionPolicy } from './ResourceAvailabili
 import { CatalogItem, CatalogGroup } from '../../../presentation/catalog/CatalogItem';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { transferActions } from './ResourceTransfer';
-import { PluginProvenanceLink } from '../plugins/PluginProvenanceLink';
 import type { PluginFocus } from '../types';
 
 const userTarget = { kind: 'user' } as const;
@@ -86,6 +85,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   const needle = query.trim().toLocaleLowerCase();
   const matches = [...entries.values()].filter(row => {
     const skill = descriptors.get(rowKey(row.owner, row.name));
+    if (row.plugin || skill?.provenance.plugin) return false;
     return [row.name, row.path, skill?.catalog.description, skill?.display?.authored.display_name, skill?.display?.authored.short_description]
       .some(value => value?.toLocaleLowerCase().includes(needle));
   });
@@ -98,8 +98,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
     const display = skill?.display;
     const operationRevision = skill?.operation_revision;
     const name = display?.authored.display_name ?? row.name;
-    const plugin = skill?.provenance.plugin ?? row.plugin;
-    const items: CardMenuItems = !canEditCatalog || plugin ? [] : [
+    const items: CardMenuItems = !canEditCatalog ? [] : [
       ...(display?.revision ? [{ id: 'edit', label: tx('resources:skills.edit-display'), icon: <IconEditOutline16 /> }] : []),
       ...(operationRevision && onTransfer ? transferActions(tx, row.owner, transferDisabled || !effective || !!effective.error
         || effective.pending || !global || !!global.error || global.pending) : []),
@@ -122,8 +121,7 @@ export function ResourceBrowser({ active, client, source: observedSource, target
             onTransfer(row.owner, row.name, operationRevision, id === 'copy-scope' ? 'copy' : 'move', taken);
           }
         }} />}
-      {plugin && <PluginProvenanceLink provenance={plugin} open={openPlugin} />}
-      {!plugin && source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
+      {source && revision !== undefined && selectable.has(key) && skill?.disable_model_invocation === false
         && <ResourceAvailability family="skill" name={row.name} valid={row.valid} source={source} scope={scope} revision={revision}
           skillNames={skillNames} skillEnabledByDefault={skill.enabled_by_default} />}</>} />;
   };

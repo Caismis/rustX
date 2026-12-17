@@ -11954,6 +11954,23 @@
           "type": "object",
           "properties": {
             "result": {
+              "$ref": "#/$defs/OauthResult"
+            },
+            "type": {
+              "type": "string",
+              "const": "mcp_oauth"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
               "$ref": "#/$defs/McpProbeResult"
             },
             "type": {
@@ -33120,6 +33137,23 @@
       "description": "Secret-field presence is retained even for empty tables, so project authority\ncannot be widened by replacing an authored empty table with a default map.",
       "type": "object",
       "properties": {
+        "auth": {
+          "description": "HTTP authentication. Never contains a raw credential.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAuth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sensitive_env": {
           "type": [
             "object",
@@ -33210,6 +33244,44 @@
       },
       "additionalProperties": false
     },
+    "McpAuth": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/EnvironmentReference"
+            },
+            "kind": {
+              "type": "string",
+              "const": "bearer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "grant": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "oauth"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "grant"
+          ]
+        }
+      ]
+    },
     "McpTransportType": {
       "description": "The transport an `mcpServers` entry selects explicitly.",
       "oneOf": [
@@ -33242,6 +33314,200 @@
         }
       },
       "additionalProperties": false
+    },
+    "OauthResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "flow": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "login"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "url",
+            "flow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connected"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disconnected"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revocation_unavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storage_unavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storage_corrupt"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "storage_write_failed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "invalid_redirect"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "received"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unsupported"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "client_required"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "denied"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "expired"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "McpProbeResult": {
       "type": "object",
@@ -43950,6 +44216,48 @@
           ]
         },
         {
+          "description": "Browser authorization and local credential management.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "mcp/oauth"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/McpServerId"
+                },
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "grant": {
+                  "type": "string"
+                },
+                "action": {
+                  "$ref": "#/$defs/OauthAction"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "target",
+                "url",
+                "grant",
+                "action"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Finite configuration connectivity check; never an Agent connection.",
           "type": "object",
           "properties": {
@@ -45999,6 +46307,116 @@
       "additionalProperties": false,
       "required": [
         "user_revision"
+      ]
+    },
+    "OauthAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "begin"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "redirect": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "redirect"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "flow",
+            "redirect"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "finish"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "flow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "flow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disconnect"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
       ]
     },
     "WorkflowModelChoicesQuery": {

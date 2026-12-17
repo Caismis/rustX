@@ -52,6 +52,10 @@ struct PrefetchedPython {
 }
 
 impl SessionRuntimeManager {
+    pub(crate) fn mcp_home(&self) -> &std::path::Path {
+        &self.configuration.sources.home_directory
+    }
+
     pub(super) fn prepare_runtime_catalog_observer(
         &self,
         resident: &std::sync::Arc<super::ResidentRuntime>,
@@ -1535,6 +1539,14 @@ impl SessionRuntimeManager {
                     && candidate.as_deref() != bytes
                 {
                     owner.configuration.invalidate_mcp_catalog(&target, id);
+                    crate::mcp_oauth::retire_changed(
+                        owner.mcp_home(),
+                        id,
+                        bytes,
+                        candidate.as_deref(),
+                        Some(&endpoint),
+                    )
+                    .map_err(|_| SettingsError::Committed)?;
                 }
                 if authors_config && write.is_ok() {
                     owner.configuration.repair_bound_source(&endpoint);

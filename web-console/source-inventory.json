@@ -2026,15 +2026,18 @@
       "retained_dependencies": [
         "../../../../../protocol/app-server/v97",
         "../../../locale/react",
-        "../../../presentation/catalog/CatalogItem",
+        "../../../presentation/primitives/Modal",
         "../../settings/capability",
         "../../settings/forms/ConfigUnavailable",
         "../../settings/forms/bridge",
         "../../settings/projection",
         "../../tool-catalog",
+        "../mcp/mcpCss",
         "./ResourceAvailability",
         "./SourcePolicyFields",
-        "@/components/ui/button"
+        "@/components/ui/button",
+        "@/components/ui/switch",
+        "react"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
@@ -2075,7 +2078,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "820d076cb622ca9abefb650c0803b27f7af402d62e4f8b92ce8a81024cc21462"
+      "local_sha256": "4b44455614f50a88e87da10f33250f2a2f403701f66f254d0f5ab8f6590f11fc"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2107,7 +2110,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "489e9b69bfa736c3aa1ac58d78abd1d94127c0fc37a6f775c3cddfdfd3beaedf"
+      "local_sha256": "c7bb3cf88bba26f9a6fda03c644f98613bff8a06c4b2cc7efb8bc0a9e2c80f80"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -3337,7 +3340,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "b451ede0ab716879566cc2646baa58bb45297f9f4a245cd7dd7416556015b6e7"
+      "local_sha256": "ef2bb68a6c403c444cc7e039c12290f06180f25bb3a24a33ff075ce42084edac"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

@@ -74,7 +74,8 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect(await listRequests(page)).toHaveLength(1);
   await back.click();
-  await surface.getByRole('button', { name: 'Permissions notes', exact: true }).click();
+  await surface.getByRole('button', { name: 'Actions for notes', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Permissions', exact: true }).click();
   await expect(surface.getByRole('tab', { name: 'Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await listRequests(page)).toHaveLength(1);
   await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
@@ -217,4 +218,25 @@ test('MCP tool rules survive reopening, rebase after server edits, and restore i
   expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('tool-approvals-narrow.png') });
   expect(errors).toEqual([]);
+});
+
+test('MCP permissions separate automatic access changes from saved approvals', async ({ page }) => {
+  await page.goto(fixture);
+  const surface = await openResourceModule(page, 'mcp', 'Global');
+  await editMcpConnection(surface, 'notes');
+  const remove = surface.getByRole('button', { name: 'Remove MCP notes' });
+  await expect(remove).toBeVisible();
+  await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
+  await expect(remove).toBeHidden();
+  const panel = surface.getByRole('tabpanel', { name: 'Permissions' });
+  await expect(panel.getByText('Saved automatically')).toBeVisible();
+  await expect(panel.getByText('Save to apply')).toBeVisible();
+  const raw = panel.getByLabel('Raw tool name');
+  await panel.getByRole('button', { name: 'Tool selection for notes' }).click();
+  await expect(raw).toBeHidden();
+  await panel.getByText('Enter a tool name manually').click();
+  await expect(raw).toBeVisible();
+  await expect(listRequests(page)).resolves.toHaveLength(0);
+  await surface.getByRole('tab', { name: 'Connection', exact: true }).click();
+  await expect(remove).toBeVisible();
 });

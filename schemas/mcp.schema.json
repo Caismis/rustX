@@ -5,6 +5,44 @@
       "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$",
       "type": "string"
     },
+    "McpAuth": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "bearer",
+              "type": "string"
+            },
+            "token": {
+              "$ref": "#/$defs/EnvironmentReference"
+            }
+          },
+          "required": [
+            "kind",
+            "token"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "grant": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "oauth",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "McpAuthoring": {
       "additionalProperties": false,
       "description": "Secret-field presence is retained even for empty tables, so project authority\ncannot be widened by replacing an authored empty table with a default map.",
@@ -16,12 +54,25 @@
           },
           "type": "array"
         },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAuth"
+            }
+          ],
+          "description": "HTTP authentication. Never contains a raw credential."
+        },
         "command": {
           "type": [
             "string"
           ]
         },
         "cwd": {
+          "type": [
+            "string"
+          ]
+        },
+        "description": {
           "type": [
             "string"
           ]

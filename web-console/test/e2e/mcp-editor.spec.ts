@@ -57,21 +57,15 @@ test('MCP Back guards unsaved JSON and footer Cancel resets the JSON and form to
   await expect(surface.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await surface.getByRole('button', { name: 'Form', exact: true }).click();
   await expect(surface.getByLabel('Command', { exact: true })).toHaveValue('initial');
-  const references = surface.getByLabel('Environment variables (JSON)', { exact: true });
-  await surface.getByText('Environment references (optional)', { exact: true }).click();
-  // CodeMirror owns its selection: select-all + insertText lands the staged value.
-  await references.press('ControlOrMeta+a');
-  await page.keyboard.insertText('{unfinished');
-  await expect(references).toHaveText('{unfinished', { useInnerText: true });
+  await surface.getByRole('button', {name:'Add variable'}).click();
+  await surface.getByLabel('Variable name').fill('TOKEN');
+  await surface.getByLabel('Environment reference').fill('invalid');
   await expect(surface.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
   await surface.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await surface.getByText('Environment references (optional)', { exact: true }).click();
-  const referenceEditor = surface.locator('[data-json-editor]').filter({ has: page.getByRole('textbox', { name: 'Environment variables (JSON)', exact: true }) });
-  await expect(referenceEditor).toHaveAttribute('data-empty', 'true');
-  await expect(references).toHaveAttribute('aria-invalid', 'false');
+  await expect(surface.getByLabel('Environment reference')).toHaveCount(0);
 });
 
-for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON and save at ${width}px`, async ({ page }) => {
+for (const width of [1440, 390]) test(`MCP compact creation form, reference rows and save at ${width}px`, async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({width,height:1000});
@@ -89,34 +83,30 @@ for (const width of [1440, 390]) test(`MCP compact creation form, reference JSON
   await expect(form.getByLabel('Command',{exact:true})).toHaveCSS('font-size','13px');
   await expect(form.getByRole('button',{name:'Add Arguments'})).toHaveCount(0);
   await expect(form.getByText(/New User definition|Empty list/)).toHaveCount(0);
-  const type=await form.getByRole('combobox',{name:'Type',exact:true}).boundingBox();
+  const type=await form.getByRole('group',{name:'Connection type',exact:true}).boundingBox();
   expect(type!.width).toBeLessThanOrEqual(240);
   if (width===1440) {
-    expect((await form.getByLabel('Name',{exact:true}).locator('xpath=ancestor::*[@data-slot="input-control"]').boundingBox())!.width).toBe(240);
+    expect((await form.getByLabel('Name',{exact:true}).locator('xpath=ancestor::*[@data-slot="input-control"]').boundingBox())!.width).toBe(640);
     expect((await form.boundingBox())!.height).toBeLessThan(480);
   }
-  await expect(form.getByLabel('Environment variables (JSON)',{exact:true})).toBeHidden();
+  await expect(form.getByLabel('Environment reference',{exact:true})).toBeHidden();
   await expect(form.getByLabel('Working directory')).toHaveCount(0);
   await page.screenshot({path:`/tmp/rustx-mcp-compact-${width}.png`});
   await form.getByLabel('Command',{exact:true}).fill('npx');
   await form.getByLabel('Name',{exact:true}).fill('browser-compact');
   await expect(form.getByLabel('Command',{exact:true})).toHaveValue('npx');
   await form.getByLabel('Arguments (space-separated)',{exact:true}).fill('-y server --directory "/a b" ""');
-  await form.getByText('Environment references (optional)',{exact:true}).click();
-  const references=form.getByLabel('Environment variables (JSON)',{exact:true});
-  const referenceEditor=form.locator('[data-json-editor]').filter({has:page.getByRole('textbox',{name:'Environment variables (JSON)',exact:true})});
-  await expect(referenceEditor.locator('.cm-gutters')).toHaveCount(0);
-  await expect(referenceEditor.getByRole('button',{name:'Format JSON: Environment variables (JSON)',exact:true})).toBeHidden();
-  await references.fill('{broken');
+  await form.getByRole('button',{name:'Add variable'}).click();
+  await form.getByLabel('Variable name').fill('TOKEN');
+  const references=form.getByLabel('Environment reference',{exact:true});
+  await references.fill('literal');
   const saveButton=page.getByRole('button',{name:'Save',exact:true});
   await expect(saveButton).toBeEnabled();
   await saveButton.scrollIntoViewIfNeeded();
   await expect(saveButton).toBeInViewport({ratio:1});
   await expect(references).toHaveAttribute('aria-invalid','true');
-  await expect(form.locator('.cm-lintRange-error')).not.toHaveCount(0);
-  await references.fill('{"TOKEN":"$TOKEN"}');
-  await form.getByLabel('Command',{exact:true}).click();
-  await expect(references).toHaveText('{\n  "TOKEN": "$TOKEN"\n}',{useInnerText:true});
+  await references.fill('$TOKEN');
+  await expect(references).toHaveAttribute('aria-invalid','false');
   await page.getByRole('button',{name:'Save',exact:true}).click();
   await expect(page.getByRole('listitem',{name:'browser-compact'})).toBeVisible();
   await page.getByRole('button',{name:'MCP browser-compact',exact:true}).click();
@@ -159,12 +149,15 @@ test('Chinese MCP reference states contain only the intended controls', async ({
   await expect(form.getByLabel('名称',{exact:true})).toBeVisible();
   await expect(form.getByText(/高级选项|工作目录|保留现有|空列表|新建 用户 定义/)).toHaveCount(0);
   await surface.screenshot({path:'/tmp/rustx-mcp-form-zh.png'});
-  await form.getByText('环境变量引用（可选）',{exact:true}).click();
-  await expect(form.getByLabel('环境变量（JSON）',{exact:true})).toBeVisible();
+  await form.getByText('添加环境变量',{exact:true}).click();
+  await expect(form.getByLabel('环境变量引用',{exact:true})).toBeVisible();
   await surface.screenshot({path:'/tmp/rustx-mcp-env-zh.png'});
+  await form.getByLabel('变量名').fill('TOKEN');
+  await form.getByLabel('环境变量引用').fill('$TOKEN');
+  await form.getByRole('button',{name:'删除'}).click();
   await page.getByRole('button',{name:'JSON',exact:true}).click();
   await expect(form.getByLabel('名称',{exact:true})).toHaveCount(0);
-  await expect(form.getByLabel('完整配置',{exact:true})).toHaveText(JSON.stringify({'my-mcp-server':{type:'stdio',command:'',args:[]}},null,2), {useInnerText:true});
+  await expect(form.getByLabel('完整配置',{exact:true})).toHaveText(JSON.stringify({'my-mcp-server':{type:'stdio',command:'',args:[],sensitive_env:{}}},null,2), {useInnerText:true});
   await surface.screenshot({path:'/tmp/rustx-mcp-json-zh.png'});
   await surface.getByRole('button',{name:'MCP 服务器',exact:true}).click();
   const guardDialog=page.getByRole('dialog');
@@ -189,12 +182,16 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
     if (scope === 'Workspace A') {
       for (const name of ['exa','broken']) {
         await expect(inherited.getByRole('listitem',{name,exact:true}).locator('[data-status]')).toHaveAttribute('data-status','unknown');
-        await expect(inherited.getByRole('button',{name:`Test connection ${name}`,exact:true})).toBeDisabled();
+        await inherited.getByRole('button',{name:`Actions for ${name}`,exact:true}).click();
+        await expect(page.getByRole('menuitem',{name:'Test connection'})).toHaveCount(0);
+        await page.keyboard.press('Escape');
       }
     }
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveAttribute('data-status','unknown');
-    await surface.getByRole('button',{name:'Test connection exa',exact:true}).click();
-    await surface.getByRole('button',{name:'Test connection broken',exact:true}).click();
+    for (const name of ['exa', 'broken']) {
+      await surface.getByRole('button',{name:`Actions for ${name}`,exact:true}).click();
+      await page.getByRole('menuitem',{name:'Test connection'}).click();
+    }
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveAttribute('data-status','reachable');
     await expect(surface.getByRole('listitem',{name:'broken'}).locator('[data-status]')).toHaveAttribute('data-status','connection_failed');
     await expect(surface.getByRole('listitem',{name:'exa'}).locator('[data-status]')).toHaveCSS('background-color',await page.locator('body').evaluate(el=>{
@@ -214,4 +211,86 @@ for (const width of [1440, 390]) test(`MCP connectivity indicators match across 
   await region.screenshot({path:`/tmp/rustx-mcp-probes-${width}.png`});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect(errors).toEqual([]);
+});
+
+test('MCP card shows the saved description, falls back to its URL and keeps policy off the row', async ({page}) => {
+  await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp`);
+  const surface = await openResourceModule(page, 'mcp', 'Global');
+  await surface.getByRole('button', { name: '＋ New MCP server' }).click();
+  await surface.getByLabel('Name', { exact: true }).fill('docs');
+  const description = surface.getByLabel('Description (optional)', { exact: true });
+  await description.fill('Browse documentation');
+  await surface.getByRole('button', { name: 'URL', exact: true }).click();
+  const url = 'https://example.com/mcp';
+  await surface.getByLabel('URL', { exact: true }).fill(url);
+  const save = surface.getByRole('button', { name: 'Save', exact: true });
+  await save.click();
+  const row = surface.getByRole('listitem', { name: 'docs' });
+  await expect(row).toContainText('Browse documentation');
+  await expect(row).not.toContainText(url);
+  await expect(row.getByRole('switch')).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(2);
+  await row.getByRole('button', { name: 'Actions for docs' }).click();
+  await page.getByRole('menuitem', { name: 'Root Agent tool availability' }).click();
+  await expect(page.getByRole('dialog', { name: 'docs' }).getByRole('combobox', { name: 'Root Agent exposure for docs' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await editMcpConnection(row, 'docs');
+  await expect(description).toHaveValue('Browse documentation');
+  await description.clear();
+  await save.click();
+  await expect(row).toContainText(url);
+});
+
+for (const width of [1440,390]) test(`MCP authentication and remote sign-in at ${width}px`,async ({ page })=>{
+  await page.setViewportSize({width,height:900});
+  await page.addInitScript(()=>{window.open=()=>null;});
+  await page.goto(`http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp&oauth`);
+  const surface=await openResourceModule(page,'mcp','Global');
+  const button=(name:string)=>surface.getByRole('button',{name,exact:true});
+  await button('＋ New MCP server').click();
+  await surface.getByLabel('Name',{exact:true}).fill('docs');
+  await button('URL').click();
+  const url=surface.getByLabel('URL',{exact:true});
+  await url.fill('https://docs.example.org/mcp');
+  await expect(button('None')).toHaveAttribute('aria-pressed','true');
+  await button('Bearer token').click();
+  const token=surface.getByLabel('Token environment variable');
+  await token.fill('invalid');
+  await expect(token).toHaveAttribute('aria-invalid','true');
+  await token.fill('$MCP_TOKEN');
+  await button('OAuth').click();
+  await expect(token).toHaveCount(0);
+  await expect(button('Connect and authorize')).toHaveCount(0);
+  await expect(surface.getByText('Account',{exact:true})).toHaveCount(0);
+  await expect(surface.getByLabel('Client ID')).toHaveCount(0);
+  await button('Save').click();
+  await button('Connect and authorize').click();
+  await button('Cancel sign-in').click();
+  await button('Connect and authorize').click();
+  await surface.getByText('Signing in on another device?').click();
+  const paste=surface.getByLabel('Paste the redirect URL');
+  await paste.fill('invalid');
+  await button('Finish sign-in').click();
+  await expect(surface.getByRole('alert')).toContainText('full address');
+  await paste.fill('http://127.0.0.1:8123/callback?code=test&state=nonce');
+  await button('Finish sign-in').click();
+  const account = button('Account actions');
+  await expect(account).toBeVisible();
+  await account.click();
+  await page.getByRole('menuitem',{name:'Reauthorize'}).click();
+  await button('Cancel sign-in').click();
+  await expect(account).toBeVisible();
+  expect(await surface.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await url.fill('https://other.example.org/mcp');
+  await expect(account).toHaveCount(0);
+  await expect(button('Connect and authorize')).toHaveCount(0);
+  await url.fill('https://docs.example.org/mcp');
+  await account.click();
+  await page.getByRole('menuitem',{name:'Disconnect'}).click();
+  await button('Connect and authorize').click();
+  await button('Cancel sign-in').click();
+  await expect(button('Connect and authorize')).toBeVisible();
+  await expect(button('Disconnect')).toHaveCount(0);
+  await button('Local command').click();
+  await expect(button('OAuth')).toHaveCount(0);
 });

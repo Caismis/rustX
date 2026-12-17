@@ -63,7 +63,7 @@ it('opens Client-only Skills without a Server Workspace source observation', asy
   } finally { stop(); }
 });
 
-it('loads the next Client plugin MCP page without replacing earlier rows', async () => {
+it('shows only standalone Client MCP servers and never follows plugin pagination', async () => {
   const subject = cfg3Client(async op => {
     if (op.method !== 'mcp/sourceRead') return;
     const document = mcpDocument('native', 'rev');
@@ -76,10 +76,10 @@ it('loads the next Client plugin MCP page without replacing earlier rows', async
   const stop = associations.start();
   try {
     render(surface('mcp', first));
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more plugin MCP servers' }));
-    expect(await screen.findByRole('listitem', { name: 'tail' })).toBeTruthy();
-    expect(screen.getByRole('listitem', { name: 'head' })).toBeTruthy();
+    expect(await screen.findByRole('listitem', { name: 'native' })).toBeTruthy();
+    expect(screen.queryByRole('listitem', { name: 'head' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Load more plugin MCP servers' })).toBeNull();
+    expect(subject.request.mock.calls.some(([op]) => op.method === 'mcp/sourceRead' && op.params.cursor)).toBe(false);
   } finally { stop(); }
 });
 
@@ -108,7 +108,8 @@ it('uses the selected Client MCP revision and ignores a late document from the f
     expect(workspaceReads()).toBe(before);
     ui.rerender(surface('mcp', second));
     const row = await screen.findByRole('listitem', { name: 'client-server' });
-    fireEvent.click(within(row).getByRole('button', { name: 'Test connection client-server' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Actions for client-server' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Test connection' }));
     await waitFor(() => {
       const probes = subject.request.mock.calls.flatMap(([op]) => op.method === 'mcp/probe' ? [op.params] : []);
       expect(probes).toEqual([{

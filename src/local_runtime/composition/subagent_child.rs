@@ -646,6 +646,15 @@ impl LocalConversationCore {
                 .collect();
             for binding in mcp_servers.values_mut() {
                 binding.credentials.capture_from(credentials);
+                if matches!(
+                    binding.credentials.auth,
+                    Some(crate::mcp_oauth::McpAuth::Oauth { .. })
+                ) {
+                    binding
+                        .credentials
+                        .oauth_home
+                        .clone_from(&spec.mcp_oauth_home);
+                }
             }
             let capability = CapabilityCoordinator::new(CapabilityCoordinatorConfig {
                 source_demand: crate::capabilities::source::ToolSourceDemand::default(),

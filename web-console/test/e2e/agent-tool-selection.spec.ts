@@ -70,10 +70,12 @@ get_diff = "direct"
   const removeRootGrant = async () => {
     await button(surface, 'Subagents').click();
     const mcp = await openResourceModule(page, 'mcp', 'Workspace A');
-    const availability = mcp.getByRole('listitem', { name: 'github', exact: true });
-    await button(availability, 'Root Agent tool availability github').click();
+    await button(mcp, 'Actions for github').first().click();
+    await page.getByRole('menuitem', { name: 'Root Agent tool availability' }).click();
+    const availability = page.getByRole('dialog', { name: 'github' });
     await button(availability, 'Use Global policy').click();
     await expect(combo(availability, 'Root Agent exposure for github')).toHaveText('Disabled');
+    await page.keyboard.press('Escape');
     await openResourceModule(page, 'subagents', 'Workspace A');
   };
   return { surface, read, open, removeRootGrant, file, github };

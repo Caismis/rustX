@@ -32,7 +32,7 @@ function Surface({ actor, kind }: { actor: ReturnType<typeof settingsAuthority>[
   if (kind === 'model') editor = <ModelsPage client={client} source={source} scope="user" revision={source.user.revision}
     target={userSettingsTarget} models={[]} profiles={{}} focus={{ kind: 'provider', id: 'transport' }} onFocus={() => {}} />;
   else if (kind === 'mcp') editor = <McpEditor source={source} scope="user" focus={{ kind: 'mcp' }}
-    scopeControl={null} close={close} />;
+    close={close} />;
   else editor = <AgentEditor source={source} target={userSettingsTarget} models={[]} profiles={{}}
     name={kind === 'edit-agent' ? 'helper' : undefined} discover={false} onClose={close} />;
   return <InSettings actor={actor} source={source}><SettingsFeedback><PageTransactionProvider>{editor}{kind === 'mcp' ? <PageTransactionFooter /> : null}</PageTransactionProvider></SettingsFeedback></InSettings>;
@@ -43,7 +43,7 @@ function McpCreations({ actor }: { actor: ReturnType<typeof settingsAuthority>['
   const [open, setOpen] = useState(false);
   if (!source) return null;
   return <InSettings actor={actor} source={source}><SettingsFeedback>
-    {open ? <PageTransactionProvider><McpEditor source={source} scope="user" focus={{ kind: 'mcp' }} scopeControl={null}
+    {open ? <PageTransactionProvider><McpEditor source={source} scope="user" focus={{ kind: 'mcp' }}
       close={() => setOpen(false)} /><PageTransactionFooter /></PageTransactionProvider>
       : <button onClick={() => setOpen(true)}>New MCP</button>}
   </SettingsFeedback></InSettings>;

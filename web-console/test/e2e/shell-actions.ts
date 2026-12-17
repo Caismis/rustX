@@ -244,5 +244,5 @@ export async function newSubagent(surface: Locator, name: string) {
 
 export async function editMcpConnection(surface: Locator, name: string) {
   await surface.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
-  await surface.page().getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await surface.page().getByRole('menuitem', { name: 'Edit info', exact: true }).click();
 }

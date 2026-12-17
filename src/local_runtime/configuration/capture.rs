@@ -960,6 +960,7 @@ impl UserConfigManager {
             match definition {
                 Ok(definition) => {
                     let mut definition = definition.resolve();
+                    definition.oauth_home = Some(self.sources.home_directory.clone());
                     if matches!(
                         mcp.origins.get(&id),
                         Some(Origin::Workspace { .. } | Origin::Session { .. })

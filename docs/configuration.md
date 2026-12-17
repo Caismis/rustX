@@ -32,6 +32,8 @@ facts and keep unsaved drafts.
 │   ├── agents/<name>.toml
 │   ├── hooks/<rule-id>.toml
 │   └── workflows/<name>.yaml
+├── credentials/
+│   └── mcp-auth.json
 └── runtime/
     └── sessions/
         ├── catalog.json
@@ -958,7 +960,8 @@ sensitive_headers = { Authorization = "$SEARCH_AUTHORIZATION" }
 ```
 
 The bounded schema accepts `type` (`stdio` or `http`), `command`, `args`, literal
-`env`, `sensitive_env`, `cwd`, `url`, literal `headers`, and `sensitive_headers`.
+`env`, `sensitive_env`, `cwd`, `url`, literal `headers`, `sensitive_headers`, and HTTP `auth`.
+See [HTTP MCP sign-in](mcp-oauth.md) for OAuth and Bearer setup.
 Transport-specific combinations are validated; a sole `command` or `url` can
 identify its transport. There is no `enabled` activation field. Relative source
 paths are resolved by their native definition owner. Secrets use explicit

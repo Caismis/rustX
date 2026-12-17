@@ -958,6 +958,7 @@ impl<S: Stream + Unpin> Stream for OwnedResponseStream<S> {
 /// response slot. Control POSTs keep their own path.
 #[derive(Clone)]
 pub(crate) struct McpHttpClient {
+    pub(crate) oauth: Option<(crate::mcp_oauth::Grant, crate::credentials::OauthRedactions)>,
     inner: reqwest::Client,
     anonymous_inner: Option<reqwest::Client>,
     redirected_session: Arc<OnceLock<RedirectedSession>>,
@@ -1049,7 +1050,7 @@ fn workspace_address_allowed(ip: std::net::IpAddr) -> bool {
     }
 }
 
-fn workspace_endpoint_allowed(endpoint: &str) -> bool {
+pub(crate) fn workspace_endpoint_allowed(endpoint: &str) -> bool {
     let Ok(url) = url::Url::parse(endpoint) else {
         return false;
     };
@@ -1073,6 +1074,23 @@ fn workspace_redirect_allowed(origin: &url::Origin, target: &url::Url, anonymous
 }
 
 impl McpHttpClient {
+    async fn authorization(
+        &self,
+        header: Option<String>,
+    ) -> Result<Option<String>, StreamableHttpError<reqwest::Error>> {
+        let Some((grant, redactions)) = &self.oauth else {
+            return Ok(header);
+        };
+        let token = Box::pin(grant.token()).await.map_err(|_| {
+            StreamableHttpError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Reconnect OAuth in MCP connection settings",
+            ))
+        })?;
+        redactions.remember(&token);
+        Ok(Some(token))
+    }
+
     /// Builds the client of one Streamable HTTP connection generation,
     /// together with the ownership registry its settlements terminate
     /// through.
@@ -1145,6 +1163,7 @@ impl McpHttpClient {
         };
         Ok((
             Self {
+                oauth: None,
                 inner,
                 anonymous_inner,
                 redirected_session: Arc::default(),
@@ -1475,6 +1494,7 @@ impl StreamableHttpClient for McpHttpClient {
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         let outbound = message.clone();
         let post = async move {
+            let auth_header = self.authorization(auth_header).await?;
             if self.anonymous_inner.is_some()
                 && session_id.is_none()
                 && auth_header.is_none()
@@ -1490,21 +1510,28 @@ impl StreamableHttpClient for McpHttpClient {
                 uri,
                 session_id.as_deref(),
                 false,
-                auth_header.is_some(),
+                auth_header.is_some() || self.oauth.is_some(),
                 &custom_headers,
             )?;
-            client
+            let response = client
                 .post_message_with_response_limits(
                     uri,
                     outbound,
                     session_id,
-                    auth_header,
+                    auth_header.clone(),
                     custom_headers,
                     limits,
                 )
-                .await
+                .await;
+            // Never replay a tool call. Invalidate only the token actually rejected.
+            if matches!(&response, Err(StreamableHttpError::AuthRequired(_)))
+                && let (Some((grant, _)), Some(token)) = (&self.oauth, auth_header)
+            {
+                let _ = grant.reject(&token).await;
+            }
+            response
         };
-        self.owned_post(&message, post).await
+        Box::pin(self.owned_post(&message, post)).await
     }
 
     async fn delete_session(
@@ -1518,16 +1545,22 @@ impl StreamableHttpClient for McpHttpClient {
             uri,
             Some(&session_id),
             false,
-            auth_header.is_some(),
+            auth_header.is_some() || self.oauth.is_some(),
             &custom_headers,
         )?;
         // rmcp has already stopped its POSTs/streams before this callback.
         // A slow remote DELETE must not hold the old Conversation's local
         // shutdown open for the SDK's full five-second cleanup allowance.
-        match tokio::time::timeout(
-            REMOTE_SESSION_CLEANUP_TIMEOUT,
-            client.delete_session(uri, session_id, auth_header, custom_headers),
-        )
+        match tokio::time::timeout(REMOTE_SESSION_CLEANUP_TIMEOUT, async {
+            client
+                .delete_session(
+                    uri,
+                    session_id,
+                    self.authorization(auth_header).await?,
+                    custom_headers,
+                )
+                .await
+        })
         .await
         {
             Ok(result) => result.map_err(without_request_url),
@@ -1550,9 +1583,10 @@ impl StreamableHttpClient for McpHttpClient {
             uri,
             session_id.as_deref(),
             last_event_id.is_some(),
-            auth_header.is_some(),
+            auth_header.is_some() || self.oauth.is_some(),
             &custom_headers,
         )?;
+        let auth_header = self.authorization(auth_header).await?;
         let stream = client
             .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
             .await
@@ -1573,9 +1607,10 @@ impl StreamableHttpClient for McpHttpClient {
             uri,
             session_id.as_deref(),
             last_event_id.is_some(),
-            auth_header.is_some(),
+            auth_header.is_some() || self.oauth.is_some(),
             &custom_headers,
         )?;
+        let auth_header = self.authorization(auth_header).await?;
         let stream = client
             .get_stream_with_max_sse_event_size(
                 uri,

@@ -344,7 +344,8 @@ it('saves server permissions opened directly from the catalog', async () => {
   s.source.prospective_resources = inventory();
   await user(s, 'Extensions');
   await openResourceModule('mcp');
-  fireEvent.click(screen.getByRole('button', { name: 'Permissions search' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for search' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Permissions' }));
   await chooseOption('Automatic', 'Allow', within(screen.getByRole('form', { name: 'Permissions' })));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
@@ -471,7 +472,7 @@ async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents'
   if (owned) {
     if (module === 'mcp') {
       fireEvent.click(within(owned).getByRole('button', { name: `Actions for ${name}` }));
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit info' }));
     } else fireEvent.click(within(owned).getByRole('button', { name }));
   } else {
     const global = await screen.findByRole('group', { name: 'Available from Global' });

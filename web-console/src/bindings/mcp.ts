@@ -24,7 +24,7 @@ function canonical(value: unknown): unknown {
  * rules so editing server or per-tool permissions does not trigger rediscovery. */
 export function mcpConnectionIdentity(entry?: McpWrite, revision?: string): string | undefined {
   if (!entry) return undefined;
-  const { permissions: _permissions, tools: _tools, ...connection } = entry.definition;
+  const { description: _description, permissions: _permissions, tools: _tools, ...connection } = entry.definition;
   const env = [...(entry.retained_env ?? [])].sort();
   const headers = [...(entry.retained_headers ?? [])].sort();
   // The redacted view omits credential values. A revision change may have

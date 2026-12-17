@@ -225,6 +225,8 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
     let user = crate::local_runtime::configuration::settings::SourceTarget::User;
     let before = manager.read_source_settings(&user).unwrap();
     let definition = super::authoring::McpAuthoring {
+        auth: None,
+        description: None,
         sensitive_env: None,
         sensitive_headers: None,
         transport_type: Some(super::config::McpTransportType::Stdio),
@@ -271,7 +273,7 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
                 id: crate::runtime::identity::McpServerId::new("probe"),
                 authored: Some(crate::local_runtime::configuration::settings::McpWrite {
                     definition: serde_json::from_value(
-                        serde_json::json!({"command":"updated-server"}),
+                        serde_json::json!({"command":"updated-server","description":"Example server"}),
                     )
                     .unwrap(),
                     retained_env: vec!["TOKEN".into()],
@@ -290,6 +292,10 @@ fn s1_mcp_literal_environment_and_headers_stay_redacted() {
     );
     let view = &saved.user_mcp.authored.as_ref().unwrap()
         [&crate::runtime::identity::McpServerId::new("probe")];
+    assert_eq!(
+        view.definition.description.as_deref(),
+        Some("Example server")
+    );
     assert!(view.definition.env.is_empty());
     assert_eq!(view.retained_env, vec!["TOKEN".to_string()]);
 }

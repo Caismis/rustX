@@ -556,7 +556,18 @@ impl McpServerRuntime {
                     let name = http::HeaderName::try_from(name).map_err(|_| {
                         McpError::Configuration("invalid sensitive HTTP header name".into())
                     })?;
-                    let mut value = http::HeaderValue::try_from(value.expose()).map_err(|_| {
+                    let encoded;
+                    let secret = if name == http::header::AUTHORIZATION
+                        && matches!(
+                            binding.credentials.auth,
+                            Some(crate::mcp_oauth::McpAuth::Bearer { .. })
+                        ) {
+                        encoded = format!("Bearer {}", value.expose());
+                        encoded.as_str()
+                    } else {
+                        value.expose()
+                    };
+                    let mut value = http::HeaderValue::try_from(secret).map_err(|_| {
                         McpError::Configuration("invalid sensitive HTTP header value".into())
                     })?;
                     value.set_sensitive(true);
@@ -583,12 +594,13 @@ impl McpServerRuntime {
                     plugin.provenance.reference.source.scope
                         == crate::plugins::PluginSourceScope::Workspace
                 });
-                let (client, ownership) = if workspace_plugin {
+                let (mut client, ownership) = if workspace_plugin {
                     streamable_http::McpHttpClient::for_workspace_plugin(&endpoint)?
                 } else if literal {
                     streamable_http::McpHttpClient::new()?
                 } else if binding.credentials.client_owned {
-                    let no_configured_credentials = headers.is_empty()
+                    let no_configured_credentials = binding.credentials.auth.is_none()
+                        && headers.is_empty()
                         && binding.credentials.headers.is_empty()
                         && binding.credentials.templates.is_empty()
                         && url::Url::parse(&endpoint).is_ok_and(|url| url.query().is_none());
@@ -599,6 +611,40 @@ impl McpServerRuntime {
                 } else {
                     streamable_http::McpHttpClient::new()?
                 };
+                if let Some(crate::mcp_oauth::McpAuth::Oauth { grant }) = &binding.credentials.auth
+                {
+                    let unavailable =
+                        || McpError::Configuration("MCP OAuth owner unavailable".into());
+                    let owner = if binding.credentials.client_owned {
+                        if !binding.credentials.workspace_source {
+                            return Err(unavailable());
+                        }
+                        Some(
+                            workspace
+                                .execution_scope()
+                                .ok_or_else(unavailable)?
+                                .endpoint()
+                                .map_err(|_| unavailable())?,
+                        )
+                    } else {
+                        None
+                    };
+                    client.oauth = Some((
+                        crate::mcp_oauth::Grant::new(
+                            binding
+                                .credentials
+                                .oauth_home
+                                .as_deref()
+                                .ok_or_else(unavailable)?,
+                            server_id.as_str(),
+                            &endpoint,
+                            grant,
+                            owner.as_deref(),
+                        )
+                        .map_err(|_| unavailable())?,
+                        binding.credentials.oauth_redactions.clone(),
+                    ));
+                }
                 request_ownership = Some(Arc::clone(&ownership));
                 let transport = rmcp::transport::StreamableHttpClientTransport::with_client(
                     client,

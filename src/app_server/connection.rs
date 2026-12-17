@@ -189,6 +189,7 @@ pub struct AppServerConnection {
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
     resource_upload: Arc<Mutex<resource_upload::Slot>>,
+    oauth: Arc<crate::mcp_oauth::Login>,
     workflow_documents: Arc<super::workflow_documents::WorkflowDocuments>,
     pub(super) service_events: Arc<super::service_events::Events>,
     commands: Arc<super::command::Commands>,
@@ -351,6 +352,7 @@ impl AppServerConnection {
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
             resource_upload: Arc::default(),
+            oauth: Arc::default(),
             workflow_documents: Arc::new(
                 super::workflow_documents::WorkflowDocuments::for_manager(host.manager().clone()),
             ),
@@ -502,6 +504,7 @@ impl AppServerConnection {
         self.close_environment();
         self.hosted.lock().expect("Hosted staging lock").take();
         *self.resource_upload.lock().expect("resource upload") = resource_upload::Slot::Closed;
+        self.oauth.close();
         self.workflow_documents.clear();
         self.associations.close();
         self.changed.notify_one();

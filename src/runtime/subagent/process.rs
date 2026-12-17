@@ -159,6 +159,18 @@ impl SubagentSpawnPlan {
         SubagentChildSpec {
             protocol_version: super::ipc::SUBAGENT_IPC_VERSION,
             product_root: self.product_root.root().to_path_buf(),
+            mcp_oauth_home: resolved
+                .materialization
+                .sources
+                .values()
+                .find_map(|binding| {
+                    matches!(
+                        binding.credentials.auth,
+                        Some(crate::mcp_oauth::McpAuth::Oauth { .. })
+                    )
+                    .then(|| binding.credentials.oauth_home.clone())
+                    .flatten()
+                }),
             session_id: self.session_id.clone(),
             subagent_id: subagent_id.clone(),
             child_conversation_id: child_conversation_id.clone(),
@@ -3103,6 +3115,7 @@ mod tests {
 
             protocol_version: crate::runtime::subagent::ipc::SUBAGENT_IPC_VERSION,
             product_root: dir.path().to_path_buf(),
+            mcp_oauth_home: None,
             subagent_id: crate::runtime::identity::SubagentId::new(
                 "conv_57d68983-5497-771e-8aaa-5f1356061697",
             ),
