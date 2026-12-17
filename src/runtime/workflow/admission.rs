@@ -8,37 +8,32 @@ use crate::runtime::agent_profile::{
 };
 use crate::runtime::permission::ResourcePermissionSet;
 
-#[must_use]
-pub(super) fn effective_agent_entry_resource_permissions(
+pub(super) fn agent_entry_permission(
     node: Option<ResourcePermissionSet>,
     profile: Option<ResourcePermissionSet>,
-) -> Option<ResourcePermissionSet> {
+    mode: crate::runtime::permission::ExecutionPermissionMode,
+) -> Result<crate::runtime::permission::ResourcePermissionValue, &'static str> {
     use crate::runtime::permission::{
-        BuiltinPermissionAction, BuiltinToolKind, ExecutionPermissionMode as Mode,
+        BuiltinPermissionAction, BuiltinToolKind,
         ResourcePermissionValue::{Ask, Default, Deny},
         builtin_action_for, stricter_resource_permission,
     };
-    let Some(node) = node else { return profile };
-    let profile = profile.unwrap_or_default();
-    let restrict = |mode| {
-        let baseline = profile.for_mode(mode);
-        let requested = node.for_mode(mode);
-        let ((Default, other) | (other, Default)) = (baseline, requested) else {
-            return stricter_resource_permission(baseline, requested);
-        };
-        match builtin_action_for(BuiltinToolKind::ExternalOrDelegated, mode) {
-            // Workflow Agent entry never supplies an elevation reason.
-            BuiltinPermissionAction::Elevate => Deny,
-            // A single permission cannot require both Auxiliary review and human approval.
-            BuiltinPermissionAction::Review if other == Ask => Deny,
-            _ => stricter_resource_permission(baseline, requested),
-        }
+    let baseline = profile.unwrap_or_default().for_mode(mode);
+    let Some(node) = node else {
+        return Ok(baseline);
     };
-    Some(ResourcePermissionSet {
-        plan: restrict(Mode::Plan),
-        automatic: restrict(Mode::Automatic),
-        full_access: restrict(Mode::FullAccess),
-    })
+    let requested = node.for_mode(mode);
+    let ((Default, other) | (other, Default)) = (baseline, requested) else {
+        return Ok(stricter_resource_permission(baseline, requested));
+    };
+    match builtin_action_for(BuiltinToolKind::ExternalOrDelegated, mode) {
+        // Workflow Agent entry never supplies an elevation reason.
+        BuiltinPermissionAction::Elevate => Ok(Deny),
+        BuiltinPermissionAction::Review if other == Ask => Err(
+            "Automatic mode cannot combine Auxiliary review with human approval. Use the same requirement for the workflow node and the agent.",
+        ),
+        _ => Ok(stricter_resource_permission(baseline, requested)),
+    }
 }
 
 #[must_use]
@@ -284,10 +279,6 @@ fn admit_block(
             }
             WorkflowNodeProgram::Agent(agent) => {
                 if let Some(definition) = agents.get(&agent.profile) {
-                    agent.resource_permissions = effective_agent_entry_resource_permissions(
-                        agent.resource_permissions,
-                        definition.profile().permissions,
-                    );
                     let profile = agent.selection.effective_profile(definition);
                     if let Err(detail) = validate_agent_limits(
                         definition.profile(),
@@ -370,13 +361,11 @@ mod tests {
                 automatic: Allow,
                 full_access: Ask,
             };
-            let effective =
-                effective_agent_entry_resource_permissions(Some(request), profile).unwrap();
             let decision = |mode| {
                 evaluate_permission(&PermissionFacts {
                     mode,
                     kind: BuiltinToolKind::ExternalOrDelegated,
-                    resource: effective.for_mode(mode),
+                    resource: agent_entry_permission(Some(request), profile, mode).unwrap(),
                     elevation_reason: None,
                     bash: None,
                 })
@@ -390,16 +379,16 @@ mod tests {
 
     #[test]
     fn automatic_entry_rejects_incompatible_review_and_approval_requirements() {
-        use crate::runtime::permission::ResourcePermissionValue::{Ask, Deny};
+        use crate::runtime::permission::ResourcePermissionValue::Ask;
         let review = ResourcePermissionSet::default();
         let approval = ResourcePermissionSet {
             automatic: Ask,
             ..review
         };
         for (node, profile) in [(review, approval), (approval, review)] {
-            let combined =
-                effective_agent_entry_resource_permissions(Some(node), Some(profile)).unwrap();
-            assert_eq!(combined.automatic, Deny);
+            use crate::runtime::permission::ExecutionPermissionMode::{Automatic, FullAccess};
+            assert!(agent_entry_permission(Some(node), Some(profile), Automatic).is_err());
+            assert!(agent_entry_permission(Some(node), Some(profile), FullAccess).is_ok());
         }
     }
 
@@ -416,13 +405,18 @@ mod tests {
             automatic: Allow,
             full_access: Deny,
         };
+        let combined = |mode| agent_entry_permission(Some(request), Some(profile), mode).unwrap();
         assert_eq!(
-            effective_agent_entry_resource_permissions(Some(request), Some(profile)),
-            Some(ResourcePermissionSet {
-                plan: Deny,
-                automatic: Ask,
-                full_access: Deny
-            })
+            combined(crate::runtime::permission::ExecutionPermissionMode::Plan),
+            Deny
+        );
+        assert_eq!(
+            combined(crate::runtime::permission::ExecutionPermissionMode::Automatic),
+            Ask
+        );
+        assert_eq!(
+            combined(crate::runtime::permission::ExecutionPermissionMode::FullAccess),
+            Deny
         );
     }
     use crate::runtime::subagent::SubagentName;

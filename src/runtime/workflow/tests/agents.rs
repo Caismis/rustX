@@ -551,7 +551,15 @@ fn agent_entry_resource_permissions_inherit_named_profile_when_node_omits() {
     let WorkflowNodeProgram::Agent(frozen) = &admitted.block.nodes["triage"] else {
         panic!("expected agent node");
     };
-    assert_eq!(frozen.resource_permissions, Some(profile_permissions));
+    let profile = frozen.resolved.as_ref().unwrap().definition().profile();
+    assert_eq!(
+        admission::agent_entry_permission(
+            frozen.resource_permissions,
+            profile.permissions,
+            ApprovalMode::FullAccess
+        ),
+        Ok(ResourcePermissionValue::Deny)
+    );
 }
 
 #[cfg(unix)]
@@ -727,5 +735,56 @@ async fn agent_admit_denies_when_entry_permission_denies_current_mode() {
             .to_string()
             .contains("denied by an effective resource permission"),
         "expected resource deny, got {error}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_gate_conflict_names_the_node_before_review_or_delegation() {
+    struct UnexpectedReview;
+    impl crate::agent::PreToolPolicy for UnexpectedReview {
+        fn evaluate<'a>(
+            &'a self,
+            _: &'a crate::agent::PreToolView<'a>,
+            _: &'a crate::runtime::cancellation::ExecutionCancellation,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<crate::agent::PreToolDecision, crate::agent::LifecycleError>,
+        > {
+            panic!("incompatible requirements must stop before review")
+        }
+    }
+    let plane = workflow_test_plane(1);
+    let mut child = stage_workflow_child(&plane);
+    let runtime = workflow_runtime(&plane);
+    let mut context = workflow_test_context_for_generation(
+        &plane,
+        1,
+        "Review",
+        WorkflowCatalog::empty(),
+        ApprovalMode::Automatic,
+        None,
+    );
+    Arc::get_mut(&mut context.native).unwrap().lifecycle =
+        crate::agent::AttemptLifecycle::default()
+            .with_approval_mode(ApprovalMode::Automatic)
+            .with_pre_tool_policy(Arc::new(UnexpectedReview));
+    let definition = agent(
+        node(&json!({
+            "permissions": {"plan":"default","automatic":"ask","full_access":"default"}
+        })),
+        &[("done", None, "triage.text")],
+    );
+    let (_, cancellation) = workflow_cancellation();
+    let program = Arc::new(compile_test(definition).unwrap());
+    let result = tokio::select! {
+        result = runtime.run_test_foreground(program, ToolCallId::new("conflict"), context, json!({"task":"Review"}), cancellation) => result,
+        () = child.expect_delegate() => panic!("child must not start"),
+    };
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains("triage")
+            && error.contains("Automatic mode cannot combine Auxiliary review with human approval"),
+        "{error}"
     );
 }

@@ -319,7 +319,7 @@ pub struct WorkflowAgentProgram {
     pub output: WorkflowAgentOutput,
     /// The exits the child chooses among; empty for one `next` exit.
     pub routes: Vec<WorkflowAgentRoute>,
-    /// Frozen Agent-entry resource permission object.
+    /// Authored node permissions. The admitted profile retains its own requirements.
     pub resource_permissions: Option<crate::runtime::permission::ResourcePermissionSet>,
     pub on_error: WorkflowValueErrorStrategy,
 }
@@ -953,18 +953,25 @@ impl WorkflowRuntime {
         agent: &WorkflowAgentProgram,
         cancellation: &crate::runtime::cancellation::ExecutionCancellation,
     ) -> Result<crate::runtime::identity::SubagentId, WorkflowRunError> {
-        let resolved = context
-            .agent
-            .bind_workflow_agent(
-                agent
-                    .resolved
-                    .as_ref()
-                    .expect("admission froze every Agent"),
-            )
-            .map_err(|error| WorkflowRunError::ChildStart {
+        let frozen = agent
+            .resolved
+            .as_ref()
+            .expect("admission froze every Agent");
+        let resource_permission = admission::agent_entry_permission(
+            agent.resource_permissions,
+            frozen.definition().profile().permissions,
+            context.agent.approval_mode(),
+        )
+        .map_err(|detail| WorkflowRunError::ChildStart {
+            node: node_id.to_string(),
+            detail: detail.to_owned(),
+        })?;
+        let resolved = context.agent.bind_workflow_agent(frozen).map_err(|error| {
+            WorkflowRunError::ChildStart {
                 node: node_id.to_string(),
                 detail: bound_workflow_diagnostic(error.to_string()),
-            })?;
+            }
+        })?;
         let arguments = admission::agent_entry_authorize_arguments(&agent.profile, &task);
         let spec = crate::runtime::subagent::SubagentStartSpec {
             authority: crate::runtime::subagent::DurableAgentAuthority {
@@ -991,20 +998,6 @@ impl WorkflowRuntime {
         };
         let child_cancellation = cancellation.child_signal();
         let services = &context.native;
-        let approval_mode = context.agent.approval_mode();
-        let effective_permissions = admission::effective_agent_entry_resource_permissions(
-            agent.resource_permissions,
-            context
-                .agent
-                .resources()
-                .subagents()
-                .get(&agent.profile)
-                .and_then(|definition| definition.profile().permissions),
-        );
-        let resource_permission = effective_permissions.map_or(
-            crate::runtime::permission::ResourcePermissionValue::Default,
-            |set| set.for_mode(approval_mode),
-        );
         let tool_id =
             crate::runtime::identity::ToolId::new(format!("workflow-agent-{}", agent.profile));
         let origin = crate::tools::types::ToolOrigin::Builtin;
