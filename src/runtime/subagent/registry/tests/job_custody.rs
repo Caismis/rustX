@@ -462,3 +462,142 @@ fn recover_child_jobs(
     .unwrap();
     store
 }
+
+async fn hook_child() -> (TestPlane, ExecutionFixture, SubagentChildSpec) {
+    use crate::runtime::hooks::lifecycle::LifecycleHooks;
+    let mut plane = plane(1);
+    let workspace = plane.registry.config.workspace.clone();
+    let execution = ExecutionFixture::new(&workspace);
+    let layer: crate::local_runtime::authoring::RuntimeLayer = serde_json::from_value(serde_json::json!({
+        "hooks":[{"id":"gate","phase":"pre_tool_use","tool_id":"builtin:todo_write","deadline_seconds":10,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >> received && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#]}}]
+    })).unwrap();
+    let mut policy = layer.resolve().unwrap();
+    let mut ungranted = policy.hooks[0].clone();
+    ungranted.workspace = true;
+    policy.hooks.push(ungranted);
+    let mut other = policy.hooks[0].clone();
+    other.id = "unselected".into();
+    policy.hooks.push(other);
+    let parent = Arc::new(LifecycleHooks::new(
+        Arc::new(policy.clone()),
+        crate::credentials::CredentialSnapshot::default(),
+        Some(execution.scope.clone()),
+        workspace.clone(),
+    ));
+    plane.registry.hooks = Some(parent);
+    let mut spec = child(&plane, 1).await;
+    spec.resolved.selection.routes.native.clear();
+    let definition = crate::tools::native::todo_tool_definition();
+    spec.resolved
+        .tools
+        .push(crate::runtime::subagent::ResolvedSubagentTool::Builtin {
+            tool_id: definition.id.clone(),
+            name: definition.name.clone(),
+            definition,
+        });
+    spec.resolved.selection.hooks = policy.hooks[..2]
+        .iter()
+        .map(|rule| {
+            use crate::runtime::hooks::lifecycle::{fingerprint, scoped_id};
+            (scoped_id(rule), fingerprint(rule))
+        })
+        .collect();
+    (plane, execution, spec)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_hooks_use_selected_parent_authority_without_granting_bash() {
+    use crate::runtime::hooks::lifecycle::{LifecycleHooks, PhaseIdentity, PhaseInput};
+    use rustx_types::hooks::HookPhase;
+    use serde_json::json;
+    let (plane, _execution, spec) = hook_child().await;
+    let parent = plane.registry.hooks.as_ref().unwrap();
+    let mut policy = parent.policy().as_ref().clone();
+    let workspace = plane.registry.config.workspace.clone();
+    let definition = crate::tools::native::todo_tool_definition();
+    let (relay, client) = activate(&plane, &spec).await;
+    let mut selected = policy.clone();
+    client.configure_hooks(&mut selected);
+    assert_eq!(selected.hooks.len(), 2);
+    let mut hooks = LifecycleHooks::new(
+        Arc::new(selected),
+        crate::credentials::CredentialSnapshot::default(),
+        None,
+        workspace.clone(),
+    );
+    hooks.parent = Some(client.clone());
+    let plan = hooks
+        .freeze(
+            &hooks.policy(),
+            PhaseIdentity {
+                ledger_anchor: None,
+                phase: HookPhase::PreToolUse,
+                conversation: &spec.child_conversation_id,
+                attempt: None,
+                turn: None,
+                key: "pre".into(),
+            },
+            &[PhaseInput {
+                builtin_name: Some(definition.name),
+                call_id: Some(ToolCallId::new("call-todo")),
+                tool_id: Some(definition.id),
+                event: json!({}),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(plan.rules.len(), 1);
+    let mut frozen = plan.rules[0].clone();
+    assert_eq!(frozen.scoped_rule_id, "user:gate");
+    let deadline = std::time::Instant::now() + GUARD;
+    let result = hooks
+        .dispatch(
+            &frozen,
+            HookPhase::PreToolUse,
+            deadline,
+            CancellationSignal::new(),
+        )
+        .await;
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["outcome"]["status"],
+        "returned"
+    );
+    let received = workspace.join("received");
+    let first = std::fs::read(&received).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&first).unwrap()["conversation_id"],
+        json!(spec.child_conversation_id)
+    );
+    frozen.authored_rule["handler"]["argv"][2] = json!("touch forged");
+    let _ = client
+        .run_hook(&frozen, deadline, CancellationSignal::new())
+        .await;
+    assert!(!workspace.join("forged").exists());
+    let mut replacement = policy.clone();
+    if let crate::runtime::hooks::HookHandler::Command { argv, .. } =
+        &mut replacement.hooks[0].handler
+    {
+        argv[2] = "touch replacement".into();
+    }
+    parent.publish(Arc::new(replacement));
+    let (startup, _peer) = UnixStream::pair().unwrap();
+    let error = Relay::start(&startup, &plane.registry, &spec)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("changed"));
+    policy.hooks.clear();
+    parent.publish(Arc::new(policy));
+    let _ = client
+        .run_hook(&plan.rules[0], deadline, CancellationSignal::new())
+        .await;
+    assert_eq!(std::fs::read(received).unwrap(), first);
+    let denied = client
+        .invoke(&invocation("job_list", json!({})), None, &cancellation())
+        .await;
+    assert!(matches!(
+        denied.status,
+        ToolExecutionStatus::OutcomeUnknown { .. }
+    ));
+    assert!(plane.registry.job_owners().is_empty());
+    relay.settle().await.unwrap();
+}

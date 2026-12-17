@@ -248,24 +248,21 @@ it('repairs uncertain writes by rereading and never replays the mutation', async
   expect(screen.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('direct');
 });
 
-it('edits an independent named-Agent whole resource with inherited model and extensions off', async () => {
+it('edits an independent named-Agent whole resource with model and resource inheritance', async () => {
   const subject = cfg3Client(); await open(subject, 'Extensions');
   await openResourceModule('subagents');
   await newSubagent('researcher');
   expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Inherit default');
-  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Research a topic' } });
-  fireEvent.change(screen.getByLabelText('System prompt'), { target: { value: 'Read and report findings.' } });
-  fireEvent.click(screen.getByRole('tab', { name: 'Tools & skills' }));
-  const availableTools = screen;
-  await chooseOption('Exposure for read', 'Direct', availableTools);
-  fireEvent.click(screen.getByRole('button', { name: 'Clear tools' }));
-  expect(availableTools.getByRole('combobox', { name: 'Exposure for read' }).getAttribute('data-value')).toBe('disabled');
-  await chooseOption('Exposure for read', 'Direct', availableTools); await chooseOption('Exposure for present', 'Direct', availableTools);
-  await chooseOption('Exposure for todo', 'Direct');
-  fireEvent.click(screen.getByRole('tab', { name: 'Profile' }));
-  expect(screen.getByRole('textbox', { name: 'System prompt' })).toHaveProperty('value', 'Read and report findings.');
+  fireEvent.change(screen.getByLabelText('When to use'), { target: { value: 'Research a topic' } });
+  fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Read and report findings.' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
+  for (const group of ['Built-in tools', 'MCP servers', 'Skills', 'Hooks', 'Plugins']) {
+    expect(screen.getByRole('switch', { name: group + ' inherit from main agent' }).getAttribute('aria-checked')).toBe('true');
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'New subagent' }));
+  expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveProperty('value', 'Read and report findings.');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', tools: { native: { read: 'direct', present: 'direct', todo: 'direct' } } } } } }));
+  await waitFor(() => expect(subject.request.mock.calls.find(([operation]) => operation.method === 'configuration/sourceWrite')?.[0]).toMatchObject({ params: { expected_revision: 'missing', mutation: { kind: 'agent', name: 'researcher', authored: { description: 'Research a topic', inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } } } } }));
 });
 
 it('an invalid skill shows the native read error without an editor or an invented healthy definition',async()=>{

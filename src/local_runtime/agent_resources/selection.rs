@@ -1,0 +1,474 @@
+use super::super::config::{AgentExceptions, CurrentRuntimeConfig, NamedAgentProfileDocument};
+use crate::capabilities::ToolSourceId;
+use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument, SourceToolSelection};
+use crate::runtime::agent_profile::{AgentProfile, AgentSkillSelection};
+use crate::skills::{SkillSnapshot, SkillSource};
+use crate::tools::mcp::McpServerBindings;
+use rustx_types::plugins::PluginSourceScope;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) struct ResourceContext<'a> {
+    pub config: &'a CurrentRuntimeConfig,
+    pub skills: &'a SkillSnapshot,
+    pub plugin_servers: &'a McpServerBindings,
+}
+
+pub(crate) fn child_hooks(
+    config: &CurrentRuntimeConfig,
+) -> impl Iterator<Item = &crate::runtime::hooks::HookRule> {
+    use rustx_types::hooks::HookPhase;
+    config.hooks.iter().filter(|rule| {
+        rule.enabled
+            && matches!(
+                rule.phase,
+                HookPhase::PreToolUse | HookPhase::PostToolUse | HookPhase::Stop
+            )
+    })
+}
+
+fn standalone(id: &ToolSourceId) -> bool {
+    matches!(id, ToolSourceId::Mcp(server) if !server.as_str().starts_with("plugin:"))
+}
+
+fn select_tools(
+    policy: &mut SourcePolicyDocument,
+    choices: &BTreeMap<String, bool>,
+) -> Result<(), String> {
+    let mut names = match &policy.selection {
+        SourceToolSelection::All => None,
+        SourceToolSelection::Exact(names) => Some(names.as_slice().to_vec()),
+    };
+    for (name, enabled) in choices {
+        if *enabled {
+            if let Some(names) = &mut names
+                && !names.contains(name)
+            {
+                names.push(name.clone());
+            }
+            if policy.tool_exposure.get(name) == Some(&SourceExposure::Disabled) {
+                policy.tool_exposure.remove(name);
+            }
+        } else if let Some(names) = &mut names {
+            names.retain(|other| other != name);
+            policy.tool_exposure.remove(name);
+        } else {
+            policy
+                .tool_exposure
+                .insert(name.clone(), SourceExposure::Disabled);
+        }
+    }
+    if let Some(names) = names {
+        if names.is_empty() {
+            policy.exposure = SourceExposure::Disabled;
+        } else {
+            policy.selection = SourceToolSelection::exact(names)?;
+        }
+    }
+    Ok(())
+}
+
+fn inherit_servers(
+    profile: &mut AgentProfile,
+    config: &CurrentRuntimeConfig,
+    rules: &AgentExceptions,
+) -> Result<(), String> {
+    let sources = &mut profile.tools.sources;
+    sources.retain(|id, _| !standalone(id));
+    for (id, policy) in &config.agent.tools.sources {
+        if standalone(id) {
+            sources.insert(id.clone(), policy.clone());
+        }
+    }
+    for (name, on) in &rules.mcp {
+        let id = ToolSourceId::try_from(name.clone())?;
+        if !*on {
+            sources.remove(&id);
+            continue;
+        }
+        let policy = sources
+            .entry(id)
+            .or_insert(SourcePolicyDocument::DIRECT_ALL);
+        if !policy.is_enabled() {
+            policy.exposure = SourceExposure::Direct;
+        }
+    }
+    for (name, tools) in &rules.mcp_tools {
+        if rules.mcp.get(name) == Some(&false) {
+            continue;
+        }
+        let id = ToolSourceId::try_from(name.clone())?;
+        if !sources
+            .get(&id)
+            .is_some_and(SourcePolicyDocument::is_enabled)
+        {
+            let names = tools
+                .iter()
+                .filter(|(_, on)| **on)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            if names.is_empty() {
+                continue;
+            }
+            sources.insert(
+                id.clone(),
+                SourcePolicyDocument::direct(SourceToolSelection::exact(names)?),
+            );
+        }
+        if let Some(policy) = sources.get_mut(&id) {
+            select_tools(policy, tools)?;
+        }
+    }
+    Ok(())
+}
+
+impl ResourceContext<'_> {
+    pub(super) fn resolve(
+        &self,
+        doc: &NamedAgentProfileDocument,
+        workspace: bool,
+    ) -> Result<AgentProfile, String> {
+        let mut profile = doc.lower()?;
+        let inherited = doc.inherit.unwrap_or_default();
+        let empty = AgentExceptions::default();
+        let rules = doc.exceptions.as_ref().unwrap_or(&empty);
+        let root = &self.config.agent;
+        if inherited.native {
+            profile.tools.native = root.tools.native.clone();
+            for unsupported in ["goal", "scheduler"] {
+                profile.tools.native.remove(unsupported);
+            }
+            for (name, on) in &rules.native {
+                let exposure = profile
+                    .tools
+                    .native
+                    .entry(name.clone())
+                    .or_insert(SourceExposure::Disabled);
+                if !*on {
+                    *exposure = SourceExposure::Disabled;
+                } else if *exposure == SourceExposure::Disabled {
+                    *exposure = SourceExposure::Direct;
+                }
+            }
+            profile.extensions =
+                crate::extensions::NativeAgentExtensions::resolve(&profile.tools, &doc.extensions);
+        }
+        if inherited.mcp {
+            inherit_servers(&mut profile, self.config, rules)?;
+        }
+        if !workspace {
+            profile.tools.sources.retain(|id, _| match id {
+                ToolSourceId::Mcp(id) => !self
+                    .config
+                    .mcp_servers
+                    .get(id)
+                    .is_some_and(|binding| binding.client_owned),
+                ToolSourceId::ManagedPython(_) => true,
+            });
+        }
+        profile.hooks = child_hooks(self.config)
+            .filter(|rule| workspace || !rule.workspace)
+            .map(|rule| (crate::runtime::hooks::lifecycle::scoped_id(rule), rule))
+            .filter(|(key, _)| {
+                if inherited.hooks {
+                    rules.hooks.get(key).copied().unwrap_or(true)
+                } else {
+                    doc.hooks.contains(key)
+                }
+            })
+            .map(|(key, rule)| (key, crate::runtime::hooks::lifecycle::fingerprint(rule)))
+            .collect();
+        self.apply_packages(&mut profile, doc, workspace, rules);
+        Ok(profile)
+    }
+
+    fn apply_packages(
+        &self,
+        profile: &mut AgentProfile,
+        doc: &NamedAgentProfileDocument,
+        workspace: bool,
+        rules: &AgentExceptions,
+    ) {
+        let root = &self.config.agent;
+        let inherited = doc.inherit.unwrap_or_default();
+        let plugin_selected = |binding: &str, default: bool| {
+            if inherited.plugins {
+                rules.plugins.get(binding).copied().unwrap_or(default)
+            } else {
+                doc.plugins.iter().any(|id| id == binding)
+            }
+        };
+        for (server, binding) in self.plugin_servers {
+            let Some(origin) = &binding.plugin else {
+                continue;
+            };
+            let id = ToolSourceId::Mcp(server.clone());
+            let key = origin.provenance.binding.as_str();
+            if !workspace
+                && origin.provenance.reference.source.scope == PluginSourceScope::Workspace
+            {
+                profile.tools.sources.remove(&id);
+                continue;
+            }
+            if inherited.plugins || doc.plugins.iter().any(|name| name == key) {
+                profile.tools.sources.remove(&id);
+                let parent = root.tools.sources.get(&id);
+                if plugin_selected(key, parent.is_some_and(SourcePolicyDocument::is_enabled)) {
+                    let mut policy = parent.cloned().unwrap_or(SourcePolicyDocument::DIRECT_ALL);
+                    if !policy.is_enabled() {
+                        policy.exposure = SourceExposure::Direct;
+                    }
+                    profile.tools.sources.insert(id, policy);
+                }
+            }
+        }
+        let all = AgentSkillSelection::All;
+        let root_skills = root.skills.as_ref().unwrap_or(&all);
+        let mut selected = BTreeSet::new();
+        if !inherited.skills {
+            // Keep unresolved selectors for admission diagnostics. Never turn a
+            // missing named dependency into a silently smaller profile.
+            let known: BTreeSet<_> = self
+                .skills
+                .packages()
+                .iter()
+                .map(|package| package.name())
+                .collect();
+            selected.extend(
+                profile
+                    .skills
+                    .names()
+                    .iter()
+                    .filter(|id| !known.contains(id.as_str()))
+                    .cloned(),
+            );
+        }
+        for package in self.skills.packages() {
+            if package.disable_model_invocation()
+                || (!workspace && package.source() == SkillSource::Workspace)
+            {
+                continue;
+            }
+            let name = package.name();
+            let from_root = root_skills.selects_package(package);
+            let enabled = if let Some(plugin) = package.plugin() {
+                let key = plugin.binding.as_str();
+                if !workspace && plugin.reference.source.scope == PluginSourceScope::Workspace {
+                    continue;
+                }
+                if inherited.plugins || doc.plugins.iter().any(|binding| binding == key) {
+                    plugin_selected(key, from_root) && (from_root || package.enabled_by_default())
+                } else {
+                    matches!(&profile.skills,AgentSkillSelection::Exact(names) if names.iter().any(|id|id==name))
+                }
+            } else if inherited.skills {
+                rules.skills.get(name).copied().unwrap_or(from_root)
+            } else {
+                profile.skills.selects_package(package)
+            };
+            if enabled {
+                selected.insert(name.to_owned());
+            }
+        }
+        profile.skills = AgentSkillSelection::Exact(selected.into_iter().collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_runtime::agent_resources::parse;
+    use crate::skills::{SkillDiscovery, SkillDiscoveryConfig};
+
+    fn resolve(config: &CurrentRuntimeConfig, text: &str) -> AgentProfile {
+        ResourceContext {
+            config,
+            skills: &SkillSnapshot::new(vec![]),
+            plugin_servers: &McpServerBindings::new(),
+        }
+        .resolve(&parse(text).unwrap(), false)
+        .unwrap()
+    }
+
+    #[test]
+    fn native_inheritance_follows_parent_except_for_explicit_decisions() {
+        let mut config = CurrentRuntimeConfig::defaults(None);
+        let native = &mut config.agent.tools.native;
+        for name in ["read", "edit", "goal", "scheduler"] {
+            native.insert(name.into(), SourceExposure::Direct);
+        }
+        let text = "[inherit]\nnative=true\n[exceptions.native]\nedit=false\nbash=true";
+        let profile = resolve(&config, text);
+        assert_eq!(profile.tools.native["read"], SourceExposure::Direct);
+        assert_eq!(profile.tools.native["edit"], SourceExposure::Disabled);
+        assert_eq!(profile.tools.native["bash"], SourceExposure::Direct);
+        for name in ["goal", "scheduler", "subagent", "workflow"] {
+            assert!(!profile.tools.native.contains_key(name));
+            assert!(parse(&format!("[exceptions.native]\n{name}=true")).is_err());
+        }
+        config.agent.tools.native.clear();
+        assert!(!resolve(&config, text).tools.native.contains_key("read"));
+        assert!(resolve(&config, "").tools.native.is_empty());
+    }
+
+    #[test]
+    fn mcp_exceptions_do_not_broaden_exact_selections() {
+        let mut config = CurrentRuntimeConfig::defaults(None);
+        let id = ToolSourceId::try_from(String::from("github")).unwrap();
+        let parent = SourcePolicyDocument::direct(
+            SourceToolSelection::exact(vec!["read".into(), "list".into()]).unwrap(),
+        );
+        config.agent.tools.sources.insert(id.clone(), parent);
+        let text = "[inherit]\nmcp=true\n[exceptions.mcp_tools.github]\nread=false\nreview=true";
+        let profile = resolve(&config, text);
+        let policy = &profile.tools.sources[&id];
+        assert!(policy.selection.contains("review") && policy.selection.contains("list"));
+        assert!(!policy.selection.contains("read") && !policy.selection.contains("delete"));
+        let off = resolve(&config, &format!("{text}\n[exceptions.mcp]\ngithub=false"));
+        assert!(!off.tools.sources.contains_key(&id));
+        config.agent.tools.sources.clear();
+        let profile = resolve(&config, text);
+        let only = &profile.tools.sources[&id];
+        assert!(only.selection.contains("review") && !only.selection.contains("list"));
+        assert!(parse("[exceptions.mcp]\n'plugin:kit:tools'=true").is_err());
+    }
+
+    #[test]
+    fn skills_and_hooks_respect_profile_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("review");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(
+            path.join("SKILL.md"),
+            "---\nname: review\ndescription: Review changes\n---\nCheck.",
+        )
+        .unwrap();
+        let skills = SkillSnapshot::from_discovery(
+            SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(directory.path()))
+                .discover(),
+        );
+        let mut config = CurrentRuntimeConfig::defaults(None);
+        let rule: crate::runtime::hooks::HookRule = serde_json::from_value(serde_json::json!({
+            "id":"lint","phase":"pre_tool_use","deadline_seconds":2,
+            "handler":{"type":"command","argv":["lint"],"cwd":"."}
+        }))
+        .unwrap();
+        let mut project = rule.clone();
+        project.workspace = true;
+        config.hooks = vec![rule, project];
+        let context = ResourceContext {
+            config: &config,
+            skills: &skills,
+            plugin_servers: &McpServerBindings::new(),
+        };
+        let doc = parse("[inherit]\nskills=true\nhooks=true").unwrap();
+        let user = context.resolve(&doc, false).unwrap();
+        assert_eq!(user.skills.names().len(), 0);
+        assert_eq!(user.hooks.into_keys().collect::<Vec<_>>(), ["user:lint"]);
+        let project = context.resolve(&doc, true).unwrap();
+        assert_eq!(project.skills.names(), ["review"]);
+        assert_eq!(project.hooks.len(), 2);
+        let except=parse("[inherit]\nskills=true\nhooks=true\n[exceptions.skills]\nreview=false\n[exceptions.hooks]\n'user:lint'=false").unwrap();
+        let limited = context.resolve(&except, true).unwrap();
+        assert_eq!(limited.skills.names().len(), 0);
+        assert_eq!(
+            limited.hooks.into_keys().collect::<Vec<_>>(),
+            ["workspace:lint"]
+        );
+    }
+
+    use crate::plugins::{
+        PluginBindingKey, PluginMcpTransport, PluginProvenance, PluginRef, PluginRelease,
+        PluginSourceId,
+    };
+    use crate::runtime::identity::McpServerId;
+    use crate::tools::mcp::McpServerBinding;
+    const RAW_SERVER: &str = "tools";
+    fn provenance(plugin: &str) -> PluginProvenance {
+        let binding = PluginBindingKey::try_from(plugin.to_owned()).unwrap();
+        PluginProvenance {
+            binding: binding.clone(),
+            reference: PluginRef {
+                source: PluginSourceId {
+                    scope: PluginSourceScope::Workspace,
+                    authority: "authority".to_owned(),
+                    binding,
+                },
+                name: plugin.to_owned(),
+                release: PluginRelease::Version("1.0.0".to_owned()),
+                refresh: None,
+            },
+        }
+    }
+
+    fn plugin_binding(plugin: &str, endpoint: &str) -> (McpServerId, McpServerBinding) {
+        let id = crate::tools::mcp::plugin_registration(plugin, RAW_SERVER);
+        let provenance = provenance(plugin);
+        let cache_key = crate::plugins::PluginCacheKey::for_binding(&provenance.reference, "test");
+        let binding = McpServerBinding::from_plugin(
+            crate::tools::mcp::PluginServerOrigin {
+                provenance,
+                cache_key: cache_key.storage_key(),
+                raw_server: RAW_SERVER.to_owned(),
+                reference: None,
+                retained: None,
+            },
+            &PluginMcpTransport::StreamableHttp {
+                url: endpoint.to_owned(),
+                headers: BTreeMap::new(),
+            },
+            &crate::local_runtime::plugin_resources::PluginMcpPolicy::default(),
+        );
+        (id, binding)
+    }
+
+    #[test]
+    fn plugin_servers_only_follow_their_own_group_and_scope() {
+        let (server, binding) = plugin_binding("kit", "https://example.org/mcp");
+        let id = ToolSourceId::Mcp(server.clone());
+        let mut config = CurrentRuntimeConfig::defaults(None);
+        let parent = SourcePolicyDocument::direct(
+            SourceToolSelection::exact(vec!["search".into()]).unwrap(),
+        );
+        config.agent.tools.sources.insert(id.clone(), parent);
+        let context = ResourceContext {
+            config: &config,
+            skills: &SkillSnapshot::new(vec![]),
+            plugin_servers: &McpServerBindings::from([(server, binding)]),
+        };
+        for text in [
+            "plugins=['kit']",
+            "[inherit]
+plugins=true",
+        ] {
+            let doc = parse(text).unwrap();
+            assert!(
+                context
+                    .resolve(&doc, false)
+                    .unwrap()
+                    .tools
+                    .sources
+                    .is_empty()
+            );
+            let profile = context.resolve(&doc, true).unwrap();
+            assert!(profile.tools.sources[&id].selection.contains("search"));
+            assert!(!profile.tools.sources[&id].selection.contains("delete"));
+        }
+        for text in [
+            "[inherit]
+mcp=true",
+            "[inherit]
+plugins=true
+[exceptions.plugins]
+kit=false",
+        ] {
+            assert!(
+                context
+                    .resolve(&parse(text).unwrap(), true)
+                    .unwrap()
+                    .tools
+                    .sources
+                    .is_empty()
+            );
+        }
+    }
+}

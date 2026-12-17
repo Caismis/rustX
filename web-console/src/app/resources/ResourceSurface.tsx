@@ -214,8 +214,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     if (showingWorkspace && presentedHost !== undefined) resetScope();
   }
   const changeCreationScope = (next: SettingsTarget, draft: AgentDraft) => {
-    const { tools, skills: _skills, ...fields } = draft;
-    setNewAgent(tools ? { ...fields, tools: { native: tools.native, mode: tools.mode } } : fields);
+    setNewAgent(draft);
     setQuery('');
     setTab(next.kind === 'user' ? 'global' : 'workspace');
     if (next.kind === 'workspace') setWorkspace(next.id);
@@ -421,7 +420,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         searchLabel={module === 'mcp' ? tx('settings:mcp.search') : undefined}
         refreshDisabled={!available || busy || transport.connection !== 'connected'} onRefresh={refresh}>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="default" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
+        {module === 'subagents' && <Button variant="default" aria-label={tx('resources:subagents.new')} disabled={!editable} onClick={() => setNewAgent({ inherit: { native: true, mcp: true, skills: true, hooks: true, plugins: true } })}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.editor.create')}</span></Button>}
       </CatalogHeader>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
         {!skillFocused && <div className={catalogCss.controls}>

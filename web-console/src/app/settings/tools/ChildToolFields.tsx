@@ -13,7 +13,7 @@ function childSelection({ native, mode, sources }: ToolSelectionDocument): ToolS
   return structuredClone({ native: allowed, mode, sources });
 }
 
-export function ChildToolFields({ resources, profile, value, change }: {
+export function ChildToolActions({ resources, profile, value, change }: {
   resources?: Pick<WorkflowAgentChoices, 'main' | 'agents'> | null; profile?: string; value: ToolSelectionDocument;
   change: (next: ToolSelectionDocument) => void;
 }) {
@@ -40,6 +40,13 @@ export function ChildToolFields({ resources, profile, value, change }: {
       })}>{tx('settings:tools-page.preset')}</Button>
     </div>
     <p className="m-0 text-xs text-muted-foreground">{tx('settings:tools-page.copy-help')}</p>
+  </div>;
+}
+
+export function ChildToolFields(props: Parameters<typeof ChildToolActions>[0]) {
+  const { value, change } = props;
+  return <div className="grid min-w-0 gap-3">
+    <ChildToolActions {...props} />
     <ModeField value={value.mode ?? 'hybrid'} change={mode => change({ ...value, mode })} />
     <NativeFields mode={value.mode ?? 'hybrid'} value={value.native ?? {}} change={native => change({ ...value, native })} />
   </div>;

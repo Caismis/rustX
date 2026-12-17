@@ -2115,7 +2115,7 @@
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
       "destination": "web-console/src/app/resources/subagents/AgentEditor.tsx",
-      "treatment": "Independent rustX resource editor with Harness-style section headings, setting rows and a shared save footer. Native source actors own revisions, inheritance and writes. The Skill picker uses the selected Session through App Server v83. Upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
+      "treatment": "Independent rustX subagent editor with shared transaction footer, resource and advanced subpages. Native sources own revisions, inheritance and writes.",
       "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
       "retained_dependencies": [
         "../../../../../protocol/app-server/v97",
@@ -2135,19 +2135,19 @@
         "../../settings/primitives/aria",
         "../../settings/projection",
         "../../settings/tools/ChildToolFields",
+        "../../settings/tools/EffectiveTools",
         "../../settings/tools/InstanceTools",
         "../../tool-catalog",
         "../shared/inventory",
         "./AgentIcon",
-        "./AgentSkillFields",
-        "./AgentToolFields",
+        "./AgentResources",
         "./subagentsCss",
         "@/components/ui/button",
         "@/components/ui/input",
         "@/components/ui/switch",
-        "@/components/ui/tabs",
         "@/components/ui/textarea",
         "clsx",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -2189,7 +2189,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "2c3bd1aa64761e07325c23f3aa70d9d86aeb9961ff6eabb88357fe49fcdb1c8d"
+      "local_sha256": "60fe3ec12039004a377575c7e20e5124c6167389527ea9224ddf2e3fd3c071dc"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",

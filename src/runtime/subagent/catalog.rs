@@ -68,8 +68,8 @@ pub struct NamedAgentDefinitionDigest(String);
 /// behavior-affecting field bumps this constant, so two framings can never
 /// collide into the same digest.
 ///
-/// v8 includes the complete typed tool policy and its exact exposure overrides.
-pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v8";
+/// v9 includes the selected hook identities and rule fingerprints.
+pub const SUBAGENT_DEFINITION_DIGEST_VERSION: &str = "rustx-agent-definition-v9";
 
 impl NamedAgentDefinitionDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -193,6 +193,7 @@ impl NamedAgentDefinition {
             execution_deadline,
             tools,
             skills,
+            hooks,
             inherit_project_instructions,
             extensions,
             workflows,
@@ -239,6 +240,7 @@ impl NamedAgentDefinition {
             execution_deadline,
             &tools,
             &skills,
+            &hooks,
             inherit_project_instructions,
             &extensions,
             &workflows,
@@ -257,6 +259,7 @@ impl NamedAgentDefinition {
                 skills,
                 extensions,
                 workflows,
+                hooks,
                 inherit_project_instructions,
                 permissions,
             },
@@ -553,6 +556,7 @@ fn compute_digest(
     execution_deadline: Option<SubagentExecutionDeadline>,
     tools: &ToolSelectionDocument,
     skills: &crate::runtime::agent_profile::AgentSkillSelection,
+    hooks: &BTreeMap<String, String>,
     inherit_project_instructions: bool,
     extensions: &crate::extensions::NativeAgentExtensions,
     workflows: &BTreeSet<crate::runtime::workflow::WorkflowId>,
@@ -561,6 +565,10 @@ fn compute_digest(
     let mut hasher = Sha256::new();
     hasher.update(SUBAGENT_DEFINITION_DIGEST_VERSION.as_bytes());
     hasher.update(b"\n");
+    for (hook, digest) in hooks {
+        field(&mut hasher, "hook", hook);
+        field(&mut hasher, "hook_revision", digest);
+    }
     for workflow in workflows {
         field(&mut hasher, "workflow", workflow.as_str());
     }
@@ -671,6 +679,7 @@ mod tests {
                 execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::Exact(skills),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -692,6 +701,7 @@ mod tests {
                 execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills,
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -870,6 +880,7 @@ mod tests {
                 execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: false,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -887,6 +898,7 @@ mod tests {
                 execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -916,6 +928,7 @@ mod tests {
                 execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -933,6 +946,7 @@ mod tests {
                 execution_deadline: None,
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),
@@ -983,6 +997,7 @@ mod tests {
                 execution_deadline: Some(deadline),
                 tools: ToolSelectionDocument::default(),
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::none(),

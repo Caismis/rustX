@@ -381,7 +381,7 @@ pub struct SubagentExecutionProfileDigest(String);
 /// It is part of the hashed preimage, exactly like the definition digest's
 /// version: a later milestone that admits a new profile-defining field bumps
 /// this constant so two framings can never collide into one digest.
-pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v10";
+pub const SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION: &str = "rustx-subagent-profile-v11";
 
 impl SubagentExecutionProfileDigest {
     /// The stable textual form `sha256:<64 lowercase hex characters>`.
@@ -434,6 +434,7 @@ impl ResolvedSubagentSpec {
             extensions: self.extensions.clone(),
             agents: BTreeSet::new(),
             workflows: BTreeSet::new(),
+            hooks: self.selection.hooks.clone(),
             inherit_project_instructions: true,
             diagnostics: self.selection.diagnostics.clone(),
         }
@@ -1099,6 +1100,10 @@ fn compute_profile_digest(framing: &ProfileFraming<'_>) -> SubagentExecutionProf
         "resource_sources",
         framing.resource_sources.len(),
     );
+    for (hook, digest) in &framing.selection.hooks {
+        field(&mut hasher, "hook", hook);
+        field(&mut hasher, "hook_revision", digest);
+    }
     for source in framing.resource_sources {
         field(&mut hasher, "resource_source", &source.to_string());
     }
@@ -1670,6 +1675,7 @@ mod tests {
                 execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions: crate::extensions::NativeAgentExtensions::with_agent_status(
@@ -1998,6 +2004,7 @@ mod tests {
                 execution_deadline: None,
                 tools,
                 skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                hooks: std::collections::BTreeMap::new(),
                 inherit_project_instructions: true,
                 permissions: None,
                 extensions,
@@ -2063,6 +2070,7 @@ mod tests {
                     execution_deadline: None,
                     tools: ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: true,
                     permissions: None,
                     extensions: crate::extensions::NativeAgentExtensions::with_agent_status(
@@ -2083,6 +2091,7 @@ mod tests {
                     execution_deadline: None,
                     tools: ToolSelectionDocument::default(),
                     skills: crate::runtime::agent_profile::AgentSkillSelection::default(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: true,
                     permissions: None,
                     extensions: crate::extensions::NativeAgentExtensions::with_agent_status(
@@ -2439,7 +2448,7 @@ mod tests {
     fn sub258_the_profile_framing_is_versioned() {
         assert_eq!(
             super::SUBAGENT_EXECUTION_PROFILE_DIGEST_VERSION,
-            "rustx-subagent-profile-v10",
+            "rustx-subagent-profile-v11",
             "the corrected framing is not one of the readings it replaced"
         );
         assert!(

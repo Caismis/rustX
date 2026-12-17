@@ -942,8 +942,10 @@ and out of the automatic prompt. Child Agents receive frozen Skill metadata.
 See [Skill discovery](skill-discovery.md).
 
 Named Agents use complete TOML profiles at `agents/<name>.toml` with description,
-instructions, optional model selection, Native/source Tools, Skills, Plugins,
-project guidance and optional `timeout_seconds`. There is no `worktree` table:
+instructions, optional model selection, tools, skills, hooks, plugins,
+project guidance and optional `timeout_seconds`. See
+[resource inheritance](agent-profiles.md#resource-inheritance) for group switches
+and exceptions. There is no `worktree` table:
 every Agent runs in the Session's shared workspace, and an authored `worktree`
 table is refused (#462). See [`agent.schema.json`](../schemas/agent.schema.json).
 There is no Root Tool or Plugin ceiling. Root's explicit `agent.agents` array

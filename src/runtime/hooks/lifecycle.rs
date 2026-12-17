@@ -30,6 +30,7 @@ pub(crate) struct LifecycleHooks {
     credentials: CredentialSnapshot,
     scope: Option<SessionExecutionScope>,
     workspace: std::path::PathBuf,
+    pub(crate) parent: Option<crate::runtime::subagent::ipc::jobs::Client>,
 }
 
 pub(crate) struct PhaseInput {
@@ -62,7 +63,7 @@ pub(crate) fn fingerprint(value: &impl serde::Serialize) -> String {
     )
 }
 
-fn scoped_id(rule: &HookRule) -> String {
+pub(crate) fn scoped_id(rule: &HookRule) -> String {
     format!(
         "{}:{}",
         if rule.workspace { "workspace" } else { "user" },
@@ -135,6 +136,7 @@ impl LifecycleHooks {
         workspace: std::path::PathBuf,
     ) -> Self {
         Self {
+            parent: None,
             verified: RwLock::default(),
             policy: Arc::new(RwLock::new(policy)),
             credentials,
@@ -205,7 +207,7 @@ impl LifecycleHooks {
         }
     }
 
-    async fn freeze_target(
+    pub(crate) async fn freeze_target(
         &self,
         policy: &CurrentRuntimeConfig,
         rule: &HookRule,
@@ -213,6 +215,9 @@ impl LifecycleHooks {
         admission_deadline: Instant,
     ) -> Option<Value> {
         let scoped = scoped_id(rule);
+        if let Some(parent) = &self.parent {
+            return parent.freeze_hook(scoped, admission_deadline).await;
+        }
         let Some(grant) = (!rule.workspace).then_some(None).or_else(|| {
             policy
                 .hook_grants
@@ -402,7 +407,7 @@ impl LifecycleHooks {
         })
     }
 
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         rule: &FrozenHook,
         phase: HookPhase,
@@ -414,6 +419,9 @@ impl LifecycleHooks {
                 detail: detail.into(),
             })
         };
+        if let Some(parent) = &self.parent {
+            return parent.run_hook(rule, deadline, cancel).await;
+        }
         if rule.input.get("omitted").is_some() {
             return fail("hook input exceeds the allowed size");
         }

@@ -70,6 +70,51 @@ inherit = true
 | `agents_md` | Whether to include the global and Workspace `AGENTS.md` files. |
 | `timeout_seconds` | Optional named child lifecycle deadline, from 0.001 to 86400 seconds. Omission leaves it disabled. Root rejects it. Every Agent runs in the shared Session workspace; an authored `worktree` table is refused. |
 
+## Resource inheritance
+
+Each named profile can follow Root separately for native tools, standalone MCP
+servers, skills, hooks and plugins. The Web Console starts new profiles with
+all five switches on. In TOML, an omitted switch leaves that group independent.
+
+```toml
+description = "Review a pull request"
+hooks = ["user:lint"]
+
+[inherit]
+native = true
+mcp = true
+skills = true
+hooks = false
+plugins = true
+
+[exceptions.native]
+edit = false
+grep = true
+
+[exceptions.mcp_tools.github]
+merge = false
+
+[exceptions.plugins]
+cad = false
+```
+
+In an inherited group, `true` always selects the item and `false` excludes it.
+Remove the entry to follow Root again. An exclusion in `exceptions.mcp` takes
+priority over per-tool exceptions. Enabling one tool on an unselected server
+grants only that tool. Execution policies and approvals still apply.
+
+Independent groups use `tools.native`, `tools.sources`, `skills`, `hooks` and
+`plugins`. Hook IDs include their owner, such as `workspace:lint`. The child can
+run enabled pre-tool, post-tool and stop hooks. The parent checks their grants.
+A plugin switch selects a binding by name. The plugin contributes its MCP
+servers and skills. It cannot grant delegation or workflow invocation.
+
+User profiles select user resources. Workspace profiles can also select project
+resources. When a workspace definition shadows a user resource, the user
+profile cannot use the workspace replacement.
+
+## Admission
+
 Root may delegate to reviewer while lacking reviewer's Grep or external Tools.
 Root grants no implicit access to the child. The example assumes the selected
 Skill, source bindings, and exact raw tool names exist. A disabled package or

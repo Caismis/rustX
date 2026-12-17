@@ -467,7 +467,7 @@ async function openWorkspaceDefinition(name: string, module: 'mcp' | 'subagents'
     fireEvent.click(screen.getByRole('button', { name: module === 'mcp' ? 'MCP servers' : 'Subagents' }));
   }
   await screen.findByRole('heading', { name: listHeading });
-  const ownGroup = screen.queryByRole('group', { name: module === 'mcp' ? 'Installed' : 'Custom subagents' });
+  const ownGroup = screen.queryByRole('group', { name: module === 'mcp' ? 'Installed' : 'Workspace' });
   const owned = ownGroup && within(ownGroup).queryByRole('listitem', { name });
   if (owned) {
     if (module === 'mcp') {
@@ -569,10 +569,10 @@ it('S2-07 an inherited named Agent is inspected read-only; Override, Save and Us
   await openResourceModule('subagents');
   await openWorkspaceDefinition('reviewer', 'subagents');
   expect(definitionState('Agent reviewer')).toBe('inherited');
-  expect(field('Description').value).toBe('User reviewer');
-  expect(disabled(field('Description'))).toBe(true);
-  fireEvent.change(field('Description'), { target: { value: 'sneaked-edit' } });
-  await waitFor(() => expect(field('Description').value).toBe('User reviewer'));
+  expect(field('When to use').value).toBe('User reviewer');
+  expect(disabled(field('When to use'))).toBe(true);
+  fireEvent.change(field('When to use'), { target: { value: 'sneaked-edit' } });
+  await waitFor(() => expect(field('When to use').value).toBe('User reviewer'));
   expect(methods(s)).not.toContain('tools/catalog');
   expect(retained(s)).not.toContain('User reviewer');
   expect(writes(s)).toHaveLength(0);
@@ -581,12 +581,12 @@ it('S2-07 an inherited named Agent is inspected read-only; Override, Save and Us
   expect(definitionState('Agent reviewer')).toBe('overriding');
   expect(retained(s)).toContain('User reviewer');
   expect(writes(s)).toHaveLength(0);
-  fireEvent.change(field('Description'), { target: { value: 'Workspace reviewer' } });
+  fireEvent.change(field('When to use'), { target: { value: 'Workspace reviewer' } });
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await openWorkspaceDefinition('reviewer', 'subagents');
-  expect(field('Description').value).toBe('User reviewer');
+  expect(field('When to use').value).toBe('User reviewer');
   fireEvent.click(screen.getByRole('button', { name: 'Override Agent reviewer in this Workspace' }));
-  fireEvent.change(field('Description'), { target: { value: 'Workspace reviewer' } });
+  fireEvent.change(field('When to use'), { target: { value: 'Workspace reviewer' } });
 
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
@@ -681,13 +681,13 @@ it('S2-07 a User named-Agent file that does not parse is an existing invalid Use
   expect(within(definition('Agent reviewer')).getByText(/This configuration could not be read/)).toBeTruthy();
   expect(screen.getAllByText(INVALID_AGENT).length).toBeGreaterThan(0);
   expect(screen.getByRole('button', { name: 'Remove Agent reviewer' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('authored-removal');
-  expect(field('Description').value).toBe('');
-  expect(disabled(field('Description'))).toBe(false);
+  expect(field('When to use').value).toBe('');
+  expect(disabled(field('When to use'))).toBe(false);
   expect(enabled('Save')).toBe(false);
   expect(retained(s)).not.toContain('agent-user-bad');
   expect(writes(s)).toHaveLength(0);
 
-  fireEvent.change(field('Description'), { target: { value: 'Repaired reviewer' } });
+  fireEvent.change(field('When to use'), { target: { value: 'Repaired reviewer' } });
   expect(retained(s)).toContain('"base":"agent-user-bad"');
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(1));
@@ -698,7 +698,7 @@ it('S2-07 a User named-Agent file that does not parse is an existing invalid Use
   await reopenReviewer();
   expect(authoredValue('Agent reviewer')).toBe('parsed');
   expect(definitionState('Agent reviewer')).toBe('authored');
-  expect(field('Description').value).toBe('Repaired reviewer');
+  expect(field('When to use').value).toBe('Repaired reviewer');
   expect(writes(s)).toHaveLength(1);
 });
 
@@ -728,18 +728,18 @@ it('S2-07 a malformed Workspace named Agent is the Workspace definition shadowin
   expect(screen.getAllByText(INVALID_AGENT).length).toBeGreaterThan(0);
   expect(screen.queryByText(/Inherited from User/)).toBeNull();
   expect(screen.queryByRole('button', { name: /^Override Agent reviewer/ })).toBeNull();
-  expect(disabled(field('Description'))).toBe(false);
-  expect(field('Description').value).toBe('');
+  expect(disabled(field('When to use'))).toBe(false);
+  expect(field('When to use').value).toBe('');
   expect(retained(s)).not.toContain('User reviewer');
   expect(writes(s)).toHaveLength(0);
   expect(screen.queryByRole('button', { name: 'Remove Agent reviewer' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Use global default Agent reviewer' }).closest('[data-removal]')!.getAttribute('data-removal')).toBe('override-removal');
 
-  fireEvent.change(field('Description'), { target: { value: 'Workspace reviewer' } });
+  fireEvent.change(field('When to use'), { target: { value: 'Workspace reviewer' } });
   expect(retained(s)).toContain('"base":"agent-workspace-bad"');
-  fireEvent.click(within(screen.getByRole('navigation', { name: 'Subagent navigation' })).getByRole('button', { name: 'Subagents' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Back navigation' })).getByRole('button', { name: 'Subagents' }));
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep editing' }));
-  expect(field('Description').value).toBe('Workspace reviewer');
+  expect(field('When to use').value).toBe('Workspace reviewer');
   expect(writes(s)).toHaveLength(0);
 
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -767,8 +767,8 @@ it('S2-07 using the global default in place of a malformed Workspace named Agent
   await reopenReviewer('workspace');
   expect(definitionState('Agent reviewer')).toBe('inherited');
   expect(screen.getByText('Using global settings.')).toBeTruthy();
-  expect(field('Description').value).toBe('User reviewer');
-  expect(disabled(field('Description'))).toBe(true);
+  expect(field('When to use').value).toBe('User reviewer');
+  expect(disabled(field('When to use'))).toBe(true);
   expect(s.source.agents.map(agent => agent.scope)).toEqual(['user']);
   expect(writes(s)).toHaveLength(1);
 });

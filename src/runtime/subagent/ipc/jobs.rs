@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use super::{SubagentChildSpec, descriptor};
 use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
-use crate::runtime::identity::ToolExecutionId;
+use crate::runtime::identity::{AgentId, ConversationId, ToolExecutionId};
 use crate::runtime::subagent::SubagentRegistry;
 use crate::runtime::types::CancellationReason;
 use crate::tools::background::ConversationBackgroundRegistry;
@@ -25,6 +25,14 @@ use crate::tools::native::{BASH_TOOL_NAME, jobs, support};
 use crate::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationMode,
 };
+
+#[derive(Serialize, Deserialize)]
+enum Service {
+    Job(Request),
+    Hook(hooks::Request),
+}
+
+mod hooks;
 
 #[derive(Serialize, Deserialize)]
 struct Request {
@@ -92,6 +100,7 @@ async fn receive<T: serde::de::DeserializeOwned>(
 pub(crate) struct Client {
     channel: Arc<UnixStream>,
     supervised: Arc<[ToolExecutionId]>,
+    hooks: Arc<hooks::Selection>,
     dispatched: Arc<AtomicBool>,
 }
 
@@ -99,7 +108,7 @@ impl Client {
     pub(crate) async fn open(startup: &UnixStream) -> io::Result<Self> {
         let [channel] = descriptor::receive(startup).await?;
         let mut channel = UnixStream::from_std(channel)?;
-        let ids: Vec<ToolExecutionId> = tokio::time::timeout(
+        let (ids, hooks): (Vec<ToolExecutionId>, hooks::Selection) = tokio::time::timeout(
             rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT,
             receive(&mut channel),
         )
@@ -108,6 +117,7 @@ impl Client {
         Ok(Self {
             channel: Arc::new(channel),
             supervised: ids.into(),
+            hooks: Arc::new(hooks),
             dispatched: Arc::default(),
         })
     }
@@ -158,7 +168,7 @@ impl Client {
                 transferred: false,
             });
         }
-        send(&mut caller, &request).await?;
+        send(&mut caller, &Service::Job(request)).await?;
         self.dispatched.store(true, Ordering::Release);
         let (mut reader, mut writer) = caller.split();
         let response = receive(&mut reader);
@@ -187,30 +197,41 @@ impl Relay {
         spec: &SubagentChildSpec,
     ) -> io::Result<Self> {
         let routes = &spec.resolved.selection.routes.native;
-        if !spec.has_bash()
-            || !jobs::NAMES
+        if spec.has_bash()
+            && !jobs::NAMES
                 .iter()
                 .all(|name| routes.get(*name).is_some_and(|route| route.reachable()))
         {
             return Err(io::Error::other("Bash requires reachable Job controls"));
         }
-        if agents.execution_scope.is_none() {
+        if spec.has_bash() && agents.execution_scope.is_none() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        let environment = ToolEnvironment::from_configured(spec.resolved.environment.clone())
-            .map_err(io::Error::other)?;
-        let conversation = spec.child_conversation_id.clone();
-        let agent = spec.child_agent_id.clone();
-        let workspace = spec.workspace.clone();
+        let hooks = Arc::new(hooks::Authority::new(agents, spec)?);
+        let jobs = if spec.has_bash() {
+            Some(Arc::new(JobAuthority {
+                agents: agents.clone(),
+                conversation: spec.child_conversation_id.clone(),
+                agent: spec.child_agent_id.clone(),
+                workspace: spec.workspace.clone(),
+                environment: ToolEnvironment::from_configured(spec.resolved.environment.clone())
+                    .map_err(io::Error::other)?,
+                owner: tokio::sync::OnceCell::new(),
+            }))
+        } else {
+            None
+        };
+        let ids = jobs.as_ref().map_or_else(Vec::new, |jobs| {
+            agents.supervised_job_ids(&jobs.conversation)
+        });
         let (mut parent, child) = UnixStream::pair()?;
         descriptor::send(startup, [&child.into_std()?]).await?;
         tokio::time::timeout(
             rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT,
-            send(&mut parent, &agents.supervised_job_ids(&conversation)),
+            send(&mut parent, &(ids, &hooks.selection)),
         )
         .await
         .map_err(|_| io::ErrorKind::TimedOut)??;
-        let agents = agents.clone();
         let stop = CancellationSignal::new();
         let lifetime = stop.clone();
         let delegated = Arc::new(tokio::sync::Notify::new());
@@ -222,7 +243,6 @@ impl Relay {
                 () = ready.notified() => {}
             }
             let mut calls = JoinSet::new();
-            let mut owner: Option<ConversationBackgroundRegistry> = None;
             let mut outcome = Ok(());
             loop {
                 tokio::select! {
@@ -237,20 +257,21 @@ impl Relay {
                             Ok(peer) => peer,
                             Err(error) => {outcome = Err(error); break;}
                         };
-                        if owner.is_none() {
-                            let agents = agents.clone();
-                            let conversation = conversation.clone();
-                            let agent = agent.clone();
-                            let workspace = workspace.clone();
-                            match tokio::task::spawn_blocking(move || agents.child_job_owner(&conversation, &agent, &workspace)).await.map_err(io::Error::other).and_then(std::convert::identity) {
-                                Ok(registry) => owner = Some(registry),
-                                Err(error) => {
-                                    let _ = send(&mut peer, &Reply { result: support::failed_result(error.to_string()), transferred: false }).await;
-                                    continue;
-                                }
+                        let hooks = hooks.clone();
+                        let jobs = jobs.clone();
+                        let stop = lifetime.child();
+                        calls.spawn(async move {
+                            let service = tokio::select! {
+                                biased;
+                                () = stop.cancelled() => return Ok(()),
+                                result = receive::<Service>(&mut peer) => result,
+                            };
+                            match (service,jobs) {
+                                (Ok(Service::Hook(request)),_) => hooks.serve(peer,request,stop).await,
+                                (Ok(Service::Job(request)),Some(jobs)) if request.valid() => jobs.serve(peer,request,stop).await,
+                                _ => Ok(()),
                             }
-                        }
-                        calls.spawn(serve(peer, owner.as_ref().unwrap().clone(), environment.clone(), lifetime.child()));
+                        });
                     }
                 }
             }
@@ -291,52 +312,81 @@ impl Drop for Relay {
     }
 }
 
-async fn serve(
-    mut peer: UnixStream,
-    owner: ConversationBackgroundRegistry,
+struct JobAuthority {
+    agents: SubagentRegistry,
+    conversation: ConversationId,
+    agent: AgentId,
+    workspace: std::path::PathBuf,
     environment: ToolEnvironment,
-    stop: CancellationSignal,
-) -> io::Result<()> {
-    let request = tokio::select! {
-        biased;
-        () = stop.cancelled() => return Ok(()),
-        request = receive::<Request>(&mut peer) => match request {
-            Ok(request) if request.valid() => request,
-            _ => return Ok(()),
-        },
-    };
-    let (trigger, cancellation) =
-        ExecutionCancellation::detached(stop, CancellationReason::ParentCancelled)
-            .child_execution();
-    let run = owner.execute_child_job_tool(
-        request.invocation,
-        request.foreground_wait,
-        &environment,
-        cancellation,
-    );
-    tokio::pin!(run);
-    let (result, transferred) = tokio::select! {
-        biased;
-        reason = receive::<ToolCancellationCause>(&mut peer) => {
-            trigger.cancel(reason.unwrap_or(ToolCancellationCause::Attempt(CancellationReason::ParentCancelled)));
-            run.await
+    owner: tokio::sync::OnceCell<ConversationBackgroundRegistry>,
+}
+
+impl JobAuthority {
+    async fn serve(
+        self: Arc<Self>,
+        mut peer: UnixStream,
+        request: Request,
+        stop: CancellationSignal,
+    ) -> io::Result<()> {
+        let owner = self
+            .owner
+            .get_or_try_init(|| async {
+                let jobs = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    jobs.agents
+                        .child_job_owner(&jobs.conversation, &jobs.agent, &jobs.workspace)
+                })
+                .await
+                .map_err(io::Error::other)?
+            })
+            .await;
+        let owner = match owner {
+            Ok(owner) => owner,
+            Err(error) => {
+                let _ = send(
+                    &mut peer,
+                    &Reply {
+                        result: support::failed_result(error.to_string()),
+                        transferred: false,
+                    },
+                )
+                .await;
+                return Ok(());
+            }
+        };
+        let (trigger, cancellation) =
+            ExecutionCancellation::detached(stop, CancellationReason::ParentCancelled)
+                .child_execution();
+        let run = owner.execute_child_job_tool(
+            request.invocation,
+            request.foreground_wait,
+            &self.environment,
+            cancellation,
+        );
+        tokio::pin!(run);
+        let (result, transferred) = tokio::select! {
+            biased;
+            reason = receive::<ToolCancellationCause>(&mut peer) => {
+                trigger.cancel(reason.unwrap_or(ToolCancellationCause::Attempt(CancellationReason::ParentCancelled)));
+                run.await
+            }
+            reply = &mut run => reply,
+        };
+        let unconfirmed = request.foreground_wait.is_some()
+            && matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. });
+        let _ = send(
+            &mut peer,
+            &Reply {
+                result,
+                transferred,
+            },
+        )
+        .await;
+        if unconfirmed {
+            return Err(io::Error::other(
+                "child foreground Bash settlement unconfirmed",
+            ));
         }
-        reply = &mut run => reply,
-    };
-    let unconfirmed = request.foreground_wait.is_some()
-        && matches!(result.status, ToolExecutionStatus::OutcomeUnknown { .. });
-    let _ = send(
-        &mut peer,
-        &Reply {
-            result,
-            transferred,
-        },
-    )
-    .await;
-    if unconfirmed {
-        return Err(io::Error::other(
-            "child foreground Bash settlement unconfirmed",
-        ));
+        Ok(())
     }
-    Ok(())
 }

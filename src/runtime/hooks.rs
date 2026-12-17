@@ -338,7 +338,8 @@ fn reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 
 pub(crate) type DispatchAuthority = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
-pub(super) struct HookResult {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HookResult {
     outcome: HookOutcome,
     evidence: Option<rustx_types::hooks::HookEvidence>,
 }

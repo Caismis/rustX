@@ -155,7 +155,7 @@ impl UserConfigManager {
     ) -> Option<ProfileMetadata> {
         let root = self.resource_root(&SourceTarget::User);
         let workspace = target.workspace();
-        let (agents, _) = agent_resources::load_authorized(workspace, &root.join("agents")).ok()?;
+
         let mut workflows = workflow_resources::load(workspace, &root).ok()?;
         let python =
             managed_python_resources::discover_controlled(workspace, &root, &self.resource_io)
@@ -164,14 +164,27 @@ impl UserConfigManager {
         let (plugins, _) = composition::capture_plugin_mcp_bindings(bindings, |id| {
             config.mcp_servers.contains_key(id) || mcp.definitions.contains_key(id)
         });
-        config.mcp_servers.extend(
-            mcp.definitions
-                .into_iter()
-                .filter_map(|(id, entry)| Some((id, entry.ok()?.resolve()))),
-        );
+        for (id, entry) in mcp.definitions {
+            if let Ok(document) = entry {
+                let mut server = document.resolve();
+                server.client_owned = matches!(
+                    mcp.origins.get(&id),
+                    Some(crate::local_runtime::configuration::Origin::Workspace { .. })
+                );
+                config.mcp_servers.insert(id, server);
+            }
+        }
         let mut discovery = self.discover_skills(workspace)?;
         discovery.admit_plugin_packages(plugin_skill_packages(catalogs, bindings));
         let skills = SkillSnapshot::from_discovery(discovery);
+        let context = agent_resources::selection::ResourceContext {
+            config: &config,
+            skills: &skills,
+            plugin_servers: &plugins,
+        };
+        let (agents, _) =
+            agent_resources::load_scoped(workspace, &root.join("agents"), None, Some(&context))
+                .ok()?;
         let inputs = MetadataAdmission::compose(&config, &agents, &workflows, &python, &plugins);
         workflows.admit_metadata(
             &inputs.catalog,

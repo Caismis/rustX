@@ -110,6 +110,32 @@ impl Default for SubagentsDocument {
 /// The generation-owned subagent capacity used when the document omits it.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(default, deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Each resource group has an independent TOML switch."
+)]
+pub struct AgentInheritance {
+    pub native: bool,
+    pub mcp: bool,
+    pub skills: bool,
+    pub hooks: bool,
+    pub plugins: bool,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentExceptions {
+    pub native: BTreeMap<String, bool>,
+    pub mcp: BTreeMap<String, bool>,
+    pub skills: BTreeMap<String, bool>,
+    pub hooks: BTreeMap<String, bool>,
+    pub plugins: BTreeMap<String, bool>,
+    pub mcp_tools: BTreeMap<String, BTreeMap<String, bool>>,
+}
+
 macro_rules! agent_profile_document {
     ($(#[$doc:meta])* $name:ident, $default_skills:expr, { $($fields:tt)* }) => {
         $(#[$doc])*
@@ -171,6 +197,7 @@ macro_rules! agent_profile_document {
                     skills: self.skills.clone().unwrap_or_else($default_skills),
                     extensions: NativeAgentExtensions::resolve(&self.tools, &self.extensions),
                     workflows: workflows.iter().cloned().collect(),
+                    hooks: std::collections::BTreeMap::new(),
                     inherit_project_instructions: self.agents_md.inherit,
                     permissions: self.permissions,
                 })
@@ -207,6 +234,14 @@ agent_profile_document!(
     NamedAgentProfileDocument,
     crate::runtime::agent_profile::AgentSkillSelection::default,
     {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub inherit: Option<AgentInheritance>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub exceptions: Option<AgentExceptions>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub hooks: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub plugins: Vec<String>,
         /// Presentation-only Iconify identifier (for example `lucide:shield-check`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(length(max = 128))]
@@ -225,6 +260,37 @@ impl AgentProfileDocument {
 
 impl NamedAgentProfileDocument {
     fn validate_scope(&self) -> Result<&[WorkflowId], String> {
+        if let Some(exceptions) = &self.exceptions {
+            let native = exceptions
+                .native
+                .keys()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        crate::capabilities::selection::SourceExposure::Direct,
+                    )
+                })
+                .collect();
+            ToolSelectionDocument {
+                native,
+                ..Default::default()
+            }
+            .validate_child()?;
+            if exceptions
+                .mcp
+                .keys()
+                .chain(exceptions.mcp_tools.keys())
+                .any(|id| id.is_empty() || id.starts_with("python:") || id.starts_with("plugin:"))
+                || exceptions
+                    .mcp_tools
+                    .values()
+                    .any(|tools| tools.keys().any(String::is_empty))
+            {
+                return Err(
+                    "MCP exceptions require a standalone server and nonempty tool names".into(),
+                );
+            }
+        }
         self.tools.validate_child()?;
         Ok(&[])
     }

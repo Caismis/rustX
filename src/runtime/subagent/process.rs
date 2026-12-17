@@ -738,11 +738,13 @@ pub(crate) async fn spawn_staged(
             }),
         };
     }
-    if let Some(relay) = relay {
+    if relay.is_some() || spec.needs_parent_services() {
         let ready: std::io::Result<()> = async {
-            relay.transfer(&staged.control).await?;
-            staged.runtime_root.execution_relay = Some(relay.start()?);
-            if spec.has_bash() {
+            if let Some(relay) = relay {
+                relay.transfer(&staged.control).await?;
+                staged.runtime_root.execution_relay = Some(relay.start()?);
+            }
+            if spec.needs_parent_services() {
                 let registry = agents.ok_or(std::io::ErrorKind::NotConnected)?;
                 staged.runtime_root.job_relay =
                     Some(super::ipc::jobs::Relay::start(&staged.control, registry, spec).await?);

@@ -2419,7 +2419,8 @@ export type SourceFieldName =
   | 'agents'
   | 'user_models'
   | 'workspace_models'
-  | 'resolved_models';
+  | 'resolved_models'
+  | 'agent_resources';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "WorkflowModelChoicesQuery".
@@ -11781,6 +11782,10 @@ export interface AppServerPolicy {
  * via the `definition` "NamedAgentProfileDocument".
  */
 export interface NamedAgentProfileDocument {
+  inherit?: AgentInheritance | null;
+  exceptions?: AgentExceptions | null;
+  hooks?: string[];
+  plugins?: string[];
   /**
    * Presentation-only Iconify identifier (for example `lucide:shield-check`).
    */
@@ -11815,6 +11820,43 @@ export interface NamedAgentProfileDocument {
    * Source-default three-mode permission object (Issue #544).
    */
   permissions?: ResourcePermissionSet | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentInheritance".
+ */
+export interface AgentInheritance {
+  native?: boolean;
+  mcp?: boolean;
+  skills?: boolean;
+  hooks?: boolean;
+  plugins?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentExceptions".
+ */
+export interface AgentExceptions {
+  native?: {
+    [k: string]: boolean;
+  };
+  mcp?: {
+    [k: string]: boolean;
+  };
+  skills?: {
+    [k: string]: boolean;
+  };
+  hooks?: {
+    [k: string]: boolean;
+  };
+  plugins?: {
+    [k: string]: boolean;
+  };
+  mcp_tools?: {
+    [k: string]: {
+      [k: string]: boolean;
+    };
+  };
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -22141,6 +22183,7 @@ export interface BoundedSourceSettings {
  * via the `definition` "SourceSettings".
  */
 export interface SourceSettings {
+  agent_resources?: AgentResourceChoices | null;
   target: SourceTarget;
   process_policy_impacts: {
     [k: string]: ProcessPolicyImpact;
@@ -22203,6 +22246,36 @@ export interface SourceSettings {
   user_mcp: SourceView;
   workspace_mcp?: SourceView | null;
   agents: AgentSourceView[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentResourceChoices".
+ */
+export interface AgentResourceChoices {
+  hooks: AgentHookChoice[];
+  plugins: AgentPluginChoice[];
+  skills: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentHookChoice".
+ */
+export interface AgentHookChoice {
+  id: string;
+  enabled: boolean;
+  workspace: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentPluginChoice".
+ */
+export interface AgentPluginChoice {
+  binding: string;
+  enabled: boolean;
+  workspace: boolean;
+  skills: string[];
+  mcp: string[];
+  hooks: string[];
 }
 /**
  * The safe public catalog view served to Runtime Clients.

@@ -12,6 +12,83 @@
       },
       "type": "object"
     },
+    "AgentExceptions": {
+      "additionalProperties": false,
+      "properties": {
+        "hooks": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "mcp": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "mcp_tools": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "native": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "plugins": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "skills": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "AgentInheritance": {
+      "additionalProperties": false,
+      "properties": {
+        "hooks": {
+          "default": false,
+          "type": "boolean"
+        },
+        "mcp": {
+          "default": false,
+          "type": "boolean"
+        },
+        "native": {
+          "default": false,
+          "type": "boolean"
+        },
+        "plugins": {
+          "default": false,
+          "type": "boolean"
+        },
+        "skills": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "AgentProjectInstructionsDocument": {
       "additionalProperties": false,
       "description": "Whether to include the automatically discovered AGENTS.md guidance chain.",
@@ -421,11 +498,31 @@
       "description": "The bounded model-facing routing description. Empty defaults stay omitted\nin native source projections and complete-resource serialization.",
       "type": "string"
     },
+    "exceptions": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentExceptions"
+        }
+      ]
+    },
+    "hooks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "icon": {
       "description": "Presentation-only Iconify identifier (for example `lucide:shield-check`).",
       "maxLength": 128,
       "type": [
         "string"
+      ]
+    },
+    "inherit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentInheritance"
+        }
       ]
     },
     "instructions": {
@@ -447,6 +544,12 @@
         }
       ],
       "description": "Source-default three-mode permission object (Issue #544)."
+    },
+    "plugins": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "skills": {
       "anyOf": [

@@ -106,7 +106,7 @@ it('DA-03 a malformed rustx.toml leaves the independent MCP and named Agent docu
   expect(screen.queryByRole('form', { name: 'Repair invalid source' })).toBeNull();
   await newSubagent('helper');
   const agent = within(screen.getByRole('form', { name: 'New subagent' }));
-  fireEvent.change(agent.getByLabelText('Description'), { target: { value: 'independent' } });
+  fireEvent.change(agent.getByLabelText('When to use'), { target: { value: 'independent' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(writes(s)).toHaveLength(2));
   expect(writes(s)[1].params).toMatchObject({ expected_revision: 'missing', mutation: { kind: 'agent', name: 'helper', authored: { description: 'independent' } } });

@@ -206,7 +206,7 @@ pub async fn run_subagent_child() -> i32 {
     } else {
         None
     };
-    let job_client = if spec.has_bash() {
+    let job_client = if spec.needs_parent_services() {
         match crate::runtime::subagent::ipc::jobs::Client::open(&control).await {
             Ok(client) => Some(client),
             Err(error) => {

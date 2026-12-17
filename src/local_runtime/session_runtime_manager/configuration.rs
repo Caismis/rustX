@@ -1213,6 +1213,7 @@ impl SessionRuntimeManager {
             result.provenance.clear();
             result.prospective_approval_mode = None;
             result.prospective_resources = None;
+            result.agent_resources = None;
             let credentials = &owner.credentials;
             let input = super::super::configuration::SessionConfigInput::new(directory);
             let capture = owner
@@ -1259,6 +1260,11 @@ impl SessionRuntimeManager {
                     result.resolved = Some(settings::redact(capture.effective));
                     result.provenance = capture.provenance;
                     result.prospective_approval_mode = Some(capture.config.approval_mode);
+                    result.agent_resources = Some(settings::AgentResourceChoices::collect(
+                        &capture.config,
+                        &capture.plugin_bindings,
+                        &capture.inspection,
+                    ));
                     result.prospective_resources = Some(capture.inspection);
                     result.prospective_diagnostic = None;
                     result.resource_revisions.extend(capture.source_revisions);
