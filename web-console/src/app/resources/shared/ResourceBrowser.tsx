@@ -8,7 +8,7 @@ import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { IconEditOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
 import { SkillIcon } from '../skills/SkillIcon';
 import { SkillDeleteDialog } from '../skills/SkillDeleteDialog';
-import { SkillDetail, SkillPreview, type SkillDisplayWriter } from '../skills/SkillDetail';
+import { SkillDetail, SkillPreview, skillPreviewIdentity, type SkillDisplayWriter } from '../skills/SkillDetail';
 import { useSkillCatalog } from '../skills/useSkillCatalog';
 import { useSettingsActor } from '../../settings/machines/react';
 import { PageTransactionProvider } from '../../settings/forms/bridge';
@@ -43,7 +43,7 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
 }) {
   const tx = useTranslation();
   const [localRefresh, setLocalRefresh] = useState(0);
-  const [preview, setPreview] = useState<string>();
+  const [preview, setPreview] = useState<{ key: string; identity: string }>();
   const [focus, setFocus] = useState<{ name: string; owner: SourceScope }>();
   useEffect(() => {
     onFocusChange?.(!!focus);
@@ -90,6 +90,8 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
     return [row.name, row.path, skill?.catalog.description, skill?.display?.authored.display_name, skill?.display?.authored.short_description]
       .some(value => value?.toLocaleLowerCase().includes(needle));
   });
+  if (preview && (skillPreviewIdentity(descriptors.get(preview.key)) !== preview.identity
+    || !matches.some(row => rowKey(row.owner, row.name) === preview.key))) setPreview(undefined);
   const owned = matches.filter(row => row.owner === scope);
   const inherited = matches.filter(row => row.owner !== scope);
 
@@ -126,8 +128,8 @@ export function ResourceBrowser({ active, policySlot, client, source: observedSo
     return <CatalogItem key={key} name={name} subtitle={view === 'list' && name !== row.name ? row.name : undefined}
       icon={<SkillIcon icon={display?.icon} />}
       description={display?.authored.short_description ?? skill?.catalog.description ?? ''}
-      diagnostic={row.diagnostics[0]} onOpen={() => setPreview(key)} controls={controls}>
-      {active && preview === key && <SkillPreview client={client} name={row.name} title={name} display={display}
+      diagnostic={row.diagnostics[0]} onOpen={() => setPreview({ key, identity: skillPreviewIdentity(skill) })} controls={controls}>
+      {active && preview?.key === key && <SkillPreview identity={preview.identity} client={client} name={row.name} title={name} display={display}
         scope={row.owner === 'user' ? tx('resources:scope.global') : workspaceLabel ?? tx('resources:scope.workspace')}
         target={row.owner === 'user' ? userTarget : target} executionSession={row.owner === 'workspace' ? executionSession : undefined}
         controls={<fieldset disabled={bodyDisabled} className="flex min-w-0 flex-wrap items-center justify-end gap-1 border-0 m-0 p-0">{controls}</fieldset>}

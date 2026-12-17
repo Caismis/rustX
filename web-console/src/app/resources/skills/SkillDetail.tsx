@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type ChangeEvent } 
 import { Modal } from '../../../presentation/primitives/Modal';
 import { useCopyFeedback } from '../../../presentation/primitives/use-copy-feedback';
 import { CheckIcon, CopyIcon, FileTextIcon, XIcon, Trash2Icon } from 'lucide-react';
-import type { PluginProvenance, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v98';
+import type { PluginProvenance, SkillDescriptor, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v98';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -43,13 +43,24 @@ const IMAGE_TYPES: Readonly<Record<string, SkillIconMediaType>> = {
 
 type SkillRead = { client: AppServerClient; target: SourceTarget; executionSession?: string; name: string };
 
-function useSkillContent({ client, target, executionSession, name }: SkillRead) {
+// The instruction revision only fences pagination. A name can resolve to a
+// different package between discovery and the first read.
+export function skillPreviewIdentity(skill?: SkillDescriptor) {
+  if (!skill) return '';
+  const { catalog, provenance, metadata_revision, operation_revision, display } = skill;
+  return JSON.stringify([catalog.name, catalog.location, provenance.source, provenance.location,
+    provenance.plugin, metadata_revision, operation_revision, display?.revision]);
+}
+
+function useSkillContent({ client, target, executionSession, name }: SkillRead, expected?: string) {
+  const tx = useTranslation();
+  const [changed, setChanged] = useState(false);
   const [content, setContent] = useState<{ text: string; path: string; description: string; owner: SourceScope; plugin?: PluginProvenance | null }>();
   const [error, setError] = useState('');
   const directory = target.kind === 'workspace' ? target.directory : undefined;
   useEffect(() => {
     const target: SourceTarget = directory === undefined ? { kind: 'user' } : { kind: 'workspace', directory };
-    setError(''); setContent(undefined);
+    setError(''); setContent(undefined); setChanged(false);
     let alive = true;
     const generation = client.getSnapshot().generation;
     const current = () => alive && client.getSnapshot().generation === generation;
@@ -59,6 +70,10 @@ function useSkillContent({ client, target, executionSession, name }: SkillRead) 
       do {
         const { content } = await client.request({ method: 'skills/read', params: { target, execution_session: executionSession, name, kind: 'instructions', offset, max_bytes: 65536, expected_revision: revision } }, 'skill_content', undefined, current);
         if (!current()) return;
+        if (expected !== undefined && (!expected || skillPreviewIdentity(content.skill) !== expected)) {
+          setChanged(true);
+          return;
+        }
         const bytes = Uint8Array.from(atob(content.data_base64), char => char.charCodeAt(0));
         text += decoder.decode(bytes, { stream: content.next_offset != null });
         revision = content.revision;
@@ -71,16 +86,16 @@ function useSkillContent({ client, target, executionSession, name }: SkillRead) 
       } while (current());
     })().catch(error => { if (current()) setError(String(error)); });
     return () => { alive = false; };
-  }, [client, directory, executionSession, name]);
+  }, [client, directory, executionSession, name, expected]);
 
-  return { content, error };
+  return { content, error: changed ? tx('resources:skills.preview-changed') : error };
 }
 
-export function SkillPreview({ title, scope, display, controls, close, ...read }: SkillRead & {
-  title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
+export function SkillPreview({ identity, title, scope, display, controls, close, ...read }: SkillRead & {
+  identity: string; title: string; scope: string; display?: SkillDisplay | null; controls: ReactNode; close: () => void;
 }) {
   const tx = useTranslation();
-  const { content, error } = useSkillContent(read);
+  const { content, error } = useSkillContent(read, identity);
   const { copied, onCopy } = useCopyFeedback(content?.path ?? '');
   const copyLabel = tx(copied ? 'trajectory:copied' : 'trajectory:copy.copy-path');
   return <Modal open headless title={title} onClose={close} className="w-[min(580px,100%)]! gap-4! rounded-2xl! p-4! sm:p-6!">
@@ -89,7 +104,7 @@ export function SkillPreview({ title, scope, display, controls, close, ...read }
         <SkillIcon icon={display?.icon} size={24} />
       </span>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
-        {controls}
+        {content && controls}
         <Button type="button" variant="ghost" size="icon-sm" data-modal-autofocus aria-label={tx('resources:close')} onClick={close}><XIcon /></Button>
       </div>
     </div>

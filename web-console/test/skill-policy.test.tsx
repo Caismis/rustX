@@ -137,6 +137,51 @@ function catalogPage(names: string[], next_offset: number | null = null): Skills
       metadata_revision: 'skill-1', disable_model_invocation: false, enabled_by_default: true })) } };
 }
 
+it.each(['fallback', 'replacement', 'second page'] as const)('keeps preview content and actions on one skill revision during %s', async scenario => {
+  const original = catalogPage(['proof']).page.data[0];
+  original.provenance.source = 'workspace';
+  original.operation_revision = 'package-1';
+  const changed = { ...original, operation_revision: 'package-2' };
+  let listed = original;
+  const subject = cfg3Client(async op => {
+    if (op.method === 'skills/list') {
+      if (op.params.target.kind === 'user') return catalogPage([]);
+      const result = catalogPage([]);
+      result.page.data = [listed];
+      return result;
+    }
+    if (op.method === 'skills/read') {
+      const first = scenario === 'second page' && op.params.offset === '0';
+      const skill = scenario === 'fallback' ? { ...original, provenance: { ...original.provenance, source: 'user' as const } }
+        : scenario === 'second page' && !first ? changed : listed;
+      return { type: 'skill_content', content: { skill, kind: 'instructions', revision: 'bytes',
+        data_base64: btoa(skill.operation_revision!), next_offset: first ? '9' : null } };
+    }
+  });
+  render(<SettingsSurface client={subject.client} target={workspaceSettingsTarget('A', 'A')} host={cfg3Host(subject)} />);
+  await settingsReady();
+  await openResourceModule('skills');
+  const row = within(await screen.findByRole('listitem', { name: 'proof' }));
+  const refresh = screen.getByRole('button', { name: 'Refresh' });
+  fireEvent.click(row.getByRole('button', { name: 'proof' }));
+  const preview = within(await screen.findByRole('dialog', { name: 'proof' }));
+  if (scenario === 'replacement') {
+    await preview.findByText('package-1');
+    expect(preview.getByRole('switch')).toBeTruthy();
+    listed = changed;
+    fireEvent.click(refresh);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(row.getByRole('button', { name: 'proof' }));
+    await within(await screen.findByRole('dialog')).findByText('package-2');
+  } else {
+    await preview.findByRole('alert');
+    expect(preview.queryByText(/package-|SKILL.md/)).toBeNull();
+    expect(preview.queryByRole('switch')).toBeNull();
+    expect(preview.queryByRole('button', { name: /Actions for/ })).toBeNull();
+  }
+  expect(writes(subject)).toHaveLength(0);
+});
+
 it.each(['loading', 'failed', 'page-failed'] as const)('cannot freeze all from a %s catalog, while explicit None stays available', async state => {
   let release!: (value: SkillsPage) => void;
   const held = new Promise<SkillsPage>(resolve => { release = resolve; });
