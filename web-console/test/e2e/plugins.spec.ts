@@ -173,8 +173,6 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();
     await button(plugins, 'Enable in this workspace').click();
-    await expect(plugins.getByText('Overrides inherited settings', { exact: true })).toBeVisible();
-    await more(plugins, 'Restore global settings');
     await expect(plugins.getByText('Inherited', { exact: true })).toBeVisible();
     await button(plugins, 'Disable in this workspace').click();
     await expect(plugins.getByText('Explicitly disabled here')).toBeVisible();

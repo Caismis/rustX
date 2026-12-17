@@ -1956,6 +1956,25 @@ pub(in crate::local_runtime) fn source_restrictions(
     layer: &RuntimeLayer,
     workspace: bool,
 ) -> Result<(), LaunchFailure> {
+    for (key, package) in layer.plugin_packages.iter().flatten() {
+        let valid = if package.enabled.is_none() {
+            workspace
+                && package.reference.is_none()
+                && package.mcp.is_empty()
+                && !package.disabled_resources.is_empty()
+        } else {
+            !package.disabled_resources.contains("package")
+        };
+        if !valid {
+            return Err(LaunchFailure::at(
+                Some(path.into()),
+                &format!("plugin_packages.{key}"),
+                "invalid plugin binding or inherited exclusions",
+                "set enabled for bindings, or specify only disabled_resources for an inherited Workspace plugin",
+                "Only Workspace exclusions can omit enabled or exclude the whole package".into(),
+            ));
+        }
+    }
     if workspace && layer.hook_grants.is_some() {
         return Err(LaunchFailure::at(
             Some(path.into()),

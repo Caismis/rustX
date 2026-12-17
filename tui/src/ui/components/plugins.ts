@@ -1,3 +1,4 @@
+import { packageActivation } from '../../../../protocol/app-server/plugin-activation.ts';
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
 import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
 import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v97.ts';
@@ -169,6 +170,7 @@ export class PluginPanel implements PopupContent {
     const entry = this.#inventory!.entry!;
     const { scope, binding } = source;
     this.#config({ unit: 'plugin_package', binding: entry.binding, authored: { ...entry.authored, enabled: true,
+      ...(entry.authored?.disabled_resources && { disabled_resources: entry.authored.disabled_resources.filter(key => key !== 'package') }),
       reference: { scope, binding, ...(release.kind === 'version' && { version: release.version }) } } });
   }
   #actions(): Choice[] {
@@ -181,20 +183,15 @@ export class PluginPanel implements PopupContent {
     if (this.#scope === 'session' ? page.session?.session_id === this.#options.session?.sessionId : page.document_revision) {
       const inherited = this.#scope === 'workspace' && entry.effective_ref?.source.scope === 'user'
         ? { scope: entry.effective_ref.source.scope, binding: entry.effective_ref.source.binding } : undefined;
-      const settings = {
-        ...(entry.disabled_resources?.length && { disabled_resources: entry.disabled_resources }),
-        ...(inherited && { reference: inherited }),
-        ...entry.authored,
-      };
       if (this.#scope !== 'session') {
         const user = this.#scope === 'workspace' && inventory.references.find(ref => ref.source.scope === 'user');
-        const reference = settings.reference ?? (!entry.installation && user
+        const reference = entry.authored?.reference ?? inherited ?? (!entry.installation && user
           ? { scope: user.source.scope, binding: user.source.binding } : undefined);
-        if (entry.installation || reference) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding,
-          authored: { ...settings, enabled: true, ...(reference && { reference }) } }));
+        if (entry.installation || reference || entry.authored?.disabled_resources?.includes('package')) add(`Enable in ${scope}`, () => this.#config({ unit: 'plugin_package', binding: entry.binding,
+          authored: packageActivation(entry, true, reference) }));
       }
       for (const ref of inventory.references) add(`Bind in ${scope} · ${referenceLabel(ref)}`, () => this.#bind(ref));
-      add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: {...settings, enabled: false}}));
+      add(`Disable in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit({kind: 'disabled'}) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: packageActivation(entry, false, entry.authored?.reference ?? inherited)}));
       if (entry.local_override || entry.authored) add(`Restore inheritance in ${scope}`, () => this.#scope === 'session' ? this.#sessionEdit(null) : this.#config({unit: 'plugin_package', binding: entry.binding, authored: null}));
     }
     if (entry.refresh_revision) for (const force of [false, true]) add(`${force ? 'Force reload' : 'Check version'} in ${scope}`, () => {

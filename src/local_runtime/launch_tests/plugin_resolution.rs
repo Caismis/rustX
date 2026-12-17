@@ -862,3 +862,82 @@ fn plugin_session_pin_does_not_mount_unreviewable_hooks() {
     assert_eq!(live.config.agent.agents.len(), 1);
     assert_eq!(live.config.agent.workflows.len(), 1);
 }
+
+#[test]
+fn plugin_pausing_inherited_package_retains_both_exclusion_sets() {
+    let f = Fixture::new();
+    let (manager, input) = f.request.session_input(&f.host).unwrap();
+    install_mcp_plugin(
+        &f.host.home_directory.join("rustx/.agents"),
+        "kit",
+        &["one", "two"],
+    );
+    configuration(
+        &f,
+        json!({"kit":{"enabled":true,"disabled_resources":["skill:review"]}}),
+    );
+    for paused in [false, true, false] {
+        let mut exclusions = vec!["mcp:one"];
+        if paused {
+            exclusions.push("package");
+        }
+        f.project(json!({"plugin_packages":{"kit":{"disabled_resources":exclusions}}}));
+        let live = manager.resolve_session(&input).unwrap();
+        assert_eq!(live.plugin_bindings.enabled().count(), usize::from(!paused));
+        assert!(
+            !live
+                .plugin_mcp_servers
+                .contains_key(&crate::tools::mcp::plugin_registration("kit", "one"))
+        );
+        assert_eq!(
+            live.plugin_mcp_servers
+                .contains_key(&crate::tools::mcp::plugin_registration("kit", "two")),
+            !paused
+        );
+        assert!(
+            !live
+                .inspection
+                .definitions
+                .iter()
+                .any(|d| d.name == "kit:review")
+        );
+    }
+}
+
+#[test]
+fn plugin_invalid_exclusion_records_do_not_replace_settings() {
+    use crate::local_runtime::configuration::{
+        capture::parse_layer,
+        settings::{ConfigMutation, SettingsError, SourceMutation, SourceTarget},
+    };
+    let f = Fixture::new();
+    let (manager, _) = f.request.session_input(&f.host).unwrap();
+    configuration(&f, json!({"kit":{"enabled":true}}));
+    let path = f.host.config_directory.join("rustx.toml");
+    let original = fs::read(&path).unwrap();
+    let revision = crate::local_runtime::settings::revision(Some(&original));
+    for bad in [
+        json!({"disabled_resources":["skill:review"]}),
+        json!({"reference":{"scope":"user","binding":"kit"}}),
+        json!({"disabled_resources":["hook:check"],"mcp":{"tools":{}}}),
+    ] {
+        let text = toml::to_string(&json!({"plugin_packages":{"kit":bad}})).unwrap();
+        assert!(parse_layer(&path, text.as_bytes(), false).is_err());
+        if bad.get("mcp").is_some() || bad.get("reference").is_some() {
+            assert!(parse_layer(&path, text.as_bytes(), true).is_err());
+        }
+        let mutation = ConfigMutation::PluginPackage {
+            binding: key("kit"),
+            authored: Some(serde_json::from_value(bad).unwrap()),
+        };
+        assert!(matches!(
+            manager.write_source_settings(
+                &SourceTarget::User,
+                &revision,
+                SourceMutation::Config { mutation }
+            ),
+            Err(SettingsError::Invalid)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}

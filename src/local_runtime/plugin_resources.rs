@@ -175,6 +175,9 @@ impl PluginBindingSet {
                             .get_mut(binding)
                             .and_then(|layers| layers.last_mut())
                     {
+                        if policy.disabled_resources.contains("package") {
+                            inherited.enabled = Some(false);
+                        }
                         inherited
                             .disabled_resources
                             .extend(policy.disabled_resources.iter().cloned());

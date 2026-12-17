@@ -73,10 +73,11 @@ const open = async (globalEnabled = true, preparationDiagnostic?: string, hold?:
   });
   function page(scope: 'user' | 'workspace', section?: string | null): PluginInventoryPage {
     const provenance = { binding: 'cad', reference };
-    const effective = authored?.enabled ? authored.reference ? reference : undefined : authored?.enabled === false ? undefined : entry?.effective_ref;
+    const paused = authored?.disabled_resources?.includes('package');
+    const effective = paused ? undefined : authored?.enabled ? authored.reference ? reference : undefined : authored?.enabled === false ? undefined : entry?.effective_ref;
     const row = scope === 'workspace' && entry ? { ...entry, installation: undefined, installation_revision: undefined, authored,
-      effective_ref: effective, desired_enabled: authored?.enabled ?? entry.desired_enabled, owner: authored?.enabled != null ? 'workspace' as const : entry.owner,
-      relationship: authored?.enabled != null ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
+      effective_ref: effective, desired_enabled: !paused && (authored?.enabled ?? entry.desired_enabled), owner: authored?.enabled != null ? 'workspace' as const : entry.owner,
+      relationship: paused ? 'disabled' as const : authored?.enabled != null ? !authored.enabled ? 'disabled' as const : !effective ? 'unavailable' as const
         : globalEnabled ? 'override' as const : 'owned' as const : globalEnabled ? 'inherited' as const : 'unbound' as const } : entry;
     const data: PluginInventoryPage['data'] = section === 'references' && entry ? [{ kind: 'reference', item: reference }]
       : section === 'skills' ? [{ kind: 'component', item: {
@@ -274,7 +275,7 @@ it('routes Workspace edits through the selected Host and restores the inherited 
   const writes = workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write');
   expect(writes).toMatchObject([
     ['B', 'ws://fixture.invalid/', { scope: { authorityId: 'fixture-host' }, native: 'fixture-native', expected_directory: '/workspace/B',
-      expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { enabled: false } } } }],
+      expected_revision: 'doc-1', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: { disabled_resources: ['package'] } } } }],
     ['B', 'ws://fixture.invalid/', { expected_revision: 'doc-2', mutation: { mutation: { unit: 'plugin_package', binding: 'cad', authored: null } } }],
   ]);
   await action('Manage global installation');
@@ -294,6 +295,11 @@ it.each([true, false])('binds the Global installation when enabling in Workspace
   }
   fireEvent.click(button('Enable in this workspace'));
   const write = () => workspace.mock.calls.filter(([, , op]) => op.kind === 'plugin_write').at(-1)?.[2];
+  if (globalEnabled) {
+    await waitFor(() => expect(write()).toHaveProperty('mutation.mutation.authored', null));
+    await screen.findByText('Inherited', { exact: true });
+    return;
+  }
   await waitFor(() => expect(write()).toMatchObject({
     mutation: { mutation: { authored: { enabled: true, reference: { scope: 'user', binding: 'cad' } } } },
   }));
@@ -520,5 +526,29 @@ it('toggles one inherited MCP without taking ownership of the installation', asy
   expect(workspace.mock.calls.flatMap(([, , op]) => op.kind === 'plugin_write' ? [op.mutation] : []))
     .toEqual([{ disabled_resources: ['mcp:tools'] }, null].map(authored => ({
       kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored },
+    })));
+});
+
+it('keeps only local exclusions when pausing and resuming an inherited package', async () => {
+  const { workspace } = await open(true, undefined, undefined, false, undefined, {
+    ...installed, disabled_resources: ['skill:check'],
+  });
+  fireEvent.click(screen.getByRole('tab', { name: 'Workspace' }));
+  fireEvent.click(button('Choose Workspace'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'B' }));
+  await screen.findByRole('button', { name: 'CAD helper' });
+  await detail();
+  const server = () => screen.getByRole('switch', { name: 'tools' });
+  fireEvent.click(server());
+  await waitFor(() => expect(server().getAttribute('aria-checked')).toBe('false'));
+  fireEvent.click(button('Disable in this workspace'));
+  await screen.findByText('Explicitly disabled here');
+  fireEvent.click(button('Enable in this workspace'));
+  await screen.findByText('Inherited', { exact: true });
+  expect(server().getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByRole('switch', { name: 'cad:check' }).getAttribute('aria-checked')).toBe('false');
+  expect(workspace.mock.calls.flatMap(([, , op]) => op.kind === 'plugin_write' ? [op.mutation] : []))
+    .toEqual([['mcp:tools'], ['mcp:tools', 'package'], ['mcp:tools']].map(disabled_resources => ({
+      kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad', authored: { disabled_resources } },
     })));
 });

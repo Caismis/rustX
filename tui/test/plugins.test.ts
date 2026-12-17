@@ -188,7 +188,7 @@ test('Workspace disable keeps inherited resource exclusions and source', async t
   assert.equal(write.method, 'configuration/sourceWrite');
   assert.deepEqual(write.params.mutation, {
     kind: 'config', mutation: { unit: 'plugin_package', binding: 'cad',
-      authored: { enabled: false, reference: { scope: 'user', binding: 'cad' }, disabled_resources: ['hook:check'] } },
+      authored: { disabled_resources: ['package'] } },
   });
 });
 

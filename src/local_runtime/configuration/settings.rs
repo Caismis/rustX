@@ -2007,6 +2007,12 @@ impl UserConfigManager {
                     if !apply(&mut document, mutation, None)? {
                         return Ok(actual);
                     }
+                    super::capture::source_restrictions(
+                        &path,
+                        &document,
+                        scope == SourceScope::Workspace,
+                    )
+                    .map_err(|_| SettingsError::Invalid)?;
                     Some(encode(document)?)
                 }
                 SourceMutation::Agent { name, authored, .. } => authored

@@ -1,3 +1,4 @@
+import { packageActivation } from '../../../../../protocol/app-server/plugin-activation';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { BookOpenIcon, BotIcon, ChevronRightIcon, MoreHorizontalIcon, WebhookIcon, WorkflowIcon, WrenchIcon } from 'lucide-react';
 import type { AppServerClient } from '../../../client/app-server';
@@ -34,7 +35,7 @@ export function PluginFacts({ entry, scope, saving }: {
   const tx = useTranslation();
   const origin = (entry.effective_ref ?? entry.installation)?.source.scope ?? entry.owner;
   const relationship = entry.relationship === 'disabled'
-    ? entry.owner === scope && tx('resources:plugins.explicit-disable')
+    ? (entry.owner === scope || entry.authored?.disabled_resources?.includes('package')) && tx('resources:plugins.explicit-disable')
     : tx(`resources:plugins.relationship-${entry.relationship}`);
   const invalid = entry.relationship === 'invalid';
   return <div className={actionRow}>
@@ -105,13 +106,13 @@ export function PluginActions({ canActivate, activate, entry, page, details, ena
   const toggleReference = entry.desired_enabled
     ? entry.authored?.reference ?? inheritedSource
     : reference;
-  const canToggle = (entry.desired_enabled || entry.relationship !== 'invalid') && canActivate && !!page.document_revision && (entry.desired_enabled || !!entry.installation || !!reference);
+  const canToggle = (entry.desired_enabled || entry.relationship !== 'invalid') && canActivate && !!page.document_revision && (entry.desired_enabled || !!entry.installation || !!reference || !!entry.authored?.disabled_resources?.includes('package'));
   const toggleLabel = tx(entry.desired_enabled ? scope === 'workspace' ? 'resources:plugins.disable-workspace' : 'resources:plugins.disable-global'
     : scope === 'workspace' ? 'resources:plugins.enable-workspace' : 'resources:plugins.enable-global');
   return <>
     <Switch aria-label={open ? `${toggleLabel} · ${title}` : toggleLabel} disabled={!canToggle} checked={entry.desired_enabled}
       onCheckedChange={checked => activate({ unit: 'plugin_package', binding: entry.binding,
-        authored: { disabled_resources: entry.disabled_resources, ...entry.authored, enabled: checked, ...(toggleReference ? { reference: toggleReference } : {}) } })} />
+        authored: packageActivation(entry, checked, toggleReference) })} />
     <Menu open={menu} autoFocus items={items} onClose={() => setMenu(false)} onSelect={action => {
       setMenu(false);
       if (action === 'open') open?.();
