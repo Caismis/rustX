@@ -37,11 +37,7 @@ fn check(file: &File, directory: bool, private: bool) -> io::Result<()> {
         } else {
             !m.is_file() || m.nlink() != 1
         })
-        || (if private {
-            permissions != mode
-        } else {
-            permissions & 0o022 != 0
-        })
+        || (private && permissions != mode)
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -56,8 +52,12 @@ impl Directory {
         let flags = SAFE | OFlags::DIRECTORY | OFlags::RDONLY;
         let mut dir = File::from(fs::open(home, flags, Mode::empty())?);
         check(&dir, true, false)?;
-        for part in ["rustx", "credentials"] {
-            match fs::mkdirat(&dir, part, Mode::RWXU) {
+        // Only credentials is private. Keep the product directory's normal umask.
+        for (part, mode) in [
+            ("rustx", Mode::from_raw_mode(0o777)),
+            ("credentials", Mode::RWXU),
+        ] {
+            match fs::mkdirat(&dir, part, mode) {
                 Ok(()) => dir.sync_all()?,
                 Err(rustix::io::Errno::EXIST) => {}
                 Err(error) => return Err(error.into()),

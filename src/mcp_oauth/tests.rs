@@ -405,3 +405,25 @@ async fn http_runtime_attaches_current_token_and_does_not_replay_rejected_reques
     target.disconnect().await.unwrap();
     assert!(send().await.is_err());
 }
+
+#[tokio::test]
+async fn shared_product_directory_keeps_its_mode_and_rejects_substituted_credentials() {
+    let home = private_home();
+    let product = home.path().join("rustx");
+    fs::create_dir(&product).unwrap();
+    fs::set_permissions(&product, fs::Permissions::from_mode(0o775)).unwrap();
+    let (url, _) = provider().await;
+    let account = grant(home.path(), &url);
+    authorize(&account, true).await;
+    assert_eq!(account.token().await.unwrap(), "access-first");
+    let dir = product.join("credentials");
+    assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+    let saved = product.join("saved");
+    fs::rename(&dir, &saved).unwrap();
+    symlink(&saved, &dir).unwrap();
+    assert_eq!(account.token().await, Err(Outcome::StorageUnavailable));
+    fs::remove_file(&dir).unwrap();
+    fs::rename(&saved, &dir).unwrap();
+    account.disconnect().await.unwrap();
+    assert_eq!(fs::metadata(product).unwrap().mode() & 0o777, 0o775);
+}

@@ -7,13 +7,14 @@ In **MCP servers**, open **Connection settings** or create a server. Choose
 - **Bearer token** takes a variable reference such as `$MCP_TOKEN`. The Server
   adds the Bearer prefix. Workspace variables still require explicit Client
   grants. Never paste the token itself into the editor.
-- **OAuth** opens the provider's consent page. If the browser blocks the
-  popup, use **Open sign-in page**. Use **Advanced** for a public client
-  ID when registration is unavailable, or for specific scopes.
+- **OAuth** lets you sign in after saving the server. New OAuth servers
+  open directly in **Connection settings**. Under **Account**, choose
+  **Connect and authorize**. If the browser blocks the popup, use **Open
+  sign-in page**. The form asks for a public client ID if registration is
+  unavailable. Enter specific scopes only when needed.
 
-Save the definition after signing in. A sign-in is a separate operation.
-Disconnect before discarding a newly authorized unsaved definition. Cancel
-sign-in stops an outstanding flow and leaves an earlier grant intact. Disconnect
+Use the account menu to reauthorize or disconnect. Canceling a sign-in
+leaves an earlier grant intact. Disconnect
 removes the local grant first and tries to revoke the refresh and access tokens
 when the provider advertises a revocation endpoint on the token endpoint's
 origin. If revocation could not be confirmed, remove access at the provider.
@@ -71,8 +72,11 @@ work. Reauthorize in that case.
 
 ## Operations and trust boundary
 
-On Linux and macOS the Server requires its own home and rustx directory to be
-owned by its effective user and not writable by group or others. The credentials
+On Linux and macOS the Server checks ownership and refuses symlinks when
+opening the home and rustx directories. It does not restrict their modes or
+change existing permissions. For example, 0775 is accepted for ~/rustx.
+Other writers of the parent directory may rename or remove the credentials
+directory, so share write access only with trusted users. The credentials
 directory must be 0700 and its regular, single-link files 0600. Inspect ownership
 and any sharing requirements before changing permissions. Refuse symlinks.
 The writer syncs the staged file, renames it within the directory and syncs

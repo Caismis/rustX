@@ -10,6 +10,7 @@ import { DefinitionNotice, UnitOutcomeNotice, usePageTransaction, useUnitEditing
 import { documentAuthoring } from '../../settings/projection';
 import type { McpFieldBuffers, McpFocus } from '../types';
 import { ConfirmAction } from '../../settings/primitives/aria';
+import { McpAccount } from './McpAuthentication';
 import { McpFormFields } from './McpFormFields';
 import { validAuth } from './form-values';
 import { formatMcpJson, parseMcpJson } from './json';
@@ -17,7 +18,7 @@ import { JsonCodeEditor } from '../../../presentation/primitives/JsonCodeEditor'
 import { mcpCss } from './mcpCss';
 
 interface EditorProps {
-  source: SourceSettings; scope: SourceScope; focus: McpFocus; modeSlot?: HTMLElement | null; active?: boolean; close: () => void;
+  source: SourceSettings; scope: SourceScope; focus: McpFocus; modeSlot?: HTMLElement | null; active?: boolean; onCreated?: (name: string) => void; close: () => void;
 }
 
 export function McpEditor(props: EditorProps) {
@@ -27,7 +28,7 @@ export function McpEditor(props: EditorProps) {
   if (document.state !== 'structured') return <p role="alert" className={mcpCss.error}>{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>;
   return <Editor {...props} document={document}/>;
 }
-function Editor({ scope, focus, modeSlot, active = true, close, document }: EditorProps & {
+function Editor({ scope, focus, modeSlot, active = true, onCreated, close, document }: EditorProps & {
   document: Extract<ReturnType<typeof documentAuthoring<NonNullable<SourceSettings['user_mcp']['authored']>>>, {state:'structured'}>;
 }) {
   const tx = useTranslation();
@@ -44,7 +45,10 @@ function Editor({ scope, focus, modeSlot, active = true, close, document }: Edit
   const authored = Object.hasOwn(document.document, name) ? document.document[name] : undefined;
   const unit = useUnitEditing<McpWrite>({ draftKey: focus.name ? undefined : JSON.stringify(['create-mcp', name]),
     authored, revision: document.revision,
-    onSaved: close,
+    onSaved: () => {
+      if (authored?.definition.auth?.kind === 'oauth' && onCreated) onCreated(name);
+      else close();
+    },
     blank: {definition:{type:'stdio',command:'',args:[]},retained_env:[],retained_headers:[]}, mutation: value => ({kind:'mcp',id:name,authored:value}) });
   const card = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -221,9 +225,11 @@ function Editor({ scope, focus, modeSlot, active = true, close, document }: Edit
           <p className={mcpCss.hintCls}>{tx('settings:mcp.json-help')}</p>
           {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
         </> : <fieldset className={mcpCss.formBody}>
-          <McpFormFields name={name} key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
+          <McpFormFields key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
             identity={<label className={mcpCss.fieldLabel}>{tx('settings:mcp.name')}<Input className="h-9 text-[13px] sm:text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
               disabled={!!focus.name || reviewNeeded} onChange={event => changeName(event.target.value.trim())}/></label>}/>
+          {focus.name && authored && !reviewNeeded && unit.writable &&
+            <McpAccount id={focus.name} saved={authored} value={value} />}
         </fieldset>}
         {unit.override && <div className={mcpCss.notice}><p className={mcpCss.hintCls}>{tx('settings:mcp.inherited')}</p><Button type="button" variant="default" size="sm" onClick={unit.override}>{tx('settings:bridge.override')}</Button></div>}
         {reviewNeeded && <div className={mcpCss.notice}><p role="status" className={mcpCss.hintCls}>{tx(unit.committed && !unit.draft && !pendingImport && !jsonEdit ? 'settings:forms.committed-changed-elsewhere' : 'settings:mcp.review')}</p><Button variant="outline" size="sm" onClick={review}>{tx('settings:bridge.use-reviewed-revision')}</Button></div>}

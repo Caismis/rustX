@@ -1,6 +1,8 @@
 import { createContext, useContext, useRef, useState } from 'react';
 import type { McpWrite, OauthAction, OauthResult, SourceTarget } from '../../../../../protocol/app-server/v97';
 import { randomUuid } from '../../../../../protocol/app-server/random';
+import { MoreHorizontalIcon } from 'lucide-react';
+import { Menu } from '../../../presentation/primitives/Menu';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -14,12 +16,11 @@ import { mcpCss } from './mcpCss';
 
 export const McpAuthClient = createContext<AppServerClient | undefined>(undefined);
 
-export function McpAuthentication({ id, value, patch }: {
-  id: string; value: McpWrite;
+export function McpAuthentication({ value, patch }: {
+  value: McpWrite;
   patch: (next: Partial<McpWrite['definition']>) => void;
 }) {
   const tx = useTranslation();
-  const client = useContext(McpAuthClient);
   const target = useContext(SourceContext)?.target;
   const { auth, url } = value.definition;
   const current = auth?.kind ?? 'none';
@@ -46,10 +47,19 @@ export function McpAuthentication({ id, value, patch }: {
             patch({auth: {kind: 'bearer', token: invalid ? '' : name}});
           }} />
         {(invalidToken || (!!auth.token && !validReference(auth.token))) && <span className={mcpCss.hintCls}>{tx('settings:mcp.token-error')}</span>}
-      </label> : auth?.kind === 'oauth' && (!id ? <span className={mcpCss.hintCls}>{tx('settings:mcp.name-first')}</span> : client && target && url && validAuth(value, target.kind)
-        ? <Connection id={id} client={client} target={target} url={url} grant={auth.grant} />
-        : <span className={mcpCss.hintCls}>{tx('settings:mcp.secure')}</span>)}
+      </label> : auth?.kind === 'oauth' && url && !validAuth(value, target?.kind) &&
+        <span role="alert" className={mcpCss.error}>{tx('settings:mcp.secure')}</span>}
   </div>;
+}
+
+export function McpAccount({ id, saved, value }: { id: string; saved: McpWrite; value: McpWrite }) {
+  const client = useContext(McpAuthClient);
+  const target = useContext(SourceContext)?.target;
+  const {auth, url} = saved.definition;
+  const draft = value.definition;
+  if (!client || !target || !url || auth?.kind !== 'oauth' || draft.auth?.kind !== 'oauth' ||
+      draft.auth.grant !== auth.grant || draft.url !== url || !validAuth(value, target.kind)) return null;
+  return <Connection id={id} client={client} target={target} url={url} grant={auth.grant} />;
 }
 
 type Props = { id: string; client: AppServerClient; target: SourceTarget; url: string; grant: string };
@@ -66,7 +76,7 @@ function Authorization({id,client, target, url, grant}: Props) {
   const [result, setResult] = useState<OauthResult>();
   const [authorized, setAuthorized] = useState<boolean>();
   const [busy, setBusy] = useState(false);
-  const [advanced, setAdvanced] = useState(false);
+  const [menu, setMenu] = useState(false);
   const previous = useRef<OauthResult | undefined>(undefined);
   const generation = useRef(0);
   const flow = useRef<string | undefined>(undefined);
@@ -106,7 +116,6 @@ function Authorization({id,client, target, url, grant}: Props) {
         setResult(next);
         if (next.kind === 'connected') setAuthorized(true);
         if (next.kind === 'disconnected' || next.kind === 'revocation_unavailable') setAuthorized(false);
-        if (next.kind === 'client_required') setAdvanced(true);
       }
     } catch {
       if (attempt === generation.current) setResult({kind:'failed'});
@@ -117,31 +126,44 @@ function Authorization({id,client, target, url, grant}: Props) {
       }
     }
   };
-  return <>
-    <div className={mcpCss.toolFeedback}>
-      {state?.kind === 'login' ? <>
+  const begin = () => void run({kind:'begin', client_id:clientId.trim() || undefined, scopes:scopes.trim().split(/\s+/).filter(Boolean)});
+  const needsClient = state?.kind === 'client_required';
+  const pending = state?.kind === 'login';
+  const hasAccount = connected || state?.kind === 'expired' || (authorized === undefined && initial?.kind === 'expired');
+  const problem = state && !pending && state.kind !== 'connected' && state.kind !== 'disconnected';
+  return <div className={mcpCss.fieldLabel}>
+    <div className="flex min-h-8 flex-wrap items-center gap-2">
+      <span className="mr-auto">{tx('settings:mcp.account')}</span>
+      {pending ? <>
         <a href={state.url} target="_blank" rel="noreferrer" className="text-link hover:underline">{tx('settings:mcp.open')}</a>
         <Button type="button" variant="ghost" size="sm" onClick={() => { cancel(); setBusy(false); setResult(previous.current); }}>{tx('settings:mcp.cancel-auth')}</Button>
       </> : <>
-        <Button type="button" size="sm" variant="outline" disabled={busy || !state} onClick={() =>
-          void run({kind:'begin', client_id:clientId.trim() || undefined, scopes:scopes.trim().split(/\s+/).filter(Boolean)})}>
-          {tx(connected || state?.kind === 'expired' ? 'settings:mcp.again' : 'settings:mcp.connect')}
-        </Button>
-        {(connected || state?.kind === 'expired') && <Button type="button" variant="ghost" size="sm" disabled={busy}
-          onClick={() => void run({kind:'disconnect'})}>{tx('settings:mcp.disconnect')}</Button>}
+        <span role="status" className={mcpCss.hintCls}>
+          {busy || !state ? tx('settings:mcp.checking') : problem ? tx(`settings:mcp.${state.kind}`)
+            : connected ? tx('settings:mcp.connected') : tx('settings:mcp.disconnected')}
+        </span>
+        {hasAccount ?
+          <Menu open={menu} onClose={() => setMenu(false)} autoFocus
+            items={[{id:'again', label:tx('settings:mcp.again'), disabled:needsClient && !clientId.trim()},
+              {id:'disconnect', label:tx('settings:mcp.disconnect'), danger:true}]}
+            onSelect={item => {
+              setMenu(false);
+              if (item === 'again') begin();
+              if (item === 'disconnect') void run({kind:'disconnect'});
+            }}
+            anchor={<Button type="button" variant="ghost" size="icon-sm" disabled={busy} aria-label={tx('settings:mcp.account-actions')}
+              aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}><MoreHorizontalIcon className="size-4" aria-hidden="true" /></Button>} />
+          : <Button type="button" size="sm" variant="outline" disabled={busy || !state || (needsClient && !clientId.trim())} onClick={begin}>
+            {tx('settings:mcp.connect')}
+          </Button>}
       </>}
-      <span role="status" className={mcpCss.hintCls}>{state?.kind === 'login' ? tx('settings:mcp.waiting')
-        : busy || !state ? tx('settings:mcp.checking') : tx(`settings:mcp.${state.kind}`)}</span>
     </div>
-    {state?.kind === 'login' && <RemoteCallback onSubmit={redirect => call({kind:'redirect',flow:state.flow,redirect})} />}
-    <details open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
-      <summary className="w-fit cursor-pointer text-xs text-muted-foreground">{tx('settings:mcp.advanced')}</summary>
-      <div className="grid gap-3 pt-2 sm:grid-cols-2">
-        <label className={mcpCss.fieldLabel}>{tx('settings:mcp.client')}<Input disabled={busy} value={clientId} onChange={event => setClientId(event.target.value)} /></label>
-        <label className={mcpCss.fieldLabel}>{tx('settings:mcp.scope')}<Input disabled={busy} value={scopes} onChange={event => setScopes(event.target.value)} /></label>
-      </div>
-    </details>
-  </>;
+    {pending && <RemoteCallback onSubmit={redirect => call({kind:'redirect',flow:state.flow,redirect})} />}
+    {(needsClient || state?.kind === 'denied') && <div className="grid gap-3 sm:grid-cols-2">
+      <label className={mcpCss.fieldLabel}>{tx('settings:mcp.client')}<Input disabled={busy} value={clientId} onChange={event => setClientId(event.target.value)} /></label>
+      <label className={mcpCss.fieldLabel}>{tx('settings:mcp.scope')}<Input disabled={busy} value={scopes} onChange={event => setScopes(event.target.value)} /></label>
+    </div>}
+  </div>;
 }
 
 function RemoteCallback({ onSubmit }: { onSubmit: (redirect: string) => Promise<OauthResult> }) {

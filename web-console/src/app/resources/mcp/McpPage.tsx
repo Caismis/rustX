@@ -45,9 +45,9 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   </div>;
 }
 
-export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDisabled = false, onClose, mcpCatalog, listingAuthority, listingAvailable, openPlugin }: {
+export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDisabled = false, onCreated, onClose, mcpCatalog, listingAuthority, listingAvailable, openPlugin }: {
   source: SourceSettings; scope: SourceScope; revision?: string; focus: McpFocus;
-  scopeControl: ReactNode; bodyDisabled?: boolean; onClose: () => void;
+  scopeControl: ReactNode; bodyDisabled?: boolean; onCreated: (name: string) => void; onClose: () => void;
   mcpCatalog: McpCatalog; listingAuthority: string; listingAvailable: boolean; openPlugin?: (focus: PluginFocus) => void;
 }) {
   const tx = useTranslation();
@@ -66,7 +66,7 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
         focus={{ ...focus, name: focus.name }} onClose={onClose}
         mcpCatalog={mcpCatalog} listingAuthority={listingAuthority} listingAvailable={listingAvailable} />
         : <McpEditor key={`${scope}:${focus.name ?? ''}:${focus.mode ?? 'form'}`} source={source} scope={scope} focus={focus}
-          close={onClose} />}
+          onCreated={onCreated} close={onClose} />}
     </div>
   </SettingsPageShell>;
 }

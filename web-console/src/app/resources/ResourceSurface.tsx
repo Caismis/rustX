@@ -412,7 +412,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
       {editorSource && mcpFocus ? <SettingsActorContext value={editorActor}><SourceContext value={editorSource}>
         <PageTransactionProvider>
         <McpAuthClient value={client}><McpDetail source={editorSource} scope={editorTarget.kind} revision={editorConfig.state === 'structured' ? editorConfig.revision : undefined}
-          focus={mcpFocus} openPlugin={openPlugin} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
+          focus={mcpFocus} onCreated={name => focusMcp({kind:'mcp', name, mode:'connection'}, editorTarget.kind)} openPlugin={openPlugin} bodyDisabled={!editorEditable} onClose={() => focusMcp(undefined)} scopeControl={<span>{editorScopeLabel}</span>}
           mcpCatalog={mcpCatalog} listingAuthority={JSON.stringify([lifetime, transport.generation, mcpConnectionIdentity(focusedMcp, mcpSource?.revision)])}
           listingAvailable={visible && editorEditable && !!focusedMcp} /></McpAuthClient>
         </PageTransactionProvider>
