@@ -68,7 +68,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
       && request.params.mutation.mutation.unit === 'source_tools' ? [request.params.mutation.mutation.authored] : []).at(-1);
   await expect.poll(lastPolicy).toEqual({ exposure: 'direct', selection: ['previous_tool', 'read_note'],
     tool_exposure: { previous_tool: 'disabled', read_note: 'code_mode' } });
-  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toBeChecked();
+  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).not.toBeChecked();
   await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
   await tools.click();
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
@@ -79,6 +79,7 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await expect(surface.getByRole('tab', { name: 'Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await listRequests(page)).toHaveLength(1);
   await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
+  await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).not.toBeChecked();
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).toBeChecked();
   await expect(selection.getByRole('combobox', { name: 'Exposure for read_note' })).toHaveAttribute('data-value', 'code_mode');
   await choose(selection, 'Exposure for read_note', 'Inherit (Direct)');
