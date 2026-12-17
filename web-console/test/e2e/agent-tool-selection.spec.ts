@@ -85,7 +85,7 @@ get_diff = "direct"
 
 async function checkEffective(surface: Locator, { routes }: AgentInspection) {
   const details = surface.locator('details').filter({ has: surface.page().locator('summary', {
-    hasText: 'Effective Tools · Saved settings for the next admission',
+    hasText: 'Available tools',
   }) });
   await details.locator('summary').click();
   await expect(details.getByText(en['tools-page.boundary'], { exact: true })).toBeVisible();

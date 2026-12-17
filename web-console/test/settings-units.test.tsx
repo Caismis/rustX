@@ -318,7 +318,7 @@ it('shows native pending sources, helper exceptions and mode-specific permission
       permission_origins: { plan: 'exact_tool', automatic: 'source', full_access: 'mode_default' } } },
   };
   await renderEditor(<EffectiveTools inspection={inspection} mode="plan" />);
-  fireEvent.click(screen.getByText(/Effective Tools/));
+  fireEvent.click(screen.getByText('Available tools'));
   const section = screen.getByText('search').closest('section')!;
   expect(section.textContent).toContain('Catalog pending');
   expect(section.textContent).toContain('Direct · Hidden by Code Mode Only');
@@ -806,9 +806,9 @@ it('distinguishes actual declarations, pending routes and missing session eviden
   await renderEditor(<EffectiveTools context="instance" inspection={inspection} />);
   expect(screen.getByText(/^Available through Code Mode now/)).toBeTruthy();
   expect(screen.getByText(/^Direct calls start/)).toBeTruthy();
-  expect(screen.getByText('Declared for direct calls')).toBeTruthy();
+  expect(screen.getByText('Direct calls available')).toBeTruthy();
   await renderEditor(<EffectiveTools context="instance" inspection={rootInspection()} />);
-  expect(screen.getByText(/Direct declarations are unknown/)).toBeTruthy();
+  expect(screen.getByText(/Direct call availability unknown/)).toBeTruthy();
 });
 
 
@@ -864,6 +864,7 @@ it('stages exceptions, removes missing grants and snapshots only the group switc
   const { writes } = await renderEditor(<AgentEditor source={source} target={{ kind: 'workspace', id: 'A', displayName: 'A' }}
     onClose={noop} models={[]} profiles={{}} name="reviewer" />, { source, context: source });
   fireEvent.click(screen.getByRole('button', { name: 'Resources' }));
+  expect(screen.queryByText('0 exceptions')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Remove stale on save' }));
   fireEvent.click(screen.getByRole('switch', { name: 'Hooks inherit from main agent' }));
   for (const name of ['audit', 'check']) expect(screen.getByRole('switch', { name }).getAttribute('aria-checked')).toBe('true');

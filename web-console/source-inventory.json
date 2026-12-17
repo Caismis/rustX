@@ -3339,7 +3339,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "ef2bb68a6c403c444cc7e039c12290f06180f25bb3a24a33ff075ce42084edac"
+      "local_sha256": "541db3adb2db88336fca689c7febd798ec4a244fc0bad8c3a32ed77a0460f61d"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

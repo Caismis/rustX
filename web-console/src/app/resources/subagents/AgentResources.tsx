@@ -218,8 +218,8 @@ function ResourceGroup({ panel, group, options, status }: { panel: Props; group:
   };
   return <section aria-label={title} className="grid min-w-0 grid-cols-1 gap-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="m-0 text-base font-semibold">{title} <span className="text-xs font-normal text-muted-foreground">
-        {tx(inherit ? 'resources:subagents.grants.count' : 'resources:subagents.grants.selected', { count })}</span></h2>
+      <h2 className="m-0 text-base font-semibold">{title}{count > 0 && <span className="ml-2 text-xs font-normal text-muted-foreground">
+        {tx(inherit ? 'resources:subagents.grants.count' : 'resources:subagents.grants.selected', { count })}</span>}</h2>
       <label className="flex items-center gap-2 text-xs text-muted-foreground">{tx('resources:subagents.grants.inherit')}
         <Switch aria-label={tx('resources:subagents.grants.toggle', { p0: title })} checked={inherit} disabled={disabled || !!status}
           onCheckedChange={next => {
@@ -232,7 +232,7 @@ function ResourceGroup({ panel, group, options, status }: { panel: Props; group:
           }} />
       </label>
     </div>
-    {group === 'plugins' && <span className={hint}>{tx('resources:subagents.grants.plugin-note')}</span>}
+    {group === 'plugins' && !inherit && !status && options.length > 0 && <span className={hint}>{tx('resources:subagents.grants.plugin-note')}</span>}
     {status ? <span role="status" className={hint}>{status}</span> : <>
       <div className="min-w-0 divide-y divide-border">
         {inherit ? items.flatMap(item => [
@@ -245,7 +245,7 @@ function ResourceGroup({ panel, group, options, status }: { panel: Props; group:
         aria-label={tx('resources:subagents.grants.add-label', { p0: title })} onClick={() => edit()}><PlusIcon />{tx('resources:subagents.grants.add')}</Button>}
     </>}
     {draft && <Modal open title={tx('resources:subagents.grants.title', { p0: title })} closeLabel={tx('resources:subagents.grants.close')}
-      description={group === 'plugins' ? tx('resources:subagents.grants.plugin-help') : undefined}
+      description={group === 'plugins' ? tx('resources:subagents.grants.plugin-note') : undefined}
       className="w-[min(32rem,100%)]!" onClose={() => setDraft(undefined)} footer={<>
         <Button type="button" variant="outline" onClick={() => setDraft(undefined)}>{tx('resources:subagents.grants.cancel')}</Button>
         <Button type="button" disabled={disabled} onClick={() => { change({ exceptions: draft }); setDraft(undefined); }}>{tx('resources:subagents.grants.done')}</Button>

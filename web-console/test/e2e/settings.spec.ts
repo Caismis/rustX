@@ -32,7 +32,7 @@ test('Workspace settings save permissions and features, and keep configuration r
     await savePage(settings);
     const mode = settings.getByRole('form', { name: 'Tool mode', exact: true });
     await expect(settings.getByRole('combobox', { name: 'Jobs' })).toHaveCount(0);
-    const effective = settings.locator('details').filter({ has: page.locator('summary', { hasText: 'Effective Tools · Saved settings for the next admission' }) });
+    const effective = settings.locator('details').filter({ has: page.locator('summary', { hasText: 'Available tools' }) });
     await effective.locator('summary').click();
     const route = (name: string) => effective.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
     await expect(route('write')).toContainText('Direct · Script only');
