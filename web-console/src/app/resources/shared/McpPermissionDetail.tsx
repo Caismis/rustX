@@ -43,8 +43,12 @@ export function McpPermissionDetail({
   const authored = mcp.state === 'structured' && Object.hasOwn(mcp.document, name) ? mcp.document[name] : undefined;
   return (
     <section className={mcpCss.permissionGroups} aria-label={tx('resources:mcp.permissions')}>
+      {revision !== undefined && <AvailabilityDetail source={source} scope={scope} revision={revision} family="mcp" name={name} tools={tools} catalog={catalog} />}
       <section className={mcpCss.serverRules} aria-label={tx('resources:mcp.approval-rules')}>
-        <h4 className="m-0 text-sm font-semibold text-foreground">{tx('resources:mcp.approval-rules')}</h4>
+        <div className={mcpCss.permissionHeading}>
+          <h3 className={mcpCss.permissionTitle}>{tx('resources:mcp.approval-rules')}</h3>
+          <span className={mcpCss.hintCls}>{tx('resources:mcp.save-manually')}</span>
+        </div>
         <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-help')}</p>
         {mcp.state === 'structured' && authored ? <UnitForm<McpWrite>
           embedded={embedded}
@@ -58,7 +62,7 @@ export function McpPermissionDetail({
           mutation={value => ({ kind: 'mcp', id: name, authored: value })}
         >
           {(value, change) => (
-            <div className={mcpCss.modeFields}><ResourcePermissionFields
+            <div className="divide-y divide-border"><ResourcePermissionFields rows
               value={value.definition.permissions}
               change={permissions => change({
                 ...value,
@@ -70,11 +74,6 @@ export function McpPermissionDetail({
           ? <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-inherited')}</p>
           : <ConfigUnavailable />}
       </section>
-      {revision !== undefined && <div className={mcpCss.serverRules}>
-        <h4 className="m-0 text-sm font-semibold text-foreground">{tx('resources:mcp.availability')}</h4>
-        <p className={mcpCss.hintCls}>{tx('resources:mcp.availability-help')}</p>
-        <AvailabilityDetail source={source} scope={scope} revision={revision} family="mcp" name={name} tools={tools} catalog={catalog} />
-      </div>}
     </section>
   );
 }

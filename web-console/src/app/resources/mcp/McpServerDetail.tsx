@@ -103,7 +103,7 @@ export function McpServerDetail({ source, scope, revision, focus, onClose, mcpCa
           catalog={catalog} />
       </TabsPanel>
       {openedConnection && <TabsPanel value="connection" className={mcpCss.serverPanel} keepMounted>
-        <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} modeSlot={modeSlot} close={onClose} />
+        <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} modeSlot={modeSlot} active={section === 'connection'} close={onClose} />
       </TabsPanel>}
     </Tabs>
   );

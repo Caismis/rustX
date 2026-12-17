@@ -16,7 +16,7 @@ import { JsonCodeEditor } from '../../../presentation/primitives/JsonCodeEditor'
 import { mcpCss } from './mcpCss';
 
 interface EditorProps {
-  source: SourceSettings; scope: SourceScope; focus: McpFocus; modeSlot?: HTMLElement | null; close: () => void;
+  source: SourceSettings; scope: SourceScope; focus: McpFocus; modeSlot?: HTMLElement | null; active?: boolean; close: () => void;
 }
 
 export function McpEditor(props: EditorProps) {
@@ -26,7 +26,7 @@ export function McpEditor(props: EditorProps) {
   if (document.state !== 'structured') return <p role="alert" className={mcpCss.error}>{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>;
   return <Editor {...props} document={document}/>;
 }
-function Editor({ scope, focus, modeSlot, close, document }: EditorProps & {
+function Editor({ scope, focus, modeSlot, active = true, close, document }: EditorProps & {
   document: Extract<ReturnType<typeof documentAuthoring<NonNullable<SourceSettings['user_mcp']['authored']>>>, {state:'structured'}>;
 }) {
   const tx = useTranslation();
@@ -141,14 +141,14 @@ function Editor({ scope, focus, modeSlot, close, document }: EditorProps & {
   const canWrite = !blocked && unit.admitted && !reviewNeeded;
   const submitRemovalRef = useRef<(() => void) | undefined>(undefined);
   submitRemovalRef.current = canWrite ? () => unit.submit(true) : undefined;
-  const footerLeading = useMemo(() => focus.name && unit.authoredPresent
+  const footerLeading = useMemo(() => active && focus.name && unit.authoredPresent
     ? <span data-removal={restoresInherited?'override-removal':'authored-removal'}><ConfirmAction
         label={removalLabel} triggerText={tx(restoresInherited?'settings:models.restore':'settings:copy.delete')}
         title={tx(restoresInherited?'settings:bridge.use-the-global-default-for-value':'settings:mcp.remove-confirm',{p0:identityTitle})}
         description={tx(restoresInherited?'settings:forms.restore-help':'settings:mcp.remove-help')}
         confirm={removalLabel} tone={restoresInherited?'restore':'destructive'} settle={card} disabled={!canWrite}
         onConfirm={() => submitRemovalRef.current?.()}/></span>
-    : undefined, [focus.name, unit.authoredPresent, restoresInherited, removalLabel, identityTitle, canWrite, tx]);
+    : undefined, [active, focus.name, unit.authoredPresent, restoresInherited, removalLabel, identityTitle, canWrite, tx]);
   useEffect(() => {
     setFooterLeading?.(footerLeading);
     return () => setFooterLeading?.(undefined);

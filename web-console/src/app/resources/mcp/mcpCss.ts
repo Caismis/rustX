@@ -30,8 +30,10 @@ export const mcpCss = {
   modeValue: 'mt-0.5 mb-0 text-[11px] leading-4 font-medium text-foreground',
   modeDetails: 'group mt-2',
   modeFields: 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,148px),1fr))] gap-2.5 pt-2',
-  permissionGroups: 'grid gap-3 min-w-0',
-  serverRules: 'min-w-0 p-4 border border-border rounded-xl bg-card flex flex-col gap-2',
+  permissionGroups: 'grid gap-8 min-w-0 pt-1',
+  permissionHeading: 'flex flex-wrap items-center justify-between gap-x-3 gap-y-1',
+  permissionTitle: 'm-0 text-base leading-6 font-semibold text-foreground',
+  serverRules: 'min-w-0 flex flex-col gap-1 [&>form]:py-1',
   error: 'text-destructive-foreground text-[13px] m-0',
   notice: 'flex flex-col gap-2 items-start',
 };
