@@ -61,10 +61,16 @@ entry. Direct filesystem edits bypass retirement. Disconnect before editing
 files or removing a workspace. Local removal cannot invalidate an HTTP
 request already sent or undo a provider-side grant.
 
-Each account has a file lock spanning refresh, including rotation. Other
-accounts can refresh independently. A short shared lock protects publication
-of the whole document. A revision check rejects late callbacks after a new
-authorization or disconnect. The transport looks up credentials on each
+Starting a sign-in supersedes any earlier attempt on that Console connection,
+even while provider discovery is running. Before discovery the Server records
+a random revision for the account if one does not already exist. A successful
+sign-in replaces the revision. Disconnecting or removing the definition deletes
+it along with the credentials, so an old callback cannot restore access.
+
+The first byte of the account hash selects one of 256 file locks, created on
+demand and reused across processes. Refresh and token rotation hold that lock.
+Accounts that share a lock wait for one another. A separate short-lived lock
+protects updates to the shared document. The transport looks up credentials on each
 request and marks a rejected token for refresh without replaying a tool call.
 A rejected refresh requires sign-in again. If the Server exits between provider
 rotation and durable publication, the previous refresh token may no longer

@@ -295,7 +295,10 @@ struct Pending {
     key: String,
     flow: String,
     cancel: CancellationToken,
-    revision: Option<String>,
+    ready: Option<Ready>,
+}
+struct Ready {
+    revision: String,
     sender: tokio::sync::mpsc::Sender<Callback>,
     callback: String,
     state: String,
@@ -326,7 +329,43 @@ impl Login {
         client_id: Option<String>,
         scopes: Vec<String>,
     ) -> Result<Outcome> {
-        let (_, _, revision) = target.account().await?.load().await?;
+        // Reserve the connection before any I/O. Discovery can finish out of order.
+        let flow = uuid::Uuid::new_v4().to_string();
+        let cancel = CancellationToken::new();
+        *self.0.lock().await = Some(Pending {
+            key: target.key.clone(),
+            flow: flow.clone(),
+            cancel: cancel.clone(),
+            ready: None,
+        });
+        let setup = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Outcome::Expired),
+            result = Self::setup(target, client_id, scopes) => result,
+        };
+        let mut slot = self.0.lock().await;
+        let pending = slot
+            .as_mut()
+            .filter(|p| p.flow == flow)
+            .ok_or(Outcome::Expired)?;
+        match setup {
+            Ok((url, ready)) => {
+                pending.ready = Some(ready);
+                Ok(Outcome::Login { url, flow })
+            }
+            Err(error) => {
+                slot.take();
+                Err(error)
+            }
+        }
+    }
+
+    async fn setup(
+        target: &Grant,
+        client_id: Option<String>,
+        scopes: Vec<String>,
+    ) -> Result<(String, Ready)> {
+        let revision = target.reserve().await?;
         let (listener, session, store, metadata) = timeout(
             Duration::from_secs(45),
             prepare(&target.url, client_id, scopes),
@@ -334,8 +373,6 @@ impl Login {
         .await
         .map_err(|_| Outcome::Failed)??;
         let url = session.get_authorization_url().to_owned();
-        let flow = uuid::Uuid::new_v4().to_string();
-        let cancel = CancellationToken::new();
         let callback = format!(
             "http://{}/callback",
             listener.local_addr().map_err(|_| Outcome::Failed)?
@@ -369,17 +406,16 @@ impl Login {
             .await
             .map_err(|_| Outcome::Expired)?
         }));
-        *self.0.lock().await = Some(Pending {
-            revision,
-            sender,
-            callback,
-            state,
-            key: target.key.clone(),
-            flow: flow.clone(),
-            cancel,
-            waiter: Some(waiter),
-        });
-        Ok(Outcome::Login { url, flow })
+        Ok((
+            url,
+            Ready {
+                revision,
+                sender,
+                callback,
+                state,
+                waiter: Some(waiter),
+            },
+        ))
     }
     async fn run(&self, target: &Grant, action: OauthAction) -> Result<Outcome> {
         match action {
@@ -413,6 +449,7 @@ impl Login {
                     .as_ref()
                     .filter(|p| p.key == target.key && p.flow == flow)
                     .ok_or(Outcome::Expired)?;
+                let pending = pending.ready.as_ref().ok_or(Outcome::Expired)?;
                 let callback = parse_redirect(&redirect, &pending.callback, &pending.state)?;
                 pending
                     .sender
@@ -421,15 +458,17 @@ impl Login {
                 Ok(Outcome::Received)
             }
             OauthAction::Finish { flow } => {
-                let (waiter, cancel) = {
+                let (waiter, cancel, expected_revision) = {
                     let mut slot = self.0.lock().await;
                     let pending = slot
                         .as_mut()
                         .filter(|p| p.key == target.key && p.flow == flow)
                         .ok_or(Outcome::Expired)?;
+                    let ready = pending.ready.as_mut().ok_or(Outcome::Expired)?;
                     (
-                        pending.waiter.take().ok_or(Outcome::Expired)?,
+                        ready.waiter.take().ok_or(Outcome::Expired)?,
                         pending.cancel.clone(),
+                        ready.revision.clone(),
                     )
                 };
                 let saved = tokio::select! {
@@ -438,9 +477,8 @@ impl Login {
                 };
                 let (account, _, revision) = target.account().await?.load().await?;
                 let mut slot = self.0.lock().await;
-                if slot
-                    .as_ref()
-                    .is_none_or(|p| p.flow != flow || p.revision != revision)
+                if slot.as_ref().is_none_or(|p| p.flow != flow)
+                    || revision != Some(expected_revision)
                 {
                     return Err(Outcome::Expired);
                 }

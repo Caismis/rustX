@@ -22,6 +22,16 @@ pub(crate) struct Provider {
 }
 
 pub(crate) async fn provider() -> (String, Provider) {
+    provider_with_gate(None).await
+}
+
+#[derive(Default, Clone)]
+struct DiscoveryGate {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+async fn provider_with_gate(gate: Option<DiscoveryGate>) -> (String, Provider) {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     let resource = format!("{base}/mcp");
@@ -40,7 +50,13 @@ pub(crate) async fn provider() -> (String, Provider) {
                 _=>panic!("missing or unexpected bearer credential")
             }
         }))
-        .route("/.well-known/oauth-protected-resource/mcp",get(async move||Json(document)))
+        .route("/.well-known/oauth-protected-resource/mcp",get(async move|| {
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+            Json(document)
+        }))
         .route("/.well-known/oauth-authorization-server",get(async move||Json(metadata)))
         .route("/register",post(async |Json(input):Json<Value>|{
             assert_eq!(input["token_endpoint_auth_method"],"none");
@@ -426,4 +442,82 @@ async fn shared_product_directory_keeps_its_mode_and_rejects_substituted_credent
     fs::rename(&saved, &dir).unwrap();
     account.disconnect().await.unwrap();
     assert_eq!(fs::metadata(product).unwrap().mode() & 0o777, 0o775);
+}
+
+#[tokio::test]
+async fn stale_setup_cannot_displace_a_newer_login() {
+    let home = private_home();
+    let gate = DiscoveryGate::default();
+    let (slow, _) = provider_with_gate(Some(gate.clone())).await;
+    let (fast, _) = provider().await;
+    let a = grant(home.path(), &slow);
+    let b = grant(home.path(), &fast);
+    let login = Login::default();
+    let first = login.run(
+        &a,
+        OauthAction::Begin {
+            client_id: None,
+            scopes: vec![],
+        },
+    );
+    tokio::pin!(first);
+    tokio::select! {
+        result = &mut first => panic!("discovery did not wait: {result:?}"),
+        () = gate.entered.notified() => {}
+    }
+    let (flow, redirect) = start(&login, &b).await;
+    let finish = login.run(&b, OauthAction::Finish { flow: flow.clone() });
+    tokio::pin!(finish);
+    assert!(futures_util::poll!(&mut finish).is_pending());
+    gate.release.notify_one();
+    let stale = first.await;
+    assert_eq!(
+        login
+            .run(&b, OauthAction::Redirect { flow, redirect })
+            .await,
+        Ok(Outcome::Received)
+    );
+    assert_eq!(finish.await, Ok(Outcome::Connected));
+    assert_eq!(stale, Err(Outcome::Expired));
+    assert_eq!(b.token().await.unwrap(), "access-first");
+    assert!(!a.has_entry().await.unwrap());
+}
+
+#[tokio::test]
+async fn retiring_unused_grants_leaves_no_per_grant_state() {
+    let home = private_home();
+    let (url, _) = provider().await;
+    let target = grant(home.path(), &url);
+    let login = Login::default();
+    let (flow, redirect) = start(&login, &target).await;
+    target.retire().unwrap();
+    let dir = home.path().join("rustx/credentials");
+    let before = fs::read_dir(&dir).unwrap().count();
+    for i in 0..64 {
+        Grant::for_owner(home.path(), "notes", &url, &i.to_string(), None)
+            .retire()
+            .unwrap();
+    }
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
+    let records: Value =
+        serde_json::from_slice(&fs::read(dir.join("mcp-auth.json")).unwrap()).unwrap();
+    assert_eq!(records["revisions"], json!({}));
+    assert_eq!(records["entries"], json!({}));
+    let other = Login::default();
+    let _next = start(&other, &target).await;
+    login
+        .run(
+            &target,
+            OauthAction::Redirect {
+                flow: flow.clone(),
+                redirect,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        login.run(&target, OauthAction::Finish { flow }).await,
+        Err(Outcome::Expired)
+    );
+    assert!(!target.has_entry().await.unwrap());
 }

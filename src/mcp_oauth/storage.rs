@@ -133,8 +133,9 @@ impl Directory {
     }
 }
 
-// Hold the per-account lock across the SDK refresh. The shared document lock
-// covers only the short read/modify/rename, never a network exchange.
+// One byte of the SHA-256 account key selects a stable lock stripe. Bound the
+// file count without ever unlinking a lock another process may have opened.
+// Only refreshes sharing a stripe contend across a network exchange.
 pub(super) struct Account {
     dir: Directory,
     key: String,
@@ -145,7 +146,7 @@ impl Grant {
     fn open_account(&self, wait: bool) -> io::Result<Account> {
         let dir = Directory::open(&self.home)?;
         let lock = dir.file(
-            &format!(".{}.lock", self.key),
+            &format!(".mcp-auth-{}.lock", &self.key[..2]),
             OFlags::CREATE | OFlags::RDWR,
         )?;
         if wait {
@@ -184,7 +185,44 @@ impl Grant {
         .await
         .map_err(|_| Outcome::Failed)?
     }
+    // Give even a first sign-in a nonempty version. Removing it invalidates
+    // every in-flight callback, including after the same definition is recreated.
+    pub(super) async fn reserve(&self) -> Result<String> {
+        let grant = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let dir = Directory::open(&grant.home).map_err(|_| Outcome::StorageUnavailable)?;
+            let _lock = dir
+                .lock(".mcp-auth.lock")
+                .map_err(|_| Outcome::StorageUnavailable)?;
+            let mut records = dir.read()?;
+            if let Some(revision) = records.revisions.get(&grant.key) {
+                return Ok(revision.clone());
+            }
+            let revision = uuid::Uuid::new_v4().to_string();
+            records.revisions.insert(grant.key, revision.clone());
+            dir.write(&records)
+                .map_err(|_| Outcome::StorageWriteFailed)?;
+            Ok(revision)
+        })
+        .await
+        .map_err(|_| Outcome::Failed)?
+    }
+
     pub(super) fn retire(&self) -> Result<()> {
+        {
+            // Serialize the absence check with first sign-in. Release the document
+            // lock before waiting for a refresh, which takes locks in reverse order.
+            let dir = Directory::open(&self.home).map_err(|_| Outcome::StorageUnavailable)?;
+            let _lock = dir
+                .lock(".mcp-auth.lock")
+                .map_err(|_| Outcome::StorageUnavailable)?;
+            let records = dir.read()?;
+            if !records.revisions.contains_key(&self.key)
+                && !records.entries.contains_key(&self.key)
+            {
+                return Ok(());
+            }
+        }
         self.open_account(true)
             .map_err(|_| Outcome::StorageUnavailable)?
             .publish(None, true)
@@ -213,18 +251,16 @@ impl Account {
             .lock(".mcp-auth.lock")
             .map_err(|_| Outcome::StorageUnavailable)?;
         let mut records = self.dir.read()?;
-        if rotate {
-            records
-                .revisions
-                .insert(self.key.clone(), uuid::Uuid::new_v4().to_string());
-        }
-        match saved {
-            Some(value) => {
-                records.entries.insert(self.key, value);
+        if let Some(value) = saved {
+            if rotate {
+                records
+                    .revisions
+                    .insert(self.key.clone(), uuid::Uuid::new_v4().to_string());
             }
-            None => {
-                records.entries.remove(&self.key);
-            }
+            records.entries.insert(self.key, value);
+        } else {
+            records.entries.remove(&self.key);
+            records.revisions.remove(&self.key);
         }
         self.dir
             .write(&records)
