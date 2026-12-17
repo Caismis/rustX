@@ -29,7 +29,7 @@ type Read = { owner: Owner; rules: CatalogRule[] } | { owner: Owner; failed: tru
 type Editor = { rule?: HookRule; original?: CatalogRule };
 type Dialog =
   { kind: 'source' | 'delete'; row: CatalogRule } | { kind: 'authorize'; row: CatalogRule; rule: HookRule; grant: WorkspaceHookGrant };
-type StatusFilter = 'all' | 'active' | 'disabled';
+type StatusFilter = 'all' | 'enabled' | 'disabled';
 
 function switchedOn(row: CatalogRule) {
   return row.enabled ?? true;
@@ -95,7 +95,7 @@ export function HooksPage({ client, session }: Props) {
   const filteredRules = useMemo(() => {
     if (!rules) return [];
     return rules.filter((rule) => {
-      if (statusFilter === 'active' && !switchedOn(rule)) return false;
+      if (statusFilter === 'enabled' && !switchedOn(rule)) return false;
       if (statusFilter === 'disabled' && switchedOn(rule)) return false;
       if (!needle) return true;
       return [
@@ -240,7 +240,7 @@ export function HooksPage({ client, session }: Props) {
               </div>
               <div className={catalogCss.controlsRight}>
                 <SegmentedControl size="sm" role="group" aria-label={tx('resources:hooks.filter-status')}>
-                  {(['all', 'active', 'disabled'] as const).map((filter) => (
+                  {(['all', 'enabled', 'disabled'] as const).map((filter) => (
                     <SegmentedControlItem
                       key={filter}
                       type="button"
@@ -250,8 +250,8 @@ export function HooksPage({ client, session }: Props) {
                       {tx(
                         filter === 'all'
                           ? 'resources:hooks.filter-all'
-                          : filter === 'active'
-                            ? 'resources:hooks.active'
+                          : filter === 'enabled'
+                            ? 'resources:hooks.filter-enabled'
                             : 'resources:hooks.filter-disabled',
                       )}
                     </SegmentedControlItem>

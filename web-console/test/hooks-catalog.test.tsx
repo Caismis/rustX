@@ -252,3 +252,21 @@ it('loads MCP tools only on request and saves the selected tool and exact timeou
     params: { action: { kind: 'save', rule: { deadline_seconds: '1.25', handler: { type: 'mcp_tool', server: 'audit', tool: 'record' } } } },
   });
 });
+
+it('filters by enabled state even when a workspace hook still needs approval', async () => {
+  const subject = cfg3Client(async () => ({
+    type: 'hook_catalog',
+    rules: (['active', 'missing_grant', 'disabled'] as const).map((status) => ({
+      id: status, status, enabled: status !== 'disabled', revision: 'v1', phase: 'stop', handler: 'command',
+      source: 'workspace', source_file: `/project/.agents/hooks/${status}.toml`,
+    })),
+  }));
+  render(<HooksPage client={subject.client} session={{ id: 'first', cwd: '/project' }} />);
+  await screen.findByRole('switch', { name: 'active' });
+  expect(screen.getByRole('group', { name: 'Filter by enabled state' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Enabled' }));
+  expect(screen.getByRole('switch', { name: 'active' })).toBeTruthy();
+  expect(screen.getByRole('switch', { name: 'missing_grant' })).toBeTruthy();
+  expect(screen.getByText('Approval required')).toBeTruthy();
+  expect(screen.queryByRole('switch', { name: 'disabled' })).toBeNull();
+});
