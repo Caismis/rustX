@@ -14,7 +14,7 @@ use crate::runtime::subagent::ipc::{
 };
 use crate::runtime::subagent::session_store_path;
 use crate::session_execution_support::ExecutionFixture;
-use crate::tools::background::{JobKillOutcome, JobStatus};
+use crate::tools::background::{JobKillOutcome, JobStatus, live_job_output};
 use crate::tools::invocation::ForegroundHandoff;
 use crate::tools::runtime::ConversationToolRuntime;
 use crate::tools::types::{
@@ -247,7 +247,9 @@ async fn inactive_job_survives_reactivation_and_only_its_owner_and_root_can_cont
     };
     assert_eq!(value["job_id"], job.id.to_string());
     assert_eq!(value["background_reason"], "foreground_timeout");
-    let log = root.job_output(job.id, None).await.unwrap();
+    let log = timeout(GUARD, live_job_output(root, job.id, None))
+        .await
+        .unwrap();
     assert!(log.output.contains("agent-1"), "{log:?}");
     let path = std::path::Path::new(value["full_output_path"].as_str().unwrap());
     assert_delegated_log(
