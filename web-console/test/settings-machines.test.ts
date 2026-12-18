@@ -2661,7 +2661,7 @@ function requestApproval(actor: ReturnType<typeof settingsActor>) {
   actor.send({ type: 'UNIT.EDIT', identity: approvalIdentity, selector: revisionSelector(mutation), revision: 'workspace-1', value: 'full_access' });
   actor.send({ type: 'UNIT.SUBMIT', identity: approvalIdentity, selector: revisionSelector(mutation), revision: 'workspace-1', mutation });
 }
-it.each(['2', '3'])('approval reread at version 2 must cover publication %s before sending', async version => {
+it.each([['2', false], ['3', false], ['3', true]] as const)('approval reread at version 2 must cover publication %s before sending (conflict %s)', async (version, conflict) => {
   const scripted = scriptedPort(true);
   const application = (v: string) => workspaceApplication('/workspace', v);
   const actor = settingsActor(scripted.port, application('1'), true);
@@ -2676,11 +2676,11 @@ it.each(['2', '3'])('approval reread at version 2 must cover publication %s befo
   await flush();
   if (version === '3') {
     expect(workspaceApprovalBlock(actor)).toBeDefined();
-    scripted.reads[1].resolve({ ...projection, application: application('3') });
+    scripted.reads[1].resolve({ ...(conflict ? approvalSource('workspace-3', 'plan') : projection), application: application('3') });
     await flush();
   }
   expect(scripted.reads).toHaveLength(version === '3' ? 2 : 1);
-  expect(workspaceApprovalBlock(actor)).toBeUndefined();
+  expect(workspaceApprovalBlock(actor)).toBe(conflict ? 'workspace:approval.conflict' : undefined);
   expect(actor.getSnapshot().context.observation?.application?.version).toBe(version);
   actor.stop();
 });

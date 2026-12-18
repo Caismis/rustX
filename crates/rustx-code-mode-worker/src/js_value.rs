@@ -41,7 +41,13 @@ fn bounded_string(value: rquickjs::String<'_>) -> Option<String> {
     Some(text[..text.floor_char_boundary(MAX_DIAGNOSTIC_BYTES.min(text.len()))].to_owned())
 }
 
-fn format_exception(name: &str, message: &str, code: Option<&str>, stack: &str) -> String {
+fn format_exception(
+    name: &str,
+    message: &str,
+    code: Option<&str>,
+    stack: &str,
+    source: &str,
+) -> String {
     use std::fmt::Write as _;
     let mut text = match code {
         Some(code) => format!("{name} [{code}]: {message}"),
@@ -51,6 +57,9 @@ fn format_exception(name: &str, message: &str, code: Option<&str>, stack: &str) 
         let Some((prefix, location)) = frame.split_once("<input>:") else {
             continue;
         };
+        if prefix.contains("<eval>") {
+            continue;
+        }
         let Some((line, column)) = location.split_once(':') else {
             continue;
         };
@@ -63,7 +72,19 @@ fn format_exception(name: &str, message: &str, code: Option<&str>, stack: &str) 
         else {
             continue;
         };
-        let _ = write!(text, "\n{prefix}codemode.js:{line}:{column}");
+        // QuickJS columns count UTF-8 bytes. Match the host's character columns.
+        let (digits, suffix) = column.split_at(column.trim_end_matches(')').len());
+        let Some(byte) = digits.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
+            continue;
+        };
+        let column = source
+            .split(['\n', '\u{2028}', '\u{2029}'])
+            .flat_map(|row| row.strip_suffix('\r').unwrap_or(row).split('\r'))
+            .nth(line - 1)
+            .and_then(|row| row.get(..byte))
+            .map_or(byte, |prefix| prefix.chars().count())
+            + 1;
+        let _ = write!(text, "\n{prefix}codemode.js:{line}:{column}{suffix}");
     }
     if name == "ReferenceError" {
         if message == "emit is not defined" {
@@ -154,6 +175,7 @@ impl<'js> JsCodec<'js> {
         ctx: &Ctx<'js>,
         kind: FailureKind,
         error: &rquickjs::Error,
+        source: &str,
     ) -> Diagnostic {
         let message = if matches!(error, rquickjs::Error::Exception) {
             let thrown = ctx.catch();
@@ -175,7 +197,7 @@ impl<'js> JsCodec<'js> {
                     .and_then(bounded_string)
                     .unwrap_or_default();
                 let code = self.error_field(&thrown, "code").and_then(bounded_string);
-                format_exception(&name, &message, code.as_deref(), &stack)
+                format_exception(&name, &message, code.as_deref(), &stack, source)
             } else {
                 message
             }

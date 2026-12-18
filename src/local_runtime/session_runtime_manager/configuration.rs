@@ -1256,6 +1256,21 @@ impl SessionRuntimeManager {
                     .lock()
                     .registered_desired_source(&endpoint)?
                     .clone();
+                // The settings panel has already read the physical agent documents.
+                // Compare both membership and contents, including shadowed user agents.
+                let agent_count = previous
+                    .role_sources
+                    .values()
+                    .map(|source| 1 + usize::from(source.overridden.is_some()))
+                    .sum::<usize>();
+                if result.agents.len() != agent_count
+                    || result.agents.iter().any(|agent| {
+                        previous.source_revisions.get(&agent.source.path)
+                            != Some(&agent.source.revision)
+                    })
+                {
+                    return None;
+                }
                 owner
                     .configuration
                     .capture_approval(&previous, &endpoint, revision, revision)
@@ -1626,7 +1641,7 @@ impl SessionRuntimeManager {
                     && let Some(lane) = endpoint.control()
                     && endpoint
                         .with_live_control_lane(&lane, || {
-                            application.record_registered_source(&endpoint, Ok(updated))
+                            application.record_registered_source(&endpoint, Ok(updated));
                         })
                         .is_some()
                 {

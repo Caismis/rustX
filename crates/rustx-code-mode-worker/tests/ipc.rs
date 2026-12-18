@@ -946,6 +946,19 @@ async fn exceptions_report_script_coordinates_without_running_custom_accessors()
             && error.contains("codemode.js:1:")
             && error.contains("codemode.js:2:")
     );
+    let error = Host::start("'你好'; missing")
+        .await
+        .failed(FailureKind::Script)
+        .await;
+    assert!(error.contains("codemode.js:1:7"), "{error}");
+    let error = Host::start(r#"return eval("\n\n\n\nfoo()");"#)
+        .await
+        .failed(FailureKind::Script)
+        .await;
+    assert!(
+        error.contains("codemode.js:1:") && !error.contains("codemode.js:2:"),
+        "{error}"
+    );
     let error = Host::start("const api = await api();")
         .await
         .failed(FailureKind::Script)

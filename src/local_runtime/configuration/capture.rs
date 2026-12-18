@@ -83,7 +83,7 @@ impl UserConfigManager {
             resource_io: crate::runtime::CancellationSignal::new(),
             repairs: repair::RepairLedger::default(),
             plugin_index: std::sync::Arc::default(),
-            workflow_cache: Default::default(),
+            workflow_cache: super::super::workflow_resources::WorkflowCache::default(),
             #[cfg(test)]
             test_hooks: ConfigurationHooks::default(),
         })
@@ -219,6 +219,25 @@ impl UserConfigManager {
             })
         {
             return None;
+        }
+        // MCP documents are independent of rustx.toml and can change between
+        // the approval write and the host's confirming read.
+        let user_mcp = self.sources.home_directory.join("rustx/.agents/mcp.toml");
+        let workspace_mcp = endpoint
+            .workspace()
+            .join(super::super::mcp_resources::WORKSPACE_DOCUMENT);
+        for (document, bytes) in [
+            (
+                &user_mcp,
+                super::super::settings::read_document(&user_mcp).ok()?,
+            ),
+            (&workspace_mcp, read_bound_mcp(endpoint).ok()?),
+        ] {
+            if previous.source_revisions.get(document)?
+                != &super::super::settings::revision(bytes.as_deref())
+            {
+                return None;
+            }
         }
         let config = layers.merged.clone().resolve().ok()?;
         if !config.hooks.is_empty() {

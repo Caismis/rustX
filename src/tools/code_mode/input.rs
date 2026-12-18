@@ -80,23 +80,45 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
 fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
     // Check direct calls to the built-ins before a later output error can waste
     // earlier tool calls. Local helpers with the same names are valid.
+    // A script can install a global helper or feature-test it at runtime.
+    let dynamic_emit = semantic
+        .scoping()
+        .root_unresolved_references()
+        .contains_key("globalThis")
+        || semantic.nodes().iter().any(|node| {
+            matches!(node.kind(),
+            AstKind::UnaryExpression(expr) if expr.operator == UnaryOperator::Typeof
+                && matches!(&expr.argument, Expression::Identifier(id) if id.name == "emit"))
+        });
     let mut problems = Vec::new();
     for node in semantic.nodes().iter() {
         let AstKind::CallExpression(call) = node.kind() else {
             continue;
         };
+        if call.optional {
+            continue;
+        }
         let hint = match &call.callee {
             Expression::Identifier(id) if semantic.is_unresolved_reference(id.node_id()) => {
                 match id.name.as_str() {
-                    "emit" => "emit() is undefined. Use text(value) or return value.",
+                    "emit" if !dynamic_emit => {
+                        "emit() is undefined. Use text(value) or return value."
+                    }
                     "ALL_TOOLS" => {
                         "ALL_TOOLS is an array. Use return ALL_TOOLS without parentheses."
                     }
                     _ => continue,
                 }
             }
-            Expression::StaticMemberExpression(member) => {
-                let Expression::CallExpression(base) = &member.object else {
+            callee => {
+                let Some(member) = callee.get_member_expr() else {
+                    continue;
+                };
+                let object = match member.object() {
+                    Expression::AwaitExpression(expr) => &expr.argument,
+                    other => other,
+                };
+                let Expression::CallExpression(base) = object else {
                     continue;
                 };
                 let Expression::Identifier(id) = &base.callee else {
@@ -105,9 +127,12 @@ fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
                 if id.name != "api" || !semantic.is_unresolved_reference(id.node_id()) {
                     continue;
                 }
-                match member.property.name.as_str() {
+                let Some(property) = member.static_property_name() else {
+                    continue;
+                };
+                match property.as_str().unwrap_or_default() {
                     "searchTools" => {
-                        "api() returns a Promise for documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
+                        "api() resolves to documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
                     }
                     "ALL_TOOLS" => {
                         "ALL_TOOLS is a global array. Use return ALL_TOOLS or return await api() for the overview."
@@ -117,7 +142,6 @@ fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
                     _ => continue,
                 }
             }
-            _ => continue,
         };
         problems.push(format!(
             "{}\n{hint}",
@@ -139,10 +163,13 @@ fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
 fn location(code: &str, offset: usize) -> String {
     let offset = code.floor_char_boundary(offset.saturating_sub(PREFIX.len()).min(code.len()));
     let before = &code[..offset];
-    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
-    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    let breaks = ['\n', '\r', '\u{2028}', '\u{2029}'];
+    let line = before.matches(breaks).count() - before.matches("\r\n").count() + 1;
+    let start = before
+        .rsplit_once(breaks)
+        .map_or(0, |(_, tail)| offset - tail.len());
     let column = before[start..].chars().count() + 1;
-    let snippet = code[start..].lines().next().unwrap_or_default();
+    let snippet = code[start..].split(breaks).next().unwrap_or_default();
     let snippet = &snippet[..snippet.floor_char_boundary(160.min(snippet.len()))];
     format!("codemode.js:{line}:{column}  {snippet}")
 }
@@ -281,6 +308,34 @@ mod tests {
                 .unwrap_err()
                 .contains("codemode.js:2:")
         );
+    }
+
+    #[test]
+    fn helper_checks_preserve_runtime_guards_and_cover_literal_members() {
+        for code in [
+            "globalThis.emit = text; emit(23)",
+            "if (typeof emit === 'function') emit(42); else text(42)",
+            "return api().searchTools?.('web') ?? 'fallback'",
+        ] {
+            parse(code).unwrap();
+        }
+        for code in [
+            "await tools.write({}); api()['searchTools']('web')",
+            "await tools.write({}); (await api()).searchTools('web')",
+        ] {
+            assert!(
+                parse(code)
+                    .unwrap_err()
+                    .contains("await searchTools(query)")
+            );
+        }
+        for newline in ["\r", "\r\n", "\u{2028}", "\u{2029}"] {
+            assert!(
+                parse(&format!("text(1);{newline}const a=;"))
+                    .unwrap_err()
+                    .contains("codemode.js:2:9")
+            );
+        }
     }
 
     #[test]

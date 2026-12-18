@@ -238,32 +238,51 @@ async fn manage(
             upload_id,
             resource_transfer,
         } => {
-            let upload = uploads.take(upload_id, workspace_id)?;
-            let (expected_revision, mutation) =
-                tokio::task::spawn_blocking(move || upload.decode(resource_transfer))
-                    .await
-                    .map_err(io::Error::other)??;
-            if cancelled.is_cancelled() {
-                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
-            }
-            let approval = matches!(
-                mutation,
-                crate::local_runtime::configuration::settings::SourceMutation::Config {
-                    mutation:
-                        crate::local_runtime::configuration::settings::ConfigMutation::Approval { .. }
-                }
-            );
-            let receipt = manager
-                .write_registered_workspace_settings(workspace_id, expected_revision, mutation)
-                .await
-                .map_err(settings_error)?;
-            let mut result = serde_json::json!({"revision": receipt.revision, "configuration_revision": receipt.configuration_revision});
-            if approval {
-                result["approval"] = Value::Bool(true);
-            }
-            result
+            commit_settings(
+                manager,
+                uploads,
+                workspace_id,
+                upload_id,
+                resource_transfer,
+                &cancelled,
+            )
+            .await?
         }
     })
+}
+
+async fn commit_settings(
+    manager: &crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
+    uploads: &settings::Uploads,
+    workspace_id: Uuid,
+    upload_id: Uuid,
+    resource_transfer: bool,
+    cancelled: &CancellationToken,
+) -> Result<Value, Failure> {
+    use crate::local_runtime::configuration::settings::ConfigMutation;
+    let upload = uploads.take(upload_id, workspace_id)?;
+    let (expected_revision, mutation) =
+        tokio::task::spawn_blocking(move || upload.decode(resource_transfer))
+            .await
+            .map_err(io::Error::other)??;
+    if cancelled.is_cancelled() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
+    let approval = matches!(
+        mutation,
+        SourceMutation::Config {
+            mutation: ConfigMutation::Approval { .. }
+        }
+    );
+    let receipt = manager
+        .write_registered_workspace_settings(workspace_id, expected_revision, mutation)
+        .await
+        .map_err(settings_error)?;
+    let mut result = serde_json::json!({"revision": receipt.revision, "configuration_revision": receipt.configuration_revision});
+    if approval {
+        result["approval"] = Value::Bool(true);
+    }
+    Ok(result)
 }
 
 fn settings_error(

@@ -3773,6 +3773,31 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert!(!b.join("rustx.toml").exists());
         let b_saved = request(edit(b_id, &b_settings, "grep")).await;
         assert!(b_saved.get("Ok").is_some(), "{b_saved}");
+        let approval = request(json!({
+            "workspace_id": b_id, "expected_revision": b_saved["Ok"]["revision"],
+            "mutation": {"kind": "config", "mutation": {"unit": "approval", "authored": "plan"}}
+        })).await;
+        assert_eq!(approval["Ok"]["approval"], true, "{approval}");
+        let mcp_path = b.join(".agents/mcp.toml");
+        let original = std::fs::read(&mcp_path).unwrap();
+        std::fs::write(&mcp_path, "invalid [").unwrap();
+        let confirmed = request(json!({
+            "operation": "read-settings", "workspace_id": b_id, "approval_revision": approval["Ok"]["revision"]
+        })).await;
+        let view = &confirmed["Ok"];
+        let mcp = &view["workspace_mcp"];
+        assert!(mcp["diagnostic"].is_string(), "{confirmed}");
+        assert_eq!(view["resource_revisions"][mcp["path"].as_str().unwrap()], mcp["revision"]);
+        std::fs::write(mcp_path, original).unwrap();
+        let agent_path = b.join(".agents/agents/new.toml");
+        std::fs::create_dir_all(agent_path.parent().unwrap()).unwrap();
+        std::fs::write(&agent_path, "description='New'\ninstructions='Review.'").unwrap();
+        let changed = request(json!({
+            "operation": "read-settings", "workspace_id": b_id, "approval_revision": approval["Ok"]["revision"]
+        })).await;
+        let full = request(settings(b_id)).await;
+        assert_eq!(changed["Ok"]["prospective_resources"], full["Ok"]["prospective_resources"]);
+        std::fs::remove_file(agent_path).unwrap();
         let mut revision = a_settings["Ok"]["absent_resource_revision"].clone();
         let agent = |instructions: &str, revision: &serde_json::Value| json!({
             "workspace_id": a_id, "expected_revision": revision,

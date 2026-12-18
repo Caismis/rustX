@@ -621,7 +621,7 @@ export const settingsTargetMachine = setup({
               mutation: (event as Extract<SettingsTargetEvent, { type: 'UNIT.SUBMIT' }>).mutation,
             }),
             onDone: [
-              { guard: 'carriesOwnedReread', target: 'observing', actions: ['offerOwnedReread', 'recordAcknowledgement', raise({ type: 'COMMIT.PENDING' })] },
+              { guard: 'carriesOwnedReread', target: 'observing', actions: [raise({ type: 'COMMIT.PENDING' }), 'offerOwnedReread', 'recordAcknowledgement'] },
               { target: 'observing', actions: ['recordAcknowledgement', raise({ type: 'READ.FORCE' })] },
             ],
             onError: [

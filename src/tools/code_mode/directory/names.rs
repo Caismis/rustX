@@ -148,11 +148,13 @@ impl<'a> Catalog<'a> {
     }
 
     pub(super) fn missing_tool(&self, name: &str) -> HostError {
+        use std::fmt::Write as _;
         let mut message = format!("Tool {name:?} is unavailable in this directory.");
         if let Ok(Some(namespace)) = self.namespace(name) {
-            message.push_str(&format!(
+            let _ = write!(
+                message,
                 " This is a namespace. Use return await api({namespace:?}) to list its tools."
-            ));
+            );
         } else {
             let query = name.rsplit("__").next().unwrap_or(name);
             let suggestions = self
@@ -161,7 +163,7 @@ impl<'a> Catalog<'a> {
                 .map(|tool| format!("tools.{}", tool.id))
                 .collect::<Vec<_>>();
             if !suggestions.is_empty() {
-                message.push_str(&format!(" Related tools: {}.", suggestions.join(", ")));
+                let _ = write!(message, " Related tools: {}.", suggestions.join(", "));
             }
             message.push_str(" Use return await api() to inspect admitted tools.");
         }

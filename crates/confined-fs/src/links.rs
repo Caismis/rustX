@@ -79,6 +79,14 @@ impl PackageDirectory {
                 Ok(_) => {}
             }
         }
+        self.resolve_with_links(root_path, relative)
+    }
+
+    fn resolve_with_links(
+        &self,
+        root_path: &Path,
+        relative: &Path,
+    ) -> io::Result<ResourceResolution> {
         let mut remaining: VecDeque<OsString> = relative
             .components()
             .map(|part| part.as_os_str().to_owned())
