@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Debug)]
 pub(crate) struct EnvironmentStatus {
+    /// The declared dependencies match the last preparation. Only Prepare probes live versions.
     pub ready: bool,
     pub obsolete: u64,
     pub bytes: Option<u64>,
@@ -68,7 +69,129 @@ fn current(root: &Path) -> Result<Option<Current>, PythonToolError> {
     Ok(Some(state))
 }
 
+const RETIRED: &str = ".retired";
+
+#[derive(Debug)]
+pub(super) struct GenerationLease {
+    pub(super) file: File,
+    pub(super) path: PathBuf,
+}
+
+impl Drop for GenerationLease {
+    fn drop(&mut self) {
+        // Release before checking retirement. Either the deleter observes an
+        // idle generation, or the last holder sees its durable retirement mark.
+        if self.file.unlock().is_err() || !self.path.join(RETIRED).is_file() {
+            return;
+        }
+        let path = self.path.clone();
+        let collect = move || {
+            if let Err(error) = reclaim_retired(&path) {
+                tracing::warn!(%error,"Python generation retirement deferred");
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(collect));
+        } else {
+            collect();
+        }
+    }
+}
+
+fn exclusive(path: &Path) -> Result<Option<(PackageDirectory, File)>, PythonToolError> {
+    let directory = match PackageDirectory::open(path) {
+        Ok(directory) => directory,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(e)),
+    };
+    let lease = File::from(directory.descriptor().try_clone().map_err(io_error)?);
+    match lease.try_lock() {
+        Ok(()) => (),
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(e) => return Err(io_error(e)),
+    }
+    let mut started = false;
+    directory
+        .visit_names(|name| {
+            started |= name.as_encoded_bytes().starts_with(b".launch-");
+            Ok(())
+        })
+        .map_err(io_error)?;
+    Ok((!started).then_some((directory, lease)))
+}
+
+fn reclaim_retired(path: &Path) -> Result<(), PythonToolError> {
+    // A concurrent last lease release may already have removed this directory.
+    let result = (|| {
+        if let Some((directory, _lease)) = exclusive(path)? {
+            directory.file(Path::new(RETIRED)).map_err(io_error)?;
+            directory.verify().map_err(io_error)?;
+            std::fs::remove_dir_all(path).map_err(io_error)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() && matches!(path.try_exists(), Ok(false)) {
+        return Ok(());
+    }
+    result
+}
+
+fn mark_retired(path: &Path) -> Result<(), PythonToolError> {
+    let directory = PackageDirectory::open(path).map_err(io_error)?;
+    match rustix::fs::openat(
+        directory.descriptor(),
+        RETIRED,
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::RUSR,
+    ) {
+        Ok(_) | Err(rustix::io::Errno::EXIST) => (),
+        Err(e) => return Err(io_error(e)),
+    }
+    Ok(())
+}
+
 impl PackageStore {
+    pub(super) async fn existing(
+        store: Option<&Path>,
+        workspace: &Path,
+        path: &Path,
+        name: &str,
+        signal: &ProcessSignal,
+    ) -> Result<Option<Self>, PythonToolError> {
+        let Some(store) = store else { return Ok(None) };
+        let root = store_path(store, workspace, false)?
+            .join(PACKAGES_DIRECTORY)
+            .join(standalone_key(path, name));
+        if !root.try_exists().map_err(io_error)? {
+            return Ok(None);
+        }
+        Self::lock_existing(root, signal).await.map(Some)
+    }
+
+    // The package lock spans conditional source deletion and deselection. A
+    // same-named replacement can publish only after retirement has finished.
+    pub(super) fn retire(&self) -> Result<(), PythonToolError> {
+        match std::fs::remove_file(self.root.join("current")) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(io_error(e)),
+        }
+        let mut result = Ok(());
+        for path in entries(&self.root, generation, &ProcessSignal::new())? {
+            if let Err(error) = mark_retired(&path).and_then(|()| reclaim_retired(&path))
+                && !path
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
     pub(super) async fn lock(
         inner: &PythonToolStoreInner,
         package: &PythonToolPackage,
@@ -158,7 +281,12 @@ impl PackageStore {
             python: python.into(),
             uv: uv.into(),
         };
-        self.select(&active, signal)?;
+        if package.root.try_exists().map_err(io_error)? {
+            self.select(&active, signal)?;
+        } else {
+            // A captured launch may arrive after the authored package was deleted.
+            mark_retired(&prepared.state_dir)?;
+        }
         Ok(prepared)
     }
 
@@ -401,23 +529,9 @@ impl EnvironmentQuery {
             let mut removed = 0;
             for path in entries(&store.root, generation, &signal)? {
                 check_cancelled(&signal).map_err(io_error)?;
-                let directory = PackageDirectory::open(&path).map_err(io_error)?;
-                let lease = File::from(directory.descriptor().try_clone().map_err(io_error)?);
-                match lease.try_lock() {
-                    Ok(()) => (),
-                    Err(std::fs::TryLockError::WouldBlock) => continue,
-                    Err(e) => return Err(io_error(e)),
-                }
-                let mut started = false;
-                directory
-                    .visit_names(|name| {
-                        started |= name.as_encoded_bytes().starts_with(b".launch-");
-                        Ok(())
-                    })
-                    .map_err(io_error)?;
-                if started {
+                let Some((directory, _lease)) = exclusive(&path)? else {
                     continue;
-                }
+                };
                 let targets = match &active {
                     Some(state) if path == store.root.join(&state.generation) => {
                         old_snapshots(&path, state, &signal)?

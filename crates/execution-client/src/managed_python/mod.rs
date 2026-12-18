@@ -922,7 +922,7 @@ impl PythonToolStore {
 pub(crate) struct PreparedPythonPackage {
     state_dir: PathBuf,
     source_root: PathBuf,
-    _lease: Arc<File>,
+    lease: Arc<environment::GenerationLease>,
 }
 
 impl PreparedPythonPackage {
@@ -987,7 +987,10 @@ fn read_prepared_state(
     Ok(Some(PreparedPythonPackage {
         state_dir: state_dir.to_path_buf(),
         source_root: snapshot_path(state_dir, package),
-        _lease: Arc::new(lease),
+        lease: Arc::new(environment::GenerationLease {
+            file: lease,
+            path: state_dir.to_owned(),
+        }),
     }))
 }
 
@@ -1248,6 +1251,7 @@ async fn materialize_package(
             match rename.ok_or_else(|| PythonToolError::Environment("Python preparation was cancelled before publication".into()))? {
                 Ok(()) => {
                     prepared.source_root = snapshot_path(&destination, &package);
+                    Arc::get_mut(&mut prepared.lease).expect("unpublished generation").path.clone_from(&destination);
                     prepared.state_dir = destination;
                     Ok(prepared)
                 },

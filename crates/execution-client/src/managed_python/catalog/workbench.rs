@@ -1,7 +1,8 @@
 //! Short-lived editor operations. No Python process or filesystem watcher is
 //! started by opening the editor. Completion is consumed once by its binding.
 use super::super::{
-    PythonToolError as Error, PythonToolPackage, PythonToolStore, environment::EnvironmentQuery,
+    PythonToolError as Error, PythonToolPackage, PythonToolStore,
+    environment::{EnvironmentQuery, PackageStore},
     io_error, private_store_path, scan_package, validate_identifier,
 };
 use super::{
@@ -87,6 +88,48 @@ impl Catalog {
         Reply::Capturing
     }
 
+    async fn retire(
+        &self,
+        root: &Path,
+        name: String,
+        revision: Option<String>,
+        signal: ProcessSignal,
+    ) -> Result<Outcome, Error> {
+        let path = root.join(&name);
+        let existing = PackageStore::existing(
+            self.store_root.as_deref(),
+            &self.workspace,
+            &path,
+            &name,
+            &signal,
+        )
+        .await?;
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if signal.is_cancelled() {
+                return Ok(Outcome::Cancelled);
+            }
+            if let Some(ref revision) = revision {
+                files::publish(&root, &name, Some(revision), None).map_err(io_error)?;
+            } else if path.try_exists().map_err(io_error)? {
+                return Err(io_error("Python package was recreated"));
+            }
+            if let Some(store) = existing
+                && let Err(error) = store.retire()
+            {
+                if revision.is_none() {
+                    return Err(error);
+                }
+                // The conditional deletion has committed. Environment cleanup
+                // can be retried independently without repeating the mutation.
+                tracing::warn!(%error,"Python package removed with pending environment cleanup");
+            }
+            Ok(Outcome::Deleted)
+        })
+        .await
+        .map_err(io_error)?
+    }
+
     async fn work(
         &self,
         root: &Path,
@@ -94,6 +137,15 @@ impl Catalog {
         action: Action,
         signal: ProcessSignal,
     ) -> Result<Outcome, Error> {
+        match action {
+            Action::Delete { revision } => {
+                return self.retire(root, name, Some(revision), signal).await;
+            }
+            Action::Clean if !root.join(&name).try_exists().map_err(io_error)? => {
+                return self.retire(root, name, None, signal).await;
+            }
+            _ => {}
+        }
         let user_root = self.user.clone();
         let root = root.to_path_buf();
         let store = self.store.clone();
@@ -124,10 +176,6 @@ impl Catalog {
                     files::publish(&root, &name, revision.as_deref(), Some(&files))
                         .map_err(io_error)?;
                     return package(files);
-                }
-                Action::Delete { revision } => {
-                    files::publish(&root, &name, Some(&revision), None).map_err(io_error)?;
-                    return Ok(Work::Done(Outcome::Deleted));
                 }
                 Action::Cancel { .. } => return Ok(Work::Done(Outcome::Cancelled)),
                 Action::Status { .. } | Action::Clean => {
@@ -323,5 +371,83 @@ mod tests {
         fs::remove_file(&requirements).unwrap();
         std::os::unix::fs::symlink("server.py", &requirements).unwrap();
         assert!(run(Action::Clean).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn deletion_reclaims_idle_versions_and_settlement_cannot_remove_a_replacement() {
+        use crate::managed_python::environment::{GenerationLease, standalone_key};
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let workspace = base.join("workspace");
+        let tools = workspace.join(".agents/tools");
+        let source = tools.join("sample");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("server.py"), "mcp = None").unwrap();
+        fs::write(source.join("requirements.txt"), "").unwrap();
+        let authored = files::load(&source).unwrap();
+        let revision = files::revision(&authored);
+        let store = base.join("store");
+        let root = store
+            .join("packages")
+            .join(standalone_key(&source, "sample"));
+        let old = root.join(format!("env-{:032x}", 1));
+        let idle = root.join(format!("env-{:032x}", 2));
+        let replacement = root.join(format!("env-{:032x}", 3));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir(&idle).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("current"), b"previous selection").unwrap();
+        let file = fs::File::open(&old).unwrap();
+        file.lock_shared().unwrap();
+        let lease = GenerationLease {
+            file,
+            path: old.clone(),
+        };
+        let marker = old.join(".launch-test");
+        fs::write(&marker, []).unwrap();
+        let mut catalog = Catalog::new(&workspace);
+        catalog.store_root = Some(store);
+        let run = |action| catalog.work(&tools, "sample".into(), action, ProcessSignal::new());
+        assert!(
+            run(Action::Delete {
+                revision: "stale".into()
+            })
+            .await
+            .is_err()
+        );
+        assert!(root.join("current").exists());
+        let invalid = root.join(format!("env-{:032x}", 4));
+        std::os::unix::fs::symlink(&workspace, &invalid).unwrap();
+        assert!(matches!(
+            run(Action::Delete { revision }).await.unwrap(),
+            Outcome::Deleted
+        ));
+        assert!(!source.exists() && !idle.exists() && !root.join("current").exists());
+        assert!(old.exists());
+        assert!(invalid.is_symlink());
+        assert!(run(Action::Clean).await.is_err());
+        fs::remove_file(invalid).unwrap();
+        run(Action::Clean).await.unwrap();
+        assert!(old.exists());
+        run(Action::Save {
+            files: authored,
+            revision: None,
+        })
+        .await
+        .unwrap();
+        fs::create_dir(&replacement).unwrap();
+        fs::write(root.join("current"), b"replacement").unwrap();
+        fs::remove_file(marker).unwrap();
+        drop(lease);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while old.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(replacement.exists() && source.exists());
+        assert_eq!(fs::read(root.join("current")).unwrap(), b"replacement");
     }
 }

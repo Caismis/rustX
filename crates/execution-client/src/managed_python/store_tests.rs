@@ -9,6 +9,8 @@ struct BuildGate {
 }
 
 struct GatedRunner {
+    uv_version: AtomicUsize,
+    probes: AtomicUsize,
     count: AtomicUsize,
     staged: mpsc::UnboundedSender<BuildGate>,
 }
@@ -24,7 +26,8 @@ impl SupervisedProcessRunner for GatedRunner {
             let mut intent = ProcessOutcomeIntent::Completed;
             if spec.command.ends_with(" --version") {
                 stdout = if spec.command.contains("fixture-uv") {
-                    b"uv 1.0.0\n".to_vec()
+                    self.probes.fetch_add(1, Ordering::SeqCst);
+                    format!("uv {}.0.0\n", self.uv_version.load(Ordering::SeqCst)).into_bytes()
                 } else {
                     b"Python 3.12.9\n".to_vec()
                 };
@@ -88,6 +91,8 @@ impl StoreFixture {
         .0;
         let (notifications, stages) = mpsc::unbounded_channel();
         let runner = Arc::new(GatedRunner {
+            uv_version: AtomicUsize::new(1),
+            probes: AtomicUsize::new(0),
             count: AtomicUsize::new(0),
             staged: notifications,
         });
@@ -561,4 +566,28 @@ async fn plugin_launcher_excludes_workspace_from_import_path() {
     let prepared = first.await.unwrap().unwrap();
     let spec = prepared.launch(fixture.root.path().to_owned());
     assert_eq!(&spec.args[..4], ["-I", "-B", "-m", "fastmcp.cli"]);
+}
+
+#[tokio::test]
+async fn status_reports_last_preparation_but_prepare_probes_an_in_place_uv_upgrade() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let first = fixture.start(store.clone(), signal.clone());
+    fixture.stage().await.resume.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    fixture.runner.uv_version.store(2, Ordering::SeqCst);
+    assert!(
+        store
+            .query(&fixture.package)
+            .status(false, &signal)
+            .await
+            .unwrap()
+            .ready
+    );
+    assert_eq!(fixture.runner.probes.load(Ordering::SeqCst), 1);
+    let next = fixture.start(store, signal);
+    fixture.stage().await.resume.send(()).unwrap();
+    assert_ne!(next.await.unwrap().unwrap().state_dir, first.state_dir);
+    assert_eq!(fixture.runner.probes.load(Ordering::SeqCst), 2);
 }

@@ -4282,8 +4282,12 @@ an explicit rebuild. The manifest's origin
 is diagnostic only. Dependency isolation grants no filesystem or network
 protection.
 
-Status and cleanup read up to 128 KiB of `requirements.txt` and stored
-metadata without capturing source or running the toolchain. Only explicit
+For an existing package, Status and Clean read up to 128 KiB of
+`requirements.txt` and stored metadata without capturing source or running
+the toolchain. Status reports **Last prepared**. The wire field `ready`
+indicates that the selected preparation matches the declarations and recorded
+tool paths. A Python or uv upgrade in place can leave this status unchanged.
+Prepare probes the actual versions before deciding whether to reuse it. Only explicit
 measurement walks the package's generations, summing regular file lengths
 including snapshots and excluding the shared uv cache. The obsolete count
 includes each old generation once plus each older snapshot in the selected
@@ -4292,7 +4296,16 @@ It can remove older snapshots or entire obsolete generations only under an
 exclusive generation lock and in the absence of launch markers. The Client
 creates a marker before spawn and removes it upon confirmed
 settlement. A crash or uncertain settlement can therefore retain a generation
-across restarts. The test-only `src/tools/python/fixture_store.rs` uses a
+across restarts.
+
+A revision-checked deletion clears the selected generation and marks each
+old generation for retirement under the package lock. Idle generations are
+reclaimed immediately. The last lease release retries reclamation for its
+own marked generation on the blocking pool, preserving the new selection if
+the author has already recreated the package. Clean can retry retirement
+without reading requirements when the source directory is absent.
+
+The test-only `src/tools/python/fixture_store.rs` uses a
 combined source and environment fingerprint for simulated launches. Production
 storage and lifecycle checks live in `crates/execution-client/src/managed_python`.
 
