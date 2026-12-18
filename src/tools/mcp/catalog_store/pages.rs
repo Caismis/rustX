@@ -137,11 +137,19 @@ impl ManagementCatalog {
                 && tool.annotations == expected.annotations
                 && tool.app_uri == expected.app_uri
         };
+        self.matches_named(&expected.name, matches)
+    }
+
+    pub(in crate::tools::mcp) fn matches_named(
+        &self,
+        name: &str,
+        matches: impl Fn(&CanonicalMcpTool) -> bool,
+    ) -> Result<bool, McpError> {
         match self {
             Self::Hot(snapshot) => {
                 let tools = &snapshot.discovery.tools;
                 Ok(tools
-                    .binary_search_by(|tool| tool.name.cmp(&expected.name))
+                    .binary_search_by(|tool| tool.name.as_str().cmp(name))
                     .is_ok_and(|index| matches(&tools[index])))
             }
             Self::Disk(spill) => {
@@ -150,7 +158,7 @@ impl ManagementCatalog {
                     let mid = start + (end - start) / 2;
                     let row = spill.window(mid, 0).map_err(read_error)?;
                     let tool = &row.tools[0];
-                    match tool.name.cmp(&expected.name) {
+                    match tool.name.as_str().cmp(name) {
                         std::cmp::Ordering::Equal => return Ok(matches(tool)),
                         std::cmp::Ordering::Less => start = mid + 1,
                         std::cmp::Ordering::Greater => end = mid,

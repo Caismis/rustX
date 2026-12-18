@@ -176,7 +176,12 @@ export function Questionnaire(props: QuestionnaireProps) {
               return <div key={optionIndex}><div className={clsx(questionCss.optionRow, !disabled && questionCss.optionRowInteractive, selected && !multi && questionCss.optionSelected)} data-expanded={expandedCopy.has(descriptionId) || undefined}>
                 <button type="button" className={questionCss.option} aria-describedby={hasDescription ? descriptionId : undefined}
                   role={multi ? 'checkbox' : 'radio'} aria-checked={selected}
-                  onKeyDown={event => { if (event.key === 'Enter' && !disabled) { event.preventDefault(); submitDrafts(drafts); } }}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' || disabled) return;
+                    event.preventDefault();
+                    if (destination) choose(optionIndex);
+                    else submitDrafts(drafts);
+                  }}
                   aria-label={display.label} disabled={disabled} onClick={() => choose(optionIndex)}>
                   {multi ? <span className={clsx(questionCss.checkbox, selected && questionCss.checkboxChecked)} aria-hidden>{selected && <IconCheckOutline14 size={12} />}</span>
                     : <span className={questionCss.number}>{optionIndex + 1}</span>}

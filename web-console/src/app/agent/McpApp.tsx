@@ -7,9 +7,9 @@ import { readBundle, mountApp, type AppAction, type AppBundle } from './mcp-app-
 
 export const AppDraft = createContext<((text: string) => boolean) | undefined>(undefined);
 
-type View = { kind: 'closed' | 'loading' | 'failed' } | { kind: 'open'; app: AppBundle; args: unknown };
+type View = { kind: 'closed' | 'loading' | 'failed' } | { kind: 'open'; app: AppBundle };
 
-export function McpApp({ id, raw, name }: { id: string; raw: string; name: string }) {
+export function McpApp({ id, name }: { id: string; name: string }) {
   const tx = useTranslation();
   const resources = useContext(ArtifactContext);
   const agent = useContext(AgentConversationContext);
@@ -21,7 +21,7 @@ export function McpApp({ id, raw, name }: { id: string; raw: string; name: strin
   const owner = useCallback(() => () => reading.current?.abort(), []);
   const mount = useCallback((frame: HTMLIFrameElement | null) => {
     if (!frame || view.kind !== 'open') return;
-    return mountApp(frame, view.app, view.args, canMessage, setAction, () => setView({ kind: 'failed' }));
+    return mountApp(frame, view.app, canMessage, setAction, () => setView({ kind: 'failed' }));
   }, [view, canMessage]);
   if (!resources) return null;
   async function open() {
@@ -30,10 +30,9 @@ export function McpApp({ id, raw, name }: { id: string; raw: string; name: strin
     reading.current = lifetime;
     setView({ kind: 'loading' });
     try {
-      const args: unknown = JSON.parse(raw);
       const bytes = await resources.readBytes(id, lifetime.signal);
       const app = readBundle(bytes);
-      setView({ kind: 'open', app, args });
+      setView({ kind: 'open', app });
     } catch { if (!lifetime.signal.aborted) setView({ kind: 'failed' }); }
   }
   function close() {

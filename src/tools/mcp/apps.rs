@@ -69,6 +69,7 @@ impl McpServerRuntime {
     pub(super) async fn app_artifact(
         &self,
         uri: &str,
+        arguments: serde_json::Value,
         reply: &CallToolResult,
         context: &ToolExecutionContext<'_>,
         generation: u64,
@@ -113,7 +114,7 @@ impl McpServerRuntime {
         let artifacts = context.artifacts.clone();
         let reply = reply.clone();
         tokio::task::spawn_blocking(move || {
-            let mut bundle = json!({"html": html, "result": reply});
+            let mut bundle = json!({"html": html, "arguments": arguments, "result": reply});
             super::diagnostics::peer_json(&mut bundle, &credentials);
             if !rustx_bounded_file::json_fits(&bundle, super::resources::MAX_RESOURCE_BYTES) {
                 return None;

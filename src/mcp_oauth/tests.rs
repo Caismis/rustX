@@ -105,7 +105,7 @@ async fn provider_with_gates(
                 return (http::StatusCode::OK,Json(json!({"access_token":"access-next","scope":"read write delete","token_type":"Bearer","expires_in":3600})))
             }
             if incremental {
-                return (http::StatusCode::OK,Json(json!({"access_token":"access-first","scope":"read","token_type":"Bearer","expires_in":3600})))
+                return (http::StatusCode::OK,Json(json!({"access_token":"access-first","refresh_token":"revoked","scope":"read","token_type":"Bearer","expires_in":3600})))
             }
             assert_eq!(fields["code"],"auth-code");
             (http::StatusCode::OK,Json(json!({"access_token":"access-first","refresh_token":"refresh-first","token_type":"Bearer","expires_in":3600})))
@@ -413,7 +413,7 @@ async fn publication_failure_does_not_replace_last_good_document() {
     fs::remove_dir(dir.join(".mcp-auth.tmp")).unwrap();
     fs::write(dir.join(".mcp-auth.tmp"), b"interrupted").unwrap();
     fs::set_permissions(dir.join(".mcp-auth.tmp"), fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(!target.has_entry().await.unwrap());
+    assert!(target.pending_scopes().await.unwrap().is_none());
     assert!(!dir.join(".mcp-auth.tmp").exists());
 }
 
@@ -516,7 +516,7 @@ async fn stale_setup_cannot_displace_a_newer_login() {
     assert_eq!(finish.await, Ok(Outcome::Connected));
     assert_eq!(stale, Err(Outcome::Expired));
     assert_eq!(b.token().await.unwrap(), "access-first");
-    assert!(!a.has_entry().await.unwrap());
+    assert!(a.pending_scopes().await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -555,7 +555,7 @@ async fn retiring_unused_grants_leaves_no_per_grant_state() {
         login.run(&target, OauthAction::Finish { flow }).await,
         Err(Outcome::Expired)
     );
-    assert!(!target.has_entry().await.unwrap());
+    assert!(target.pending_scopes().await.unwrap().is_none());
 }
 
 pub(crate) async fn gated_refresh(
@@ -591,7 +591,7 @@ async fn retired_account_rejects_a_refresh_that_already_started() {
     release.notify_one();
     result.unwrap().unwrap().unwrap();
     assert_eq!(refresh.await.unwrap(), Err(Outcome::Expired));
-    assert!(!account.has_entry().await.unwrap());
+    assert!(account.pending_scopes().await.unwrap().is_none());
 }
 
 #[test]
@@ -702,7 +702,7 @@ async fn cimd_and_incremental_consent_do_not_replay_or_replace_a_live_grant() {
 #[tokio::test]
 async fn incremental_consent_keeps_the_client_and_requires_the_latest_scope_review() {
     let home = private_home();
-    let (url, _) = provider_with_gates(None, None, true).await;
+    let (url, counters) = provider_with_gates(None, None, true).await;
     let target = grant(home.path(), &url);
     let login = Login::default();
     let begin = |id: Option<&str>, scopes: &[&str]| {
@@ -769,8 +769,26 @@ async fn incremental_consent_keeps_the_client_and_requires_the_latest_scope_revi
         Err(Outcome::Denied)
     );
     assert_eq!(target.token().await.unwrap(), "access-first");
+    target.reject("access-first").await.unwrap();
+    assert_eq!(target.token().await, Err(Outcome::Expired));
+    assert_eq!(counters.refresh.load(Ordering::SeqCst), 1);
+    let Outcome::InsufficientScope { scopes } =
+        login.run(&target, OauthAction::Status).await.unwrap()
+    else {
+        panic!("expired token hid pending consent")
+    };
+    assert_eq!(scopes, ["delete", "read", "write"]);
     let (flow, redirect) = callback(
-        begin(None, &["read", "write", "delete"]).await.unwrap(),
+        login
+            .run(
+                &target,
+                OauthAction::Begin {
+                    client_id: None,
+                    scopes,
+                },
+            )
+            .await
+            .unwrap(),
         "upgrade",
     );
     reqwest::get(redirect).await.unwrap();

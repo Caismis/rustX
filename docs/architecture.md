@@ -4465,11 +4465,12 @@ enum multi     enum | anyOf,
 URL elicitation                          -> SingleChoice { external_url, allow_custom: false }
 ```
 
-Form defaults appear as hints. The runtime sends only explicit answers.
+Form defaults appear as hints when they fit within the prompt limit. The runtime sends only explicit answers.
 URL prompts show the requesting MCP server and full HTTPS destination.
 The user can open the system browser separately and then choose Completed,
 Decline or Cancel. Each choice resumes the same invocation with the corresponding
-`accept`, `decline` or `cancel` action and no `content`. Stopping the attempt
+`accept`, `decline` or `cancel` action and no `content`. Closing the questionnaire
+sends `cancel` for URL requests and `decline` for forms. Stopping the attempt
 remains a local cancellation. No client fetches a preview of the destination.
 The pending interaction alone carries the link. Its audit preserves the
 decision options and omits the URL, which may contain one-time state.
@@ -4488,8 +4489,7 @@ continuation.
 
 Question order is `(input-request key, schema property order)`, both
 deterministic, and answers map back by server-assigned key rather than by
-position. A whole-questionnaire decline, or an unanswered required property,
-becomes the protocol's own `decline` action. Provider unavailability keeps the
+position. A form with an unanswered required property returns `decline`. Provider unavailability keeps the
 existing coordinator contract and is never reported as a human decline.
 
 Two failure classes stay strictly separate, which is what makes the human

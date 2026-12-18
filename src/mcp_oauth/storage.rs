@@ -174,11 +174,15 @@ impl Grant {
             }
         }
     }
-    pub(super) async fn has_entry(&self) -> Result<bool> {
+    pub(super) async fn pending_scopes(&self) -> Result<Option<Vec<String>>> {
         let grant = self.clone();
         tokio::task::spawn_blocking(move || {
             let dir = Directory::open(&grant.home).map_err(|_| Outcome::StorageUnavailable)?;
-            Ok(dir.read()?.entries.contains_key(&grant.key))
+            Ok(dir
+                .read()?
+                .entries
+                .remove(&grant.key)
+                .map(|saved| saved.requested))
         })
         .await
         .map_err(|_| Outcome::Failed)?

@@ -64,11 +64,7 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
             description: tool
                 .description
                 .map_or_else(String::new, std::borrow::Cow::into_owned),
-            title: super::catalog::display_text(
-                tool.title
-                    .as_deref()
-                    .or_else(|| tool.annotations.as_ref()?.title.as_deref()),
-            ),
+            title: super::catalog::display_text(tool.title.as_deref()),
             annotations: tool
                 .annotations
                 .map(|a| McpToolAnnotations {

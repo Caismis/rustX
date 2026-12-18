@@ -218,3 +218,22 @@ test('MCP App stays isolated and can propose a draft only with user consent', as
   await expect(call.locator('iframe')).toHaveCount(0);
   await expect(call).toContainText('Found one document');
 });
+
+for (const preview of ['delayed', 'paged']) {
+  test(`saved MCP App opens after source removal with ${preview} arguments`, async ({ page }) => {
+    await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp&app&removed&preview=${preview}`);
+    const call = page.locator('[data-tool-call-id="flow-lookup"]');
+    await call.locator('[data-disclosure-row]').press('Enter');
+    const input = call.locator('[data-mcp-arguments]');
+    if (preview === 'paged') await expect(input).toContainText('0–65536');
+    else await expect(input.getByRole('status')).toBeVisible();
+    await call.getByRole('button', { name: 'Open app' }).click();
+    const output = call.frameLocator('iframe').frameLocator('iframe').locator('output');
+    await expect(output).toHaveText('rustX 1');
+    if (preview === 'delayed') {
+      await page.evaluate(() => window.chatFlowFixture.releaseArguments());
+      await expect(input).toContainText('rustX');
+      await expect(output).toHaveText('rustX 1');
+    }
+  });
+}

@@ -544,7 +544,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "d4ee7fb0dfed59e2d8006438eba4932a374072bd7b3ebce05ebf289f92bbde69",
+      "local_sha256": "796fafdf06ea29908a220ace37b0f87b1add1d0bad3ac44a58b77a3625762e69",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-user-questions/src/client/QuestionComposer.tsx",

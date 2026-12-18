@@ -478,16 +478,13 @@ impl Login {
     }
     async fn run(&self, target: &Grant, action: OauthAction) -> Result<Outcome> {
         match action {
-            OauthAction::Status if !target.has_entry().await? => Ok(Outcome::Disconnected),
-            OauthAction::Status => Ok(match target.token().await {
-                Ok(_) => match target.account().await?.load().await?.1 {
-                    Some(saved) if !saved.requested.is_empty() => Outcome::InsufficientScope {
-                        scopes: saved.requested,
-                    },
-                    Some(_) => Outcome::Connected,
-                    None => Outcome::Disconnected,
+            OauthAction::Status => Ok(match target.pending_scopes().await? {
+                None => Outcome::Disconnected,
+                Some(scopes) if !scopes.is_empty() => Outcome::InsufficientScope { scopes },
+                Some(_) => match target.token().await {
+                    Ok(_) => Outcome::Connected,
+                    Err(result) => result,
                 },
-                Err(result) => result,
             }),
             OauthAction::Disconnect => {
                 let mut slot = self.0.lock().await;

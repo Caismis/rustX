@@ -207,9 +207,8 @@ impl ElicitationPlan {
     /// sent gets exactly one `ElicitResult`, because a server that asked N
     /// questions must be answered for all N or none of them is meaningful.
     ///
-    /// - an explicit human **decline** answers every request with the
-    ///   protocol's own `decline` action — the MCP-defined "the user refused
-    ///   to provide this, continue anyway";
+    /// - dismissal cancels URL requests and declines forms. Explicit URL
+    ///   decisions are submitted as options, including an explicit decline;
     /// - a request whose required properties were all answered is `accept`
     ///   with schema-conforming `content`;
     /// - a request with an unanswered required property is `decline`: rustX
@@ -232,6 +231,11 @@ impl ElicitationPlan {
             vec![serde_json::Map::new(); self.requests.len()];
         let mut answered: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.requests.len()];
         let mut actions = vec![None; self.requests.len()];
+        for slot in &self.slots {
+            if slot.values == PropertyValues::Url {
+                actions[slot.request_index] = Some(ElicitationAction::Cancel);
+            }
+        }
         if let Some(submission) = submission {
             for entry in &submission.answers {
                 let slot = self.slots.get(entry.question_index).ok_or_else(|| {
@@ -503,9 +507,11 @@ pub(super) fn plan_round(
                 .and_then(|mut schema| schema.get_mut("default").map(serde_json::Value::take))
                 .filter(|value| !value.is_null())
             {
-                question.push_str("\nDefault: ");
                 super::diagnostics::peer_json(&mut default, credentials);
-                question.push_str(&default.to_string());
+                let hint = format!("\nDefault: {default}");
+                if question.chars().count() + hint.chars().count() <= MAX_QUESTION_TEXT_CHARS {
+                    question.push_str(&hint);
+                }
             }
             if question.chars().count() > MAX_QUESTION_TEXT_CHARS {
                 return Err(McpMrtrUnsupported::new(format!(
@@ -1108,7 +1114,8 @@ mod tests {
             );
         }
         let declined = accepted(&plan, &QuestionnaireResponse::Declined).unwrap();
-        assert_eq!(declined["a"], serde_json::json!({"action":"decline"}));
+        assert_eq!(declined["a"], serde_json::json!({"action":"cancel"}));
+        assert_eq!(declined["b"], serde_json::json!({"action":"decline"}));
         for url in [
             "javascript:alert(1)",
             "file:///etc/passwd",
@@ -1121,6 +1128,17 @@ mod tests {
                 "{url:?}"
             );
         }
+    }
+
+    #[test]
+    fn oversized_default_leaves_the_form_unchanged() {
+        let mut schema = serde_json::json!({
+            "type":"object","properties":{"choice":{"type":"string"}}
+        });
+        let plain = plan_of(&schema);
+        schema["properties"]["choice"]["default"] =
+            serde_json::json!("\"".repeat(MAX_QUESTION_TEXT_CHARS));
+        assert_eq!(plan_of(&schema), plain);
     }
 
     #[test]

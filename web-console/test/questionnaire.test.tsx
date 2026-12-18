@@ -232,6 +232,26 @@ it('opens an MCP destination only on request and waits for a separate answer', (
   } finally { open.mockRestore(); act(() => localeController.setLocale('en')); }
 });
 
+it.each([['Decline', 1], ['Cancel', 2]] as const)('selects focused %s on Enter and waits for Submit', (name, option_index) => {
+  const onSubmit = vi.fn();
+  const onDecline = vi.fn();
+  render(<Questionnaire mcpServer="calendar" questions={[{ header: 'External link', question: 'Sign in', answer: {
+    type: 'single_choice', external_url: 'https://example.test/login', allow_custom: false,
+    options: ['Completed', 'Decline', 'Cancel'].map(label => ({ label, description: '' })),
+  } }]} disabled={false} onSubmit={onSubmit} onDecline={onDecline}/>);
+  fireEvent.click(screen.getByRole('radio', { name: 'Completed' }));
+  const option = screen.getByRole('radio', { name });
+  option.focus();
+  fireEvent.keyDown(option, { key: 'Enter' });
+  expect(option.getAttribute('aria-checked')).toBe('true');
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.click(primary('Submit'));
+  expect(onSubmit).toHaveBeenCalledWith({ answers: [{ question_index: 0, answer: { type: 'option', value: { option_index } } }] });
+  fireEvent.click(primary('Dismiss all questions'));
+  expect(onDecline).toHaveBeenCalledTimes(1);
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+});
+
 it('keeps invalid email drafts editable', () => {
   const result = flow([{ header: 'Email', question: 'Email?', answer: { type: 'text', format: 'email' } }]);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a@@example.test' } });

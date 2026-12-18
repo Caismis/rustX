@@ -248,12 +248,15 @@ In the Web Console, expand a completed MCP tool call and choose **Open app**.
 The tool result stays visible if the app fails to load. The TUI keeps the
 ordinary result. No browser runs on the App Server.
 
-The source must expose the tool directly and grant resource access through
-`selection = "all"`. An explicit `ask` or `deny` on `read_mcp_resource`
-prevents automatic retrieval. The runtime reads only the declared
+Both the tool and the resource reader need a Direct route. In Hybrid mode,
+exposing a tool directly can still leave resource reads behind Code Mode.
+Resource access defaults to enabled for `selection = "all"` and disabled for
+an exact selection. Set `resources = true` or `resources = false` to override
+that default. An explicit `ask` or `deny` on `read_mcp_resource` prevents
+automatic retrieval. The runtime reads only the declared
 `_meta.ui.resourceUri` on the same connection. It accepts one matching
 `ui://` HTML resource with type `text/html;profile=mcp-app` and stores the
-view and redacted tool result in a conversation artifact. Opening history
+view, arguments and tool result after credential redaction in a conversation artifact. Opening history
 does not call the server again. Tools marked visible only to apps stay out
 of the model catalog.
 

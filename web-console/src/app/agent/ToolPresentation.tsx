@@ -43,15 +43,16 @@ export function ToolPresentation({ tool, inspect, disclosure, onExpand, placehol
   if (tool.tool_id === 'tool-present') return <PresentRow inspect={inspect} row={presentRow(tool)}/>;
   const body = tool.committed_result ?? (tool.state.type === 'settled' ? tool.state.result : undefined);
   const identity = tool.tool_id ? catalog.get(tool.tool_id) : undefined;
-  const server = identity?.server ?? (tool.tool_id?.startsWith('mcp:sha256:') && !sourceName?.startsWith('python:') ? sourceName : undefined);
-  if (server) {
+  const mcp = tool.tool_id?.startsWith('mcp:sha256:') && !sourceName?.startsWith('python:');
+  const server = identity?.server ?? (mcp ? sourceName : undefined);
+  if (server || (mcp && body?.artifacts?.some(file => file.mime_type === appMime))) {
     const name = identity?.name ?? tool.name;
     const state = toolState(tool, body?.status.type);
     const status = body?.status.type === 'timed_out' ? tx('tools:code-mode.timed-out')
       : body?.status.type === 'denied' ? tx('tools:code-mode.denied') : tx(`common:state.${state}`);
     return <ToolCard disclosure={disclosure} onExpand={onExpand} inspect={inspect}
       tool={{ id: tool.call_id ?? undefined, state, nativeName: tool.name, variant: 'generic', icon: icon ?? <McpIcon size={14}/>, title: name,
-        summary: sourceName ? server : `${server} · ${status}`, artifacts: body && <ToolArtifacts result={{ ...body, artifacts: body.artifacts?.filter(file => file.mime_type !== appMime) }}/> }}
+        summary: !server ? status : sourceName ? server : `${server} · ${status}`, artifacts: body && <ToolArtifacts result={{ ...body, artifacts: body.artifacts?.filter(file => file.mime_type !== appMime) }}/> }}
       body={<McpCall argumentView={placeholder} server={server} name={name} raw={tool.state.arguments} result={body}
         status={status} progress={!body && tool.state.type === 'running' ? tool.state.progress : undefined}/>}/>;
   }

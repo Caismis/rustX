@@ -933,10 +933,13 @@ Client’s `InspectHookCommand` target, the rule’s Workspace-scope boolean
 and the complete authored rule. For MCP, hash the array containing the
 canonical Workspace path, server ID, Client-owned and Workspace-source
 booleans, effective server document, rule scope boolean and rule document,
-in that order. Hash the exact negotiated `CanonicalMcpTool` separately for
-`tool_contract_digest`. Environment and header references keep their authored
-names in the digest. Moving an unchanged rule between inline and standalone
-TOML preserves its execution digest. A replaced executable, changed rule or
+in that order. For `tool_contract_digest`, hash the negotiated
+`CanonicalMcpTool` with `app_uri` omitted. Hooks never open an App. The contract
+retains the top-level tool title and ignores `annotations.title`. Adding, removing
+or changing a behavior hint requires a new grant. Environment and header
+references keep their authored names in the digest. Moving an unchanged rule
+between inline and standalone TOML preserves its execution digest. A replaced
+executable, changed rule or
 changed tool contract requires reviewing the new identity before granting it.
 
 ## Exact overlay matrix

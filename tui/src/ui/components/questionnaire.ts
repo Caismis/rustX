@@ -3,7 +3,7 @@ import { Input, Key, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTe
 import type { InteractionRequester, QuestionSpecification, QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification } from "../../protocol/app-server.ts";
 import { externalDestination } from "../../../../protocol/app-server/questionnaire.ts";
 import { sanitizeField } from "../../sanitize.ts";
-import { launchOpener, systemOpener } from "../../app-server/delivery-files.ts";
+import { launchOpener, systemOpener, type Opener } from "../../app-server/delivery-files.ts";
 import { readScalarAnswer } from "../../../../protocol/app-server/number.ts";
 import { allowsCustom, boundsSentence, choiceOptions, numberBoundLabel, requesterLines, requesterTitle, rowsOf, scalarPrompt, scalarValidationError, selectionBoundsLabel, textGuidance } from "./questionnaire-answers.ts";
 import { markdownTheme, role } from "../theme.ts";
@@ -12,7 +12,7 @@ import type { PopupContent } from "./popup-frame.ts";
 const PREVIEW_CONTENT_LINES = 12;
 
 const POPUP_FOOTER =
-  "Tab/Shift+Tab tabs · arrows rows · Enter choose/submit · Space toggle · PageUp/PageDown preview · Esc decline · Ctrl+C cancel attempt";
+  "Tab/Shift+Tab tabs · arrows rows · Enter choose/submit · Space toggle · PageUp/PageDown preview · Esc dismiss · Ctrl+C cancel attempt";
 
 export interface QuestionnaireOverlayOptions {
   interactionId: string;
@@ -33,6 +33,7 @@ export interface QuestionnaireOverlayOptions {
    * interaction came from, the requester says *who* asked.
    */
   sourceLabel?: string;
+  opener?: { command: string | undefined; launch: Opener };
   onSubmit: (response: QuestionnaireResponse) => void;
   onDecline: () => void;
   onInterrupt: () => void;
@@ -64,6 +65,7 @@ export class QuestionnaireOverlay implements PopupContent {
   readonly requester: InteractionRequester | undefined;
   readonly #title: string | undefined;
   readonly #sourceLabel: string | undefined;
+  readonly #opener: NonNullable<QuestionnaireOverlayOptions["opener"]>;
   readonly #onSubmit: (response: QuestionnaireResponse) => void;
   readonly #onDecline: () => void;
   readonly #onInterrupt: () => void;
@@ -109,6 +111,7 @@ export class QuestionnaireOverlay implements PopupContent {
     this.requester = options.requester;
     this.#title = options.title;
     this.#sourceLabel = options.sourceLabel;
+    this.#opener = options.opener ?? { command: systemOpener(), launch: launchOpener };
     this.#onSubmit = options.onSubmit;
     this.#onDecline = options.onDecline;
     this.#onInterrupt = options.onInterrupt;
@@ -131,7 +134,8 @@ export class QuestionnaireOverlay implements PopupContent {
 
   /** The popup's help line, contained by the frame below the body. */
   popupFooter(): string[] {
-    return this.#destination() ? ["O open in browser", POPUP_FOOTER] : [POPUP_FOOTER];
+    if (!this.#destination()) return [POPUP_FOOTER];
+    return [this.#bodyHeight < 4 ? "Resize to inspect link" : "O open in browser", POPUP_FOOTER];
   }
 
   /** Sets the finite body-row budget the PopupFrame allocated for this pass. */
@@ -222,13 +226,14 @@ export class QuestionnaireOverlay implements PopupContent {
   #handleQuestionInput(data: string): void {
     const destination = this.#destination();
     if (destination && (data === "o" || data === "O")) {
-      const opener = systemOpener();
+      if (this.#bodyHeight < 4 || !this.#previewLineCount) return;
+      const { command, launch } = this.#opener;
       const failed = () => {
         this.#notice = "Could not open your browser. Open the displayed URL manually.";
         this.#changed();
       };
-      if (!opener) failed();
-      else void launchOpener(opener, destination.href).then(code => { if (code !== 0) failed(); }, failed);
+      if (!command) failed();
+      else void launch(command, destination.href).then(code => { if (code !== 0) failed(); }, failed);
       return;
     }
     const question = this.questionnaire.questions[this.#tab]!;
@@ -297,6 +302,8 @@ export class QuestionnaireOverlay implements PopupContent {
         : [fitLine(role.meta(this.#sourceLabel), safeWidth)]),
       ...this.#renderTabs(safeWidth),
     ];
+    // Reserve one choice row and the scrollable destination even when tabs wrap.
+    if (this.#destination()) header.splice(Math.max(0, this.#bodyHeight - 4));
     const available = Math.max(1, this.#bodyHeight - header.length);
     const body = this.#submitting
       ? { lines: [role.pending("Submitting response…")], focusLine: 0 }

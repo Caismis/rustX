@@ -1781,14 +1781,15 @@ uninvolved and never see `InputRequiredResult`.
   multi-select, titled, untitled, and the legacy `enumNames` form) becomes
   `SingleChoice`/`MultiChoice` with `allow_custom: false`, and a multi-select
   carries its `minItems`/`maxItems` into `min_selected`/`max_selected` where
-  the shared runtime validator enforces them. `default` appears as a hint.
+  the shared runtime validator enforces them. A `default` appears as a hint
+  when it fits within the prompt limit.
   URL-mode elicitation requires an explicit decision and sends only the action.
   Impossible constraints —
   `minItems` above the member count, `minLength` above the rustX answer bound,
   an inverted range — refuse the schema *before* any interaction is published.
   Answers map back by **server-assigned request key**, never by position. An
-  unanswered required property, or a whole-questionnaire decline, becomes the
-  protocol's own `decline` action. Provider unavailability keeps the existing
+  unanswered required form property becomes `decline`. Dismissing the whole
+  questionnaire sends `cancel` for URL requests and `decline` for forms. Provider unavailability keeps the existing
   coordinator contract and is never reported as a human decline.
 - **An unsupported schema and an invalid human answer are different
   failures.** "The server requested a schema rustX cannot represent" is a

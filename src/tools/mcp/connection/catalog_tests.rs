@@ -117,7 +117,7 @@ struct Fixture {
     shutdown: tokio_util::sync::CancellationToken,
     _temp: tempfile::TempDir,
     tools: ConversationToolRuntime,
-    app_resources: bool,
+    app_resources: Option<crate::runtime::permission::ResourcePermissionValue>,
 }
 
 impl Fixture {
@@ -163,7 +163,7 @@ impl Fixture {
         )
         .unwrap();
         Self {
-            app_resources: false,
+            app_resources: None,
             peer,
             binding: McpServerBinding {
                 credentials: crate::credentials::SourceCredentials::default(),
@@ -247,7 +247,28 @@ impl Fixture {
         );
         let (definition, executor) = &entries[0];
         let mut context = self.context(signal);
-        context.mcp_app_resources = self.app_resources;
+        if let Some(permission) = self.app_resources {
+            let binding = crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                .with_permissions(
+                    None,
+                    [(
+                        "read_mcp_resource".into(),
+                        crate::runtime::permission::ResourcePermissionSet {
+                            automatic: permission,
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                );
+            let source = crate::capabilities::ToolSourceId::Mcp(McpServerId::new("catalog-test"));
+            let registrations = crate::tools::mcp::resource_definitions([(source, binding)].into());
+            let registry =
+                crate::tools::executor::ToolRegistry::from_registrations(registrations).unwrap();
+            context.mcp_app_resources = registry.permits_app_resource(
+                &definition.origin,
+                crate::runtime::permission::ExecutionPermissionMode::Automatic,
+            );
+        }
         let result = executor
             .start(
                 ToolInvocation {
@@ -961,7 +982,8 @@ async fn cancelled_validation_does_not_poison_the_same_connection_for_another_ca
 async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply() {
     let fixture = Fixture::new().await;
     let connection = fixture.connection();
-    let declaration = connection.discover_catalog().await.unwrap().remove(0);
+    let mut declaration = connection.discover_catalog().await.unwrap().remove(0);
+    declaration.app_uri = Some("ui://previous/view".into());
     let retirement = McpRuntimeRetirementRegistry::new();
     let generation = McpRuntimeGeneration::from_connection(
         McpServerId::new("catalog-test"),
@@ -1015,6 +1037,7 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
 
 #[tokio::test]
 async fn app_view_is_bound_to_the_declared_tool_and_resource_grant() {
+    use crate::runtime::permission::ResourcePermissionValue::{Allow, Ask, Default, Deny};
     let mut fixture = Fixture::new().await;
     let mut meta = rmcp::model::MetaObject::new();
     meta.0.insert(
@@ -1022,16 +1045,16 @@ async fn app_view_is_bound_to_the_declared_tool_and_resource_grant() {
         serde_json::json!({"resourceUri":"ui://lookup/view"}),
     );
     fixture.peer.tool.lock().unwrap().meta = Some(meta.clone());
-    for granted in [false, true] {
-        fixture.app_resources = granted;
+    let mut reads = 0;
+    for permission in [None, Some(Ask), Some(Deny), Some(Allow), Some(Default)] {
+        fixture.app_resources = permission;
+        let granted = matches!(permission, Some(Allow | Default));
+        reads += usize::from(granted);
         let connection = fixture.connection();
         let expected = connection.discover_catalog().await.unwrap().remove(0);
         assert_eq!(expected.app_uri.as_deref(), Some("ui://lookup/view"));
         let result = fixture.execute(connection, expected).await;
-        assert_eq!(
-            fixture.peer.reads.load(Ordering::SeqCst),
-            usize::from(granted)
-        );
+        assert_eq!(fixture.peer.reads.load(Ordering::SeqCst), reads);
         assert!(!result.model_facing_projection().as_text().contains("<h1>"));
         let view = result
             .artifacts
@@ -1045,6 +1068,7 @@ async fn app_view_is_bound_to_the_declared_tool_and_resource_grant() {
                 .read_bounded(&view.artifact_id)
                 .unwrap();
             let bundle: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(bundle["arguments"], serde_json::json!({}));
             assert_eq!(bundle["html"], "<h1>App</h1>");
             assert_eq!(bundle["result"]["content"], serde_json::json!([]));
         }

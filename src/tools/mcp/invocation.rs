@@ -7,6 +7,7 @@ use crate::runtime::identity::McpServerId;
 use crate::tools::executor::ToolExecutionContext;
 use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
+use super::catalog_store::ManagementCatalog;
 use super::outcome::{
     McpPhysicalOutcome, McpResponseOutcome, is_transport_loss, post_dispatch_cancellation_status,
 };
@@ -15,10 +16,17 @@ use super::result::{failed_mcp, mcp_empty_terminal, translate_remote_result};
 use super::runtime::McpServerRuntime;
 #[cfg(test)]
 use super::test_sync;
-use super::{bound_error, mrtr, uses_inline_lifecycle};
+use super::{CanonicalMcpTool, McpError, bound_error, mrtr, uses_inline_lifecycle};
 
-/// Protocol operations only need cancellation, progress, and an optional interaction owner.
+/// Caller-specific contract validation, authorization and interaction for MCP operations.
 pub(crate) trait McpProtocolContext: Sync {
+    fn validate_contract(
+        &self,
+        catalog: &ManagementCatalog,
+        expected: &CanonicalMcpTool,
+    ) -> Result<bool, McpError> {
+        catalog.validates(expected)
+    }
     fn authorize_call(&self) -> bool {
         true
     }
@@ -62,6 +70,16 @@ pub(super) struct HookContext<'a> {
     pub authorized: &'a crate::runtime::hooks::DispatchAuthority,
 }
 impl McpProtocolContext for HookContext<'_> {
+    fn validate_contract(
+        &self,
+        catalog: &ManagementCatalog,
+        expected: &CanonicalMcpTool,
+    ) -> Result<bool, McpError> {
+        use crate::runtime::hooks::lifecycle::mcp_contract_digest;
+        let digest = mcp_contract_digest(expected);
+        catalog.matches_named(&expected.name, |tool| mcp_contract_digest(tool) == digest)
+    }
+
     fn authorize_call(&self) -> bool {
         (self.authorized)()
     }
@@ -143,7 +161,7 @@ impl McpServerRuntime {
             .raw_call(
                 (remote_name, identity.catalog_epoch),
                 Some(identity),
-                arguments,
+                &arguments,
                 context,
                 generation,
                 started,
@@ -157,7 +175,8 @@ impl McpServerRuntime {
                     && self.capabilities.resources
                     && reply.is_error != Some(true)
                 {
-                    self.app_artifact(uri, &reply, context, generation).await
+                    self.app_artifact(uri, arguments, &reply, context, generation)
+                        .await
                 } else {
                     None
                 };
@@ -222,7 +241,7 @@ impl McpServerRuntime {
         &self,
         target: (&str, Option<u64>),
         identity: Option<&McpCallIdentity<'_>>,
-        arguments: serde_json::Value,
+        arguments: &serde_json::Value,
         context: &dyn McpProtocolContext,
         generation: u64,
         started: Instant,
@@ -240,7 +259,7 @@ impl McpServerRuntime {
         for round in 1..=mrtr::MCP_MRTR_MAX_ROUNDS {
             let outcome = Box::pin(self.dispatch_one_mcp_round(
                 (remote_name, catalog_epoch),
-                &arguments,
+                arguments,
                 &continuation,
                 context,
                 generation,

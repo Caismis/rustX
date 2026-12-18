@@ -1,4 +1,4 @@
-import type { MessageBlock, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v101';
+import type { ContentRef, MessageBlock, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v101';
 import type { Server } from '../fixture';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
 
@@ -12,11 +12,14 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   const readText = new URLSearchParams(location.search).has('longRead')
     ? Array.from({ length: 250 }, (_, index) => `line ${index + 1}`).join('\n')
     : 'export function Conversation() { return <Chat />; }';
-  const mcp = new URLSearchParams(location.search).has('mcp');
-  const app = new URLSearchParams(location.search).has('app');
-  if (app) server.handlers.set('artifact/read', () => ({
-    type: 'artifact_bytes',
-    data: btoa(JSON.stringify({
+  const params = new URLSearchParams(location.search);
+  const mcp = params.has('mcp'), app = params.has('app'), preview = params.get('preview');
+  const lookup = { id: 'flow-lookup', tool_id: 'mcp:sha256:fixture', name: 'lookup', arguments: { query: 'rustX', filters: { archived: false, ...(preview === 'paged' && { text: 'x'.repeat(140000) }) } } };
+  if (app) server.handlers.set('artifact/read', request => {
+    if (request.method !== 'artifact/read') throw Error('Expected saved App');
+    const offset = Number(request.params.continuation?.offset ?? 0);
+    const bundle = JSON.stringify({
+      arguments: lookup.arguments,
       html: `<body><output>Starting</output><script>
         const send = (method, params, id) => parent.postMessage({jsonrpc:'2.0', method, params, id}, '*');
         let query;
@@ -34,10 +37,11 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
         send('ui/initialize', {protocolVersion:'2026-01-26', appCapabilities:{}, appInfo:{name:'lookup',version:'1'}}, 1);
       </script></body>`,
       result: {content:[], structuredContent:{count:1}},
-    })),
-  }));
-  const lookup = { id: 'flow-lookup', tool_id: 'mcp:sha256:fixture', name: 'lookup', arguments: { query: 'rustX', filters: { archived: false } } };
-  if (mcp) current.capabilities.configured_tools = [{
+    });
+    return { type: 'artifact_bytes', data: btoa(bundle.slice(offset, offset + 65536)),
+      page: bundle.length > 65536 ? { version: 'a'.repeat(64), offset: String(offset), bytes: String(bundle.length) } : undefined };
+  });
+  if (mcp && !params.has('removed')) current.capabilities.configured_tools = [{
     id: lookup.tool_id, name: lookup.name, origin: { mcp: { server_id: 'docs-local' } },
     execution_policy: 'foreground_only', replay_policy: 'never', description: '', input_schema: {},
   }];
@@ -61,6 +65,27 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
           { type: 'text', text: 'Found one document' }, { type: 'json', value: { matches: [{ title: 'User guide', revision: 17 }] } },
         ] : [{ type: 'text', text: readText }] } },
     })) }];
+  if (preview) {
+    const tool = current.transcript.entries[1].tool_calls![0];
+    const raw = tool.state.arguments;
+    tool.state.arguments = '';
+    const content_ref: ContentRef = { conversation_id: current.conversation_id,
+      source: { type: 'canonical_message_block', component: 'payload', locator: tool.occurrence.locator, block_index: tool.block_index },
+      representation: 'utf8_text', content_revision: 1, readable_end: raw.length };
+    server.handlers.set('conversation/checkpointPage', request => {
+      if (request.method !== 'conversation/checkpointPage' || request.params.domain !== 'messages.message:flow-work.tools') throw Error('Expected lookup');
+      return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: request.params.domain,
+        total: '3', next_offset: null, collections: [], items: [{ offset: '1', identity: lookup.id, value: tool,
+          content: [{ path: ['state', 'arguments'], content_ref, deferred: true }], deferred: false }] } };
+    });
+    if (preview === 'delayed') server.held.add('conversation/contentRead');
+    server.handlers.set('conversation/contentRead', request => {
+      if (request.method !== 'conversation/contentRead') throw Error('Expected lookup arguments');
+      const { offset, max_bytes } = request.params, end = Math.min(offset + max_bytes, raw.length);
+      return { type: 'content_chunk', chunk: { content_ref, offset, end_offset: end, readable_end: raw.length,
+        data_base64: btoa(raw.slice(offset, end)), next_offset: end < raw.length ? end : null, complete: end === raw.length } };
+    });
+  }
   current.attempt = { attempt_id: owner.attempt_id, phase: { type: 'running' }, turn: 1 };
   // The outline and transcript describe the same cut, as the native owner does.
   // A zero/empty default outline would incorrectly claim this Turn is missing.
@@ -76,6 +101,12 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     return next;
   };
   window.chatFlowFixture = {
+    releaseArguments() {
+      server.held.delete('conversation/contentRead');
+      const held = server.requests.find(row => row.request.method === 'conversation/contentRead');
+      if (!held) throw Error('No pending argument read');
+      server.reply(held.request);
+    },
     fontSize: value => conversationPreferences().update({ fontSize: value }),
     outlineReads: () => server.requests.filter(row => row.request.method === 'session/turns').length,
     reply: () => server.update('A', reply()),
@@ -95,4 +126,4 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   };
 }
 
-declare global { interface Window { chatFlowFixture: { reply(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }
+declare global { interface Window { chatFlowFixture: { releaseArguments(): void; reply(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }

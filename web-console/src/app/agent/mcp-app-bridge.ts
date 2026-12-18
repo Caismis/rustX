@@ -1,5 +1,5 @@
 export const appMime = 'application/vnd.rustx.mcp-app+json';
-export type AppBundle = { html: string; result: Record<string, unknown> };
+export type AppBundle = { html: string; arguments: Record<string, unknown>; result: Record<string, unknown> };
 export type AppAction = { kind: 'link' | 'message'; value: string; finish: (allowed: boolean) => void };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -9,13 +9,13 @@ function record(value: unknown): value is Record<string, unknown> {
 export function readBundle(bytes: Uint8Array): AppBundle {
   const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (!record(value) || typeof value.html !== 'string' || !value.html
-    || !record(value.result) || !Array.isArray(value.result.content)) throw new Error('Invalid MCP App');
-  return { html: value.html, result: value.result };
+    || !record(value.arguments) || !record(value.result) || !Array.isArray(value.result.content)) throw new Error('Invalid MCP App');
+  return { html: value.html, arguments: value.arguments, result: value.result };
 }
 
 const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'";
 
-export function mountApp(frame: HTMLIFrameElement, app: AppBundle, args: unknown, messages: boolean,
+export function mountApp(frame: HTMLIFrameElement, app: AppBundle, messages: boolean,
   prompt: (action?: AppAction) => void, failed: () => void) {
   let phase: 'new' | 'starting' | 'ready' | 'closed' = 'new';
   let waiting = false;
@@ -44,7 +44,7 @@ export function mountApp(frame: HTMLIFrameElement, app: AppBundle, args: unknown
     if (method === 'ui/notifications/initialized' && id === undefined && phase === 'starting') {
       phase = 'ready';
       window.clearTimeout(timeout);
-      post({ method: 'ui/notifications/tool-input', params: { arguments: args } });
+      post({ method: 'ui/notifications/tool-input', params: { arguments: app.arguments } });
       post({ method: 'ui/notifications/tool-result', params: app.result });
       return;
     }
