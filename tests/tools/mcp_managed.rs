@@ -1068,7 +1068,7 @@ def add(a: int, b: int) -> str:
     )
     .await;
     assert_eq!(result_text(&v1_result), "sum:42");
-    drop(old_lease);
+    let before_edit = selected_environments(&execution.managed_store());
 
     let server_v2 = server_v1.replace("sum:{a + b}", "changed:{a - b}");
     std::fs::write(
@@ -1100,20 +1100,23 @@ def add(a: int, b: int) -> str:
 
     let future_lease = coordinator.acquire_attempt_lease();
     assert_eq!(future_lease.revision().get(), 1);
-    let v2_result = call_through_snapshot(
-        &workspace_root,
-        &server_id,
-        future_lease.snapshot(),
-        "add",
-        serde_json::json!({"a": 40, "b": 2}),
-    )
-    .await;
-    assert_eq!(result_text(&v2_result), "changed:38");
-    drop(future_lease);
-
-    let [state] = selected_environments(&execution.managed_store())
-        .try_into()
-        .expect("one selected environment");
+    let after_edit = selected_environments(&execution.managed_store());
+    assert_eq!(
+        before_edit, after_edit,
+        "source-only edits reuse the same generation"
+    );
+    for (lease, expected) in [(&future_lease, "changed:38"), (&old_lease, "sum:42")] {
+        let result = call_through_snapshot(
+            &workspace_root,
+            &server_id,
+            lease.snapshot(),
+            "add",
+            serde_json::json!({"a": 40, "b": 2}),
+        )
+        .await;
+        assert_eq!(result_text(&result), expected);
+    }
+    let [state] = after_edit.try_into().expect("one selected environment");
     let frozen = std::fs::read_dir(state.join("source"))
         .expect("snapshots")
         .map(|entry| {
