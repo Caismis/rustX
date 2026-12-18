@@ -55,6 +55,8 @@ pub(crate) enum PythonToolError {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PythonToolPackage {
+    #[cfg(test)]
+    before_select: Option<Arc<tokio::sync::Barrier>>,
     name: String,
     store_key: String,
     root: PathBuf,
@@ -240,6 +242,8 @@ fn scan_package(
         first_chunk,
     )?;
     let frozen = source.map(|source| PythonToolPackage {
+        #[cfg(test)]
+        before_select: None,
         name: name.to_owned(),
         store_key: environment::standalone_key(root, name),
         root: root.to_path_buf(),

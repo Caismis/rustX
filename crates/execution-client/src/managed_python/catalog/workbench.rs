@@ -130,7 +130,7 @@ impl Catalog {
         .map_err(io_error)?
     }
 
-    async fn work(
+    pub(in crate::managed_python) async fn work(
         &self,
         root: &Path,
         name: String,

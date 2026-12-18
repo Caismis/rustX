@@ -76,8 +76,8 @@ struct StoreFixture {
 impl StoreFixture {
     fn new() -> Self {
         let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let authored = root.path().join("source");
-        std::fs::create_dir(&authored).unwrap();
+        let authored = root.path().join(".agents/tools/fixture");
+        std::fs::create_dir_all(&authored).unwrap();
         std::fs::write(authored.join(SERVER_FILE), b"mcp = None\n").unwrap();
         std::fs::write(authored.join(REQUIREMENTS_FILE), b"").unwrap();
         let package = discover_package(
@@ -726,4 +726,82 @@ async fn identical_recreation_cannot_join_the_in_flight_owner_of_an_old_capture(
     drop(old);
     wait_for_reclaim(&path).await;
     assert!(new.state_dir.parent().unwrap().join("current").exists());
+}
+
+#[tokio::test]
+async fn editor_save_wins_before_selection_for_new_builds_and_reused_snapshots() {
+    use rustx_execution_protocol::python::{PythonAction, PythonOutcome};
+
+    for reuse in [false, true] {
+        let mut fixture = StoreFixture::new();
+        let store = fixture.store();
+        let signal = ProcessSignal::new();
+        let first = fixture.start(store.clone(), signal.clone());
+        fixture.stage().await.resume.send(()).unwrap();
+        let original = first.await.unwrap().unwrap();
+        let current = original.state_dir.parent().unwrap().join("current");
+        let selection = std::fs::read(&current).unwrap();
+
+        let root = fixture.package.root.clone();
+        let tools = root.parent().unwrap();
+        let editor = Catalog::new(fixture.root.path());
+        let save = async |source: &str, requirements: &str| {
+            let PythonOutcome::Package {
+                mut files,
+                revision,
+            } = editor
+                .work(tools, "fixture".into(), PythonAction::Read, signal.clone())
+                .await
+                .unwrap()
+            else {
+                panic!("read package")
+            };
+            files.insert(SERVER_FILE.into(), source.into());
+            files.insert(REQUIREMENTS_FILE.into(), requirements.into());
+            editor
+                .work(
+                    tools,
+                    "fixture".into(),
+                    PythonAction::Save {
+                        files,
+                        revision: Some(revision),
+                    },
+                    signal.clone(),
+                )
+                .await
+                .unwrap();
+        };
+        save("mcp = 2", if reuse { "" } else { "httpx==0.28.0" }).await;
+        fixture.package = discover_package(&root, "fixture", &signal, Arc::default(), None)
+            .unwrap()
+            .0;
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        fixture.package.before_select = Some(gate.clone());
+        let owner = fixture.start(store.clone(), signal.clone());
+        if !reuse {
+            fixture.stage().await.resume.send(()).unwrap();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait())
+            .await
+            .unwrap();
+        save("mcp = 3", "httpx==0.28.1").await;
+        gate.wait().await;
+        let admitted = owner.await.unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(admitted.source_root.join(SERVER_FILE)).unwrap(),
+            "mcp = 2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(SERVER_FILE)).unwrap(),
+            "mcp = 3"
+        );
+        assert_eq!(std::fs::read(&current).unwrap(), selection);
+        assert_eq!(admitted.state_dir == original.state_dir, reuse);
+        let path = admitted.state_dir.clone();
+        drop(admitted);
+        if !reuse {
+            wait_for_reclaim(&path).await;
+        }
+        assert!(original.state_dir.exists());
+    }
 }

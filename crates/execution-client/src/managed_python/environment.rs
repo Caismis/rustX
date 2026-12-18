@@ -226,10 +226,19 @@ impl PackageStore {
 
     async fn lock_existing(root: PathBuf, signal: &ProcessSignal) -> Result<Self, PythonToolError> {
         let directory = PackageDirectory::open(&root).map_err(io_error)?;
+        let file = Self::lock_directory(&directory, File::try_lock, signal).await?;
+        Ok(Self { root, _lock: file })
+    }
+
+    async fn lock_directory(
+        directory: &PackageDirectory,
+        acquire: fn(&File) -> Result<(), std::fs::TryLockError>,
+        signal: &ProcessSignal,
+    ) -> Result<File, PythonToolError> {
         let file = File::from(directory.descriptor().try_clone().map_err(io_error)?);
         loop {
             check_cancelled(signal).map_err(io_error)?;
-            match file.try_lock() {
+            match acquire(&file) {
                 Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) => tokio::select! {
                     () = signal.cancelled() => return Err(io_error("Python package lock cancelled")),
@@ -239,7 +248,7 @@ impl PackageStore {
             }
         }
         directory.verify().map_err(io_error)?;
-        Ok(Self { root, _lock: file })
+        Ok(file)
     }
 
     pub(super) async fn prepare(
@@ -268,9 +277,9 @@ impl PackageStore {
                 signal,
             )? {
                 ensure_snapshot(&prepared.source_root, package, signal).await?;
-                if active.snapshot != package.source_digest && package.is_current_source() {
+                if active.snapshot != package.source_digest {
                     active.snapshot.clone_from(&package.source_digest);
-                    self.select(&active, signal)?;
+                    self.select(package, &active, signal).await?;
                 }
                 return Ok(prepared);
             }
@@ -295,23 +304,53 @@ impl PackageStore {
             python: python.into(),
             uv: uv.into(),
         };
-        if package.is_current_source() {
-            self.select(&active, signal)?;
-        } else {
-            // The source was deleted or replaced. Only this captured launch owns the generation.
+        let selected = self.select(package, &active, signal).await;
+        if !matches!(selected, Ok(true)) {
+            // Only this admitted caller owns a generation that was never selected.
             mark_retired(&prepared.state_dir)?;
         }
+        selected?;
         Ok(prepared)
     }
 
-    fn select(&self, active: &Current, signal: &ProcessSignal) -> Result<(), PythonToolError> {
+    async fn select(
+        &self,
+        package: &PythonToolPackage,
+        active: &Current,
+        signal: &ProcessSignal,
+    ) -> Result<bool, PythonToolError> {
+        if !package.is_current_source() {
+            return Ok(false);
+        }
         let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(io_error)?;
         serde_json::to_writer(&mut file, active).map_err(io_error)?;
+        #[cfg(test)]
+        if let Some(gate) = &package.before_select {
+            gate.wait().await;
+            gate.wait().await;
+        }
+
+        // Editor saves exchange source directories under the exclusive tools
+        // lock. Only the identity recheck and atomic selection need its shared
+        // counterpart. The uv build and snapshot copy already finished.
+        let parent = package
+            .root
+            .parent()
+            .ok_or_else(|| io_error("Missing Python collection"))?;
+        let tools = match PackageDirectory::open(parent) {
+            Ok(directory) => directory,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_error(e)),
+        };
+        let _collection = Self::lock_directory(&tools, File::try_lock_shared, signal).await?;
+        if !package.is_current_source() {
+            return Ok(false);
+        }
         signal
             .with_active(|| file.persist(self.root.join("current")))
             .ok_or_else(|| io_error("Python publication cancelled"))?
             .map_err(io_error)?;
-        Ok(())
+        Ok(true)
     }
 }
 
