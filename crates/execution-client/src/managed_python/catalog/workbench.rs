@@ -96,7 +96,7 @@ impl Catalog {
         signal: ProcessSignal,
     ) -> Result<Outcome, Error> {
         let path = root.join(&name);
-        let existing = PackageStore::existing(
+        let fence = PackageStore::for_retirement(
             self.store_root.as_deref(),
             &self.workspace,
             &path,
@@ -114,7 +114,7 @@ impl Catalog {
             } else if path.try_exists().map_err(io_error)? {
                 return Err(io_error("Python package was recreated"));
             }
-            if let Some(store) = existing
+            if let Some(store) = fence
                 && let Err(error) = store.retire()
             {
                 if revision.is_none() {

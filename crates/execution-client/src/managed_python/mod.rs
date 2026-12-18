@@ -68,6 +68,9 @@ pub(crate) struct PythonToolPackage {
 /// Arc closes the descriptor; the kernel owns cleanup even after cancellation.
 #[derive(Debug)]
 struct PythonSource {
+    // Pin just the leaf of the confined walk. Its inode cannot be recycled
+    // while a frozen capture can still enter the publication queue.
+    directory: File,
     file: std::fs::File,
     entries: BTreeMap<PathBuf, (u64, u64, std::fs::Permissions)>,
     _quota: SnapshotQuota,
@@ -327,11 +330,17 @@ fn capture_package_source(
     let requirements = requirements
         .finish(&source_file)
         .map_err(requirements_error)?;
-    let source = quota.map(|quota| PythonSource {
-        file: source_file,
-        entries,
-        _quota: quota,
-    });
+    let source = if let Some(quota) = quota {
+        directory.verify().map_err(io_error)?;
+        Some(PythonSource {
+            directory: File::from(directory.descriptor().try_clone().map_err(io_error)?),
+            file: source_file,
+            entries,
+            _quota: quota,
+        })
+    } else {
+        None
+    };
     Ok((source, source_digest, requirements))
 }
 
@@ -866,9 +875,13 @@ impl PythonToolStore {
         let (python_identity, uv_identity) =
             probe_runtime_identity(&self.inner, cancellation).await?;
         let fingerprint = package_fingerprint(package, &python_identity, &uv_identity);
+        let identity = package.source.directory.metadata().map_err(io_error)?;
         let key = format!(
-            "{}:{fingerprint}:{}:{rebuild}",
-            package.store_key, package.source_digest
+            "{}:{}:{}:{fingerprint}:{}:{rebuild}",
+            package.store_key,
+            identity.dev(),
+            identity.ino(),
+            package.source_digest
         );
         let (state, owner) = {
             let mut builds = self.inner.in_flight.lock().expect("Python build lock");
@@ -896,7 +909,8 @@ impl PythonToolStore {
             std::mem::drop(tokio::spawn(async move {
                 let mut owner_guard = owner_guard;
                 let result = async {
-                    let store = PackageStore::lock(&inner, &package, &signal).await?;
+                    let store =
+                        PackageStore::lock(&inner.root, &package.store_key, &signal).await?;
                     store
                         .prepare(
                             &inner,

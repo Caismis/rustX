@@ -4298,6 +4298,13 @@ creates a marker before spawn and removes it upon confirmed
 settlement. A crash or uncertain settlement can therefore retain a generation
 across restarts.
 
+First preparation and deletion share the same package lock even before an
+environment exists. A frozen source holds a descriptor for its directory.
+Its device and inode distinguish it from a replacement at the same path,
+including when identical files are recreated. Only a capture that still
+matches the authored directory may select a generation or update its active
+snapshot. An older admitted launch can use its own retired generation.
+
 A revision-checked deletion clears the selected generation and marks each
 old generation for retirement under the package lock. Idle generations are
 reclaimed immediately. The last lease release retries reclamation for its

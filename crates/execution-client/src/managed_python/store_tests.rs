@@ -75,7 +75,7 @@ struct StoreFixture {
 
 impl StoreFixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let authored = root.path().join("source");
         std::fs::create_dir(&authored).unwrap();
         std::fs::write(authored.join(SERVER_FILE), b"mcp = None\n").unwrap();
@@ -590,4 +590,140 @@ async fn status_reports_last_preparation_but_prepare_probes_an_in_place_uv_upgra
     fixture.stage().await.resume.send(()).unwrap();
     assert_ne!(next.await.unwrap().unwrap().state_dir, first.state_dir);
     assert_eq!(fixture.runner.probes.load(Ordering::SeqCst), 2);
+}
+
+async fn wait_for_reclaim(path: &Path) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while path.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("retired generation was reclaimed");
+}
+
+#[tokio::test]
+async fn first_preparation_cannot_pass_deletion_before_the_store_exists() {
+    let mut fixture = StoreFixture::new();
+    let signal = ProcessSignal::new();
+    let workspace = fixture.root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let root = fixture.root.path().join("store");
+    assert!(!root.exists());
+    let fence = PackageStore::for_retirement(
+        Some(&root),
+        &workspace,
+        &fixture.package.root,
+        &fixture.package.name,
+        &signal,
+    )
+    .await
+    .unwrap()
+    .expect("deletion must fence a first publisher");
+    let store = fixture.store();
+    let first = fixture.start(store.clone(), signal.clone());
+    // The owner has registered and must take the lock before staging.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while store.inner.in_flight.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.runner.count.load(Ordering::SeqCst), 0);
+    std::fs::remove_dir_all(&fixture.package.root).unwrap();
+    fence.retire().unwrap();
+    drop(fence);
+    fixture.stage().await.resume.send(()).unwrap();
+    let admitted = first.await.unwrap().unwrap();
+    assert!(admitted.source_root.join(SERVER_FILE).exists());
+    let path = admitted.state_dir.clone();
+    assert!(!path.parent().unwrap().join("current").exists());
+    drop(admitted);
+    wait_for_reclaim(&path).await;
+}
+
+#[tokio::test]
+async fn delayed_capture_cannot_select_a_generation_or_snapshot_for_a_recreated_name() {
+    for requirements in ["httpx==0.28.1\n", ""] {
+        let mut fixture = StoreFixture::new();
+        let store = fixture.store();
+        let signal = ProcessSignal::new();
+        let old = fixture.package.clone();
+        let first = fixture.start(store.clone(), signal.clone());
+        fixture.stage().await.resume.send(()).unwrap();
+        let original = first.await.unwrap().unwrap();
+        let path = original.state_dir.clone();
+        let current = path.parent().unwrap().join("current");
+        let fence = PackageStore::lock(&store.inner.root, &old.store_key, &signal)
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&old.root).unwrap();
+        fence.retire().unwrap();
+        drop(fence);
+        assert!(!current.exists());
+        drop(original);
+        wait_for_reclaim(&path).await;
+        std::fs::create_dir(&old.root).unwrap();
+        std::fs::write(old.root.join(REQUIREMENTS_FILE), requirements).unwrap();
+        std::fs::write(old.root.join(SERVER_FILE), "mcp = 2").unwrap();
+        fixture.package = discover_package(&old.root, &old.name, &signal, Arc::default(), None)
+            .unwrap()
+            .0;
+        let next = fixture.start(store.clone(), signal.clone());
+        fixture.stage().await.resume.send(()).unwrap();
+        let next = next.await.unwrap().unwrap();
+        let selection = std::fs::read(&current).unwrap();
+        fixture.package = old;
+        let delayed = fixture.start(store.clone(), signal.clone());
+        fixture.stage().await.resume.send(()).unwrap();
+        let delayed = delayed.await.unwrap().unwrap();
+        let retired = delayed.state_dir.clone();
+        assert_ne!(next.state_dir, retired);
+        assert_eq!(
+            std::fs::read_to_string(delayed.source_root.join(SERVER_FILE)).unwrap(),
+            "mcp = None\n"
+        );
+        assert_eq!(std::fs::read(&current).unwrap(), selection);
+        drop(delayed);
+        wait_for_reclaim(&retired).await;
+        assert_eq!(std::fs::read(&current).unwrap(), selection);
+        assert!(next.source_root.join(SERVER_FILE).exists());
+    }
+}
+
+#[tokio::test]
+async fn identical_recreation_cannot_join_the_in_flight_owner_of_an_old_capture() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let root = fixture.package.root.clone();
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join(SERVER_FILE), "mcp = None\n").unwrap();
+    std::fs::write(root.join(REQUIREMENTS_FILE), "").unwrap();
+    let old = fixture.start(store.clone(), signal.clone());
+    let gate = fixture.stage().await;
+    let replacement = discover_package(&root, "fixture", &signal, Arc::default(), None)
+        .unwrap()
+        .0;
+    assert_eq!(replacement.source_digest, fixture.package.source_digest);
+    fixture.package = replacement;
+    let new = fixture.start(store.clone(), signal);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while store.inner.in_flight.lock().unwrap().len() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("distinct publication owners");
+    gate.resume.send(()).unwrap();
+    let old = old.await.unwrap().unwrap();
+    let path = old.state_dir.clone();
+    fixture.stage().await.resume.send(()).unwrap();
+    let new = new.await.unwrap().unwrap();
+    assert_ne!(new.state_dir, path);
+    drop(old);
+    wait_for_reclaim(&path).await;
+    assert!(new.state_dir.parent().unwrap().join("current").exists());
 }

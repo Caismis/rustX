@@ -43,6 +43,20 @@ pub(super) fn standalone_key(path: &Path, name: &str) -> String {
 }
 
 impl PythonToolPackage {
+    fn is_current_source(&self) -> bool {
+        let Ok(current) = PackageDirectory::open(&self.root) else {
+            return false;
+        };
+        let Ok(metadata) = rustix::fs::fstat(current.descriptor()) else {
+            return false;
+        };
+        let Ok(pinned) = rustix::fs::fstat(&self.source.directory) else {
+            return false;
+        };
+        (metadata.st_dev, metadata.st_ino) == (pinned.st_dev, pinned.st_ino)
+            && current.verify().is_ok()
+    }
+
     pub(super) fn bind_plugin(&mut self, authority: &str) {
         // Release paths change on upgrade. The installation authority persists.
         self.name = format!("plugin_{authority}_{}", self.name);
@@ -154,7 +168,7 @@ fn mark_retired(path: &Path) -> Result<(), PythonToolError> {
 }
 
 impl PackageStore {
-    pub(super) async fn existing(
+    pub(super) async fn for_retirement(
         store: Option<&Path>,
         workspace: &Path,
         path: &Path,
@@ -162,13 +176,13 @@ impl PackageStore {
         signal: &ProcessSignal,
     ) -> Result<Option<Self>, PythonToolError> {
         let Some(store) = store else { return Ok(None) };
-        let root = store_path(store, workspace, false)?
-            .join(PACKAGES_DIRECTORY)
-            .join(standalone_key(path, name));
-        if !root.try_exists().map_err(io_error)? {
-            return Ok(None);
-        }
-        Self::lock_existing(root, signal).await.map(Some)
+        // First publication and deletion must serialize even before the
+        // first environment exists. Keep this lock directory across deletions.
+        let root = private_store_path(store, workspace)?;
+        std::fs::create_dir_all(root.join(PACKAGES_DIRECTORY)).map_err(io_error)?;
+        Self::lock(&root, &standalone_key(path, name), signal)
+            .await
+            .map(Some)
     }
 
     // The package lock spans conditional source deletion and deselection. A
@@ -193,13 +207,12 @@ impl PackageStore {
     }
 
     pub(super) async fn lock(
-        inner: &PythonToolStoreInner,
-        package: &PythonToolPackage,
+        store: &Path,
+        key: &str,
         signal: &ProcessSignal,
     ) -> Result<Self, PythonToolError> {
-        let root = inner.root.join(PACKAGES_DIRECTORY).join(&package.store_key);
-        let parent =
-            PackageDirectory::open(&inner.root.join(PACKAGES_DIRECTORY)).map_err(io_error)?;
+        let root = store.join(PACKAGES_DIRECTORY).join(key);
+        let parent = PackageDirectory::open(&store.join(PACKAGES_DIRECTORY)).map_err(io_error)?;
         match rustix::fs::mkdirat(
             parent.descriptor(),
             root.file_name().unwrap(),
@@ -240,6 +253,7 @@ impl PackageStore {
     ) -> Result<PreparedPythonPackage, PythonToolError> {
         let fingerprint = package_fingerprint(package, python, uv);
         if !rebuild
+            && package.is_current_source()
             && let Some(mut active) = current(&self.root)?
             && active.fingerprint == fingerprint
         {
@@ -254,7 +268,7 @@ impl PackageStore {
                 signal,
             )? {
                 ensure_snapshot(&prepared.source_root, package, signal).await?;
-                if active.snapshot != package.source_digest {
+                if active.snapshot != package.source_digest && package.is_current_source() {
                     active.snapshot.clone_from(&package.source_digest);
                     self.select(&active, signal)?;
                 }
@@ -281,10 +295,10 @@ impl PackageStore {
             python: python.into(),
             uv: uv.into(),
         };
-        if package.root.try_exists().map_err(io_error)? {
+        if package.is_current_source() {
             self.select(&active, signal)?;
         } else {
-            // A captured launch may arrive after the authored package was deleted.
+            // The source was deleted or replaced. Only this captured launch owns the generation.
             mark_retired(&prepared.state_dir)?;
         }
         Ok(prepared)
