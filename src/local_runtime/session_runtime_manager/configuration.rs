@@ -1273,7 +1273,7 @@ impl SessionRuntimeManager {
                 }
                 owner
                     .configuration
-                    .capture_approval(&previous, &endpoint, revision, revision)
+                    .confirm_approval(&previous, &endpoint, revision)
             });
             let capture = confirmed
                 .map_or_else(

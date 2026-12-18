@@ -3778,6 +3778,24 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             "mutation": {"kind": "config", "mutation": {"unit": "approval", "authored": "plan"}}
         })).await;
         assert_eq!(approval["Ok"]["approval"], true, "{approval}");
+        let workflows = b.join(".agents/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let workflow = workflows.join("review.yaml");
+        for contents in [Some("invalid: ["), Some("changed: ["), None] {
+            if let Some(contents) = contents {
+                std::fs::write(&workflow, contents).unwrap();
+            } else {
+                std::fs::remove_file(&workflow).unwrap();
+            }
+            let confirmed = request(json!({
+                "operation": "read-settings", "workspace_id": b_id, "approval_revision": approval["Ok"]["revision"]
+            })).await;
+            let full = request(settings(b_id)).await;
+            let root = workflows.to_str().unwrap();
+            assert!(full["Ok"]["resource_revisions"][root].is_string());
+            assert_eq!(confirmed["Ok"]["resource_revisions"][root], full["Ok"]["resource_revisions"][root]);
+            assert_eq!(confirmed["Ok"]["prospective_resources"], full["Ok"]["prospective_resources"]);
+        }
         let mcp_path = b.join(".agents/mcp.toml");
         let original = std::fs::read(&mcp_path).unwrap();
         std::fs::write(&mcp_path, "invalid [").unwrap();

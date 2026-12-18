@@ -197,6 +197,67 @@ impl UserConfigManager {
         )
     }
 
+    // An approval receipt fences only rustx.toml. The confirming read also
+    // exposes resource revisions and inspection, even before a watcher runs.
+    pub(in crate::local_runtime) fn confirm_approval(
+        &self,
+        previous: &ProspectiveSessionConfig,
+        endpoint: &std::sync::Arc<LocalExecutionEndpoint>,
+        revision: &str,
+    ) -> Option<application::CapturedApplication> {
+        let revisions = &previous.source_revisions;
+        let user = self.sources.home_directory.join("rustx/.agents");
+        let actual = super::super::resource_directory::resource_revision(
+            &user,
+            SourceScope::User,
+            &self.resource_io,
+            Some(&mut super::super::resource_directory::WorkflowRevision::default()),
+        );
+        if !super::super::resource_directory::same_capture(revisions.get(&user)?, &actual)
+            || BoundDefinitions::capture(endpoint)
+                .ok()?
+                .revisions()
+                .any(|(root, current)| revisions.get(&root) != Some(&current))
+        {
+            return None;
+        }
+        let instructions = endpoint
+            .workspace()
+            .join(crate::runtime::resources::PROJECT_CONTEXT_FILENAME);
+        let document = BoundInstructions::capture(
+            endpoint,
+            &instructions,
+            &mut std::collections::BTreeSet::new(),
+        )
+        .ok()?;
+        if document
+            .as_ref()
+            .map(|(bytes, _)| super::super::settings::revision(Some(bytes)))
+            .as_ref()
+            != revisions.get(&instructions)
+            || super::super::managed_python_resources::discover_bound(endpoint, &self.resource_io)
+                .ok()?
+                != previous.managed_python
+        {
+            return None;
+        }
+        let mut skills =
+            crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
+                automatic: previous.skill_sources.clone(),
+            })
+            .with_cancellation(self.resource_io.clone())
+            .discover_bound(endpoint)
+            .ok()?;
+        skills.admit_plugin_packages(plugin_skill_packages(
+            &previous.plugin_catalogs,
+            &previous.plugin_bindings,
+        ));
+        if skills.revision() != previous.skill_discovery.revision() {
+            return None;
+        }
+        self.capture_approval(previous, endpoint, revision, revision)
+    }
+
     pub(in crate::local_runtime) fn capture_approval(
         &self,
         previous: &ProspectiveSessionConfig,
