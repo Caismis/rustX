@@ -134,6 +134,26 @@ pub enum ToolReplayPolicy {
     Idempotent,
 }
 
+/// Optional behavior claims made by a server in tools/list.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    /// Makes no changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    /// May destroy or replace data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    /// Repeating the same arguments has no additional effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+    /// Interacts with an open set of external entities.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_world_hint: Option<bool>,
+}
+
 /// Where a tool comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,6 +173,9 @@ pub enum ToolOrigin {
         /// Workspace origin for a workspace-authored MCP definition.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// Frozen behavior hints from the selected tool declaration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        annotations: Option<McpToolAnnotations>,
         /// The Agent Plugins package that generated this registration.
         ///
         /// A plugin registration deliberately keeps three identities apart:
@@ -1324,6 +1347,7 @@ mod tests {
             origin: crate::tools::types::ToolOrigin::Mcp {
                 server_id: McpServerId::new("mcp-fs"),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
         };

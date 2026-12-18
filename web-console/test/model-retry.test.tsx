@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { AbortedDraftProvenance, ModelRetryChain, ModelRetryEntry, TurnProcessView } from '../../protocol/app-server/v100';
+import type { AbortedDraftProvenance, ModelRetryChain, ModelRetryEntry, TurnProcessView } from '../../protocol/app-server/v101';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { useModelRetryFeedback } from '../src/app/agent/ModelRetry';
 import { modelRecovery, modelStepKey, retryMessageId, stoppedTurn } from '../src/bindings/model-retry';

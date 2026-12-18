@@ -17,6 +17,7 @@ async fn an_external_origin_requirement_is_no_longer_refused_by_the_registry() {
         origin: crate::tools::types::ToolOrigin::Mcp {
             server_id: crate::runtime::identity::McpServerId::new("github"),
             source: None,
+            annotations: None,
             plugin: None,
         },
     };

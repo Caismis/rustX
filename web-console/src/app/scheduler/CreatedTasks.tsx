@@ -1,5 +1,5 @@
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v100';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v101';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { readContentText } from '../../client/content-text';

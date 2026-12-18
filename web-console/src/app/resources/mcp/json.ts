@@ -1,5 +1,5 @@
 import { validAuth, validReference } from './form-values';
-import type { McpWrite } from '../../../../../protocol/app-server/v100';
+import type { McpWrite } from '../../../../../protocol/app-server/v101';
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const PERMISSION_VALUES = new Set(['default', 'allow', 'ask', 'deny']);
 

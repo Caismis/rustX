@@ -311,6 +311,7 @@ fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
                                 .programmatic_schema(),
                         ),
                         policy.execution,
+                        None,
                     ),
                 }
             })

@@ -142,7 +142,7 @@ pub const MRTR_OBSERVATION_FILE_ENV: &str = "RUSTX_M7_FIXTURE_MRTR_FILE";
 /// The MRTR guard tool: it asks for one bounded elicitation choice and then
 /// returns the chosen value as its final result.
 pub const MRTR_CONFIRM_TOOL: &str = "mrtr_confirm";
-/// The MRTR guard tool that asks two input requests in one round.
+/// The MRTR guard tool that asks for two forms and a URL decision in one round.
 pub const MRTR_MULTI_TOOL: &str = "mrtr_multi";
 /// The MRTR guard tool that returns a `requestState`-only round (the spec's
 /// load-shedding shape) before completing.
@@ -157,11 +157,7 @@ pub const MRTR_MIXED_TOOL: &str = "mrtr_mixed";
 pub const MRTR_OVERSIZED_STATE_TOOL: &str = "mrtr_oversized_state";
 /// The MRTR guard tool whose elicitation schema rustX cannot represent.
 ///
-/// It asks for a `string` with `format: "email"`. The **type** is supported —
-/// free-form strings became a typed Text question in Issue #242 — but rustX
-/// has no deterministic, faithful email validator, so it refuses that schema
-/// form rather than accepting the field and silently discarding its
-/// constraint.
+/// Its minimum length exceeds the native text answer limit.
 pub const MRTR_UNSUPPORTED_SCHEMA_TOOL: &str = "mrtr_unsupported_schema";
 /// The MRTR guard tool that asks one **mixed typed form**: a bounded `enum`,
 /// a free-form `string`, an `integer`, and a `boolean` in one schema.
@@ -1319,10 +1315,14 @@ async fn mrtr_call(
                 .input_responses
                 .as_ref()
                 .map(|responses| serde_json::to_value(responses).unwrap_or_default()),
-            elicitation_advertised: context
-                .meta
-                .client_capabilities()
-                .is_some_and(|capabilities| capabilities.elicitation.is_some()),
+            elicitation_advertised: context.meta.client_capabilities().is_some_and(
+                |capabilities| {
+                    capabilities
+                        .elicitation
+                        .as_ref()
+                        .is_some_and(|modes| modes.form.is_some() && modes.url.is_some())
+                },
+            ),
             arguments: arguments.clone(),
         },
     )?;
@@ -1375,7 +1375,7 @@ async fn mrtr_call(
                         "requestedSchema": {
                             "type": "object",
                             "properties": {
-                                "contact": {"type": "string", "format": "email"},
+                                "contact": {"type": "string", "minLength": 4097},
                             },
                             "required": ["contact"],
                         },
@@ -1487,6 +1487,10 @@ async fn mrtr_call(
                 Some(input_requests(serde_json::json!({
                     "first": mrtr_choice_request("Which channel?", "channel"),
                     "second": mrtr_choice_request("Which fallback?", "fallback"),
+                    "third": {
+                        "method": "elicitation/create",
+                        "params": {"mode":"url", "message":"Complete sign-in", "url":"https://example.test/login"},
+                    },
                 }))?),
                 Some(fixture_round_state(round)),
             )

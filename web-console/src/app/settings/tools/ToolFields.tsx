@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import type { AgentInspection, SourceExposure, SourceScope, ToolSelectionDocument } from '../../../../../protocol/app-server/v100';
+import type { AgentInspection, SourceExposure, SourceScope, ToolSelectionDocument } from '../../../../../protocol/app-server/v101';
 import { useTranslation } from '../../../locale/react';
 import { Choice, ConfirmAction } from '../primitives/aria';
 

@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v100.ts';
+import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v101.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";

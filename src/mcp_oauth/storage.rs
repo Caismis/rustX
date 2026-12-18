@@ -185,7 +185,7 @@ impl Grant {
     }
     // Give even a first sign-in a nonempty version. Removing it invalidates
     // every in-flight callback, including after the same definition is recreated.
-    pub(super) async fn reserve(&self) -> Result<String> {
+    pub(super) async fn reserve(&self) -> Result<(String, Option<Saved>)> {
         let grant = self.clone();
         tokio::task::spawn_blocking(move || {
             let dir = Directory::open(&grant.home).map_err(|_| Outcome::StorageUnavailable)?;
@@ -194,13 +194,13 @@ impl Grant {
                 .map_err(|_| Outcome::StorageUnavailable)?;
             let mut records = dir.read()?;
             if let Some(revision) = records.revisions.get(&grant.key) {
-                return Ok(revision.clone());
+                return Ok((revision.clone(), records.entries.remove(&grant.key)));
             }
             let revision = uuid::Uuid::new_v4().to_string();
             records.revisions.insert(grant.key, revision.clone());
             dir.write(&records)
                 .map_err(|_| Outcome::StorageWriteFailed)?;
-            Ok(revision)
+            Ok((revision, None))
         })
         .await
         .map_err(|_| Outcome::Failed)?

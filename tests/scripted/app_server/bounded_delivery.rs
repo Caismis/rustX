@@ -28,7 +28,7 @@ async fn granted_connection(
             .await
         });
         let offered = format!(
-            "rustx.app-server.v100, {}",
+            "rustx.app-server.v101, {}",
             driver::credential_offer(driver::TOKEN)
         );
         (driver::websocket_offering(&url, &offered).await, server)

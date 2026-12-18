@@ -208,6 +208,13 @@ function appendToolGroups(
         `  - execution: ${tool.execution_policy}, replay: ${tool.replay_policy}`,
         `  - origin: ${originLabel(tool.origin)}`,
       );
+      const hints = tool.origin !== "builtin" && "mcp" in tool.origin ? tool.origin.mcp.annotations : undefined;
+      if (hints) {
+        const fields = (["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const)
+          .filter(key => typeof hints[key] === "boolean")
+          .map(key => `${key}=${hints[key]}`);
+        if (fields.length) lines.push(`  - Server hints — ${fields.join(", ")}`);
+      }
     }
   }
 }

@@ -8,7 +8,7 @@ import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail
 import {McpPermissionDetail} from '../src/app/resources/shared/McpPermissionDetail';
 import {chooseOption,renderEditor} from './settings-harness';
 import {cfg3Source} from './cfg3-data';
-import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v100';
+import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v101';
 afterEach(cleanup);
 const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });
@@ -145,9 +145,10 @@ it('authored Workspace MCP tool and permission cards do not show inherited crede
  source.workspace_mcp!.authored = { search: workspaceAuthored };
  await renderEditor(<>
   <McpPermissionDetail source={source} scope="workspace" revision="workspace-1" name="search" />
-  <ul><McpToolCard tool={toolChoice('read_note', 'Read note')} server="search" authored={workspaceAuthored} revision="mcp-2" /></ul>
+  <ul><McpToolCard tool={{ ...toolChoice('read_note', 'Read note'), annotations: { readOnlyHint: true, openWorldHint: false } }} server="search" authored={workspaceAuthored} revision="mcp-2" /></ul>
  </>, { source, context: source });
  expect(screen.queryByText(/Re-enter these credentials/)).toBeNull();
+ expect(screen.getByText('Server hints — Read-only · Closed world')).toBeTruthy();
 });
 it('does not submit an empty exact MCP draft', async () => {
   const source = cfg3Source();

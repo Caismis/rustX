@@ -8722,6 +8722,13 @@
           "description": "Exactly one declared option, or a custom answer when allowed.",
           "type": "object",
           "properties": {
+            "external_url": {
+              "description": "Optional external destination for explicit, user-initiated navigation.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "options": {
               "description": "The finite declared options, addressed by index.",
               "type": "array",
@@ -8807,6 +8814,11 @@
           "description": "An absolute URI.",
           "type": "string",
           "const": "uri"
+        },
+        {
+          "description": "A JSON Schema email address.",
+          "type": "string",
+          "const": "email"
         }
       ]
     },
@@ -8923,6 +8935,17 @@
                     "null"
                   ]
                 },
+                "annotations": {
+                  "description": "Frozen behavior hints from the selected tool declaration.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/McpToolAnnotations"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "plugin": {
                   "description": "The Agent Plugins package that generated this registration.\n\nA plugin registration deliberately keeps three identities apart:\nthe plugin-qualified `server_id`, the model-visible exposed name in\n[`ToolDefinition::name`], and the original raw server/tool names the\nMCP peer actually routes and authorizes. This field carries the last\ntwo, so no consumer ever has to parse an exposed alias.",
                   "anyOf": [
@@ -8971,6 +8994,40 @@
     "McpServerId": {
       "description": "Identifies an MCP server bound to the runtime.",
       "type": "string"
+    },
+    "McpToolAnnotations": {
+      "description": "Optional behavior claims made by a server in tools/list.",
+      "type": "object",
+      "properties": {
+        "readOnlyHint": {
+          "description": "Makes no changes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "destructiveHint": {
+          "description": "May destroy or replace data.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "idempotentHint": {
+          "description": "Repeating the same arguments has no additional effect.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "openWorldHint": {
+          "description": "Interacts with an open set of external entities.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
     },
     "PluginToolOrigin": {
       "description": "The Agent Plugins provenance and raw routing names of one generated tool.",
@@ -33765,6 +33822,26 @@
         {
           "type": "object",
           "properties": {
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "insufficient_scope"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "scopes"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "kind": {
               "type": "string",
               "const": "disconnected"
@@ -34176,6 +34253,17 @@
           "items": {
             "$ref": "#/$defs/McpIcon"
           }
+        },
+        "annotations": {
+          "description": "Server-declared behavior hints for the selected tool.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolAnnotations"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "input_schema": {
           "description": "Canonical JSON schema."

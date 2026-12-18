@@ -1,5 +1,5 @@
 import type { AnswerSpecification, FiniteNumberWire, InteractionRequester, OptionSpecification, QuestionSpecification } from "../../protocol/app-server.ts";
-import { exceededAnswerLimit } from "../../../../protocol/app-server/questionnaire.ts";
+import { exceededAnswerLimit, hasObviousEmailTypo } from "../../../../protocol/app-server/questionnaire.ts";
 import { finiteNumberDecimal, finiteNumberFromWire, readScalarAnswer, type ScalarAnswerRejection } from "../../../../protocol/app-server/number.ts";
 
 const NATIVE_POPUP_TITLE = "Ask user · questionnaire";
@@ -78,6 +78,7 @@ export function scalarValidationError(
       if (answer.min_length != null && [...draft].length < answer.min_length) {
         return `Enter at least ${answer.min_length} characters.`;
       }
+      if (answer.format === "email" && hasObviousEmailTypo(draft)) return "Enter a valid email address.";
       if (answer.format === "date" && !isCalendarDate(draft)) {
         return "Enter a date as YYYY-MM-DD.";
       }
@@ -233,6 +234,7 @@ export function textGuidance(
   } else if (answer.max_length !== undefined) {
     parts.push(`at most ${answer.max_length} characters`);
   }
+  if (answer.format === "email") parts.push("as an email address");
   if (answer.format === "date") parts.push("as YYYY-MM-DD");
   if (answer.format === "date_time") parts.push("as an RFC 3339 date-time");
   if (answer.format === "uri") parts.push("as an absolute URI");

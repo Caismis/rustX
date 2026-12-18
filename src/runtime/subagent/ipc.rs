@@ -848,6 +848,7 @@ mod tests {
                         ToolOrigin::Mcp {
                             server_id: McpServerId::new("github"),
                             source: None,
+                            annotations: None,
                             plugin: None,
                         },
                     ))
@@ -857,6 +858,7 @@ mod tests {
                         ToolOrigin::Mcp {
                             server_id: McpServerId::new("github"),
                             source: None,
+                            annotations: None,
                             plugin: None,
                         },
                     ),
@@ -1234,6 +1236,7 @@ mod tests {
                         header: "Target".to_owned(),
                         answer: crate::runtime::interaction::AnswerSpecification::SingleChoice(
                             crate::runtime::interaction::SingleChoiceSpecification {
+                                external_url: None,
                                 options: vec![crate::runtime::interaction::OptionSpecification {
                                     label: "staging".to_owned(),
                                     description: "safe".to_owned(),

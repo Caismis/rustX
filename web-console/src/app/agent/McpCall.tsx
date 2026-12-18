@@ -1,5 +1,5 @@
 import { createContext, useMemo, type ReactNode } from 'react';
-import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v100';
+import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v101';
 import { useTranslation } from '../../locale/react';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { JsonTree } from '../../presentation/primitives/JsonTree';

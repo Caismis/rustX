@@ -4,7 +4,7 @@ import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
 import { validateInteractionBody } from '../../../../protocol/app-server/interaction';
-import type { InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v100';
+import type { InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v101';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
 import { parseJson } from '../../presentation/primitives/json';
 import { json } from '../../bindings/projection';
@@ -91,6 +91,7 @@ export function Interactions({ client, state, view }: {
       {failure?.key === key && <p role="alert">{failure.message}</p>}
       {item.source.type === 'subagent' && <small className="inset muted">{tx('interactions:interactions.subagent-request')}</small>}
       {kind.type === 'questionnaire' ? <PendingQuestionnaire panelKeys={panelKeys} key={key} questions={kind.questionnaire.questions} disabled={disabled}
+          mcpServer={typeof kind.requester.origin === 'object' && 'mcp' in kind.requester.origin ? kind.requester.origin.mcp.server_id : undefined}
           status={operation || disabled ? status : undefined} submitting={operation === 'in-flight'}
           onSubmit={value => response({ type: 'questionnaire', response: { type: 'submitted', value } })}
           onDecline={() => response({ type: 'questionnaire', response: { type: 'declined' } })} />

@@ -5275,7 +5275,7 @@ export type OpenAiResponsesContinuation =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TextFormat".
  */
-export type TextFormat = 'date' | 'date_time' | 'uri';
+export type TextFormat = 'date' | 'date_time' | 'uri' | 'email';
 /**
  * Canonical finite binary64 bits: lowercase hex, positive zero only; no NaN or infinity.
  *
@@ -5861,6 +5861,10 @@ export type ToolOrigin =
          * Workspace origin for a workspace-authored MCP definition.
          */
         source?: string | null;
+        /**
+         * Frozen behavior hints from the selected tool declaration.
+         */
+        annotations?: McpToolAnnotations | null;
         /**
          * The Agent Plugins package that generated this registration.
          *
@@ -7622,6 +7626,10 @@ export type OauthResult =
       kind: 'connected';
     }
   | {
+      scopes: string[];
+      kind: 'insufficient_scope';
+    }
+  | {
       kind: 'disconnected';
     }
   | {
@@ -9290,6 +9298,10 @@ export type InteractionKind =
                */
               source?: string | null;
               /**
+               * Frozen behavior hints from the selected tool declaration.
+               */
+              annotations?: McpToolAnnotations | null;
+              /**
                * The Agent Plugins package that generated this registration.
                *
                * A plugin registration deliberately keeps three identities apart:
@@ -9398,6 +9410,10 @@ export type AnswerSpecification =
       type: 'boolean';
     }
   | {
+      /**
+       * Optional external destination for explicit, user-initiated navigation.
+       */
+      external_url?: string | null;
       /**
        * The finite declared options, addressed by index.
        */
@@ -15384,6 +15400,10 @@ export interface QuestionSpecification {
       }
     | {
         /**
+         * Optional external destination for explicit, user-initiated navigation.
+         */
+        external_url?: string | null;
+        /**
          * The finite declared options, addressed by index.
          */
         options: OptionSpecification[];
@@ -15470,6 +15490,10 @@ export interface InteractionRequester {
            */
           source?: string | null;
           /**
+           * Frozen behavior hints from the selected tool declaration.
+           */
+          annotations?: McpToolAnnotations | null;
+          /**
            * The Agent Plugins package that generated this registration.
            *
            * A plugin registration deliberately keeps three identities apart:
@@ -15486,6 +15510,30 @@ export interface InteractionRequester {
           package: string;
         };
       };
+}
+/**
+ * Optional behavior claims made by a server in tools/list.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "McpToolAnnotations".
+ */
+export interface McpToolAnnotations {
+  /**
+   * Makes no changes.
+   */
+  readOnlyHint?: boolean | null;
+  /**
+   * May destroy or replace data.
+   */
+  destructiveHint?: boolean | null;
+  /**
+   * Repeating the same arguments has no additional effect.
+   */
+  idempotentHint?: boolean | null;
+  /**
+   * Interacts with an open set of external entities.
+   */
+  openWorldHint?: boolean | null;
 }
 /**
  * The Agent Plugins provenance and raw routing names of one generated tool.
@@ -17243,6 +17291,10 @@ export interface InteractionRequest {
                  */
                 source?: string | null;
                 /**
+                 * Frozen behavior hints from the selected tool declaration.
+                 */
+                annotations?: McpToolAnnotations | null;
+                /**
                  * The Agent Plugins package that generated this registration.
                  *
                  * A plugin registration deliberately keeps three identities apart:
@@ -17332,6 +17384,10 @@ export interface InteractionRequester1 {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * Frozen behavior hints from the selected tool declaration.
+           */
+          annotations?: McpToolAnnotations | null;
           /**
            * The Agent Plugins package that generated this registration.
            *
@@ -17961,6 +18017,10 @@ export interface RuntimeClientTool {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * Frozen behavior hints from the selected tool declaration.
+           */
+          annotations?: McpToolAnnotations | null;
           /**
            * The Agent Plugins package that generated this registration.
            *
@@ -22083,6 +22143,10 @@ export interface ToolDefinition {
            */
           source?: string | null;
           /**
+           * Frozen behavior hints from the selected tool declaration.
+           */
+          annotations?: McpToolAnnotations | null;
+          /**
            * The Agent Plugins package that generated this registration.
            *
            * A plugin registration deliberately keeps three identities apart:
@@ -22250,6 +22314,10 @@ export interface CanonicalMcpTool {
    * Bounded display metadata supplied by the peer.
    */
   icons?: McpIcon[];
+  /**
+   * Server-declared behavior hints for the selected tool.
+   */
+  annotations?: McpToolAnnotations | null;
   /**
    * Canonical JSON schema.
    */
@@ -24178,6 +24246,10 @@ export interface InteractionRequest1 {
                  */
                 source?: string | null;
                 /**
+                 * Frozen behavior hints from the selected tool declaration.
+                 */
+                annotations?: McpToolAnnotations | null;
+                /**
                  * The Agent Plugins package that generated this registration.
                  *
                  * A plugin registration deliberately keeps three identities apart:
@@ -24299,6 +24371,10 @@ export interface InteractionRequester2 {
            * Workspace origin for a workspace-authored MCP definition.
            */
           source?: string | null;
+          /**
+           * Frozen behavior hints from the selected tool declaration.
+           */
+          annotations?: McpToolAnnotations | null;
           /**
            * The Agent Plugins package that generated this registration.
            *

@@ -43,6 +43,7 @@ pub enum OauthAction {
 pub enum OauthResult {
     Login { url: String, flow: String },
     Connected,
+    InsufficientScope { scopes: Vec<String> },
     Disconnected,
     RevocationUnavailable,
     Failed,
@@ -86,6 +87,8 @@ type Result<T> = std::result::Result<T, Outcome>;
 struct Saved {
     #[serde(default)]
     rejected: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    requested: Vec<String>,
     metadata: AuthorizationMetadata,
     credentials: StoredCredentials,
 }
@@ -154,6 +157,15 @@ impl Grant {
     }
 
     pub(crate) async fn reject(&self, token: &str) -> Result<()> {
+        self.record_rejection(token, None).await
+    }
+
+    pub(crate) async fn record_rejection(
+        &self,
+        token: &str,
+        challenge: Option<&str>,
+    ) -> Result<()> {
+        let scopes = challenge.map(required_scopes).transpose()?;
         let (account, saved) = self.account().await?.load().await?;
         if let Some(mut saved) = saved
             && saved
@@ -162,8 +174,26 @@ impl Grant {
                 .as_ref()
                 .is_some_and(|response| response.access_token().secret() == token)
         {
-            saved.rejected = true;
-            account.commit(Some(saved), false).await?;
+            let rotate = scopes.is_some();
+            if let Some(scopes) = scopes {
+                let mut union = saved.credentials.granted_scopes.clone();
+                union.extend(saved.requested.iter().cloned());
+                union.extend(scopes);
+                union.sort();
+                union.dedup();
+                if union.iter().map(|s| s.len() + 1).sum::<usize>() > 4096 {
+                    return Err(Outcome::Failed);
+                }
+                if union == saved.requested {
+                    return Ok(());
+                }
+                saved.requested = union;
+            } else {
+                saved.rejected = true;
+            }
+            account.commit(Some(saved), rotate).await?;
+        } else if challenge.is_some() {
+            return Err(Outcome::Expired);
         }
         Ok(())
     }
@@ -365,10 +395,32 @@ impl Login {
         client_id: Option<String>,
         scopes: Vec<String>,
     ) -> Result<(String, Ready)> {
-        let revision = target.reserve().await?;
+        let (revision, previous) = target.reserve().await?;
+        let upgrade = previous.filter(|saved| !saved.requested.is_empty());
+        if upgrade
+            .as_ref()
+            .is_some_and(|saved| saved.requested.iter().any(|scope| !scopes.contains(scope)))
+        {
+            return Err(Outcome::Expired);
+        }
+        let client_id = client_id.or_else(|| {
+            upgrade
+                .as_ref()
+                .map(|saved| saved.credentials.client_id.clone())
+        });
+        let reviewed = if upgrade.is_some() {
+            scopes.clone()
+        } else {
+            Vec::new()
+        };
         let (listener, session, store, metadata) = timeout(
             Duration::from_secs(45),
-            prepare(&target.url, client_id, scopes),
+            prepare(
+                &target.url,
+                client_id,
+                scopes,
+                upgrade.as_ref().map(|saved| &saved.metadata),
+            ),
         )
         .await
         .map_err(|_| Outcome::Failed)??;
@@ -397,8 +449,15 @@ impl Login {
                     .await
                     .map_err(|_| Outcome::Failed)?
                     .ok_or(Outcome::Failed)?;
+                if reviewed
+                    .iter()
+                    .any(|scope| !credentials.granted_scopes.contains(scope))
+                {
+                    return Err(Outcome::Denied);
+                }
                 Ok(Saved {
                     rejected: false,
+                    requested: Vec::new(),
                     metadata,
                     credentials,
                 })
@@ -421,7 +480,13 @@ impl Login {
         match action {
             OauthAction::Status if !target.has_entry().await? => Ok(Outcome::Disconnected),
             OauthAction::Status => Ok(match target.token().await {
-                Ok(_) => Outcome::Connected,
+                Ok(_) => match target.account().await?.load().await?.1 {
+                    Some(saved) if !saved.requested.is_empty() => Outcome::InsufficientScope {
+                        scopes: saved.requested,
+                    },
+                    Some(_) => Outcome::Connected,
+                    None => Outcome::Disconnected,
+                },
                 Err(result) => result,
             }),
             OauthAction::Disconnect => {
@@ -490,10 +555,45 @@ impl Login {
     }
 }
 
+const CLIENT_METADATA_URL: &str = "https://caismis.github.io/rustX/oauth/client.json";
+
+fn required_scopes(header: &str) -> Result<Vec<String>> {
+    let challenges = http_auth::parse_challenges(header).map_err(|_| Outcome::Failed)?;
+    for challenge in challenges {
+        if !challenge.scheme.eq_ignore_ascii_case("bearer") {
+            continue;
+        }
+        let parameter = |name: &str| {
+            let mut values = challenge
+                .params
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+            let value = values.next()?.1.to_unescaped();
+            values.next().is_none().then_some(value)
+        };
+        if parameter("error").as_deref() != Some("insufficient_scope") {
+            continue;
+        }
+        let scope = parameter("scope").ok_or(Outcome::Failed)?;
+        // RFC 6749 scope-token is printable ASCII except quote and backslash.
+        if scope.split(' ').any(|s| {
+            s.is_empty()
+                || !s
+                    .bytes()
+                    .all(|b| matches!(b, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))
+        }) {
+            return Err(Outcome::Failed);
+        }
+        return Ok(scope.split(' ').map(str::to_owned).collect());
+    }
+    Err(Outcome::Failed)
+}
+
 async fn prepare(
     url: &str,
     client_id: Option<String>,
     scopes: Vec<String>,
+    previous: Option<&AuthorizationMetadata>,
 ) -> Result<(
     TcpListener,
     AuthorizationSession,
@@ -511,6 +611,21 @@ async fn prepare(
         return Err(Outcome::Unsupported);
     }
     let metadata = resolved.metadata;
+    if previous.is_some_and(|old| {
+        old.issuer != metadata.issuer
+            || old.authorization_endpoint != metadata.authorization_endpoint
+            || old.token_endpoint != metadata.token_endpoint
+    }) || metadata
+        .additional_fields
+        .get("token_endpoint_auth_methods_supported")
+        .is_some_and(|methods| {
+            !methods
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|method| method == "none"))
+        })
+    {
+        return Err(Outcome::Unsupported);
+    }
     for endpoint in [
         Some(&metadata.authorization_endpoint),
         Some(&metadata.token_endpoint),
@@ -525,9 +640,6 @@ async fn prepare(
             return Err(Outcome::Unsupported);
         }
     }
-    if client_id.is_none() && metadata.registration_endpoint.is_none() {
-        return Err(Outcome::ClientRequired);
-    }
     let store = InMemoryCredentialStore::new();
     manager.set_credential_store(store.clone());
     manager.set_metadata(metadata.clone());
@@ -537,6 +649,7 @@ async fn prepare(
     let addr = listener.local_addr().map_err(|_| Outcome::Failed)?;
     let mut request = AuthorizationRequest::new(format!("http://{addr}/callback"))
         .with_client_name("rustX")
+        .with_client_metadata_url(CLIENT_METADATA_URL)
         .with_initial_scope_selection();
     if !scopes.is_empty() {
         request = request.with_scopes(scopes);

@@ -129,6 +129,7 @@ fn questionnaire() -> QuestionnaireSpecification {
             question: "Which direction?".to_owned(),
             header: "Direction".to_owned(),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                external_url: None,
                 options: vec![
                     OptionSpecification {
                         label: "First".to_owned(),
@@ -156,6 +157,7 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
         origin: crate::tools::types::ToolOrigin::Mcp {
             server_id: crate::runtime::identity::McpServerId::new("github"),
             source: None,
+            annotations: None,
             plugin: None,
         },
     };
@@ -529,6 +531,7 @@ fn number_question_at_two_pow_63() -> InteractionRequest {
                 origin: crate::tools::types::ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("ledger"),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             },

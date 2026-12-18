@@ -65,6 +65,11 @@ pub(crate) fn inspect(
                     arguments,
                     mode,
                 );
+                let resource = crate::runtime::permission::annotated_permission(
+                    &definition.origin,
+                    mode,
+                    resource,
+                );
                 (kind, bash, resource)
             }
         };

@@ -186,6 +186,7 @@ fn questionnaire_specification() -> QuestionnaireSpecification {
             question: "Which target?".to_owned(),
             header: "Target".to_owned(),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                external_url: None,
                 options: vec![
                     option("staging", "A safe test environment."),
                     option("production", "The live environment."),
@@ -1314,6 +1315,7 @@ fn interaction_audit_payload_bounds_are_durable_invariants() {
             question: format!("Question {index}"),
             header: format!("Q{index}"),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                external_url: None,
                 options: vec![option("A", "A"), option("B", "B")],
                 allow_custom: true,
             }),

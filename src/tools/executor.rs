@@ -1584,6 +1584,7 @@ mod tests {
                 crate::tools::types::ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("remote"),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
                 crate::tools::types::ToolOrigin::ManagedPython {
@@ -1672,6 +1673,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: crate::runtime::identity::McpServerId::new("server-1"),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
         ];

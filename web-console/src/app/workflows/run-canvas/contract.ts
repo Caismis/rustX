@@ -3,7 +3,7 @@ import type {
   WorkflowFileDocument,
   WorkflowRunSnapshotChunk,
   WorkflowRunSnapshotHeader,
-} from '../../../../../protocol/app-server/v100';
+} from '../../../../../protocol/app-server/v101';
 
 export type { WorkflowRunSnapshotChunk, WorkflowRunSnapshotHeader };
 

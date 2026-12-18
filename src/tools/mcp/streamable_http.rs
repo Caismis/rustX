@@ -184,8 +184,8 @@ use futures_util::{Stream, StreamExt as _};
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, RequestId};
 use rmcp::transport::streamable_http_client::{
-    SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
-    StreamableHttpResponseLimits,
+    InsufficientScopeError, SseError, StreamableHttpClient, StreamableHttpError,
+    StreamableHttpPostResponse, StreamableHttpResponseLimits,
 };
 use sse_stream::Sse;
 use tokio::sync::Semaphore;
@@ -1074,6 +1074,36 @@ fn workspace_redirect_allowed(origin: &url::Origin, target: &url::Url, anonymous
 }
 
 impl McpHttpClient {
+    async fn observe_authorization<T>(
+        &self,
+        token: Option<&str>,
+        response: Result<T, StreamableHttpError<reqwest::Error>>,
+    ) -> Result<T, StreamableHttpError<reqwest::Error>> {
+        if let (Some((grant, _)), Some(token)) = (&self.oauth, token) {
+            match &response {
+                Err(StreamableHttpError::AuthRequired(_)) => {
+                    let _ = grant.reject(token).await;
+                }
+                Err(StreamableHttpError::InsufficientScope(error)) => {
+                    let message = if grant
+                        .record_rejection(token, Some(&error.www_authenticate_header))
+                        .await
+                        .is_ok()
+                    {
+                        super::diagnostics::INSUFFICIENT_SCOPE
+                    } else {
+                        ""
+                    };
+                    return Err(StreamableHttpError::InsufficientScope(
+                        InsufficientScopeError::new(message.into(), None),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        response
+    }
+
     async fn authorization(
         &self,
         header: Option<String>,
@@ -1523,13 +1553,8 @@ impl StreamableHttpClient for McpHttpClient {
                     limits,
                 )
                 .await;
-            // Never replay a tool call. Invalidate only the token actually rejected.
-            if matches!(&response, Err(StreamableHttpError::AuthRequired(_)))
-                && let (Some((grant, _)), Some(token)) = (&self.oauth, auth_header)
-            {
-                let _ = grant.reject(&token).await;
-            }
-            response
+            self.observe_authorization(auth_header.as_deref(), response)
+                .await
         };
         Box::pin(self.owned_post(&message, post)).await
     }
@@ -1587,8 +1612,17 @@ impl StreamableHttpClient for McpHttpClient {
             &custom_headers,
         )?;
         let auth_header = self.authorization(auth_header).await?;
-        let stream = client
-            .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
+        let response = client
+            .get_stream(
+                uri,
+                session_id,
+                last_event_id,
+                auth_header.clone(),
+                custom_headers,
+            )
+            .await;
+        let stream = self
+            .observe_authorization(auth_header.as_deref(), response)
             .await
             .map_err(without_request_url)?;
         bound_sse(stream, &self.sse_gets)
@@ -1611,15 +1645,18 @@ impl StreamableHttpClient for McpHttpClient {
             &custom_headers,
         )?;
         let auth_header = self.authorization(auth_header).await?;
-        let stream = client
+        let response = client
             .get_stream_with_max_sse_event_size(
                 uri,
                 session_id,
                 last_event_id,
-                auth_header,
+                auth_header.clone(),
                 custom_headers,
                 max_sse_event_size,
             )
+            .await;
+        let stream = self
+            .observe_authorization(auth_header.as_deref(), response)
             .await
             .map_err(without_request_url)?;
         // The SDK checks the status and media type before it returns a lazy

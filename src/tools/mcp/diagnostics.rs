@@ -46,7 +46,13 @@ pub(super) fn decode_error(error: &serde_json::Error) -> String {
     )
 }
 
+pub(super) const INSUFFICIENT_SCOPE: &str = r#"Bearer error="insufficient_scope""#;
+const REVIEW_SCOPES: &str = "MCP server requested additional OAuth permissions. Review scopes and reauthorize in MCP connection settings. Check the remote outcome before retrying.";
+
 pub(super) fn service_error(error: &ServiceError, credentials: &SourceCredentials) -> String {
+    if error.auth_challenge() == Some(INSUFFICIENT_SCOPE) {
+        return REVIEW_SCOPES.into();
+    }
     let diagnostic = match error {
         ServiceError::McpError(error) => {
             format!("Mcp error: {}", protocol_error(error.clone(), credentials))
@@ -76,6 +82,9 @@ pub(super) fn initialize_error(
     credentials: &SourceCredentials,
 ) -> String {
     use rmcp::service::ClientInitializeError as Error;
+    if error.auth_challenge() == Some(INSUFFICIENT_SCOPE) {
+        return REVIEW_SCOPES.into();
+    }
     let diagnostic = match error {
         Error::JsonRpcError(error) => format!(
             "JSON-RPC error: {}",
@@ -126,6 +135,24 @@ pub(super) fn initialize_error(
 mod tests {
     use super::*;
     use crate::model::catalog::ResolvedCredential;
+
+    #[test]
+    fn failed_call_explains_scope_review_without_echoing_provider_headers() {
+        use rmcp::transport::{
+            DynamicTransportError, streamable_http_client::InsufficientScopeError,
+        };
+        let diagnostic = |header: &str| {
+            let source = InsufficientScopeError::new(header.to_owned(), None);
+            let error = ServiceError::TransportSend(DynamicTransportError::from_parts(
+                "HTTP",
+                std::any::TypeId::of::<()>(),
+                Box::new(source),
+            ));
+            service_error(&error, &SourceCredentials::default())
+        };
+        assert!(diagnostic(INSUFFICIENT_SCOPE).contains("reauthorize"));
+        assert!(!diagnostic("private header").contains("private"));
+    }
 
     #[test]
     fn interpolated_workspace_bearer_tokens_are_redacted_as_complete_values() {

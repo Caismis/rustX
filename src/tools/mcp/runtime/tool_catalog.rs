@@ -469,6 +469,7 @@ mod tests {
                         description: "a".repeat(2048),
                         title: None,
                         icons: vec![],
+                        annotations: None,
                         input_schema: json!({"type":"object"}),
                         output_schema: None,
                     })

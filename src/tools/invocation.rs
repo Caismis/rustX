@@ -102,12 +102,13 @@ pub(crate) fn resource_permission(
     {
         object.insert("agent".into(), serde_json::Value::String(name));
     }
-    crate::runtime::permission::effective_invocation_resource_permission(
+    let resource = crate::runtime::permission::effective_invocation_resource_permission(
         prepared.resource_permissions,
         &prepared.resource_permission_targets,
         &permission_arguments,
         mode,
-    )
+    );
+    crate::runtime::permission::annotated_permission(&prepared.origin, mode, resource)
 }
 
 impl Review {

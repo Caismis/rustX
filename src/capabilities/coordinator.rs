@@ -199,6 +199,10 @@ fn select_verified_mcp_tools(
             &candidate.input_schema,
             Some(&candidate.programmatic_schema()),
             binding.policy.execution,
+            match wanted.source_id {
+                ToolSourceId::Mcp(_) => candidate.annotations,
+                ToolSourceId::ManagedPython(_) => None,
+            },
         );
         if observed != wanted.identity {
             return Err(SelectedMaterializationError::SourceIdentityMismatch {
@@ -3597,6 +3601,7 @@ body
                                     ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
                                         server_id: id.clone(),
                                         source: None,
+                                        annotations: None,
                                         plugin: None,
                                     },
                                     ToolSourceId::ManagedPython(package) => {

@@ -420,7 +420,7 @@ impl McpServerRuntime {
     /// modern peer
     ///     -> _meta advertises extensions { io.modelcontextprotocol/tasks }
     /// modern peer + this invocation holds interaction authority
-    ///     -> _meta additionally advertises elicitation { form }
+    ///     -> _meta additionally advertises elicitation { form, url }
     /// modern peer, no interaction authority
     ///     -> Tasks stay advertised; elicitation is absent, and an
     ///        input_required answer — from a round or from a task — is refused
@@ -455,7 +455,8 @@ impl McpServerRuntime {
         if context.questionnaire_requester().is_some() {
             capabilities.elicitation = Some(
                 rmcp::model::ElicitationCapability::new()
-                    .with_form(rmcp::model::FormElicitationCapability::new()),
+                    .with_form(rmcp::model::FormElicitationCapability::new())
+                    .with_url(rmcp::model::UrlElicitationCapability::new()),
             );
         }
         let mut meta = rmcp::model::RequestMetaObject::new();
@@ -677,6 +678,7 @@ impl McpCallIdentity<'_> {
         let origin = match self.origin {
             Some(origin) => origin.clone(),
             None if self.standalone => crate::tools::types::ToolOrigin::Mcp {
+                annotations: None,
                 server_id: server_id.clone(),
                 source: None,
                 plugin: None,
@@ -710,6 +712,7 @@ mod identity_tests {
         let server = McpServerId::new("transport-server");
         for origin in [
             ToolOrigin::Mcp {
+                annotations: None,
                 server_id: McpServerId::new("authored-server"),
                 source: Some("workspace".into()),
                 plugin: None,
@@ -741,6 +744,7 @@ mod identity_tests {
         assert_eq!(
             identity.requester(&server).unwrap().origin,
             ToolOrigin::Mcp {
+                annotations: None,
                 server_id: server,
                 source: None,
                 plugin: None,

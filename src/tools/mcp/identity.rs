@@ -28,13 +28,14 @@
 //! runtime's invocation semantics of that contract:
 //!
 //! ```text
-//! MCP_TOOL_IDENTITY_V3
+//! MCP_TOOL_IDENTITY_V4
 //!   + server_id
 //!   + canonical tool name
 //!   + description
 //!   + canonical(input_schema)
 //!   + canonical(programmatic output schema), or an empty field if absent
 //!   + effective execution policy
+//!   + canonical behavior annotations, or an empty field if absent
 //! ```
 //!
 //! The execution policy participates because it is part of the semantics
@@ -61,13 +62,13 @@
 //! by a child build of the same rustX version are equal exactly when the
 //! Tool contract is equal.
 //!
-//! # V3 frame format (architecture-independent)
+//! # V4 frame format (architecture-independent)
 //!
 //! The hashed preimage is a sequence of framed fields:
 //!
 //! ```text
 //! frame  = field(domain) field(server_id) field(name) field(description)
-//!        , field(canonical_json(input_schema)) field(output) field(execution)
+//!        , field(canonical_json(input_schema)) field(output) field(execution) field(annotations)
 //! field  = u64_le_byte_length ++ utf8_bytes
 //! ```
 //!
@@ -90,7 +91,7 @@ use crate::tools::types::{ToolDefinition, ToolExecutionPolicy};
 ///
 /// It is part of the hashed input, so a future revision of the covered
 /// field set can never collide with a `V1` digest.
-pub const MCP_TOOL_IDENTITY_DOMAIN: &str = "MCP_TOOL_IDENTITY_V3";
+pub const MCP_TOOL_IDENTITY_DOMAIN: &str = "MCP_TOOL_IDENTITY_V4";
 
 /// Derives the deterministic cross-process identity of one canonical MCP
 /// Tool definition.
@@ -105,6 +106,7 @@ pub fn mcp_tool_identity(
     input_schema: &serde_json::Value,
     output_schema: Option<&serde_json::Value>,
     execution: ToolExecutionPolicy,
+    annotations: Option<crate::tools::types::McpToolAnnotations>,
 ) -> SourceToolIdentity {
     let frame = identity_frame(
         server_id,
@@ -113,6 +115,7 @@ pub fn mcp_tool_identity(
         input_schema,
         output_schema,
         execution,
+        annotations,
     );
     let digest = sha2::Sha256::digest(&frame);
     let mut hex = String::with_capacity(71);
@@ -131,6 +134,7 @@ fn identity_frame(
     input_schema: &serde_json::Value,
     output_schema: Option<&serde_json::Value>,
     execution: ToolExecutionPolicy,
+    annotations: Option<crate::tools::types::McpToolAnnotations>,
 ) -> Vec<u8> {
     let mut frame = Vec::new();
     let mut field = |value: &str| {
@@ -146,6 +150,7 @@ fn identity_frame(
     field(&canonical_json(input_schema));
     field(&output_schema.map_or_default(canonical_json));
     field(execution_token(execution));
+    field(&annotations.map_or_default(|hints| canonical_json(&serde_json::json!(hints))));
     frame
 }
 
@@ -272,12 +277,13 @@ mod tests {
             schema,
             None,
             ToolExecutionPolicy::ForegroundOnly,
+            None,
         )
         .into_string()
     }
 
     #[test]
-    fn the_v3_frame_is_frozen_byte_for_byte() {
+    fn the_v4_frame_is_frozen_byte_for_byte() {
         let frame = identity_frame(
             &McpServerId::new("github"),
             "get_issue",
@@ -285,28 +291,30 @@ mod tests {
             &serde_json::json!({"type": "object"}),
             None,
             ToolExecutionPolicy::ForegroundOnly,
+            None,
         );
         let mut expected = Vec::new();
         let mut field = |value: &str| {
             expected.extend_from_slice(&(value.len() as u64).to_le_bytes());
             expected.extend_from_slice(value.as_bytes());
         };
-        field("MCP_TOOL_IDENTITY_V3");
+        field("MCP_TOOL_IDENTITY_V4");
         field("github");
         field("get_issue");
         field("Reads one issue.");
         field(r#"{"type":"object"}"#);
         field("");
         field("execution=foreground_only");
-        assert_eq!(frame, expected, "the V3 frame format is frozen");
+        field("");
+        assert_eq!(frame, expected, "the V4 frame format is frozen");
         assert_eq!(&frame[..8], &20u64.to_le_bytes());
     }
 
     #[test]
-    fn the_v3_identity_digest_is_frozen() {
+    fn the_v4_identity_digest_is_frozen() {
         assert_eq!(
             identity(&serde_json::json!({"type": "object"})),
-            "sha256:f12eb8ac4231db22b5859aeecb4be7f8ebfaa453d9a99c17eba3fa1d84bce7c5"
+            "sha256:8dfb7cde16f04816a2d02f40054b14a9f9d69c929e8100b3db55a9169e5efab0"
         );
     }
 
@@ -349,6 +357,7 @@ mod tests {
             &schema,
             None,
             ToolExecutionPolicy::ForegroundOnly,
+            None,
         );
         let variants = [
             mcp_tool_identity(
@@ -356,8 +365,21 @@ mod tests {
                 "get_issue",
                 "Reads one issue.",
                 &schema,
+                None,
+                ToolExecutionPolicy::ForegroundOnly,
+                Some(crate::tools::types::McpToolAnnotations {
+                    read_only_hint: Some(true),
+                    ..Default::default()
+                }),
+            ),
+            mcp_tool_identity(
+                &McpServerId::new("github"),
+                "get_issue",
+                "Reads one issue.",
+                &schema,
                 Some(&schema),
                 ToolExecutionPolicy::ForegroundOnly,
+                None,
             ),
             mcp_tool_identity(
                 &McpServerId::new("gitlab"),
@@ -366,6 +388,7 @@ mod tests {
                 &schema,
                 None,
                 ToolExecutionPolicy::ForegroundOnly,
+                None,
             ),
             mcp_tool_identity(
                 &McpServerId::new("github"),
@@ -374,6 +397,7 @@ mod tests {
                 &schema,
                 None,
                 ToolExecutionPolicy::ForegroundOnly,
+                None,
             ),
             mcp_tool_identity(
                 &McpServerId::new("github"),
@@ -382,6 +406,7 @@ mod tests {
                 &schema,
                 None,
                 ToolExecutionPolicy::ForegroundOnly,
+                None,
             ),
             mcp_tool_identity(
                 &McpServerId::new("github"),
@@ -390,6 +415,7 @@ mod tests {
                 &serde_json::json!({"type": "array"}),
                 None,
                 ToolExecutionPolicy::ForegroundOnly,
+                None,
             ),
             mcp_tool_identity(
                 &McpServerId::new("github"),
@@ -398,6 +424,7 @@ mod tests {
                 &schema,
                 None,
                 ToolExecutionPolicy::BackgroundOnly,
+                None,
             ),
         ];
         for variant in variants {
@@ -415,6 +442,7 @@ mod tests {
             &schema,
             None,
             ToolExecutionPolicy::ForegroundOnly,
+            None,
         );
         let right = mcp_tool_identity(
             &McpServerId::new("a"),
@@ -423,6 +451,7 @@ mod tests {
             &schema,
             None,
             ToolExecutionPolicy::ForegroundOnly,
+            None,
         );
         assert_ne!(left, right);
     }

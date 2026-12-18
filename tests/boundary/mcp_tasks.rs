@@ -730,6 +730,7 @@ async fn task_input_uses_the_existing_questionnaire_owner() {
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new(&harness.server),
             source: None,
+            annotations: None,
             plugin: None,
         }
     );

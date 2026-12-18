@@ -525,6 +525,7 @@ async fn routed_interactions_are_reliable_and_observation_independent() {
                     header: "Target".to_owned(),
                     answer: crate::runtime::interaction::AnswerSpecification::SingleChoice(
                         crate::runtime::interaction::SingleChoiceSpecification {
+                            external_url: None,
                             options: vec![
                                 crate::runtime::interaction::OptionSpecification {
                                     label: "staging".to_owned(),

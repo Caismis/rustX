@@ -515,6 +515,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("search"),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             ),
@@ -747,6 +748,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: server_id.clone(),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             );
@@ -957,6 +959,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: crate::runtime::identity::McpServerId::new("server"),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
         ] {

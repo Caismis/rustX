@@ -134,6 +134,7 @@ impl ManagementCatalog {
         let matches = |tool: &CanonicalMcpTool| {
             tool.input_schema == expected.input_schema
                 && tool.output_schema == expected.output_schema
+                && tool.annotations == expected.annotations
         };
         match self {
             Self::Hot(snapshot) => {

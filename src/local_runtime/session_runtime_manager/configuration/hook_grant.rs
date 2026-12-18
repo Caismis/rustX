@@ -173,6 +173,7 @@ mod tests {
             description: String::new(),
             title: None,
             icons: vec![],
+            annotations: None,
             input_schema: json!({"type":"object"}),
             output_schema: Some(json!({"type":"object","required":["approved"]})),
         };

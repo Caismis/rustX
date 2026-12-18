@@ -1,5 +1,5 @@
 import type { TranslationKey } from '../../locale/translation';
-import type { ExecutionPermissionMode as ApprovalMode } from '../../../../protocol/app-server/v100';
+import type { ExecutionPermissionMode as ApprovalMode } from '../../../../protocol/app-server/v101';
 import { admitsSourceMutation, unitOutcome } from '../settings/machines/settings-target';
 import type { SettingsTargetActor } from '../settings/machines/system';
 import { awaitingCommitObservation, requiresReview } from '../settings/machines/unit-transaction';

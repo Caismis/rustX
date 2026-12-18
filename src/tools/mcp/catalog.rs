@@ -210,6 +210,7 @@ mod tests {
             description: "List objects with type and 10 in the contract".into(),
             title: None,
             icons: Vec::new(),
+            annotations: None,
             input_schema: json!({
                 "$schema": "http://json-schema.org/draft-07/schema#",
                 "type": "object",

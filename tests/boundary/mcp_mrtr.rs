@@ -505,6 +505,7 @@ async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
         ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: Some("workspace".into()),
+            annotations: None,
             plugin: None,
         }
     );
@@ -657,6 +658,7 @@ async fn one_supported_elicitation_drives_exactly_one_interaction_and_one_result
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
             source: None,
+            annotations: None,
             plugin: None,
         }
     );
@@ -729,7 +731,14 @@ async fn several_input_requests_in_one_round_stay_one_questionnaire() {
     else {
         panic!("MRTR publishes a Questionnaire");
     };
-    assert_eq!(questionnaire.questions.len(), 2);
+    assert_eq!(questionnaire.questions.len(), 3);
+    let AnswerSpecification::SingleChoice(link) = &questionnaire.questions[2].answer else {
+        panic!("expected external link decision");
+    };
+    assert_eq!(
+        link.external_url.as_deref(),
+        Some("https://example.test/login")
+    );
     harness
         .coordinator
         .respond_async(
@@ -749,12 +758,21 @@ async fn several_input_requests_in_one_round_stay_one_questionnaire() {
                                 option_index: option_index(&questionnaire.questions[1], "beta"),
                             }),
                         },
+                        QuestionnaireAnswerEntry {
+                            question_index: 2,
+                            answer: QuestionnaireAnswer::Option(OptionAnswer {
+                                option_index: option_index(
+                                    &questionnaire.questions[2],
+                                    "Completed",
+                                ),
+                            }),
+                        },
                     ],
                 }),
             },
         )
         .await
-        .expect("both answers are accepted");
+        .expect("all answers are accepted");
     let settled = call.await;
     assert!(matches!(settled.status, ToolExecutionStatus::Success));
     assert_eq!(text(&settled), "stable+beta");
@@ -765,6 +783,7 @@ async fn several_input_requests_in_one_round_stay_one_questionnaire() {
         Some(serde_json::json!({
             "first": {"action": "accept", "content": {"channel": "stable"}},
             "second": {"action": "accept", "content": {"fallback": "beta"}},
+            "third": {"action": "accept"},
         }))
     );
     harness.shutdown().await;
@@ -1210,7 +1229,7 @@ async fn unsupported_input_requests_fail_without_publishing_anything() {
         (MRTR_SAMPLING_TOOL, "sampling-1", "sampling"),
         (MRTR_ROOTS_TOOL, "roots-1", "roots"),
         (MRTR_MIXED_TOOL, "mixed-1", "sampling"),
-        (MRTR_UNSUPPORTED_SCHEMA_TOOL, "schema-1", "email"),
+        (MRTR_UNSUPPORTED_SCHEMA_TOOL, "schema-1", "minLength"),
         (MRTR_OVERSIZED_STATE_TOOL, "state-1", "retention bound"),
     ] {
         let progress = RecordingProgress::default();
@@ -1715,6 +1734,7 @@ async fn a_routed_child_coordinator_still_owns_the_mrtr_questionnaire() {
         crate::tools::types::ToolOrigin::Mcp {
             server_id: McpServerId::new("mrtr-fixture"),
             source: None,
+            annotations: None,
             plugin: None,
         },
         "a routed child interaction still names the MCP server that asked"

@@ -77,6 +77,7 @@ fn definition() -> ToolDefinition {
         origin: ToolOrigin::Mcp {
             server_id: McpServerId::new("example"),
             source: None,
+            annotations: None,
             plugin: None,
         },
     }

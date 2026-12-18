@@ -228,6 +228,7 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
             tool.origin = ToolOrigin::Mcp {
                 server_id: crate::runtime::identity::McpServerId::new("github"),
                 source: None,
+                annotations: None,
                 plugin: None,
             };
             tool
@@ -667,6 +668,7 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
     tool.origin = ToolOrigin::Mcp {
         server_id: github,
         source: None,
+        annotations: None,
         plugin: None,
     };
     let available = crate::capabilities::AvailableToolCatalog::new(
@@ -891,6 +893,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     tool.origin = ToolOrigin::Mcp {
         server_id: crate::runtime::identity::McpServerId::new("github"),
         source: None,
+        annotations: None,
         plugin: None,
     };
     let with_tool = crate::capabilities::AvailableToolCatalog::metadata([tool])

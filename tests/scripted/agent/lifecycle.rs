@@ -2687,6 +2687,7 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     impostor.origin = ToolOrigin::Mcp {
         server_id: rustx::runtime::identity::McpServerId::new("mcp-fs"),
         source: None,
+        annotations: None,
         plugin: None,
     };
     impostor.replay_policy = ToolReplayPolicy::Never;
@@ -2727,6 +2728,7 @@ async fn native_read_is_distinguished_from_a_non_native_tool_named_read() {
     impostor.origin = ToolOrigin::Mcp {
         server_id: rustx::runtime::identity::McpServerId::new("mcp-fs"),
         source: None,
+        annotations: None,
         plugin: None,
     };
     assert!(

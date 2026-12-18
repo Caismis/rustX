@@ -58,6 +58,7 @@ fn expected_questionnaire() -> QuestionnaireSpecification {
             question: "您希望首页采用哪一种视觉风格？".to_owned(),
             header: "首页风格".to_owned(),
             answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                external_url: None,
                 options: vec![
                     OptionSpecification {
                         label: "清晰简洁".to_owned(),

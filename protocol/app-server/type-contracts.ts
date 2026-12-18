@@ -1,5 +1,5 @@
-import type {MessageBlock, UserContentBlock, RuntimeClientSnapshot} from './v100.js';
-import type {Model, CatalogModelView} from './v100.js';
+import type {MessageBlock, UserContentBlock, RuntimeClientSnapshot} from './v101.js';
+import type {Model, CatalogModelView} from './v101.js';
 const authoredOrder: Model['reasoning_profile_order'] = ['z-low', 'a-high'];
 const catalogOrder: CatalogModelView['reasoningProfileOrder'] = authoredOrder;
 const unconfiguredOrder: Model['reasoning_profile_order'] = undefined;
@@ -37,7 +37,7 @@ const invalidTool: MessageBlock = missingOwner;
 void nativeOwner;
 void invalidTool;
 
-import type {CompletedResponseView, Request1} from './v100.js';
+import type {CompletedResponseView, Request1} from './v101.js';
 const completed = {closing_locator:{type:'by_message_id',message_id:'destination-assistant'},deferred_fields:[],
   closing_message_id: 'destination-assistant',
   origin: {attempt_id_source:null,conversation_id: 'source-conversation', attempt_id: 'source-attempt', closing_message_id: 'source-assistant'},
@@ -49,7 +49,7 @@ const after: Extract<Request1, {method: 'session/branch'}>['params']['side'] = '
 const before: Extract<Request1, {method: 'session/branch'}>['params']['side'] = 'before';
 void after; void before;
 
-import type { MethodResult, ErrorData } from './v100.js';
+import type { MethodResult, ErrorData } from './v101.js';
 
 const pluginSkillEdit = { kind: 'config', mutation: { unit: 'plugin_skill_selected', name: 'demo:check', selected: true } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
 const sourcePolicyEdit = { kind: 'config', mutation: { unit: 'source_tools', id: 'plugin:demo:tools', authored: { exposure: 'direct', selection: ['measure'] } } } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
@@ -60,26 +60,26 @@ const jobs = { type: 'checkpoint_page', page:{domain:'jobs',items:[],read_cut:{c
 const dishonestJobs: MethodResult = { type:'checkpoint_page',page:{domain:'jobs',items:[]} };
 const failedJob = { kind: 'job_publication_abandoned', job_id: 'job-a' } satisfies ErrorData;
 void jobs; void dishonestJobs; void failedJob;
-import type {SessionModelConfig} from './v100.js';
+import type {SessionModelConfig} from './v101.js';
 const initialModel = {model: 'provider/selected', profile: 'high'} satisfies SessionModelConfig;
 const explicitCreate = {method: 'thread/start', params: {settings: {cwd: '/workspace', model: initialModel}}} satisfies Request1;
 const nativeDefaultCreate = {method: 'thread/start', params: {settings: {cwd: '/workspace'}}} satisfies Request1;
 void explicitCreate;
 void nativeDefaultCreate;
 
-import type { Notification } from './v100.js';
+import type { Notification } from './v101.js';
 const summaryOnly = { jsonrpc: '2.0', method: 'session/summaryInvalidated', params: { session_id: 'session', catalog_changed: false } } satisfies Notification;
 const membershipChanged = { ...summaryOnly, params: { session_id: 'session', catalog_changed: true } } satisfies Notification;
 // @ts-expect-error Membership scope cannot be inferred from an older missing-flag shape.
 const missingCatalogScope: Notification = { jsonrpc: '2.0', method: 'session/summaryInvalidated', params: { session_id: 'session' } };
 void summaryOnly; void membershipChanged; void missingCatalogScope;
 
-import type { TraceToolSummary } from './v100.js';
+import type { TraceToolSummary } from './v101.js';
 const boundedToolArguments: TraceToolSummary['arguments'] = { text: '{"command":"pwd"}', truncated: false };
 const unavailableToolArguments: TraceToolSummary['arguments'] = null;
 void boundedToolArguments; void unavailableToolArguments;
 
-import type {SessionFileReference, FileReference} from './v100.js';
+import type {SessionFileReference, FileReference} from './v101.js';
 const delivered = {
   scope: {conversation_id: 'original-conversation', device: '1', inode: '123'},
   path: '报告 file.md', name: '报告 file.md', description: 'Report', mime_type: 'text/markdown',
@@ -93,7 +93,7 @@ const readFailure = {kind: 'session_file_read', reason: 'unavailable'} satisfies
 const ambiguousFailure: ErrorData = {kind: 'session_file_read', reason: 'whatever'};
 void managed; void forbiddenFileRead; void readFailure; void ambiguousFailure;
 
-import type {ManualCompactionRequestId} from './v100.js';
+import type {ManualCompactionRequestId} from './v101.js';
 const compactionId: ManualCompactionRequestId = '550e8400-e29b-41d4-a716-446655440000';
 const compactId: Extract<Request1, {method: 'context/compact'}>['params']['request_id'] = compactionId;
 const projectedId: NonNullable<NonNullable<RuntimeClientSnapshot['context']>['manual_compaction']>['request_id'] = compactId;
@@ -107,15 +107,15 @@ const exactDuration: typeof tool.result.duration_ms = '18446744073709551615';
 const roundedDuration: typeof tool.result.duration_ms = 18446744073709551615;
 void exactDuration; void roundedDuration;
 
-const traceHead: Extract<import('./v100.js').RuntimeClientEvent,{type:'read_domains_updated'}>['trace'] = {records:[],next_cursor:null};
+const traceHead: Extract<import('./v101.js').RuntimeClientEvent,{type:'read_domains_updated'}>['trace'] = {records:[],next_cursor:null};
 void traceHead;
 
-const deferredObservedAttempt:import('./v100.js').RuntimeClientAttempt={attempt_id:null,attempt_id_source:{type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:9000}},phase:{type:'incomplete'},turn:0,foreground:[],model:null,execution_settings:null};
+const deferredObservedAttempt:import('./v101.js').RuntimeClientAttempt={attempt_id:null,attempt_id_source:{type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:9000}},phase:{type:'incomplete'},turn:0,foreground:[],model:null,execution_settings:null};
 // @ts-expect-error Native semantic IDs remain required, even when their display alias is deferred.
-const requiredNativeAttemptId:import('./v100.js').AttemptId=deferredObservedAttempt.attempt_id;
+const requiredNativeAttemptId:import('./v101.js').AttemptId=deferredObservedAttempt.attempt_id;
 void requiredNativeAttemptId;
 
-const incompleteWorkflowOutput: import('./v100.js').WorkflowOutputDeclaration = {
+const incompleteWorkflowOutput: import('./v101.js').WorkflowOutputDeclaration = {
   producer: { block: [], node: 'unfinished' }, schema: null,
   diagnostic: 'The output contract is not yet established',
 };
@@ -127,7 +127,7 @@ const repairedTrace = {type:'trace',refreshed:1,page:{records:[],next_cursor:nul
 const missingTraceProgress:MethodResult={type:'trace',page:repairedTrace.page};
 void repairedTrace;void missingTraceProgress;
 
-import type { AppServerPolicy } from './v100.js';
+import type { AppServerPolicy } from './v101.js';
 const uncappedPolicy: AppServerPolicy = {};
 const explicitNullPolicy: AppServerPolicy = { max_resident_runtimes: null };
 const boundedPolicy: AppServerPolicy = { max_resident_runtimes: 8 };

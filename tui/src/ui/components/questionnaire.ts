@@ -1,6 +1,9 @@
 import { Input, Key, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import type { InteractionRequester, QuestionSpecification, QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification } from "../../protocol/app-server.ts";
+import { externalDestination } from "../../../../protocol/app-server/questionnaire.ts";
+import { sanitizeField } from "../../sanitize.ts";
+import { launchOpener, systemOpener } from "../../app-server/delivery-files.ts";
 import { readScalarAnswer } from "../../../../protocol/app-server/number.ts";
 import { allowsCustom, boundsSentence, choiceOptions, numberBoundLabel, requesterLines, requesterTitle, rowsOf, scalarPrompt, scalarValidationError, selectionBoundsLabel, textGuidance } from "./questionnaire-answers.ts";
 import { markdownTheme, role } from "../theme.ts";
@@ -128,7 +131,7 @@ export class QuestionnaireOverlay implements PopupContent {
 
   /** The popup's help line, contained by the frame below the body. */
   popupFooter(): string[] {
-    return [POPUP_FOOTER];
+    return this.#destination() ? ["O open in browser", POPUP_FOOTER] : [POPUP_FOOTER];
   }
 
   /** Sets the finite body-row budget the PopupFrame allocated for this pass. */
@@ -207,7 +210,27 @@ export class QuestionnaireOverlay implements PopupContent {
     }
   }
 
+  #destination(): URL | undefined {
+    const origin = this.requester?.origin;
+    const answer = this.questionnaire.questions[this.#tab]?.answer;
+    if (origin && typeof origin === "object" && "mcp" in origin && answer?.type === "single_choice") {
+      return externalDestination(answer.external_url);
+    }
+    return undefined;
+  }
+
   #handleQuestionInput(data: string): void {
+    const destination = this.#destination();
+    if (destination && (data === "o" || data === "O")) {
+      const opener = systemOpener();
+      const failed = () => {
+        this.#notice = "Could not open your browser. Open the displayed URL manually.";
+        this.#changed();
+      };
+      if (!opener) failed();
+      else void launchOpener(opener, destination.href).then(code => { if (code !== 0) failed(); }, failed);
+      return;
+    }
     const question = this.questionnaire.questions[this.#tab]!;
     const rows = rowsOf(question);
     const row = rows[this.#row];
@@ -312,10 +335,11 @@ export class QuestionnaireOverlay implements PopupContent {
 
   #renderQuestion(width: number, viewportHeight: number): RenderedBody {
     const question = this.questionnaire.questions[this.#tab]!;
-    const questionLines = wrapStyled(role.strong(question.question), width);
+    const questionLines = wrapStyled(role.strong(sanitizeField(question.question, true)), width);
     const guidance = this.#guidance(question);
     const intro = [
       "",
+      ...(this.#notice && this.#destination() ? wrapStyled(role.warning(this.#notice), width) : []),
       ...(question.id ? [fitLine(role.meta(`Question · ${JSON.stringify(question.id)}`), width)] : []),
       ...questionLines.map((line) => fitLine(line, width)),
       ...(guidance === undefined ? [] : [fitLine(role.meta(guidance), width)]),
@@ -482,8 +506,10 @@ export class QuestionnaireOverlay implements PopupContent {
     width: number,
     contentViewport = PREVIEW_CONTENT_LINES,
   ): string[] {
-    const markdown = new Markdown(preview, 0, 0, markdownTheme);
-    const allLines = markdown.render(Math.max(1, width));
+    const destination = this.#destination();
+    const allLines = destination
+      ? wrapStyled(destination.href, Math.max(1, width))
+      : new Markdown(preview, 0, 0, markdownTheme).render(Math.max(1, width));
     const lines = allLines.length > 0 ? allLines : ["(empty preview)"];
     this.#previewLineCount = lines.length;
     this.#previewContentViewport = Math.max(1, Math.floor(contentViewport));
@@ -502,7 +528,7 @@ export class QuestionnaireOverlay implements PopupContent {
       this.#previewLineCount,
     );
     return [
-      fitLine(role.strong("Preview"), width),
+      fitLine(role.strong(destination?.host ?? "Preview"), width),
       fitLine(
         role.meta(
           `lines ${first}-${last} of ${this.#previewLineCount} · PageUp/PageDown scroll`,
@@ -549,6 +575,8 @@ export class QuestionnaireOverlay implements PopupContent {
   }
 
   #focusedPreview(question: QuestionSpecification): string | undefined {
+    const destination = this.#destination();
+    if (destination) return destination.href;
     const row = rowsOf(question)[this.#row];
     if (row === undefined || row.kind !== "option") return undefined;
     return choiceOptions(question)[row.optionIndex]?.preview ?? undefined;
