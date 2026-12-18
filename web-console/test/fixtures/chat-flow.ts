@@ -28,10 +28,12 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
           if (data.method === 'ui/notifications/tool-input') query = data.params.arguments.query;
           if (data.method === 'ui/notifications/tool-result') {
             document.querySelector('output').textContent = query + ' ' + data.params.structuredContent.count;
-            send('tools/call', {name:'forbidden'}, 2);
+            if (${params.has('link')}) send('ui/open-link', {url:'https://docs.example.test/help'}, 4);
+            else send('tools/call', {name:'forbidden'}, 2);
           }
           if (data.id === 2 && data.error?.code === -32601)
             send('ui/message', {role:'user', content:[{type:'text', text:'Review the match'}]}, 3);
+          if (data.id === 4) document.querySelector('output').textContent = data.error?.message ?? 'Opened';
           if (data.id === 3 && data.result) document.querySelector('output').textContent = 'Draft accepted';
         };
         send('ui/initialize', {protocolVersion:'2026-01-26', appCapabilities:{}, appInfo:{name:'lookup',version:'1'}}, 1);

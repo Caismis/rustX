@@ -342,7 +342,7 @@ export class QuestionnaireOverlay implements PopupContent {
 
   #renderQuestion(width: number, viewportHeight: number): RenderedBody {
     const question = this.questionnaire.questions[this.#tab]!;
-    const questionLines = wrapStyled(role.strong(sanitizeField(question.question, true)), width);
+    const questionLines = this.#destination() ? [] : wrapStyled(role.strong(sanitizeField(question.question, true)), width);
     const guidance = this.#guidance(question);
     const intro = [
       "",
@@ -515,7 +515,7 @@ export class QuestionnaireOverlay implements PopupContent {
   ): string[] {
     const destination = this.#destination();
     const allLines = destination
-      ? wrapStyled(destination.href, Math.max(1, width))
+      ? wrapStyled(preview, width)
       : new Markdown(preview, 0, 0, markdownTheme).render(Math.max(1, width));
     const lines = allLines.length > 0 ? allLines : ["(empty preview)"];
     this.#previewLineCount = lines.length;
@@ -583,7 +583,7 @@ export class QuestionnaireOverlay implements PopupContent {
 
   #focusedPreview(question: QuestionSpecification): string | undefined {
     const destination = this.#destination();
-    if (destination) return destination.href;
+    if (destination) return `${role.strong(sanitizeField(question.question, true))}\n${destination.href}`;
     const row = rowsOf(question)[this.#row];
     if (row === undefined || row.kind !== "option") return undefined;
     return choiceOptions(question)[row.optionIndex]?.preview ?? undefined;

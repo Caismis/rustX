@@ -1,6 +1,6 @@
 export const appMime = 'application/vnd.rustx.mcp-app+json';
 export type AppBundle = { html: string; arguments: Record<string, unknown>; result: Record<string, unknown> };
-export type AppAction = { kind: 'link' | 'message'; value: string; finish: (allowed: boolean) => void };
+export type AppAction = { kind: 'link' | 'message'; value: string; finish: (allowed: boolean | 'blocked') => void };
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -57,11 +57,12 @@ export function mountApp(frame: HTMLIFrameElement, app: AppBundle, messages: boo
     if (method === 'ui/request-display-mode') return post({ id, result: { mode: 'inline' } });
     if (method === 'ping') return post({ id, result: {} });
     if (waiting) return error(-32000, 'An action is already pending');
-    const finish = (allowed: boolean) => {
+    const finish = (allowed: boolean | 'blocked') => {
       if (!waiting || phase !== 'ready') return;
       waiting = false;
       prompt();
-      if (allowed) post({ id, result: {} });
+      if (allowed === 'blocked') error(-32000, 'Browser could not open the link');
+      else if (allowed) post({ id, result: {} });
       else error(-32000, 'Action declined');
     };
     if (method === 'ui/open-link') {

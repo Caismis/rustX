@@ -1428,9 +1428,17 @@ it("shows the MCP destination as plain text and keeps opening distinct from sett
   view.render(24);
   view.handleInput("o");
   assert.deepEqual(opened, []);
-  view.setBodyHeight(5);
+  view.setBodyHeight(4);
+  const wide = view.render(120).map(plainText).join("\n");
+  assert.ok(wide.includes("Sign in"), wide);
+  view.handleInput("\u001b[6~");
+  assert.ok(view.render(120).map(plainText).join("").includes(url));
+  view.handleInput("\u001b[5~");
   const compact = view.render(24).map(plainText).join("\n");
+  assert.ok(compact.includes("Sign in"), compact);
   assert.ok(compact.includes("signin.example.test"), compact);
+  view.handleInput("\u001b[6~");
+  assert.ok(view.render(24).map(plainText).join("").includes("https://signin"));
   view.handleInput("\u001b[6~");
   assert.ok(view.render(24).map(plainText).join("").includes("state=123"));
   view.handleInput("o");

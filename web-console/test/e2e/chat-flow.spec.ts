@@ -237,3 +237,27 @@ for (const preview of ['delayed', 'paged']) {
     }
   });
 }
+
+for (const blocked of [true, false]) {
+  test(`MCP App reports an approved link as ${blocked ? 'blocked' : 'opened'}`, async ({ page, context }) => {
+    if (blocked) await page.addInitScript(() => { window.open = () => null; });
+    const url = 'https://docs.example.test/help';
+    await context.route(url, route => route.fulfill({ contentType: 'text/html', body: '<p>Help</p>' }));
+    await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp&app&link`);
+    const call = page.locator('[data-tool-call-id="flow-lookup"]');
+    await call.locator('[data-disclosure-row]').press('Enter');
+    await call.getByRole('button', { name: 'Open app' }).click();
+    const output = call.frameLocator('iframe').frameLocator('iframe').locator('output');
+    const popup = blocked ? undefined : page.waitForEvent('popup');
+    await call.getByRole('button', { name: 'Open link' }).click();
+    if (popup) {
+      const tab = await popup;
+      await expect(tab).toHaveURL(url);
+      expect(await tab.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
+      await expect(output).toHaveText('Opened');
+    } else {
+      await expect(output).toHaveText('Browser could not open the link');
+      await expect(call.getByRole('alert').getByRole('link')).toHaveAttribute('href', url);
+    }
+  });
+}
