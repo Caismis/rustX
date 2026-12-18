@@ -48,7 +48,7 @@
 //! - **Freeze invariant**: editing the workspace source after a state was
 //!   prepared neither mutates the frozen `source/` copy nor disturbs a
 //!   running server of the old generation; the next preparation builds a
-//!   new fingerprint-keyed state, and a committed activation serves the new
+//!   new snapshot in the same environment, and a committed activation serves the new
 //!   implementation even when the FastMCP-derived schema is unchanged.
 //!
 //! Every test requires uv through the shared prerequisite
@@ -1068,7 +1068,7 @@ def add(a: int, b: int) -> str:
     )
     .await;
     assert_eq!(result_text(&v1_result), "sum:42");
-    drop(old_lease);
+    let before_edit = selected_environments(&execution.managed_store());
 
     let server_v2 = server_v1.replace("sum:{a + b}", "changed:{a - b}");
     std::fs::write(
@@ -1100,31 +1100,63 @@ def add(a: int, b: int) -> str:
 
     let future_lease = coordinator.acquire_attempt_lease();
     assert_eq!(future_lease.revision().get(), 1);
-    let v2_result = call_through_snapshot(
-        &workspace_root,
-        &server_id,
-        future_lease.snapshot(),
-        "add",
-        serde_json::json!({"a": 40, "b": 2}),
-    )
-    .await;
-    assert_eq!(result_text(&v2_result), "changed:38");
-    drop(future_lease);
-
-    let states = std::fs::read_dir(execution.managed_store().join("packages"))
-        .expect("packages")
-        .map(|entry| entry.expect("entry").path())
-        .filter(|path| path.join("source/server.py").is_file())
-        .collect::<Vec<_>>();
-    assert_eq!(states.len(), 2, "two fingerprint-keyed prepared states");
-    let frozen = states
-        .iter()
-        .map(|state| std::fs::read_to_string(state.join("source/server.py")).expect("frozen"))
-        .collect::<Vec<_>>();
-    assert!(
-        frozen.contains(&server_v1.to_owned()) && frozen.contains(&server_v2.clone()),
-        "each prepared state froze its own source generation: {frozen:?}"
+    let after_edit = selected_environments(&execution.managed_store());
+    assert_eq!(
+        before_edit, after_edit,
+        "source-only edits reuse the same generation"
     );
+    for (lease, expected) in [(&future_lease, "changed:38"), (&old_lease, "sum:42")] {
+        let result = call_through_snapshot(
+            &workspace_root,
+            &server_id,
+            lease.snapshot(),
+            "add",
+            serde_json::json!({"a": 40, "b": 2}),
+        )
+        .await;
+        assert_eq!(result_text(&result), expected);
+    }
+    let [state] = after_edit.try_into().expect("one selected environment");
+    let frozen = std::fs::read_dir(state.join("source"))
+        .expect("snapshots")
+        .map(|entry| {
+            std::fs::read_to_string(entry.unwrap().path().join("server.py")).expect("frozen")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        frozen.len(),
+        2,
+        "source-only edits reuse the prepared environment"
+    );
+    assert!(
+        frozen.contains(&server_v1.to_owned()) && frozen.contains(&server_v2),
+        "each preparation froze its own source snapshot: {frozen:?}"
+    );
+}
+
+#[cfg(unix)]
+fn selected_environments(store: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(store.join("packages"))
+        .expect("package stores")
+        .filter_map(|entry| {
+            let root = entry.expect("package store").path();
+            let bytes = match std::fs::read(root.join("current")) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(error) => panic!("cannot read selected environment: {error}"),
+            };
+            let current: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let state = root.join(current["generation"].as_str().unwrap());
+            assert!(
+                state
+                    .join("source")
+                    .join(current["snapshot"].as_str().unwrap())
+                    .join("server.py")
+                    .is_file()
+            );
+            Some(state)
+        })
+        .collect()
 }
 
 #[cfg(unix)]
@@ -1380,18 +1412,11 @@ def ping() -> str:
         rustx::capabilities::CapabilityPreparationError::ToolActivation(_)
     ));
     assert!(Arc::ptr_eq(&before, &coordinator.current_snapshot()));
-    let [healthy] = execution
-        .managed_store()
-        .join("packages")
-        .read_dir()
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
+    let [healthy] = selected_environments(&execution.managed_store())
         .try_into()
-        .unwrap();
+        .expect("only the healthy package selected an environment");
     let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(healthy.path().join("manifest.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&std::fs::read(healthy.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest["package"], "healthy");
 }
 

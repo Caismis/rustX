@@ -1,4 +1,4 @@
-import type { McpWrite, SourceScope } from '../../../../../protocol/app-server/v99';
+import type { McpWrite, SourceScope } from '../../../../../protocol/app-server/v100';
 import parse from 'shell-quote/parse.js';
 import quote from 'shell-quote/quote.js';
 

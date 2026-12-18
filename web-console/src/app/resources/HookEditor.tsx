@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ChevronLeftIcon, ChevronRightIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 import { positiveSeconds } from '../../../../protocol/app-server/seconds';
-import type { HookPhase, HookRule } from '../../../../protocol/app-server/v99';
+import type { HookPhase, HookRule } from '../../../../protocol/app-server/v100';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';

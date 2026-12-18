@@ -300,7 +300,9 @@ impl McpServerRuntime {
         let mut request_ownership: Option<Arc<streamable_http::McpHttpRequestOwnership>> = None;
         let mut remote_stdio = None;
         let (service, process) = match &binding.transport {
-            McpTransportConfig::Stdio { .. } | McpTransportConfig::ManagedPython { .. }
+            McpTransportConfig::Stdio { .. }
+            | McpTransportConfig::PluginPython
+            | McpTransportConfig::ManagedPython { .. }
                 if workspace.execution_scope().is_some() =>
             {
                 let scope = workspace
@@ -314,6 +316,7 @@ impl McpServerRuntime {
                 let plugin = matches!(
                     launch.root,
                     rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(_)
+                        | rustx_execution_protocol::mcp::McpLaunchRoot::PluginPython { .. }
                 );
                 let (owner, transport) = super::stdio::Session::open(
                     scope,
@@ -385,7 +388,9 @@ impl McpServerRuntime {
                 remote_stdio = Some(owner);
                 (service, None)
             }
-            McpTransportConfig::ManagedPython { .. } => return Err(stdio_requires_binding()),
+            McpTransportConfig::PluginPython | McpTransportConfig::ManagedPython { .. } => {
+                return Err(stdio_requires_binding());
+            }
             #[cfg(any(test, feature = "test-support"))]
             McpTransportConfig::Stdio {
                 program,

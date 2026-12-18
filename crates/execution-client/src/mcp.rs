@@ -312,6 +312,25 @@ impl Sessions {
         }))
     }
 
+    fn plugin_binding(
+        &self,
+        root: &McpLaunchRoot,
+    ) -> Result<Option<plugin_packages::LaunchBinding>, ()> {
+        match root {
+            McpLaunchRoot::Plugin(reference)
+            | McpLaunchRoot::PluginPython {
+                plugin: reference, ..
+            } => self
+                .packages
+                .as_ref()
+                .ok_or(())?
+                .launch(reference)
+                .map(Some)
+                .map_err(|_| ()),
+            _ => Ok(None),
+        }
+    }
+
     fn open(
         &mut self,
         id: OperationId,
@@ -343,20 +362,11 @@ impl Sessions {
         if self.entries.len() >= MAX_SESSIONS {
             return Reply::Failed(Failure::Capacity);
         }
-        let plugin = if let McpLaunchRoot::Plugin(reference) = &launch.root {
-            let binding = self
-                .packages
-                .as_ref()
-                .and_then(|packages| packages.launch(reference).ok());
-            let Some(binding) = binding else {
-                return Reply::Failed(Failure::Unavailable);
-            };
-            Some(binding)
-        } else {
-            None
+        let Ok(plugin) = self.plugin_binding(&launch.root) else {
+            return Reply::Failed(Failure::Unavailable);
         };
-        let spec = match launch_parameters(launch, operations, python, plugin.as_ref()) {
-            Ok(spec) => spec,
+        let plan = match launch_parameters(launch, operations, python, plugin.as_ref()) {
+            Ok(plan) => plan,
             Err(failure) => return Reply::Failed(failure),
         };
         if operations.identities().reserve_mcp(id).is_err() {
@@ -383,10 +393,25 @@ impl Sessions {
                 offset: 0,
             },
         );
-        if !operations.start_auxiliary_owned(move |worker| async move {
+        if !operations.start_auxiliary_owned(move |mut worker| async move {
+            let mut lane_task = lane_task;
+            let (spec, prepared) = match plan
+                .resolve(plugin.as_ref(), &signal, &mut worker, &mut lane_task)
+                .await
+            {
+                Ok(spec) => spec,
+                Err(failure) => {
+                    *status.lock().expect("stdio MCP status") = Status::Settled {
+                        failure: Some(failure),
+                        startup_stderr: None,
+                    };
+                    return;
+                }
+            };
             let _plugin = plugin;
             run(
                 SessionRun {
+                    prepared,
                     spec,
                     signal,
                     capture_stderr,
@@ -499,32 +524,95 @@ impl Session {
     }
 }
 
+enum LaunchPlan {
+    Ready(
+        InteractiveProcessSpec,
+        Option<managed_python::PreparedPythonPackage>,
+    ),
+    Python(Box<managed_python::Catalog>, String, String),
+}
+
+impl LaunchPlan {
+    async fn resolve(
+        self,
+        plugin: Option<&plugin_packages::LaunchBinding>,
+        signal: &ProcessSignal,
+        worker: &mut WorkerGuard,
+        lane_task: &mut LaneTask,
+    ) -> Result<
+        (
+            InteractiveProcessSpec,
+            Option<managed_python::PreparedPythonPackage>,
+        ),
+        Failure,
+    > {
+        match self {
+            Self::Ready(spec, package) => Ok((spec, package)),
+            Self::Python(python, authority, name) => {
+                let plugin = plugin.ok_or(Failure::Invalid)?;
+                worker.physical_settlement(false);
+                lane_task.proven = false;
+                let prepared = python
+                    .plugin_launch(plugin, &authority, name, signal.clone())
+                    .await;
+                lane_task.proven = !matches!(
+                    prepared,
+                    Err(managed_python::PythonToolError::Unconfirmed(_))
+                );
+                worker.physical_settlement(lane_task.proven);
+                prepared
+                    .map(|(spec, package)| (spec, Some(package)))
+                    .map_err(|_| {
+                        if lane_task.proven {
+                            Failure::Spawn
+                        } else {
+                            Failure::SettlementUnconfirmed
+                        }
+                    })
+            }
+        }
+    }
+}
+
 fn launch_parameters(
     launch: Launch,
     operations: &Operations,
     python: &managed_python::Catalog,
     plugin: Option<&plugin_packages::LaunchBinding>,
-) -> Result<InteractiveProcessSpec, Failure> {
+) -> Result<LaunchPlan, Failure> {
     if launch.args.len() > 128
         || launch.environment.len() > 128
         || operations.workspace_root().verify().is_err()
     {
         return Err(Failure::Invalid);
     }
+    if matches!(
+        &launch.root,
+        McpLaunchRoot::ManagedPython(_) | McpLaunchRoot::PluginPython { .. }
+    ) && (!launch.program.as_os_str().is_empty()
+        || !launch.args.is_empty()
+        || !launch.environment.is_empty()
+        || !launch.cwd.as_os_str().is_empty())
+    {
+        return Err(Failure::Invalid);
+    }
+    if let McpLaunchRoot::PluginPython { plugin, name } = &launch.root {
+        managed_python::validate_identifier(name).map_err(|_| Failure::Invalid)?;
+        return Ok(LaunchPlan::Python(
+            Box::new(python.clone()),
+            plugin.authority.clone(),
+            name.clone(),
+        ));
+    }
     if let McpLaunchRoot::ManagedPython(source) = &launch.root {
-        if !launch.program.as_os_str().is_empty()
-            || !launch.args.is_empty()
-            || !launch.environment.is_empty()
-            || !launch.cwd.as_os_str().is_empty()
-        {
-            return Err(Failure::Invalid);
-        }
         return python
             .prepared_launch(source, operations)
+            .map(|(spec, package)| LaunchPlan::Ready(spec, Some(package)))
             .ok_or(Failure::Invalid);
     }
     if matches!(launch.root, McpLaunchRoot::Plugin(_)) {
-        return plugin_packages::launch_spec(plugin.ok_or(Failure::Invalid)?, launch);
+        return plugin_packages::launch_spec(plugin.ok_or(Failure::Invalid)?, launch)
+            .map(|spec| LaunchPlan::Ready(spec, None));
     }
     if launch
         .cwd
@@ -553,12 +641,15 @@ fn launch_parameters(
         launch.program,
     )
     .ok_or(Failure::Invalid)?;
-    Ok(InteractiveProcessSpec {
-        cwd,
-        program,
-        args,
-        environment: launch.environment.into_iter().collect(),
-    })
+    Ok(LaunchPlan::Ready(
+        InteractiveProcessSpec {
+            cwd,
+            program,
+            args,
+            environment: launch.environment.into_iter().collect(),
+        },
+        None,
+    ))
 }
 
 fn client_program(
@@ -766,6 +857,7 @@ fn writable_parent(
 }
 
 struct SessionRun {
+    prepared: Option<managed_python::PreparedPythonPackage>,
     spec: InteractiveProcessSpec,
     signal: ProcessSignal,
     capture_stderr: Arc<AtomicBool>,
@@ -816,11 +908,19 @@ async fn run_physical_process(
 }
 
 async fn run(session: SessionRun, worker: WorkerGuard, lane_task: LaneTask) {
-    let Some(PhysicalRun {
-        process,
-        failure,
-        proven,
-    }) = run_physical_process(
+    let Ok(marker) = session
+        .prepared
+        .as_ref()
+        .map(managed_python::PreparedPythonPackage::launch_marker)
+        .transpose()
+    else {
+        *session.status.lock().expect("stdio MCP status") = Status::Settled {
+            failure: Some(Failure::Unavailable),
+            startup_stderr: None,
+        };
+        return;
+    };
+    let outcome = run_physical_process(
         session.spec,
         &session.signal,
         &session.status,
@@ -829,7 +929,17 @@ async fn run(session: SessionRun, worker: WorkerGuard, lane_task: LaneTask) {
         worker,
         lane_task,
     )
-    .await
+    .await;
+    if outcome.as_ref().is_none_or(|run| run.proven)
+        && let Some(marker) = marker
+    {
+        let _ = std::fs::remove_file(marker);
+    }
+    let Some(PhysicalRun {
+        process,
+        failure,
+        proven,
+    }) = outcome
     else {
         *session.status.lock().expect("stdio MCP status") = Status::Settled {
             failure: Some(Failure::Unavailable),

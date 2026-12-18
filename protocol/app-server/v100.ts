@@ -1394,6 +1394,16 @@ export type Request1 =
       };
     }
   | {
+      method: 'python/workbench';
+      params: {
+        target: SourceTarget;
+        execution_session?: SessionId | null;
+        scope: PythonSourceScope;
+        name: string;
+        action: PythonAction;
+      };
+    }
+  | {
       method: 'mcp/probe';
       params: {
         target: SourceTarget;
@@ -2387,6 +2397,68 @@ export type OauthAction =
     }
   | {
       kind: 'disconnect';
+    };
+/**
+ * The two authored source roots provisioned by the Client's host.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PythonSourceScope".
+ */
+export type PythonSourceScope = 'user' | 'workspace';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PythonAction".
+ */
+export type PythonAction =
+  | {
+      kind: 'list';
+    }
+  | {
+      kind: 'read';
+    }
+  | {
+      files: {
+        [k: string]: string;
+      };
+      revision?: string | null;
+      kind: 'save';
+    }
+  | {
+      revision: string;
+      kind: 'delete';
+    }
+  | {
+      measure: boolean;
+      kind: 'status';
+    }
+  | {
+      token: string;
+      kind: 'prepare';
+    }
+  | {
+      token: string;
+      kind: 'rebuild';
+    }
+  | {
+      kind: 'clean';
+    }
+  | {
+      token: string;
+      revision: string;
+      kind: 'inspect';
+    }
+  | {
+      token: string;
+      revision: string;
+      tool: string;
+      arguments: {
+        [k: string]: unknown;
+      };
+      kind: 'run';
+    }
+  | {
+      token: string;
+      kind: 'cancel';
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3692,6 +3764,10 @@ export type MethodResult =
       next_cursor?: string | null;
       source?: SourceView | null;
       type: 'mcp_source';
+    }
+  | {
+      result: PythonOutcome;
+      type: 'python_workbench';
     }
   | {
       result: OauthResult;
@@ -7405,7 +7481,7 @@ export type PluginResourceKind = 'agent' | 'workflow' | 'hook';
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginTransport".
  */
-export type PluginTransport = 'stdio' | 'streamable_http';
+export type PluginTransport = 'managed_python' | 'stdio' | 'streamable_http';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PluginMachine".
@@ -7491,6 +7567,47 @@ export type CatalogStatus =
   | 'verification_required'
   | 'target_changed'
   | 'handler_unavailable';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PythonOutcome".
+ */
+export type PythonOutcome =
+  | {
+      names: string[];
+      kind: 'names';
+    }
+  | {
+      files: {
+        [k: string]: string;
+      };
+      revision: string;
+      kind: 'package';
+    }
+  | {
+      kind: 'deleted';
+    }
+  | {
+      ready: boolean;
+      obsolete: string;
+      bytes?: string | null;
+      python: string;
+      kind: 'environment';
+    }
+  | {
+      tools: PythonFunction[];
+      kind: 'tools';
+    }
+  | {
+      output: string;
+      kind: 'output';
+    }
+  | {
+      kind: 'cancelled';
+    }
+  | {
+      message: string;
+      kind: 'error';
+    };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "OauthResult".
@@ -22049,6 +22166,15 @@ export interface McpView {
   definition: McpAuthoring;
   retained_env: string[];
   retained_headers: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PythonFunction".
+ */
+export interface PythonFunction {
+  name: string;
+  description?: string | null;
+  input_schema: unknown;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

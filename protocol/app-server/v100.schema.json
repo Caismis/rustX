@@ -12035,6 +12035,23 @@
           "type": "object",
           "properties": {
             "result": {
+              "$ref": "#/$defs/PythonOutcome"
+            },
+            "type": {
+              "type": "string",
+              "const": "python_workbench"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "result": {
               "$ref": "#/$defs/OauthResult"
             },
             "type": {
@@ -31503,6 +31520,7 @@
     "PluginTransport": {
       "type": "string",
       "enum": [
+        "managed_python",
         "stdio",
         "streamable_http"
       ]
@@ -33527,6 +33545,186 @@
         }
       },
       "additionalProperties": false
+    },
+    "PythonOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "names"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "names"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "revision": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "package"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "files",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleted"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ready": {
+              "type": "boolean"
+            },
+            "obsolete": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "bytes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
+            "python": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "environment"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "ready",
+            "obsolete",
+            "python"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tools": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PythonFunction"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "tools"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "tools"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "output": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "output"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "output"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "error"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        }
+      ]
+    },
+    "PythonFunction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_schema": true
+      },
+      "required": [
+        "name",
+        "input_schema"
+      ]
     },
     "OauthResult": {
       "oneOf": [
@@ -44771,6 +44969,53 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "python/workbench"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "#/$defs/SourceTarget"
+                },
+                "execution_session": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SessionId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scope": {
+                  "$ref": "#/$defs/PythonSourceScope"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "action": {
+                  "$ref": "#/$defs/PythonAction"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "target",
+                "scope",
+                "name",
+                "action"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "Finite configuration connectivity check; never an Agent connection.",
           "type": "object",
           "properties": {
@@ -46997,6 +47242,226 @@
             "kind"
           ],
           "additionalProperties": false
+        }
+      ]
+    },
+    "PythonSourceScope": {
+      "description": "The two authored source roots provisioned by the Client's host.",
+      "oneOf": [
+        {
+          "description": "The deployed Client's user resource collection.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "The authenticated Session Workspace's package collection.",
+          "type": "string",
+          "const": "workspace"
+        }
+      ]
+    },
+    "PythonAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "list"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "save"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "files"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "delete"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "measure": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "measure"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "prepare"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "rebuild"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "inspect"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token",
+            "revision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "kind": {
+              "type": "string",
+              "const": "run"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token",
+            "revision",
+            "tool",
+            "arguments"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token"
+          ]
         }
       ]
     },

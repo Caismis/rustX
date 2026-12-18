@@ -277,6 +277,7 @@ pub enum PluginComponent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginTransport {
+    ManagedPython,
     Stdio,
     StreamableHttp,
 }
@@ -1072,6 +1073,10 @@ impl PluginInventory {
                     _ => (PluginPreparation::Unprepared, None),
                 };
                 let (transport, runs_on) = match server.transport {
+                    PluginMcpTransport::ManagedPython => (
+                        PluginTransport::ManagedPython,
+                        PluginMachine::ExecutionClient,
+                    ),
                     PluginMcpTransport::Stdio { .. } => {
                         (PluginTransport::Stdio, PluginMachine::ExecutionClient)
                     }

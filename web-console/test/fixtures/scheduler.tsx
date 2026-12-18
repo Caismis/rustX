@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import type { CatalogRule } from '../../../protocol/app-server/v99';
+import type { CatalogRule } from '../../../protocol/app-server/v100';
 import { App } from '../../src/app/App';
 import { schedulerFixture, task, workflowFixture, nodeA } from '../scheduler-fixture';
 import { localeController } from '../../src/locale/controller';

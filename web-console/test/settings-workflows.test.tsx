@@ -1,3 +1,4 @@
+import { standaloneEntries } from '../src/app/resources/shared/inventory';
 import { providerAction } from './settings-harness';
 import { waitForSettingsSave } from './settings-harness';
 import {openResourceModule} from './settings-harness';
@@ -7,7 +8,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v99';
+import type { RuntimeClientSnapshot, Model, Request1, SourceSettings } from '../../protocol/app-server/v100';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { settingsTransactionOwners } from '../src/app/settings/Settings';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
@@ -118,7 +119,6 @@ it('S2-03 each setting has exactly one primary editor across the six pages', asy
   const seen = new Map<string, string>();
   for (const page of ['Models', 'Agent', 'Tools & Permissions', 'Extensions', 'Advanced']) {
     await openSettingsPage(page);
-    if (page === 'Extensions') fireEvent.click(screen.getByRole('tab', { name: 'Built-in' }));
     for (const form of forms()) {
       expect(seen.get(form!), `${form} is edited on both ${seen.get(form!)} and ${page}`).toBeUndefined();
       seen.set(form!, page);
@@ -170,10 +170,10 @@ it('S2-05 resource details show actual errors without healthy inspection metadat
   const facts = async (name: string) => {
     if (['search','broken'].includes(name) || name.endsWith('-mcp')) await openResourceModule('mcp');
     else if(name==='docs') await openResourceModule('skills');
-    else {await openSettingsPage('Extensions');fireEvent.click(screen.getByRole('tab',{name:'Python'}));}
+    else throw new Error('Unexpected resource');
     await openResourceRow(name);
     const values = screen.getAllByText(/./).map(node => node.textContent);
-    fireEvent.click(screen.getByRole('button', {name:name==='docs'?'Close':/^(Extensions|MCP servers|Back to list)$/}));
+    fireEvent.click(screen.getByRole('button', {name: name === 'docs' ? 'Close' : 'MCP servers'}));
     return values;
   };
   expect(await facts('search')).toContain('Edit MCP server');
@@ -181,7 +181,7 @@ it('S2-05 resource details show actual errors without healthy inspection metadat
   expect(await facts('broken')).toEqual(expect.arrayContaining(['Edit MCP server', 'missing command']));
   expect(await facts('search')).not.toContain('missing command');
   expect(await facts('docs')).toEqual(expect.arrayContaining(['docs']));
-  expect(await facts('analysis')).toEqual(expect.arrayContaining(['analysis', 'This resource is unavailable. Check its configuration and dependencies.']));
+  expect(standaloneEntries(s.source,'user','managed_python').find(e => e.name === 'analysis')?.preparation).toBe('unavailable');
   expect(methods(s).every(method => ['configuration/sourcesRead','skills/list','skills/read'].includes(method))).toBe(true);
 });
 
@@ -246,25 +246,22 @@ it('S2-05 an identity native published no preparation or admission for is unobse
   s.source.prospective_resources = observationInventory();
   await user(s, 'Extensions');
   const facts = async (name: string) => {
-    if (['search','broken'].includes(name) || name.endsWith('-mcp')) await openResourceModule('mcp');
-    else if(name==='docs') await openResourceModule('skills');
-    else {await openSettingsPage('Extensions');fireEvent.click(screen.getByRole('tab',{name:'Python'}));}
+    await openResourceModule('mcp');
     await openResourceRow(name);
     const values = screen.getAllByText(/./).map(node => node.textContent);
-    fireEvent.click(screen.getByRole('button', {name:name==='docs'?'Close':/^(Extensions|MCP servers|Back to list)$/}));
+    fireEvent.click(screen.getByRole('button', {name:'MCP servers'}));
     return values;
   };
   const negative = ['Not prepared', 'Preparation unavailable', 'Not admitted', 'Prepared', 'Admitted'];
   expect(await facts('ready-mcp')).not.toContain('Prepared');
   expect(await facts('idle-mcp')).not.toContain('Not prepared');
   expect(await facts('down-mcp')).not.toContain('Preparation unavailable');
-  expect(await facts('analysis')).not.toContain('Prepared');
-  for (const [name, label] of [['unseen-mcp', 'Preparation not observed'], ['unseen-python', 'Preparation not observed']]) {
-    const observed = await facts(name);
-    expect(observed).not.toContain(label);
-    for (const status of negative) expect(observed).not.toContain(status);
-  }
-
+  const python = standaloneEntries(s.source, 'user', 'managed_python');
+  expect(python.find(entry => entry.name === 'analysis')?.preparation).toBe('ready');
+  expect(python.find(entry => entry.name === 'unseen-python')).toMatchObject({ preparation: undefined });
+  const observed = await facts('unseen-mcp');
+  expect(observed).not.toContain('Preparation not observed');
+  for (const status of negative) expect(observed).not.toContain(status);
 });
 
 it('S2-05 collection and Skill discovery diagnostics stay out of resource pages', async () => {
@@ -279,8 +276,7 @@ it('S2-05 collection and Skill discovery diagnostics stay out of resource pages'
   ];
   s.source.prospective_resources = resources;
   await user(s, 'Extensions');
-  fireEvent.click(screen.getByRole('tab', { name: 'Python' }));
-  expect(screen.getByRole('button', { name: 'analysis →' })).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: 'Python' })).toBeNull();
   expect(screen.queryByText(/Python source collection diagnostic/)).toBeNull();
   await openResourceModule('subagents');
   expect(screen.getByRole('region', { name: 'Subagents' })).toBeTruthy();
@@ -801,12 +797,10 @@ it('S2-08 Skills offer read-only instructions and no definition mutation',async(
   expect(screen.queryByRole('button',{name:/^(Edit|Remove|Delete|Save)/})).toBeNull();
   expect(writes(s)).toHaveLength(0);
 });
-it('S2-08 Python offers inventory and root selection but no definition mutation',async()=>{
+it('S2-08 Python is managed outside native extension settings',async()=>{
   const s=cfg3Client();s.source.prospective_resources=inventory();await user(s,'Extensions');
-  fireEvent.click(screen.getByRole('tab',{name:'Python'}));await openResourceRow('analysis');
-  expect(forms()).toEqual([]);
-  expect(screen.getByRole('button', { name: 'Configure tools' })).toBeTruthy();
-  expect(screen.queryAllByRole('button',{name:/^(Edit|Remove|Delete|Save|Author|Override) /})).toEqual([]);
+  expect(screen.queryByRole('tab',{name:'Python'})).toBeNull();
+  expect(screen.queryByText('analysis')).toBeNull();
   expect(writes(s)).toHaveLength(0);
 });
 it('S2-08 Workflows are no longer listed in Settings',async()=>{

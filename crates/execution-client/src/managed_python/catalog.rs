@@ -1,5 +1,7 @@
 //! A binding owns frozen Python sources until their Server candidate releases them.
 
+mod files;
+mod workbench;
 use super::{
     PythonToolPackage, PythonToolStore, ScannedPackage, scan_package, validate_identifier,
 };
@@ -24,6 +26,7 @@ use std::{
 const MAX_CAPTURE_OWNERS: usize = 256;
 const MAX_CAPTURE_WORKERS: usize = 4;
 
+#[derive(Clone)]
 pub(crate) struct Catalog {
     workspace: PathBuf,
     user: Option<PathBuf>,
@@ -45,6 +48,7 @@ struct Capture {
 
 #[derive(Default)]
 struct Captures {
+    jobs: BTreeMap<OperationId, workbench::Job>,
     closed: bool,
     entries: BTreeMap<OperationId, Arc<Capture>>,
 }
@@ -60,6 +64,7 @@ impl SourceCleanup {
         let entries = {
             let mut state = self.captures.lock().expect("Python sources");
             state.closed = true;
+            state.jobs.clear();
             std::mem::take(&mut state.entries)
         };
         drop(entries);
@@ -103,7 +108,7 @@ enum Preparation {
     Idle,
     Running,
     Failed,
-    Ready(InteractiveProcessSpec),
+    Ready((InteractiveProcessSpec, super::PreparedPythonPackage)),
 }
 
 struct SourceLaunch {
@@ -117,7 +122,8 @@ impl SourceLaunch {
     async fn prepare(
         self,
         lifetime: &ProcessSignal,
-    ) -> Result<InteractiveProcessSpec, super::PythonToolError> {
+    ) -> Result<(InteractiveProcessSpec, super::PreparedPythonPackage), super::PythonToolError>
+    {
         let Self {
             package,
             store_root,
@@ -138,7 +144,7 @@ impl SourceLaunch {
         .await
         .map_err(super::io_error)??;
         let prepared = store.ensure_prepared(&package, lifetime).await?;
-        Ok(prepared.launch(execution_cwd))
+        Ok((prepared.launch(execution_cwd), prepared))
     }
 }
 
@@ -240,6 +246,20 @@ impl Catalog {
         operations: &Arc<Operations>,
     ) -> PythonSourceReply {
         match request {
+            PythonSourceRequest::Workbench {
+                key,
+                scope,
+                name,
+                action,
+            } if operations.own_key(&key) => {
+                self.begin(key.operation, scope, name, action, operations)
+            }
+            PythonSourceRequest::WorkbenchState { key } if operations.own_key(&key) => {
+                self.observe_job(key.operation, false)
+            }
+            PythonSourceRequest::WorkbenchStop { key } if operations.own_key(&key) => {
+                self.observe_job(key.operation, true)
+            }
             PythonSourceRequest::List {
                 scope,
                 after,
@@ -405,11 +425,68 @@ impl Catalog {
         }
     }
 
+    pub(crate) async fn plugin_launch(
+        &self,
+        plugin: &crate::plugin_packages::LaunchBinding,
+        authority: &str,
+        name: String,
+        signal: ProcessSignal,
+    ) -> Result<(InteractiveProcessSpec, super::PreparedPythonPackage), super::PythonToolError>
+    {
+        let root = plugin.root_path.clone();
+        let quota = self.captures.bytes.clone();
+        plugin.root.verify().map_err(super::io_error)?;
+        let capacity = self
+            .capture_workers
+            .clone()
+            .try_acquire_owned()
+            .map_err(super::io_error)?;
+        let cancellation = signal.clone();
+        let id = name.clone();
+        let mut package = tokio::task::spawn_blocking(move || {
+            let name = id;
+            let _capacity = capacity;
+            validate_identifier(&name)?;
+            let scan = scan_package(
+                &root.join("tools").join(&name),
+                &name,
+                &cancellation,
+                Some(quota),
+                #[cfg(test)]
+                None,
+            )?;
+            if scan.permissions.is_some() {
+                return Err(super::PythonToolError::InvalidPackage(
+                    "Plugin tools cannot specify permissions.toml".into(),
+                ));
+            }
+            let package = scan.frozen.expect("requested source capture");
+
+            Ok::<_, super::PythonToolError>(package)
+        })
+        .await
+        .map_err(super::io_error)??;
+        plugin.root.verify().map_err(super::io_error)?;
+        package.bind_plugin(authority);
+        let _build = self.build_workers.try_acquire().map_err(super::io_error)?;
+        SourceLaunch {
+            package,
+            workspace: self.workspace.clone(),
+            store: self.store.clone(),
+            store_root: self
+                .store_root
+                .clone()
+                .ok_or_else(|| super::PythonToolError::Storage("Missing Python store".into()))?,
+        }
+        .prepare(&signal)
+        .await
+    }
+
     pub(crate) fn prepared_launch(
         &self,
         key: &ProcessOperationKey,
         operations: &Operations,
-    ) -> Option<InteractiveProcessSpec> {
+    ) -> Option<(InteractiveProcessSpec, super::PreparedPythonPackage)> {
         if !operations.own_key(key) {
             return None;
         }

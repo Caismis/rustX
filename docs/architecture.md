@@ -1991,9 +1991,9 @@ tools/mcp/                MCP adapter: protocol-revision negotiation,
                            `task_driver.rs` (SEP-2663), `progress.rs`
                            (router, leases, subscriptions), `result.rs`
                            (materialization), `executor.rs`
-tools/python.rs           managed FastMCP package discovery, fingerprint-keyed
-                           uv environment preparation, and synthesis of the
-                           generic MCP server bindings (`python:<folder>`)
+tools/python.rs           managed FastMCP package selection and synthesis of
+                           generic MCP server bindings (`python:<folder>`). The
+                           Execution Client owns discovery and uv preparation.
 model/types.rs             ModelRequest, ModelUsage, ModelProtocol, and the
                            provider-neutral request boundary. Model-visible
                            runtime context is canonical UserMessageBlock
@@ -4239,8 +4239,9 @@ a successful settlement. Streamable HTTP
 uses the current rmcp client transport with explicit static headers and no
 `Mcp-Session-Id` compatibility state.
 
-Custom Python packages are discovered only from
-`<workspace>/.agents/tools/<package>/` (Issue #174). One folder is one
+Standalone Managed Python packages are discovered in User and Workspace
+`.agents/tools/<package>/` directories (Issue #174). Enabled plugins can
+also declare packages under their own `tools/<package>/` directory. One folder is one
 package; its contract is two files: `server.py` (the FastMCP server, launched
 through the fixed entrypoint `server.py:mcp`) and `requirements.txt` (required
 even when empty; declaring `fastmcp` itself is rejected with a
@@ -4252,50 +4253,72 @@ function's name, docstring, and type hints, so those are the schema authority.
 Candidate capture freezes the package bytes in one anonymous disk file and retains
 only sorted file coordinates, permissions, parsed declarations and their content digest.
 Clones share that file; its last descriptor closes and the kernel reclaims it.
-Fixed-buffer copying never returns to the mutable source path. Preparation computes one
-fingerprint over the material inputs: the package identity (the
-synthesized `python:<folder>` MCP server identity), every package file
-(path and bytes, including `requirements.txt`), the probed Python
-interpreter identity (path + version), the probed uv identity (path +
-version), the FastMCP pin, and OS/arch — no timestamps, and no host paths:
-the folder name is the logical identity, so relocating the workspace never
-changes a package's identity, while two distinct folders never share one
-prepared environment even when every user-authored byte is identical
-(cross-package environment deduplication is explicitly out of scope). The
-preparation then publishes one immutable
-prepared state per fingerprint under the runtime-private store
-(`<environment-store>/python-tools/packages/<fingerprint>/`): the frozen
-`source/` copy, the rustX-generated `pyproject.toml` (the package's
-requirements plus `fastmcp==<pin>` and a `requires-python` tracking the probed
-interpreter series), the rustX-generated `uv.lock`, the `venv/` built with
-`UV_PROJECT_ENVIRONMENT`, and the rustX-owned `manifest.json` recording every
-identity input and the frozen source digest. A build runs `uv lock` then
-`uv sync --frozen` in a sibling staging directory and publishes with one
-atomic rename; same-fingerprint in-flight builds coalesce behind one
-store-owned owner task (callers only wait; owner failure publishes a terminal
-error and removes the in-flight entry). Reuse is fail-closed: a state whose
-manifest is missing or invalid, whose identity inputs no longer match (the
-fingerprint, the package identity, the fixed entrypoint, the managed FastMCP
-pin, the probed Python/uv identities, OS/arch), whose
-frozen source no longer hashes back, or whose venv interpreter is gone is an
-explicit preparation failure, never a silent reuse and never a repair. The
-manifest's `origin` field is deliberately non-authoritative host provenance
-for diagnostics; reuse never depends on it. A
-changed fingerprint prepares a new state directory; the old one is left
-untouched (no GC exists). The interpreter whose identity enters the
-fingerprint is pinned to uv via `UV_PYTHON`, managed Python downloads stay
-disabled, and every preparation command has a finite deadline (a timeout is an
-explicit preparation failure). The environment isolates dependencies, not
-filesystem, network, or security permissions. The `PythonToolStore` is
-initialized lazily — Python is optional, so construction belongs to Python
-preparation and a failure degrades availability without poisoning anything —
-but once initialized it is owned for the `CapabilityCoordinator` lifetime and
-is the single process-local coordination domain for Python build coalescing;
-it is never reconstructed per preparation.
+Fixed-buffer copying never returns to the mutable source path. The Execution Client
+computes separate identities for the source snapshot and the environment.
+The source digest covers paths and bytes, including `requirements.txt`. The
+environment fingerprint covers the logical package name, parsed requirements,
+probed Python and uv paths and versions, the FastMCP pin, OS and architecture.
+Different packages keep separate environments even with identical source.
+A source-only edit publishes another snapshot in the same environment. Each
+launch names the exact snapshot captured for its candidate.
+
+The Client owns `<environment-store>/python-tools/packages/<package-hash>/`.
+The hash includes the Client-resolved package path for standalone tools, so
+same-named packages in different roots manage independent generations. Plugin
+packages use their stable installation authority and package name across
+release changes. The logical fingerprint remains independent of relocation.
+The `current` file selects the latest prepared snapshot and its `env-<id>/`
+directory containing the generated
+`pyproject.toml`, `uv.lock`, `venv/`, `manifest.json` and frozen
+`source/<digest>/` snapshots. The Client coalesces matching in-flight requests
+and locks the package directory across processes. It runs `uv lock` and
+`uv sync --frozen` in private staging with a finite deadline, pins the probed
+interpreter via `UV_PYTHON` and disables interpreter downloads. It publishes
+the generation before atomically replacing `current`. Dependency changes and
+explicit rebuilds create fresh generations. A failed build leaves the previous
+selection intact. Reuse checks the manifest, interpreter and selected snapshot
+digest. Prepare replaces a missing generation. Corrupt state requires
+an explicit rebuild. The manifest's origin
+is diagnostic only. Dependency isolation grants no filesystem or network
+protection.
+
+For an existing package, Status and Clean read up to 128 KiB of
+`requirements.txt` and stored metadata without capturing source or running
+the toolchain. Status reports **Last prepared**. The wire field `ready`
+indicates that the selected preparation matches the declarations and recorded
+tool paths. A Python or uv upgrade in place can leave this status unchanged.
+Prepare probes the actual versions before deciding whether to reuse it. Only explicit
+measurement walks the package's generations, summing regular file lengths
+including snapshots and excluding the shared uv cache. The obsolete count
+includes each old generation once plus each older snapshot in the selected
+generation. Cleanup retains the selected generation and its latest snapshot.
+It can remove older snapshots or entire obsolete generations only under an
+exclusive generation lock and in the absence of launch markers. The Client
+creates a marker before spawn and removes it upon confirmed
+settlement. A crash or uncertain settlement can therefore retain a generation
+across restarts.
+
+First preparation and deletion share the same package lock even before an
+environment exists. A frozen source holds a descriptor for its directory.
+Its device and inode distinguish it from a replacement at the same path,
+including when identical files are recreated. Only a capture that still
+matches the authored directory may select a generation or update its active
+snapshot. An older admitted launch can use its own retired generation.
+
+A revision-checked deletion clears the selected generation and marks each
+old generation for retirement under the package lock. Idle generations are
+reclaimed immediately. The last lease release retries reclamation for its
+own marked generation on the blocking pool, preserving the new selection if
+the author has already recreated the package. Clean can retry retirement
+without reading requirements when the source directory is absent.
+
+The test-only `src/tools/python/fixture_store.rs` uses a
+combined source and environment fingerprint for simulated launches. Production
+storage and lifecycle checks live in `crates/execution-client/src/managed_python`.
 
 A prepared package synthesizes exactly one generic `McpServerBinding` with the
 server identity `python:<folder>`: a stdio launch of the prepared venv's
-interpreter running `python -m fastmcp.cli run <state>/source/server.py:mcp
+interpreter running `python -I -B -m fastmcp.cli run <state>/source/<digest>/server.py:mcp
 --skip-env --no-banner` with banner, update check, and bytecode caches
 silenced so stdout stays reserved for the MCP wire. The launch never
 re-resolves dependencies — it names the venv interpreter directly, never
@@ -4752,9 +4775,8 @@ generic runtime supervisor:
   effective executable/runtime binding identity (the frozen MCP server
   bindings: command/args/env/cwd/endpoint/headers/policy) are both
   equivalent. A changed executable binding — a configured server whose
-  launch changed, or a managed Python package whose source edit moved its
-  prepared state to a new fingerprint-keyed directory and changed the
-  synthesized launch program — is a real publication even when the
+  launch changed, or a managed Python package whose source edit selected
+  a new snapshot even while reusing the same interpreter — is a real publication even when the
   `tools/list` schema is byte-identical; after a successful commit, newly
   admitted executions use the new executable generation. An
   already-admitted execution keeps its old generation (and the retired old
@@ -4844,14 +4866,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v99 records first-submission intent
+source state; App Server v100 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v99, the only external product control protocol, and
+console speak App Server v100, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7546,7 +7568,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v99 carries references to Workflow documents.
+App Server v100 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7807,7 +7829,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
 Bound workspace configuration watching splits ownership across four layers so native watcher types never enter runtime contracts or the agent kernel.
 
 - **Execution Client (`ConfigWatcher`).** `Machine` owns one shared `ConfigWatcher` (`crates/execution-client/src/watch/config.rs`) backed by a single native `notify::RecommendedWatcher`. A zero-lock pre-filter inside the `notify` callback drops non-mutating events before acquiring registry locks, forwarding only `EventKind::Create`, `EventKind::Modify`, `EventKind::Remove`, `need_rescan`, and backend errors. Subscriptions match incoming paths against both requested and canonical spellings. When a requested configuration root does not exist yet, `ConfigWatcher` attaches to the nearest existing ancestor inside the workspace and promotes the watch component by component as missing directories appear. Eligible sessions on the same machine pair share native registrations through reference counts keyed by `(AuthorizationScope, actual_path)` and effective `RecursiveMode`, while distinct workspaces stay isolated.
-- **Execution Protocol (v21).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
+- **Execution Protocol (v22).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
 - **Execution Server (`rustx-execution-server`).** The Server handles transport dispatch, wire-bound validation (`MAX_CONFIG_WATCH_SPECS`, `MAX_CONFIG_WATCH_PATHS`, `MAX_CONFIG_WATCH_BYTES`, and `MAX_READY_CONFIG_WATCHES`), disconnect cleanup, and `ControlHandle` wakeup subscriptions (`ConfigWatchWakeGuard`) without blocking the control lane.
 - **`SessionRuntimeManager` (`source_watch/bound.rs`).** The manager owns refresh policy, source-grouped coalescing keyed by `(pair_id, workspace)`, bounded burst debouncing (`40 ms` coalescing window), selective cache retention that preserves unrelated workspaces and managed-Python caches when non-Python families change, and teardown cancellation. When native coverage is complete, no periodic polling timer runs.
 

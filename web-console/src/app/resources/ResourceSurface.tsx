@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
-import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v99';
+import type { SkillDescriptor, SourceMutation, SourceScope, SourceSettings, WorkspaceCatalogAuthority } from '../../../../protocol/app-server/v100';
 import { bindResourceTransfer } from '../../workspaces/resource-transfer';
 import { mcpConnectionIdentity } from '../../bindings/mcp';
 import type { AppServerClient } from '../../client/app-server';
@@ -40,6 +40,8 @@ import type { McpFocus, PluginFocus, ResourceModule } from './types';
 import { PluginsPage } from './plugins/PluginsPage';
 import { ResourceScopeControls } from './shared/ResourceScopeControls';
 
+const PythonPage = lazy(() => import('./python/PythonPage'));
+
 interface Props {
   module: Exclude<ResourceModule, 'hooks'>; visible: boolean; client: AppServerClient; host: ProductHostWorkspaces;
   authority: WorkspaceAuthority; associations: WorkspaceAssociations; initialWorkspace?: string;
@@ -62,11 +64,12 @@ export function ResourceSurface(props: Props) {
   const [visited, setVisited] = useState(props.visible);
   if (props.visible && !visited) setVisited(true);
   if (!visited && !props.visible) return null;
+  if (props.module === 'python') return <Suspense><PythonPage {...props} /></Suspense>;
   if (props.module === 'plugins') return <PluginsPage {...props} />;
   return <ResourcePage {...props} module={props.module} />;
 }
 
-function ResourcePage({ module, visible, client, host, authority, associations, initialWorkspace, executionSession, openPlugin: onOpenPlugin }: Props & { module: Exclude<Props['module'], 'plugins'> }) {
+function ResourcePage({ module, visible, client, host, authority, associations, initialWorkspace, executionSession, openPlugin: onOpenPlugin }: Props & { module: Exclude<Props['module'], 'plugins' | 'python'> }) {
   const tx = useTranslation();
   const catalog = useSyncExternalStore(authority.subscribe, authority.getCatalog);
   useEffect(() => { if (visible) void authority.observe().catch(() => {}); }, [authority, visible]);

@@ -940,7 +940,7 @@ pub const MAX_SOURCE_WATCH_DIRECTORIES: usize = 128;
 pub const MAX_SOURCE_WATCH_BYTES: usize = 16 * 1024;
 
 /// The two authored source roots provisioned by the Client's host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PythonSourceScope {
     /// The deployed Client's user resource collection.
@@ -953,6 +953,18 @@ pub enum PythonSourceScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PythonSourceRequest {
+    Workbench {
+        key: ProcessOperationKey,
+        scope: PythonSourceScope,
+        name: String,
+        action: crate::python::PythonAction,
+    },
+    WorkbenchState {
+        key: ProcessOperationKey,
+    },
+    WorkbenchStop {
+        key: ProcessOperationKey,
+    },
     /// Only logical names are returned. Package files are never listed here.
     List {
         scope: PythonSourceScope,
@@ -972,17 +984,24 @@ pub enum PythonSourceRequest {
         name: String,
     },
     /// Observe the original capture and its authenticated frozen identifier.
-    State { key: ProcessOperationKey },
+    State {
+        key: ProcessOperationKey,
+    },
     /// Attach to or start preparation of one retained source identity.
-    Prepare { key: ProcessOperationKey },
+    Prepare {
+        key: ProcessOperationKey,
+    },
     /// Relinquish a source that no Server candidate or lease still owns.
-    Release { key: ProcessOperationKey },
+    Release {
+        key: ProcessOperationKey,
+    },
 }
 
 /// Small metadata for constructing a Server-side resource candidate.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PythonSourceReply {
+    Workbench(crate::python::PythonOutcome),
     /// Sorted logical names. A full page resumes after its last name.
     /// Only a missing root has no revision.
     Names {
@@ -1015,6 +1034,7 @@ pub enum PythonSourceReply {
 impl fmt::Debug for PythonSourceReply {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Workbench(_) => formatter.write_str("Workbench(..)"),
             Self::Names { names, .. } => formatter.debug_tuple("Names").field(names).finish(),
             Self::CollectionInvalid => formatter.write_str("CollectionInvalid"),
             Self::Capturing => formatter.write_str("Capturing"),
@@ -1052,6 +1072,13 @@ pub enum McpLaunchRoot {
     Workspace,
     /// A previously accepted package lease on this Client.
     Plugin(Box<crate::skills::ClientPluginRef>),
+    /// A managed package under tools/ in an accepted plugin lease.
+    PluginPython {
+        /// Exact Client lease.
+        plugin: Box<crate::skills::ClientPluginRef>,
+        /// Single canonical Python package identifier.
+        name: String,
+    },
     /// An exact prepared Client Python source.
     ManagedPython(Box<ProcessOperationKey>),
 }

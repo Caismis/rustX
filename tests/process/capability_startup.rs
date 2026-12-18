@@ -352,12 +352,6 @@ fn base_only_capability_setup_is_structurally_independent_of_python_storage() {
     );
 }
 
-// NOTE (Issue #174): the corrupt-persisted-ToolVersion regression was
-// removed with the old per-tool Python store. The fail-closed revalidation
-// of a tampered prepared state (manifest or source mismatch rejects the
-// state, never repairs it) is now covered by the `tools::python` unit
-// tests against the fingerprint-keyed `packages/<fingerprint>` layout.
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn core_and_base_plane_failures_remain_fatal() {
     let root = tempfile::tempdir().expect("temp root");

@@ -380,6 +380,16 @@ impl<'a> PackageReader<'a> {
 }
 
 impl PluginReader for PackageReader<'_> {
+    fn has_file(&self, relative: &Path) -> io::Result<bool> {
+        self.read(
+            relative,
+            EntryKind::RegularFile,
+            |_, _, _| Ok(()),
+            |_, _, _| Ok(()),
+        )
+        .map(|entry| entry.is_some())
+    }
+
     fn file(&self, relative: &Path) -> io::Result<Option<Vec<u8>>> {
         self.read_file(relative, false)
     }
@@ -502,6 +512,11 @@ impl RetainedReader<'_, '_> {
 }
 
 impl PluginReader for RetainedReader<'_, '_> {
+    fn has_file(&self, relative: &Path) -> io::Result<bool> {
+        self.read(relative, EntryKind::RegularFile, |_, _| Ok(()))
+            .map(|entry| entry.is_some())
+    }
+
     fn file(&self, relative: &Path) -> io::Result<Option<Vec<u8>>> {
         self.read_file(relative, false)
     }

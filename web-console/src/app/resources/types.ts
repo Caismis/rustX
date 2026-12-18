@@ -1,6 +1,6 @@
-import type { PluginSourceId, SourceScope } from '../../../../protocol/app-server/v99';
+import type { PluginSourceId, SourceScope } from '../../../../protocol/app-server/v100';
 
-export type ResourceModule = 'subagents' | 'mcp' | 'skills' | 'hooks' | 'plugins';
+export type ResourceModule = 'subagents' | 'python' | 'mcp' | 'skills' | 'hooks' | 'plugins';
 export interface PluginFocus { scope: SourceScope; binding: string; source?: PluginSourceId; workspaceId?: string }
 export interface McpFocus { kind: 'mcp'; name?: string; mode?: 'json' | 'permissions' | 'connection' }
 export type McpFieldBuffers = { args?: string; env?: [string, string][]; headers?: [string, string][] };

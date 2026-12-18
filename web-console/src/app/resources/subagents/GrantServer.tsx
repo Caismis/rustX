@@ -1,7 +1,7 @@
 import { selectTools, setExposure, toggleSource } from '../shared/sourcePolicy';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRightIcon, WaypointsIcon, XIcon } from 'lucide-react';
-import type { SourceExposure, SourcePolicyDocument } from '../../../../../protocol/app-server/v99';
+import type { SourceExposure, SourcePolicyDocument } from '../../../../../protocol/app-server/v100';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';

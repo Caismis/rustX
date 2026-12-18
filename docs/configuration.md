@@ -478,6 +478,21 @@ script-only choices unavailable. Code Only routes business tools through
 `codemode`. The runtime supplies Jobs, Agent controls and resource helpers
 when the corresponding grants need them.
 
+The Python tools page edits standalone packages in the selected Execution
+Client's User or Workspace `.agents/tools/<name>/` directory. Use lowercase
+letters, digits and single internal hyphens in package names. The editor
+handles up to 64 UTF-8 files totaling 128 KiB, with `server.py`,
+`requirements.txt`, optional `permissions.toml` and additional Python modules
+at the package root. Use an external editor for larger packages, nested
+modules or additional assets. The runtime can still use these packages.
+
+Opening a file checks Python locally in the editor. Loading tools for a
+trial imports the saved server and can install dependencies and run its
+initialization code. A trial runs under the Execution Client's OS account
+with the Workspace as its working directory. Only load packages you trust.
+Agent exposure controls govern Agent calls. A manual trial is a direct
+user action and can change files or access the network.
+
 MCP and Managed Python policies require both `exposure` and `selection`.
 Select `"all"` or distinct exact raw names. An MCP `tool_exposure` map overrides
 the source default per selected raw name. See [tool owners, exposure, and Code
@@ -581,7 +596,8 @@ example uses the same file formats as standalone resources.
       "icon": "lucide:pen-tool",
       "agents": ["reviewer"],
       "workflows": ["release"],
-      "hooks": ["check"]
+      "hooks": ["check"],
+      "python": ["geometry"]
     }
   }
 }
@@ -589,13 +605,24 @@ example uses the same file formats as standalone resources.
 
 The loader reads `agents/reviewer.toml`, `workflows/release.yaml` and
 `hooks/check.toml` relative to the package. Lists, category and bundled Lucide
-icon are optional. Undeclared files stay private to the package. Each name
+icon are optional. Undeclared files stay private to the package. Each agent,
+workflow or hook name
 starts with a lowercase ASCII letter and uses lowercase letters, digits,
 underscores or hyphens. Runtime identities use `plugin_<manifest-name>__<name>`
 with dots replaced by underscores and a 64-byte limit on the full ID.
 A workflow in this example can call `plugin_cad__reviewer`. Conflicting
 standalone identities prevent activation. A child selecting a plugin receives
 eligible skills, MCP servers and hooks only.
+
+The Python entry loads a Managed Python package from `tools/geometry/`.
+Supply a `server.py` exporting a FastMCP instance called `mcp` and a
+`requirements.txt` file, which may be empty. Use lowercase letters, digits
+and single internal hyphens for the package name. Choose a name distinct
+from every server in `mcp.json`. The Execution Client prepares this package
+from the retained plugin release when it starts the server. Configure
+exposure and approval rules for `plugin:cad:geometry` in Plugins. Omit
+`permissions.toml` from bundled Python packages. The exclusion
+`mcp:geometry` disables this package independently.
 
 Manage these resources in Plugins. The package switch preserves individual
 choices. For example, `disabled_resources = ["agent:reviewer", "hook:check"]`
@@ -674,7 +701,7 @@ or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 The host enumerates immediate installation directories and watches their
-manifests. The host reads Workspace plugin directories over Execution Protocol v21.
+manifests. The host reads Workspace plugin directories over Execution Protocol v22.
 Update the Client and Server together. Each page has up to 128 names. The host
 continues after the last name under the same directory revision. A changed
 revision invalidates the scan. A package's parsing budget applies independently

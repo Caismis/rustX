@@ -7,7 +7,7 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v21
+## Machine admission in v22
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -1362,7 +1362,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v99 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v100 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope

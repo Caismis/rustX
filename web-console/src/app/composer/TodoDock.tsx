@@ -2,7 +2,7 @@ import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
 import { useEffect, useId, useState } from 'react';
-import type { TodoTask } from '../../../../protocol/app-server/v99';
+import type { TodoTask } from '../../../../protocol/app-server/v100';
 import type { TodoDockState } from '../../bindings/composer-context';
 import { IconChecklistOutline14, IconChevronDownOutline14 } from '../../presentation/primitives/icons';
 import { StateDot } from '../../presentation/primitives/StateDot';

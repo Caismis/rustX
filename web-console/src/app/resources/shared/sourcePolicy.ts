@@ -1,4 +1,4 @@
-import type { SourceExposure, SourcePolicyDocument as Policy } from '../../../../../protocol/app-server/v99';
+import type { SourceExposure, SourcePolicyDocument as Policy } from '../../../../../protocol/app-server/v100';
 
 export function setExposure(policy: Policy, exposure: SourceExposure): Policy {
   const next = { ...policy, exposure };

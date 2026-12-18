@@ -1,4 +1,4 @@
-import type { PluginInventoryEntry, PluginPackageLayer, PluginSourceSelector } from './v99.ts';
+import type { PluginInventoryEntry, PluginPackageLayer, PluginSourceSelector } from './v100.ts';
 
 export function packageEnabled(layer: PluginPackageLayer | null | undefined): boolean {
   return layer?.root?.enabled ?? layer?.enabled ?? !layer?.disabled_resources?.includes('package');

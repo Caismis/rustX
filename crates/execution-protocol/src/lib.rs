@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod mcp_environment;
 pub mod output_name;
 pub mod process;
+pub mod python;
 pub mod save;
 mod seconds;
 pub use seconds::Seconds;
@@ -34,7 +35,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 21;
+pub const PROTOCOL_VERSION: u16 = 22;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";

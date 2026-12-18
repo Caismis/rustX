@@ -30,7 +30,7 @@ import { SettingsFeedback, SettingsNotice } from './SettingsFeedback';
 import { ModelsPage } from './models/ModelsPage';
 import { AgentPage } from './agent/AgentPage';
 import { ToolsPage } from './tools/ToolsPage';
-import { ExtensionsPage, type ExtensionFilter } from './extensions/ExtensionsPage';
+import { ExtensionsPage } from './extensions/ExtensionsPage';
 import { AdvancedPage } from './advanced/AdvancedPage';
 import {
   catalogIdentities, catalogProfiles, configAuthoring, settingsLifecycle,
@@ -115,7 +115,6 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
   const activeTarget = target;
   const guard = useNavigationGuard();
   const [extensionQuery, setExtensionQuery] = useState('');
-  const [extensionFilter, setExtensionFilter] = useState<ExtensionFilter>('all');
   const { actor, transport } = useSettingsTarget(client, activeTarget, host);
   const onFocus = (next?: SettingsFocus) => navigation.send({ type: 'FOCUS', focus: next });
   const scopeNav = {
@@ -164,16 +163,14 @@ function SettingsPageContent({ openSubagents, client, host, theme = 'system', se
         navigation.send({ type: 'SELECT', page: 'extensions' });
       })} source={source} document={config.document} scope={scope} revision={config.revision} bodyDisabled={bodyDisabled} />
       : <MalformedPage title={tx('settings:page.tools')} config={config} bodyDisabled={bodyDisabled} />)}
-    {/* A malformed configuration closes extension grants, while the native
-        managed-Python inventory remains available for inspection. */}
-    {current === 'extensions' && <ExtensionsPage source={source} scope={scope}
+    {current === 'extensions' && <ExtensionsPage
       query={extensionQuery} setQuery={setExtensionQuery} origin={focus.tools?.name}
       configure={name => guard.guard(() => {
         navigation.send({ type: 'SELECT', page: 'tools' });
         onFocus({ kind: 'tool', name });
       })}
-      revision={structured ? config.revision : undefined} focus={focus.extensions} onFocus={next => guard.guard(() => onFocus(next))}
-      filter={extensionFilter} onFilter={next => guard.guard(() => setExtensionFilter(next))} refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
+      revision={structured ? config.revision : undefined}
+      refresh={() => actor.send({type:'RECONCILE'})} refreshing={busy || reconciling}
       scopeControl={<PageScopeToolbar />} bodyDisabled={bodyDisabled} />}
     {current === 'advanced' && (structured
       ? <AdvancedPage source={source} scope={scope}

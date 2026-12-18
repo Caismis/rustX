@@ -6,10 +6,10 @@ import { Menu } from '../../../presentation/primitives/Menu';
 import { IconFolderClose16 } from '../../../presentation/primitives/icons';
 import type { ProductHostWorkspace } from '../../../../shared/workspaces/host';
 
-export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick, controlsRef }: {
+export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick, controlsRef, requireWorkspace }: {
   tab: 'workspace' | 'global'; setTab: (tab: 'workspace' | 'global') => void;
   workspaces: readonly ProductHostWorkspace[]; workspace?: ProductHostWorkspace; pick: (id: string) => void;
-  controlsRef?: Ref<HTMLDivElement>;
+  controlsRef?: Ref<HTMLDivElement>; requireWorkspace?: boolean;
 }) {
   const tx = useTranslation();
   const [open, setOpen] = useState(false);
@@ -27,7 +27,7 @@ export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick
           tabs?.[next === 'workspace' ? 0 : 1]?.focus();
         }}>{tx(`resources:scope.${value}`)}</button>)}
     </div>
-    {tab === 'workspace' && <Menu open={open} autoFocus onClose={() => setOpen(false)} selectedId={workspace?.id}
+    {(requireWorkspace || tab === 'workspace') && <Menu open={open} autoFocus onClose={() => setOpen(false)} selectedId={workspace?.id}
       items={workspaces.map(row => ({ id: row.id, label: row.displayName, icon: <IconFolderClose16 /> }))}
       onSelect={id => { pick(id); setOpen(false); }}
       anchor={<button type="button" className={catalogCss.chooser} aria-label={tx('resources:scope.choose')}

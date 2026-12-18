@@ -176,6 +176,7 @@ impl Family<'_> {
             | Method::HooksWrite { .. }
             | Method::McpSourceRead { .. }
             | Method::McpOauth { .. }
+            | Method::PythonWorkbench { .. }
             | Method::McpProbe { .. }
             | Method::ModelProbe { .. }
             | Method::SourcesPage { .. }

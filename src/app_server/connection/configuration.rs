@@ -649,6 +649,23 @@ impl AppServerConnection {
                 )
                 .await
             }
+            Method::PythonWorkbench {
+                target,
+                execution_session,
+                scope,
+                name,
+                action,
+            } => {
+                self.python_workbench(
+                    target,
+                    execution_session,
+                    scope,
+                    name,
+                    action,
+                    request_owner,
+                )
+                .await
+            }
             Method::McpProbe {
                 target,
                 execution_session,
@@ -1125,3 +1142,5 @@ impl AppServerConnection {
         }
     }
 }
+
+mod python;

@@ -7,7 +7,7 @@ import { CodeXmlIcon, ZapIcon } from 'lucide-react';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Modal } from '../../../../presentation/primitives/Modal';
 import { useTranslation } from '../../../../locale/react';
-import type { ToolExposure, WorkflowFileDocument } from '../../../../../../protocol/app-server/v99';
+import type { ToolExposure, WorkflowFileDocument } from '../../../../../../protocol/app-server/v100';
 import type { LibraryConfirmation, WorkflowLibraryActor } from '../../machines/library';
 import { setDisplay } from '../../document/presentation';
 import { classifyFailure, type WorkflowFailure } from '../../port';

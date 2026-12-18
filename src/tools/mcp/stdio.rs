@@ -52,6 +52,16 @@ pub(super) struct PeerTransport {
     pump: Option<tokio::task::JoinHandle<()>>,
 }
 
+fn python_launch(root: rustx_execution_protocol::mcp::McpLaunchRoot) -> Launch {
+    Launch {
+        program: PathBuf::new(),
+        args: Vec::new(),
+        cwd: PathBuf::new(),
+        environment: BTreeMap::new(),
+        root,
+    }
+}
+
 pub(crate) fn launch_spec(
     binding: &McpServerBinding,
     server: &crate::runtime::identity::McpServerId,
@@ -66,15 +76,36 @@ pub(crate) fn launch_spec(
                 "managed stdio must have an admitted Python source".into(),
             ));
         }
-        return Ok(Some(Launch {
-            program: PathBuf::new(),
-            args: Vec::new(),
-            cwd: PathBuf::new(),
-            environment: BTreeMap::new(),
-            root: rustx_execution_protocol::mcp::McpLaunchRoot::ManagedPython(Box::new(
+        return Ok(Some(python_launch(
+            rustx_execution_protocol::mcp::McpLaunchRoot::ManagedPython(Box::new(
                 source.key.clone(),
             )),
-        }));
+        )));
+    }
+    if matches!(binding.transport, McpTransportConfig::PluginPython) {
+        let origin = binding
+            .plugin
+            .as_ref()
+            .ok_or_else(|| McpError::Configuration("Missing Python plugin origin".into()))?;
+        if server
+            != &super::plugin_registration(&origin.provenance.reference.name, &origin.raw_server)
+            || crate::tools::python::validate_identifier(&origin.raw_server).is_err()
+        {
+            return Err(McpError::Configuration(
+                "Invalid Python plugin registration".into(),
+            ));
+        }
+        let plugin = origin.reference.clone().ok_or_else(|| {
+            McpError::Configuration(
+                "Python plugin requires a retained package on the Execution Client".into(),
+            )
+        })?;
+        return Ok(Some(python_launch(
+            rustx_execution_protocol::mcp::McpLaunchRoot::PluginPython {
+                plugin: Box::new(plugin),
+                name: origin.raw_server.clone(),
+            },
+        )));
     }
     let McpTransportConfig::Stdio {
         program,
@@ -203,11 +234,20 @@ impl Session {
         credentials: &crate::credentials::SourceCredentials,
     ) -> Result<(), McpError> {
         let cancellation = cancellation(signal.clone());
-        let deadline = Instant::now() + STARTUP;
+        let deadline = Instant::now()
+            + if matches!(
+                launch.root,
+                rustx_execution_protocol::mcp::McpLaunchRoot::PluginPython { .. }
+            ) {
+                Duration::from_mins(22)
+            } else {
+                STARTUP
+            };
         let command = credentials.redact(&launch.program.to_string_lossy());
         let plugin = matches!(
             launch.root,
             rustx_execution_protocol::mcp::McpLaunchRoot::Plugin(_)
+                | rustx_execution_protocol::mcp::McpLaunchRoot::PluginPython { .. }
         );
         let mut request = Request::Open {
             key: self.binding.key.clone(),

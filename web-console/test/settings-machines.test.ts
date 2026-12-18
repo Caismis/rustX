@@ -3,7 +3,7 @@ import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v99';
+import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v100';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -2451,15 +2451,15 @@ it('S2-09 each page keeps its own detail focus across page changes, and a new ta
   actor.send({ type: 'OPEN', target: userSettingsTarget });
   actor.send({ type: 'SELECT', page: 'models' });
   actor.send({ type: 'FOCUS', focus: { kind: 'provider', id: 'deepseek' } });
-  actor.send({ type: 'SELECT', page: 'extensions' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'extension', family: 'managed_python', name: 'search' } });
+  actor.send({ type: 'SELECT', page: 'tools' });
+  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'search' } });
   actor.send({ type: 'SELECT', page: 'models' });
   expect(actor.getSnapshot().context.focus).toEqual({
     models: { kind: 'provider', id: 'deepseek' },
-    extensions: { kind: 'extension', family: 'managed_python', name: 'search' },
+    tools: { kind: 'tool', name: 'search' },
   });
   actor.send({ type: 'FOCUS' });
-  expect(actor.getSnapshot().context.focus).toEqual({ extensions: { kind: 'extension', family: 'managed_python', name: 'search' } });
+  expect(actor.getSnapshot().context.focus).toEqual({ tools: { kind: 'tool', name: 'search' } });
   actor.send({ type: 'OPEN', target: workspaceSettingsTarget('wA', 'Workspace A') });
   expect(actor.getSnapshot().context.focus).toEqual({});
 });
@@ -2492,11 +2492,11 @@ const workspaceA = workspaceSettingsTarget('wA', 'Workspace A');
 const everyPage: readonly SettingsPage[] = ['general', 'models', 'agent', 'tools', 'extensions', 'advanced'];
 const everyFocus: readonly SettingsFocus[] = [
   { kind: 'provider', id: 'deepseek' }, { kind: 'model', id: 'main', provider: 'deepseek' },
-  { kind: 'extension', family: 'managed_python', name: 'search' }, { kind: 'connection' },
+  { kind: 'tool', name: 'search' }, { kind: 'connection' },
 ];
 const legal = {
-  user: { general: [], models: ['provider', 'model'], agent: [], tools: [], extensions: ['extension'], advanced: ['connection'] },
-  workspace: { models: ['provider', 'model'], agent: [], tools: [], extensions: ['extension'], advanced: [] },
+  user: { general: [], models: ['provider', 'model'], agent: [], tools: ['tool'], extensions: [], advanced: ['connection'] },
+  workspace: { models: ['provider', 'model'], agent: [], tools: ['tool'], extensions: [], advanced: [] },
 } as const satisfies Record<'user' | 'workspace', Partial<Record<SettingsPage, readonly SettingsFocus['kind'][]>>>;
 function opened(target = userSettingsTarget as typeof userSettingsTarget | typeof workspaceA) {
   const actor = navigationActor(async () => ({ kind: 'retired' }));
@@ -2546,10 +2546,10 @@ it('N03 a Workspace target can never enter Connection focus', () => {
   expectLegal(actor);
 });
 
-it('N04 Models refuses an Extension focus and Extensions refuses a Provider or Model focus', () => {
+it('N04 Models refuses a Tool focus and Extensions refuses a Provider or Model focus', () => {
   const actor = opened();
   actor.send({ type: 'SELECT', page: 'models' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'extension', family: 'managed_python', name: 'search' } });
+  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'search' } });
   expect(actor.getSnapshot().context.focus).toEqual({});
   actor.send({ type: 'SELECT', page: 'extensions' });
   actor.send({ type: 'FOCUS', focus: { kind: 'provider', id: 'deepseek' } });
@@ -2559,7 +2559,7 @@ it('N04 Models refuses an Extension focus and Extensions refuses a Provider or M
   expectLegal(actor);
 });
 
-it.each(['general', 'agent', 'tools'] as const)('N05 %s admits no secondary focus of any kind', page => {
+it.each(['general', 'agent', 'extensions'] as const)('N05 %s admits no secondary focus of any kind', page => {
   const actor = opened();
   actor.send({ type: 'SELECT', page });
   for (const focus of everyFocus) actor.send({ type: 'FOCUS', focus });
@@ -2600,11 +2600,11 @@ it('N07 switching User → Workspace drops User-only focus and lands on a Worksp
 
 it('N08 OPEN.CONNECTION explicitly retargets to User, Advanced and Connection focus', () => {
   const actor = opened(workspaceA);
-  actor.send({ type: 'SELECT', page: 'extensions' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'extension', family: 'managed_python', name: 'reviewer' } });
+  actor.send({ type: 'SELECT', page: 'tools' });
+  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'reviewer' } });
   actor.send({ type: 'OPEN.CONNECTION' });
   expect(actor.getSnapshot().context).toMatchObject({ target: userSettingsTarget, page: 'advanced', focus: { advanced: { kind: 'connection' } } });
-  expect(actor.getSnapshot().context.focus.extensions).toBeUndefined();
+  expect(actor.getSnapshot().context.focus.tools).toBeUndefined();
   expectLegal(actor);
   const closed = navigationActor(async () => ({ kind: 'retired' }));
   closed.send({ type: 'OPEN.CONNECTION' });
@@ -2615,16 +2615,16 @@ it('N09 legal per-page focus is restored after leaving a page, and illegal attem
   const actor = opened();
   actor.send({ type: 'SELECT', page: 'models' });
   actor.send({ type: 'FOCUS', focus: { kind: 'model', id: 'main', provider: 'deepseek' } });
-  actor.send({ type: 'SELECT', page: 'extensions' });
-  actor.send({ type: 'FOCUS', focus: { kind: 'extension', family: 'managed_python', name: 'search' } });
+  actor.send({ type: 'SELECT', page: 'tools' });
+  actor.send({ type: 'FOCUS', focus: { kind: 'tool', name: 'search' } });
   actor.send({ type: 'SELECT', page: 'agent' });
   actor.send({ type: 'FOCUS', focus: { kind: 'provider', id: 'elsewhere' } });
   actor.send({ type: 'SELECT', page: 'advanced' });
   actor.send({ type: 'FOCUS', focus: { kind: 'connection' } });
   actor.send({ type: 'SELECT', page: 'models' });
   expect(actor.getSnapshot().context.focus.models).toEqual({ kind: 'model', id: 'main', provider: 'deepseek' });
-  actor.send({ type: 'SELECT', page: 'extensions' });
-  expect(actor.getSnapshot().context.focus.extensions).toEqual({ kind: 'extension', family: 'managed_python', name: 'search' });
+  actor.send({ type: 'SELECT', page: 'tools' });
+  expect(actor.getSnapshot().context.focus.tools).toEqual({ kind: 'tool', name: 'search' });
   actor.send({ type: 'SELECT', page: 'advanced' });
   expect(actor.getSnapshot().context.focus.advanced).toEqual({ kind: 'connection' });
   expect(actor.getSnapshot().context.focus).not.toHaveProperty('agent');

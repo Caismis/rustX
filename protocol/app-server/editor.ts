@@ -1,4 +1,4 @@
-import type { EditorLocator, EditorPage, UserInputBlock } from './v99.ts';
+import type { EditorLocator, EditorPage, UserInputBlock } from './v100.ts';
 
 export interface RestoredEditor {
   content: UserInputBlock[];
