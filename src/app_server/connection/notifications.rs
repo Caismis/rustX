@@ -106,6 +106,11 @@ impl AppServerConnection {
             | Method::SourcesRead { target }
             | Method::SourcesWrite { target, .. }
             | Method::ConfigurationReconcile { target }
+            | Method::PythonWorkbench {
+                target,
+                execution_session: None,
+                ..
+            }
             | Method::McpProbe {
                 target,
                 execution_session: None,

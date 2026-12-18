@@ -162,11 +162,13 @@ async fn same_store_joins_one_owner_and_waiter_drop_cannot_release_its_stage() {
     ));
     assert!(!stage.staging.exists());
     assert!(store.inner.in_flight.lock().unwrap().is_empty());
-    assert_eq!(
-        std::fs::read_dir(store.inner.root.join(PACKAGES_DIRECTORY))
+    assert!(
+        !store
+            .query(&fixture.package)
+            .status(false, &ProcessSignal::new())
+            .await
             .unwrap()
-            .count(),
-        0
+            .ready
     );
 }
 
@@ -178,23 +180,21 @@ async fn independent_stores_reuse_the_exclusive_winner_and_refuse_corruption() {
     let primary = fixture.start(first.clone(), ProcessSignal::new());
     let winning = fixture.stage().await;
     let other = fixture.start(second.clone(), ProcessSignal::new());
-    let losing = fixture.stage().await;
-    assert_ne!(winning.staging, losing.staging);
+
     winning.resume.send(()).unwrap();
     let prepared = primary.await.unwrap().unwrap();
     let original = std::fs::metadata(&prepared.state_dir).unwrap();
-    assert!(losing.staging.is_dir());
-    losing.resume.send(()).unwrap();
+
     assert_eq!(other.await.unwrap().unwrap().state_dir, prepared.state_dir);
     assert!(!winning.staging.exists());
-    assert!(!losing.staging.exists());
+
     assert_eq!(
         std::fs::metadata(&prepared.state_dir).unwrap().ino(),
         original.ino()
     );
 
     let manifest = prepared.state_dir.join(MANIFEST_FILE);
-    let source = prepared.state_dir.join(SOURCE_DIRECTORY).join(SERVER_FILE);
+    let source = prepared.source_root.join(SERVER_FILE);
     for path in [manifest, source] {
         let valid = std::fs::read(&path).unwrap();
         std::fs::write(&path, b"invalid content").unwrap();
@@ -217,7 +217,7 @@ async fn independent_stores_reuse_the_exclusive_winner_and_refuse_corruption() {
         Err(PythonToolError::Storage(_)),
     ));
     assert_eq!(python.read_link().unwrap(), Path::new("/bin/false"));
-    assert_eq!(fixture.runner.count.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.runner.count.load(Ordering::SeqCst), 1);
     assert_eq!(
         std::fs::read_dir(first.inner.root.join(PACKAGES_DIRECTORY))
             .unwrap()
@@ -253,15 +253,312 @@ async fn overlapping_and_post_publish_callers_run_one_physical_build() {
     stage.resume.send(()).unwrap();
     let first_prepared = first.await.unwrap().expect("first preparation");
     let second_prepared = second.await.unwrap().expect("second preparation");
-    assert_eq!(first_prepared, second_prepared);
+    assert_eq!(first_prepared.state_dir, second_prepared.state_dir);
     let third_prepared = store
         .ensure_prepared(&fixture.package, &ProcessSignal::new())
         .await
         .expect("post-publish preparation");
-    assert_eq!(third_prepared, first_prepared);
+    assert_eq!(third_prepared.state_dir, first_prepared.state_dir);
     assert_eq!(
         fixture.runner.count.load(Ordering::SeqCst),
         1,
         "overlapping and post-publish callers must run exactly one physical build"
     );
+}
+
+#[tokio::test]
+async fn source_changes_reuse_the_environment_and_cleanup_respects_live_launches() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let first = fixture.start(store.clone(), signal.clone());
+    let stage = fixture.stage().await;
+    let root = fixture.package.root.clone();
+    std::fs::write(root.join(SERVER_FILE), "mcp = 2").unwrap();
+    let revised = discover_package(&root, "fixture", &signal, Arc::default(), None)
+        .unwrap()
+        .0;
+    let other = fixture.store();
+    stage.resume.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    let second = other.ensure_prepared(&revised, &signal).await.unwrap();
+    assert_eq!(first.state_dir, second.state_dir);
+    assert_ne!(first.source_root, second.source_root);
+    assert_eq!(
+        std::fs::read_to_string(first.source_root.join(SERVER_FILE)).unwrap(),
+        "mcp = None\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(second.source_root.join(SERVER_FILE)).unwrap(),
+        "mcp = 2"
+    );
+    assert_eq!(fixture.runner.count.load(Ordering::SeqCst), 1);
+    let summary = other.query(&revised).status(false, &signal).await.unwrap();
+    assert!(summary.ready);
+    assert_eq!(summary.python, "3.12.9");
+    assert_eq!(summary.bytes, None);
+    let marker = first.launch_marker().unwrap();
+    let rebuild = tokio::spawn({
+        let package = revised.clone();
+        async move { store.rebuild(&package, &ProcessSignal::new()).await }
+    });
+    fixture.stage().await.resume.send(()).unwrap();
+    let next = rebuild.await.unwrap().unwrap();
+    assert_ne!(first.state_dir, next.state_dir);
+    let status = other.query(&revised).status(true, &signal).await.unwrap();
+    assert_eq!(status.obsolete, 1);
+    assert!(status.bytes.unwrap() > 0);
+    let old = first.state_dir.clone();
+    drop(first);
+    drop(second);
+    let restarted = fixture.store();
+    assert_eq!(restarted.query(&revised).cleanup(&signal).await.unwrap(), 0);
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(restarted.query(&revised).cleanup(&signal).await.unwrap(), 1);
+    assert!(!old.exists());
+    assert!(next.state_dir.exists());
+    assert_eq!(restarted.query(&revised).cleanup(&signal).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn cancelled_rebuild_preserves_selection_and_a_live_handle_pins_the_previous_generation() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let first = fixture.start(store.clone(), signal.clone());
+    fixture.stage().await.resume.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    let package = fixture.package.clone();
+    let cancellation = ProcessSignal::new();
+    let rebuild = tokio::spawn({
+        let store = store.clone();
+        let signal = cancellation.clone();
+        async move { store.rebuild(&package, &signal).await }
+    });
+    let _stage = fixture.stage().await;
+    cancellation.cancel();
+    assert!(rebuild.await.unwrap().is_err());
+    let reopened = fixture.store();
+    let current = reopened
+        .ensure_prepared(&fixture.package, &signal)
+        .await
+        .unwrap();
+    assert_eq!(first.state_dir, current.state_dir);
+    drop(current);
+
+    std::fs::write(
+        fixture.package.root.join(REQUIREMENTS_FILE),
+        "httpx>=0.25\n",
+    )
+    .unwrap();
+    fixture.package = discover_package(
+        &fixture.package.root,
+        "fixture",
+        &signal,
+        Arc::default(),
+        None,
+    )
+    .unwrap()
+    .0;
+    assert!(
+        !store
+            .query(&fixture.package)
+            .status(false, &signal)
+            .await
+            .unwrap()
+            .ready
+    );
+    let next = fixture.start(store.clone(), signal.clone());
+    fixture.stage().await.resume.send(()).unwrap();
+    let next = next.await.unwrap().unwrap();
+    assert_ne!(next.state_dir, first.state_dir);
+    assert_eq!(
+        reopened
+            .query(&fixture.package)
+            .cleanup(&signal)
+            .await
+            .unwrap(),
+        0
+    );
+    drop(first);
+    assert_eq!(
+        reopened
+            .query(&fixture.package)
+            .cleanup(&signal)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let usage = store
+        .query(&fixture.package)
+        .status(true, &signal)
+        .await
+        .unwrap()
+        .bytes;
+    std::os::unix::fs::symlink(fixture.root.path(), next.state_dir.join("outside")).unwrap();
+    assert_eq!(
+        store
+            .query(&fixture.package)
+            .status(true, &signal)
+            .await
+            .unwrap()
+            .bytes,
+        usage
+    );
+}
+
+#[tokio::test]
+async fn identical_names_in_different_roots_never_join_builds_or_share_cleanup() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let other_root = fixture.root.path().join("another-workspace/fixture");
+    std::fs::create_dir_all(&other_root).unwrap();
+    for name in [SERVER_FILE, REQUIREMENTS_FILE] {
+        std::fs::copy(fixture.package.root.join(name), other_root.join(name)).unwrap();
+    }
+    let other = discover_package(&other_root, "fixture", &signal, Arc::default(), None)
+        .unwrap()
+        .0;
+    assert_eq!(fixture.package.source_digest, other.source_digest);
+    assert_eq!(
+        package_fingerprint(&fixture.package, "python", "uv"),
+        package_fingerprint(&other, "python", "uv")
+    );
+    let a = fixture.start(store.clone(), signal.clone());
+    let first_stage = fixture.stage().await;
+    let b = tokio::spawn({
+        let store = store.clone();
+        let package = other.clone();
+        async move { store.ensure_prepared(&package, &ProcessSignal::new()).await }
+    });
+    fixture.stage().await.resume.send(()).unwrap();
+    first_stage.resume.send(()).unwrap();
+    let first = a.await.unwrap().unwrap();
+    let second = b.await.unwrap().unwrap();
+    let old = first.state_dir.clone();
+    let independent = second.state_dir.clone();
+    assert_ne!(old.parent(), independent.parent());
+    drop(first);
+    drop(second);
+    let rebuild = tokio::spawn({
+        let store = store.clone();
+        let package = fixture.package.clone();
+        async move { store.rebuild(&package, &ProcessSignal::new()).await }
+    });
+    fixture.stage().await.resume.send(()).unwrap();
+    rebuild.await.unwrap().unwrap();
+    assert_eq!(store.query(&other).cleanup(&signal).await.unwrap(), 0);
+    assert!(old.exists());
+    assert_eq!(
+        store
+            .query(&fixture.package)
+            .cleanup(&signal)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!old.exists());
+    assert_eq!(
+        store
+            .ensure_prepared(&other, &signal)
+            .await
+            .unwrap()
+            .state_dir,
+        independent
+    );
+
+    let mut plugin = fixture.package.clone();
+    plugin.bind_plugin("installation");
+    let mut upgrade = other.clone();
+    upgrade.bind_plugin("installation");
+    let mut separate = other;
+    separate.bind_plugin("different");
+    assert_eq!(plugin.store_key, upgrade.store_key);
+    assert_ne!(plugin.store_key, separate.store_key);
+}
+
+#[tokio::test]
+async fn cleanup_prunes_only_unleased_snapshots_and_preserves_the_last_selection() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let first = fixture.start(store.clone(), signal.clone());
+    fixture.stage().await.resume.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    let previous = first.source_root.clone();
+    let mut paths = Vec::new();
+    for revision in 1..=3 {
+        let path = &fixture.package.root;
+        std::fs::write(path.join(SERVER_FILE), format!("mcp = {revision}")).unwrap();
+        let package = discover_package(path, "fixture", &signal, Arc::default(), None)
+            .unwrap()
+            .0;
+        paths.push(
+            store
+                .ensure_prepared(&package, &signal)
+                .await
+                .unwrap()
+                .source_root,
+        );
+    }
+    let latest = paths.pop().unwrap();
+    let query = || store.query(&fixture.package);
+    assert_eq!(query().status(false, &signal).await.unwrap().obsolete, 3);
+    assert_eq!(query().cleanup(&signal).await.unwrap(), 0);
+    let marker = first.launch_marker().unwrap();
+    drop(first);
+    assert_eq!(query().cleanup(&signal).await.unwrap(), 0);
+    assert!(previous.exists());
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(query().cleanup(&signal).await.unwrap(), 3);
+    assert!(!previous.exists());
+    assert!(paths.iter().all(|p| !p.exists()));
+    assert!(latest.join(SERVER_FILE).is_file());
+    assert_eq!(query().status(false, &signal).await.unwrap().obsolete, 0);
+    assert_eq!(query().cleanup(&signal).await.unwrap(), 0);
+    assert_eq!(fixture.runner.count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn prepare_recovers_a_missing_selected_generation() {
+    let mut fixture = StoreFixture::new();
+    let store = fixture.store();
+    let signal = ProcessSignal::new();
+    let first = fixture.start(store.clone(), signal.clone());
+    fixture.stage().await.resume.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    let dir = first.state_dir.clone();
+    drop(first);
+    std::fs::remove_dir_all(dir).unwrap();
+    let status = store
+        .query(&fixture.package)
+        .status(false, &signal)
+        .await
+        .unwrap();
+    assert!(!status.ready);
+    let prepare = fixture.start(store.clone(), signal.clone());
+    fixture.stage().await.resume.send(()).unwrap();
+    let restored = prepare.await.unwrap().unwrap();
+    assert!(restored.state_dir.is_dir());
+    assert!(
+        store
+            .query(&fixture.package)
+            .status(false, &signal)
+            .await
+            .unwrap()
+            .ready
+    );
+}
+
+#[tokio::test]
+async fn plugin_launcher_excludes_workspace_from_import_path() {
+    let mut fixture = StoreFixture::new();
+    fixture.package.bind_plugin(&"a".repeat(64));
+    let first = fixture.start(fixture.store(), ProcessSignal::new());
+    fixture.stage().await.resume.send(()).unwrap();
+    let prepared = first.await.unwrap().unwrap();
+    let spec = prepared.launch(fixture.root.path().to_owned());
+    assert_eq!(&spec.args[..4], ["-I", "-B", "-m", "fastmcp.cli"]);
 }

@@ -39,6 +39,10 @@ struct ManifestOnly {
 }
 
 impl PluginReader for ManifestOnly {
+    fn has_file(&self, relative: &Path) -> io::Result<bool> {
+        panic!("unexpected file lookup {relative:?}");
+    }
+
     fn file(&self, relative: &Path) -> io::Result<Option<Vec<u8>>> {
         assert_eq!(relative, Path::new("plugin.json"));
         self.reads.borrow_mut().push(relative.to_owned());
@@ -651,4 +655,50 @@ fn put_skill(package: &Path, directory: &str, fields: &str) {
         format!("---\n{fields}\n---\nbody\n"),
     )
     .unwrap();
+}
+
+#[test]
+fn managed_python_requires_unique_declared_contained_packages() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let manifest = serde_json::json!({
+        "$schema": MANIFEST_SCHEMA, "name": "cad",
+        "extensions": {"rustx": {"python": ["geometry", "missing", "../escape", "duplicate", "linked"]}}
+    });
+    fs::write(path.join("plugin.json"), manifest.to_string()).unwrap();
+    fs::write(
+        path.join("mcp.json"),
+        serde_json::json!({
+            "$schema": MCP_SCHEMA,
+            "mcpServers": {
+                "duplicate": {"type":"stdio", "command":"drawing"},
+                "forged": {"type":"managed-python"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for name in ["geometry", "duplicate", "implicit"] {
+        let package = path.join("tools").join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("server.py"),
+            "raise Exception('never execute on discovery')",
+        )
+        .unwrap();
+        fs::write(package.join("requirements.txt"), "").unwrap();
+    }
+    symlink("../..", path.join("tools/linked")).unwrap();
+    let loaded = descriptor(path);
+    assert_eq!(loaded.servers.len(), 2);
+    assert!(matches!(
+        loaded.servers[0].transport,
+        PluginMcpTransport::Stdio { .. }
+    ));
+    assert_eq!(loaded.servers[1].raw_server, "geometry");
+    assert!(matches!(
+        loaded.servers[1].transport,
+        PluginMcpTransport::ManagedPython
+    ));
+    assert_eq!(loaded.diagnostics.len(), 5);
 }

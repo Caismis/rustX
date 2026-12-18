@@ -2723,6 +2723,7 @@ fn check_stdio_generation<'a>(
             matches!(
                 binding.transport,
                 crate::tools::mcp::McpTransportConfig::Stdio { .. }
+                    | crate::tools::mcp::McpTransportConfig::PluginPython
                     | crate::tools::mcp::McpTransportConfig::ManagedPython { .. }
             )
         })
@@ -4987,7 +4988,7 @@ mod mcp_race_tests {
             other @ McpTransportConfig::StreamableHttp { .. } => {
                 panic!("the fixture binding is stdio: {other:?}")
             }
-            McpTransportConfig::ManagedPython { .. } => {
+            McpTransportConfig::PluginPython | McpTransportConfig::ManagedPython { .. } => {
                 unreachable!("configured fixture has no managed source")
             }
         };

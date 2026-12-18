@@ -19,7 +19,7 @@ export type QuickPolicy = { open: boolean; close: () => void; valid?: boolean };
 
 export function AvailabilityDetail({ source, scope, revision, family, name, tools, catalog, mcpCatalog, quick, definitionOwner = scope }: {
   source: SourceSettings; scope: SourceScope; revision?: string; family: 'mcp' | 'managed_python'; name: string;
-  tools?: readonly WorkflowToolChoice[]; catalog?: SourceCatalogRead; mcpCatalog?: McpCatalog; definitionOwner?: SourceScope; quick?: QuickPolicy;
+  tools?: readonly Pick<WorkflowToolChoice, 'name' | 'icons'>[]; catalog?: SourceCatalogRead; mcpCatalog?: McpCatalog; definitionOwner?: SourceScope; quick?: QuickPolicy;
 }) {
   const read = useMcpCatalog(mcpCatalog, scope, name, definitionOwner);
   if (revision === undefined) return <ConfigUnavailable />;
@@ -29,7 +29,7 @@ export function AvailabilityDetail({ source, scope, revision, family, name, tool
 
 function RootSourcePolicy({ source, scope, revision, id, definitionOwner, tools, catalog, quick, serverPage }: {
   source: SourceSettings; scope: SourceScope; revision: string; id: string; definitionOwner: SourceScope; quick?: QuickPolicy; serverPage: boolean;
-  tools?: readonly WorkflowToolChoice[]; catalog?: SourceCatalogRead;
+  tools?: readonly Pick<WorkflowToolChoice, 'name' | 'icons'>[]; catalog?: SourceCatalogRead;
 }) {
   const tx = useTranslation();
   const authoredSources = (scope === 'user' ? source.user : source.workspace)?.authored?.agent?.tools?.sources;

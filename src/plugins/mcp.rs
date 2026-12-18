@@ -24,6 +24,7 @@ impl fmt::Debug for PluginMcp {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PluginMcpTransport {
+    ManagedPython,
     Stdio {
         command: String,
         #[serde(default)]
@@ -117,6 +118,7 @@ pub(super) fn parse_servers(
 impl PluginMcpTransport {
     fn validate(&self) -> Result<(), &'static str> {
         match self {
+            Self::ManagedPython => Err("Declare Managed Python in extensions.rustx.python"),
             Self::Stdio {
                 command, env, cwd, ..
             } => {

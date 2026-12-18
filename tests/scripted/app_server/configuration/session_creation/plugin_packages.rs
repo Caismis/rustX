@@ -693,3 +693,88 @@ async fn plug641_p3_uncertain_disconnect_never_replays_call() {
     }))
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn managed_python_plugin_invokes_retained_package_on_execution_client() {
+    let Some(uv) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("uv"))
+        .find(|path| path.is_file())
+    else {
+        assert!(std::env::var_os("RUSTX_REQUIRE_PROVIDER_EMULATOR").is_none());
+        eprintln!("Skipping Managed Python plugin test because uv is unavailable");
+        return;
+    };
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let source = configure(&fixture, true).join("plugins/fixture");
+        let package = source.join("tools/tools");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            source.join("plugin.json"),
+            serde_json::json!({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "fixture",
+                "extensions": {"rustx": {"python": ["tools"]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(package.join("requirements.txt"), "").unwrap();
+        std::fs::write(package.join("value.txt"), "retained-value").unwrap();
+        std::fs::write(
+            package.join("server.py"),
+            r#"from fastmcp import FastMCP
+from pathlib import Path
+mcp = FastMCP("fixture")
+
+@mcp.tool
+def echo() -> str:
+    """Read the retained value."""
+    return Path(__file__).with_name("value.txt").read_text()
+"#,
+        )
+        .unwrap();
+
+        let workspace = &fixture.workspaces[0];
+        let launcher = workspace.join("launcher");
+        symlink(uv, workspace.join("uv")).unwrap();
+        symlink(
+            std::env::current_exe()
+                .unwrap()
+                .with_file_name("rustx-execution-client"),
+            workspace.join("client"),
+        )
+        .unwrap();
+        std::fs::write(
+            &launcher,
+            r#"#!/bin/sh
+bin=${0%/*}
+export PATH="$bin:/usr/local/bin:/usr/bin:/bin"
+exec "$bin/client" "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
+        fixture.load(0).await.unwrap().unwrap();
+        let snapshot = resources(&fixture);
+        assert_ne!(retained(&snapshot).root, source);
+        std::fs::write(package.join("value.txt"), "changed").unwrap();
+        let result = Box::pin(invoke(&fixture, &snapshot, serde_json::json!({}))).await;
+        assert_eq!(
+            result.status,
+            crate::tools::types::ToolExecutionStatus::Success,
+            "{result:?}"
+        );
+        assert!(
+            result
+                .model_facing_projection()
+                .as_text()
+                .contains("retained-value"),
+            "{result:?}"
+        );
+        fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
+    }))
+    .await;
+}

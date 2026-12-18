@@ -1289,6 +1289,15 @@ pub enum Method {
         grant: String,
         action: crate::mcp_oauth::OauthAction,
     },
+    #[serde(rename = "python/workbench")]
+    PythonWorkbench {
+        target: crate::local_runtime::configuration::settings::SourceTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution_session: Option<crate::local_runtime::session::SessionId>,
+        scope: rustx_execution_protocol::mcp::PythonSourceScope,
+        name: String,
+        action: rustx_execution_protocol::python::PythonAction,
+    },
     /// Finite configuration connectivity check; never an Agent connection.
     #[serde(rename = "mcp/probe")]
     McpProbe {
@@ -1674,6 +1683,7 @@ impl Method {
             | Self::InboundRemove { .. }
             | Self::InboundSteer { .. }
             | Self::TurnCancel { .. }
+            | Self::PythonWorkbench { .. }
             | Self::McpOauth { .. }
             | Self::SourcesWrite { .. }
             | Self::PluginRefresh(_)
@@ -2320,6 +2330,7 @@ pub enum MethodResult {
             >,
         >,
     },
+    PythonWorkbench {result: rustx_execution_protocol::python::PythonOutcome},
     McpOauth { result: crate::mcp_oauth::OauthResult },
     McpProbe {
         result: crate::local_runtime::mcp_probe::McpProbeResult,

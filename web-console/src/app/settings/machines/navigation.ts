@@ -34,7 +34,7 @@ export interface PageFocus {
   models: { kind: 'provider'; id: string } | { kind: 'model'; id: string; provider?: string };
   agent: never;
   tools: { kind: 'tool'; name: string };
-  extensions: { kind: 'extension'; family: 'managed_python'; name: string };
+  extensions: never;
   /** Connection is the client-owned sub-surface of Advanced; Auto Repair is
    * the owner's own automatic `rustx.toml` repair section (Issue #464). */
   advanced: { kind: 'connection' } | { kind: 'auto_repair' };
@@ -63,12 +63,11 @@ export function admitsPage(target: SettingsTarget, page: SettingsPage): boolean 
  * This is the whole secondary-navigation capability matrix, decided once:
  *
  * - Models focuses a Provider or a Model;
- * - Extensions focuses one extension resource;
  * - Advanced focuses Connection, and only for the User target — Connection is
  *   client-owned global configuration, and a Workspace is a constrained
  *   source-authoring surface that never exposes it;
  * - Advanced focuses Auto Repair for every owner: each source has its own;
- * - General, Agent and Tools & Permissions have no secondary focus.
+ * - General, Agent and Extensions have no secondary focus.
  *
  * A focus that belongs to another page is never this page's focus. */
 export function admitsFocus(target: SettingsTarget, page: SettingsPage, focus: SettingsFocus): boolean {
@@ -76,7 +75,6 @@ export function admitsFocus(target: SettingsTarget, page: SettingsPage, focus: S
   switch (focus.kind) {
     case 'provider': case 'model': return page === 'models';
     case 'tool': return page === 'tools';
-    case 'extension': return page === 'extensions' && focus.family === 'managed_python';
     case 'connection': return page === 'advanced' && target.kind === 'user';
     case 'auto_repair': return page === 'advanced';
   }
@@ -134,7 +132,7 @@ export interface SettingsNavigationContext {
   /** Internal section, always authorized by `target`. Shell owns visibility. */
   page: SettingsPage;
   /** The secondary focus of each primary page — a Provider, a Model, an
-   * extension resource, or the Advanced Connection sub-surface.
+   * tool, or the Advanced Connection sub-surface.
    *
    * Focus is kept per page rather than as one current value, so leaving a
    * detail for another page and coming back restores exactly the detail the

@@ -5792,3 +5792,100 @@ async fn mcp_oauth_edit_publishes_during_an_unrelated_refresh_on_the_same_stripe
     }))
     .await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn python_workbench_is_bound_to_the_live_workspace_and_saved_revision() {
+    use super::super::protocol::{call, initialize};
+    use crate::app_server::{
+        connection::AppServerConnection,
+        protocol::{Method, MethodResult},
+    };
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    use rustx_execution_protocol::{
+        mcp::PythonSourceScope,
+        python::{PythonAction as Action, PythonOutcome as Outcome},
+    };
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let workspace = fixture.workspaces[0].clone();
+        let endpoint = fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        let request = |action| Method::PythonWorkbench {
+            target: SourceTarget::Workspace {
+                directory: workspace.clone(),
+            },
+            scope: PythonSourceScope::Workspace,
+            execution_session: Some(fixture.sessions[0].id.clone()),
+            name: "sales".to_owned(),
+            action,
+        };
+        let files = std::collections::BTreeMap::from([
+            (
+                "server.py".to_owned(),
+                "from fastmcp import FastMCP\nmcp = FastMCP('sales')\n".to_owned(),
+            ),
+            ("requirements.txt".to_owned(), String::new()),
+        ]);
+        let MethodResult::PythonWorkbench {
+            result:
+                Outcome::Package {
+                    revision,
+                    files: stored,
+                },
+        } = call(
+            &connection,
+            1,
+            request(Action::Save {
+                files: files.clone(),
+                revision: None,
+            }),
+        )
+        .await
+        else {
+            panic!("save failed")
+        };
+        assert_eq!(stored, files);
+        let MethodResult::PythonWorkbench { result } =
+            call(&connection, 2, request(Action::Read)).await
+        else {
+            panic!("read failed")
+        };
+        assert_eq!(
+            result,
+            Outcome::Package {
+                files,
+                revision: revision.clone()
+            }
+        );
+        let source = workspace.join(".agents/tools/sales/server.py");
+        std::fs::write(&source, "raise RuntimeError('must not execute')").unwrap();
+        for (id, action) in [
+            (
+                3,
+                Action::Inspect {
+                    revision: revision.clone(),
+                    token: "test".into(),
+                },
+            ),
+            (4, Action::Delete { revision }),
+        ] {
+            let MethodResult::PythonWorkbench {
+                result: Outcome::Error { message },
+            } = call(&connection, id, request(action)).await
+            else {
+                panic!("stale action accepted")
+            };
+            assert!(message.contains("changed"), "{message}");
+        }
+        assert!(source.exists());
+        endpoint.settle().await.unwrap();
+        fixture.close().await;
+    }))
+    .await;
+}

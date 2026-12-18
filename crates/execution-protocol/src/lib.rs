@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod mcp_environment;
 pub mod output_name;
 pub mod process;
+pub mod python;
 pub mod save;
 mod seconds;
 pub use seconds::Seconds;

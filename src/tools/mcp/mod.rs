@@ -309,6 +309,8 @@ pub enum McpTransportConfig {
         /// Explicit child environment.
         environment: BTreeMap<String, String>,
     },
+    /// A Managed Python server from the retained plugin binding.
+    PluginPython,
     /// A synthesized Managed Python connection rooted in an exact Client capture.
     ManagedPython {
         /// Frozen source identity of the original Session and generation.
@@ -371,6 +373,7 @@ impl std::fmt::Debug for McpTransportConfig {
                 .field("cwd", cwd)
                 .field("environment_keys", &environment.keys().collect::<Vec<_>>())
                 .finish(),
+            Self::PluginPython => formatter.write_str("PluginPython"),
             Self::ManagedPython { source } => formatter
                 .debug_tuple("ManagedPython")
                 .field(source)
@@ -462,6 +465,7 @@ impl McpServerBinding {
         policy: &crate::local_runtime::plugin_resources::PluginMcpPolicy,
     ) -> Self {
         let transport = match transport {
+            crate::plugins::PluginMcpTransport::ManagedPython => McpTransportConfig::PluginPython,
             crate::plugins::PluginMcpTransport::Stdio {
                 command,
                 args,
@@ -521,7 +525,9 @@ impl McpServerBinding {
                         .map(|value| crate::model::catalog::ResolvedCredential::new(value.clone())),
                 );
             }
-            McpTransportConfig::Stdio { .. } | McpTransportConfig::ManagedPython { .. } => (),
+            McpTransportConfig::Stdio { .. }
+            | McpTransportConfig::PluginPython
+            | McpTransportConfig::ManagedPython { .. } => (),
             McpTransportConfig::StreamableHttp { headers, .. } => {
                 let mut header = |name: &str, value: &str| {
                     values.push(crate::model::catalog::ResolvedCredential::new(value));

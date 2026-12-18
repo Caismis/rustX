@@ -21,8 +21,14 @@ block:
   nodes: {start: {type: start}, done: {type: return, outputs: []}}
   edges: [{from: start, to: done}]
 `);
+  if (url) {
+    const python = join(directory, 'tools/geometry');
+    mkdirSync(python, { recursive: true });
+    writeFileSync(join(python, 'server.py'), 'from fastmcp import FastMCP\nmcp = FastMCP("geometry")\n');
+    writeFileSync(join(python, 'requirements.txt'), '');
+  }
   writeFileSync(join(directory, 'plugin.json'), JSON.stringify({
-    extensions: { rustx: { agents: ['reviewer'], workflows: ['release'], hooks: ['ready'], icon: 'lucide:pen-tool', category: 'Design' } },
+    extensions: { rustx: { python: url ? ['geometry'] : [], agents: ['reviewer'], workflows: ['release'], hooks: ['ready'], icon: 'lucide:pen-tool', category: 'Design' } },
     $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: identity, version: '1.0.0', description: 'Inspect drawings',
   }));
   if (url) writeFileSync(join(directory, 'mcp.json'), JSON.stringify({
@@ -109,6 +115,15 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByText('Disabled', { exact: true })).toBeVisible();
     await button(plugins, 'Enable globally').click();
     await expect(plugins.getByText('Enabled', { exact: true })).toBeVisible();
+    const geometry = plugins.getByRole('switch', { name: 'geometry', exact: true });
+    await expect(plugins.getByText('Managed Python', { exact: true })).toBeVisible();
+    await expect(geometry).toBeEnabled();
+    if (!await geometry.isChecked()) {
+      await geometry.click();
+      await expect(geometry).toBeChecked();
+    }
+    await geometry.click();
+    await expect(geometry).not.toBeChecked();
     const reviewer = plugins.getByRole('switch', { name: 'reviewer' });
     await expect(reviewer).toBeChecked();
     await reviewer.click();
@@ -117,7 +132,7 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     await expect(plugins.getByRole('switch', { name: 'ready' })).toBeVisible();
     await expect(plugins.getByText('Component errors', { exact: true })).toBeVisible();
     await button(plugins, 'drawing').click();
-    await expect(plugins.getByText('MCP not prepared', { exact: true })).toBeVisible();
+    await expect(plugins.getByRole('listitem', { name: 'drawing', exact: true }).getByText('MCP not prepared', { exact: true })).toBeVisible();
     const exposure = 'Root Agent exposure for plugin:cad:drawing';
     await choose(plugins, exposure, 'Code Mode');
     await expect(plugins.getByRole('combobox', { name: exposure })).toHaveAttribute('data-value', 'code_mode');
@@ -162,10 +177,12 @@ test('Agent Plugins follow Global, Workspace and Session authority through the b
     const mcpServers = await openResourceModule(page, 'mcp', 'Global');
     const serverCard = mcpServers.getByRole('listitem', { name: 'plugin:cad:drawing', exact: true });
     await expect(serverCard).toHaveCount(0);
+    await expect(mcpServers.getByText('plugin:cad:geometry', { exact: true })).toHaveCount(0);
     await openResourceModule(page, 'skills', 'Workspace A');
     await expect(skillCard).toHaveCount(0);
     await openResourceModule(page, 'mcp', 'Workspace A');
     await expect(serverCard).toHaveCount(0);
+    await expect(mcpServers.getByText('plugin:cad:geometry', { exact: true })).toHaveCount(0);
 
     await openResourceModule(page, 'plugins', 'Workspace A');
     await button(plugins, 'cad').click();

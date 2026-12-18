@@ -895,8 +895,9 @@ exec '{}' --offline "$@"
                 assert_eq!(std::fs::read_to_string(&builds).unwrap(), "lock\nsync\n");
                 let installed = std::fs::read_dir(&packages).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
                 let [package] = installed.as_slice() else { panic!("one published Environment: {installed:?}") };
-                let metadata = package.metadata().unwrap();
-                let identity = (package.path(), metadata.dev(), metadata.ino());
+                let generation = current_python_generation(&package.path());
+                let metadata = generation.metadata().unwrap();
+                let identity = (generation, metadata.dev(), metadata.ino());
                 if let Some(original) = &first_install {
                     assert_eq!(&identity, original, "the new process reused the original published Environment");
                 } else {
@@ -913,6 +914,13 @@ exec '{}' --offline "$@"
         }
     })
     .await;
+}
+
+#[cfg(feature = "mcp-fixture")]
+fn current_python_generation(package: &std::path::Path) -> std::path::PathBuf {
+    let current: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("current")).unwrap()).unwrap();
+    package.join(current["generation"].as_str().unwrap())
 }
 
 #[cfg(all(target_os = "linux", feature = "mcp-fixture"))]
@@ -1051,7 +1059,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
             .partition(|entry| entry.file_name().to_string_lossy().starts_with(".rustx-domain-stage-"));
         assert_eq!(staging.len(), usize::from(!isolated_mount));
         let [installed]: [std::fs::DirEntry; 1] = installed.try_into().unwrap();
-        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(installed.path().join("manifest.json")).unwrap()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(current_python_generation(&installed.path()).join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["fastmcp"], "4.0.3");
         assert_eq!(manifest["package"], "echo");
         assert!(!fixture.root.path().join("home/.local/share/rustx/environments/python-tools").exists());

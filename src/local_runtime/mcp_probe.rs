@@ -735,6 +735,7 @@ pub(super) fn capture_plugin(
                         matches!(
                             server.transport,
                             crate::plugins::PluginMcpTransport::Stdio { .. }
+                                | crate::plugins::PluginMcpTransport::ManagedPython
                         ),
                         super::plugin_management::plugin_probe_revision(
                             &plugin.provenance,

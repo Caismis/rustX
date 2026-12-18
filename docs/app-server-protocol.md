@@ -1818,6 +1818,24 @@ browsing uses its Session with `skills/list` (which returns `authority` as
 available without a Server Workspace authoring projection. User authoring remains
 source-scoped.
 
+The Python workbench uses `python/workbench` with a Workspace `target`, an
+optional live `execution_session`, a Client `scope` of `user` or `workspace`,
+a package `name` and a tagged `action`. The selected Workspace identifies the
+Execution Client even for User packages. A missing Client makes the request
+unavailable. Plugin tools stay in the plugin catalog.
+
+* `list` reads names. `read` returns the editable files and their revision.
+  `save` with a null revision creates a package. Updates and `delete` require
+  the last revision. A changed package must be read again before editing.
+* `status` reads dependency and environment metadata. Set `measure` to request
+  disk usage. `prepare` installs dependencies on demand, `rebuild` constructs
+  a replacement, and `clean` removes unused versions.
+* `inspect` and `run` require the reviewed revision. Both execute Python on
+  the Client. The first returns function names, descriptions and argument
+  schemas. The second takes a tool name and arguments and returns its result.
+  A request token identifies one in-flight operation on the connection for
+  `cancel`. The Client supervises each trial with a 30-second execution limit.
+
 `mcp/probe` accepts `target`, `id`, and `expected_revision`. It checks exactly
 that authored MCP source using native credentials and the source's working
 directory. It returns `mcp_probe` with `id`, `revision`, and `outcome`:

@@ -13,7 +13,6 @@ const configPages = ['Models', 'Agent', 'Tools & Permissions', 'Advanced'] as co
 const writes = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourceWrite').map(([op]) => op as Extract<Request1, { method: 'configuration/sourceWrite' }>);
 const sourcesReads = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.filter(([op]) => op.method === 'configuration/sourcesRead');
 const open=(page:string)=>{showSettings();fireEvent.click(screen.getByRole('tab',{name:page}));};
-const filter = (family: string) => fireEvent.click(screen.getByRole('tab', { name: family }));
 const forms = () => screen.queryAllByRole('form').map(form => form.getAttribute('aria-label'));
 const MALFORMED = 'invalid rustx.toml; source was not loaded';
 
@@ -48,7 +47,6 @@ async function assertRepairIsTheOnlyConfigMutation(s: ReturnType<typeof cfg3Clie
     expect(screen.queryByRole('button', { name: /^(Add|Edit|Override|Author|Use global default|Remove) |^Save (?!Repair invalid source$|instructions$)/ })).toBeNull();
   }
   open('Extensions');
-  filter('Built-in');
   expect(screen.getByText(/Fix the configuration file to edit these settings/)).toBeTruthy();
   expect(forms()).toEqual([]);
   open('Advanced');

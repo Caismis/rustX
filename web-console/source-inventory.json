@@ -2078,7 +2078,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "945a8854f4e9263230ed4e1bbcf09af5c472e30d0e0f9472e5b56ceee646e7cb"
+      "local_sha256": "448eb8a2af3024972eb383bb88c4128bf229fb22b36a358c2341bd7f3f6abbdb"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2425,63 +2425,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "43ed44c37438630c66f824a03668aff8990eeaa242e612c87a856a7139d42766"
-    },
-    {
-      "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
-      "destination": "web-console/src/app/settings/extensions/ExtensionDetail.tsx",
-      "treatment": "adapted scope-bound disclosure cards, independent authored drafts, provenance and runtime facts; native Rust owns semantics; WEB-10 represents an unauthored command as null so a new HTTP draft has no stdio command WEB-RESET-03: native inert MCP list/detail cards, structured exact arrays, retained native credential redaction and whole definition CAS. infer native MCP transport for display without rewriting authored intent Inherited MCP identities are enumerated from the native resource inventory, which names each identity's winning scope; no browser catalog merge. #392: moved into the Extensions resource detail; MCP and named-Agent definitions and root availability are separate units with separate outcomes, and resource kinds without an authoring API show inventory/diagnostics/selection only. #392 repair: extension focus is typed by the Extensions page from the navigation domain. #393: native diagnostics and alerts share the error vocabulary. Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. UI optimization: complete MCP creation fields, optional environment-reference disclosure, shared save admission and cancel actions; native source ownership unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ream baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. Independent resource modules: MCP/Agent authoring and permission forms extracted to src/app/resources; this Settings detail now contains only managed Python inventory and grants. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
-      "upstream_sha256": "0437a264aa8a9806fabc5f3691420a01d379782a20417fb5a3abe9defba0a174",
-      "retained_dependencies": [
-        "../../../../../protocol/app-server/v99",
-        "../../../locale/react",
-        "../../../presentation/settings/SettingsPageShell",
-        "../../../presentation/settings/settingsContentCss",
-        "../../resources/shared/inventory",
-        "../SettingsFeedback",
-        "../machines/navigation",
-        "@/components/ui/button"
-      ],
-      "excluded_dependencies": [
-        "Cordis and dynamic plugin runtime",
-        "Harness Settings schema and source resolver",
-        "Harness backend credential and MCP authority"
-      ],
-      "license": "MIT; Copyright (c) 2026 DeepSeek",
-      "additional_sources": [
-        {
-          "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.module.css",
-          "upstream_sha256": "fcde749f0cc6dba596f52875501d0872d019d558f7ee76b52aafbc813aebad17",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/PluginCard.tsx",
-          "upstream_sha256": "c70e35e3434b661d5e3ee41de45738a73aed6df6728104e2f97264a72ad6fc0b",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/PluginCard.module.css",
-          "upstream_sha256": "69205cfd07b6d2682ad2a7d6e1dc2c84f109adfdb7c406041a83d488f72623f2",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/card-form.ts",
-          "upstream_sha256": "2ca81b1339a4ab4a51399179c1b26eb40382017cd7f92939f759269fa92f2c89",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/fields.tsx",
-          "upstream_sha256": "a1d68a227d2f8bfa4e58c49dd6a1ea78f9000c7bcc9698ebc2188b1cc2d04092",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        },
-        {
-          "upstream": "packages/client/ui-settings-plugins/src/client/fields.module.css",
-          "upstream_sha256": "4992001b68c2f2974fb57253f2ad62474b7330320139df4e5d446a5404856654",
-          "treatment": "inspected presentation pattern; rewritten for native Rust Settings"
-        }
-      ],
-      "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "f1084bd1adede6924ffc6b5314fcd78ef8aa4e6440471c82e6c543f4b761bc3a"
+      "local_sha256": "8c536d9db65ae3c4413fc532b914741e4f819f156fa6a874399c69069ca27e83"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",

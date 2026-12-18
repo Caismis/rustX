@@ -189,6 +189,7 @@ pub struct AppServerConnection {
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
     resource_upload: Arc<Mutex<resource_upload::Slot>>,
+    python_jobs: Arc<Mutex<BTreeMap<String, tokio_util::sync::CancellationToken>>>,
     oauth: Arc<crate::mcp_oauth::Login>,
     workflow_documents: Arc<super::workflow_documents::WorkflowDocuments>,
     pub(super) service_events: Arc<super::service_events::Events>,
@@ -352,6 +353,7 @@ impl AppServerConnection {
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
             resource_upload: Arc::default(),
+            python_jobs: Arc::default(),
             oauth: Arc::default(),
             workflow_documents: Arc::new(
                 super::workflow_documents::WorkflowDocuments::for_manager(host.manager().clone()),

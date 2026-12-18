@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod catalog;
+mod environment;
+use environment::PackageStore;
 mod requirements;
 
 pub(crate) use catalog::{Catalog, SourceCleanup};
@@ -30,7 +32,7 @@ const UV_CACHE_DIRECTORY: &str = "uv-cache";
 const SOURCE_DIRECTORY: &str = "source";
 const VENV_DIRECTORY: &str = "venv";
 const MANIFEST_FILE: &str = "manifest.json";
-const MANIFEST_FORMAT: &str = "rustx-managed-python-package-v1";
+const MANIFEST_FORMAT: &str = "rustx-managed-python-package-v2";
 /// Finite deadline of one managed-Python runtime identity probe.
 const PYTHON_TOOL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 /// Finite deadline of one managed-Python uv lock or materialization command.
@@ -54,6 +56,7 @@ pub(crate) enum PythonToolError {
 #[derive(Debug, Clone)]
 pub(crate) struct PythonToolPackage {
     name: String,
+    store_key: String,
     root: PathBuf,
     files: Vec<PathBuf>,
     source: Arc<PythonSource>,
@@ -235,6 +238,7 @@ fn scan_package(
     )?;
     let frozen = source.map(|source| PythonToolPackage {
         name: name.to_owned(),
+        store_key: environment::standalone_key(root, name),
         root: root.to_path_buf(),
         files,
         source: Arc::new(source),
@@ -548,26 +552,16 @@ fn source_digest(
     Ok(format!("sha256:{}", hex_digest(&hash.finalize())))
 }
 
-/// The full preparation fingerprint: the package identity (the synthesized
-/// `python:<folder>` MCP server identity), the source bytes (including
-/// `requirements.txt`), the probed interpreter and uv identities, the
-/// managed `FastMCP` pin, and the platform. No timestamps, no host paths.
-///
-/// The package identity is a first-class input (Issue #174 invariant):
-/// «different Python package identities always have different prepared
-/// environment identities, even when every user-authored source byte is
-/// identical». Two distinct folders must never collapse into one prepared
-/// environment merely because their bytes happen to match — cross-package
-/// environment deduplication is explicitly out of scope. The folder name
-/// (not the absolute path) is the identity, so relocating the workspace
-/// never changes a package's logical identity.
+/// Dependencies are local to a logical package. Frozen server sources have
+/// separate identities so editing them does not reinstall dependencies.
 fn package_fingerprint(
     package: &PythonToolPackage,
     python_identity: &str,
     uv_identity: &str,
 ) -> String {
     package_fingerprint_with(
-        package,
+        &package.name,
+        &package.requirements,
         python_identity,
         uv_identity,
         MANAGED_FASTMCP_VERSION,
@@ -575,18 +569,21 @@ fn package_fingerprint(
 }
 
 fn package_fingerprint_with(
-    package: &PythonToolPackage,
+    name: &str,
+    requirements: &[String],
     python_identity: &str,
     uv_identity: &str,
     fastmcp_version: &str,
 ) -> String {
     let mut canonical = Vec::new();
-    canonical.extend_from_slice(b"rustx:managed-python-package:v2\0");
+    canonical.extend_from_slice(b"rustx:managed-python-package:v3\0");
     append_bytes(
         &mut canonical,
-        format!("{MANAGED_MCP_NAMESPACE}{}", package.name).as_bytes(),
+        format!("{MANAGED_MCP_NAMESPACE}{name}").as_bytes(),
     );
-    append_bytes(&mut canonical, package.source_digest.as_bytes());
+    for line in requirements {
+        append_bytes(&mut canonical, line.as_bytes());
+    }
     append_bytes(&mut canonical, python_identity.as_bytes());
     append_bytes(&mut canonical, uv_identity.as_bytes());
     append_bytes(&mut canonical, fastmcp_version.as_bytes());
@@ -646,7 +643,7 @@ fn bounded_output(bytes: &[u8]) -> String {
 /// Authoritative identity fields — verified verbatim by
 /// [`read_prepared_state`] against the live discovery and the probed
 /// runtime identities: `format`, `fingerprint`, `package`, `entrypoint`,
-/// `fastmcp`, `python`, `uv`, `os`, `arch`, `source_digest`. `origin` is
+/// `fastmcp`, `python`, `uv`, `os`, `arch`. `origin` is
 /// deliberately non-authoritative: it records which workspace folder the
 /// frozen source was read from for diagnostics only, and reuse must not
 /// depend on it (relocating the workspace must not invalidate an
@@ -665,7 +662,6 @@ struct PreparedManifest {
     uv: String,
     os: String,
     arch: String,
-    source_digest: String,
 }
 
 #[derive(Debug)]
@@ -849,12 +845,31 @@ impl PythonToolStore {
         package: &PythonToolPackage,
         cancellation: &ProcessSignal,
     ) -> Result<PreparedPythonPackage, PythonToolError> {
+        self.prepare(package, cancellation, false).await
+    }
+
+    pub(crate) async fn rebuild(
+        &self,
+        package: &PythonToolPackage,
+        cancellation: &ProcessSignal,
+    ) -> Result<PreparedPythonPackage, PythonToolError> {
+        self.prepare(package, cancellation, true).await
+    }
+
+    async fn prepare(
+        &self,
+        package: &PythonToolPackage,
+        cancellation: &ProcessSignal,
+        rebuild: bool,
+    ) -> Result<PreparedPythonPackage, PythonToolError> {
         self.settle_pending_cleanup().await?;
         let (python_identity, uv_identity) =
             probe_runtime_identity(&self.inner, cancellation).await?;
         let fingerprint = package_fingerprint(package, &python_identity, &uv_identity);
-        let state_dir = self.inner.root.join(PACKAGES_DIRECTORY).join(&fingerprint);
-        let key = fingerprint.clone();
+        let key = format!(
+            "{}:{fingerprint}:{}:{rebuild}",
+            package.store_key, package.source_digest
+        );
         let (state, owner) = {
             let mut builds = self.inner.in_flight.lock().expect("Python build lock");
             if let Some(state) = builds.get(&key) {
@@ -877,52 +892,23 @@ impl PythonToolStore {
             };
             let inner = self.inner.clone();
             let package = package.clone();
-            let build_fingerprint = fingerprint.clone();
-            let build_dir = state_dir.clone();
-            let build_cancellation = cancellation.clone();
+            let signal = cancellation.clone();
             std::mem::drop(tokio::spawn(async move {
                 let mut owner_guard = owner_guard;
-                let verification = (
-                    build_dir.clone(),
-                    package.clone(),
-                    build_fingerprint.clone(),
-                    python_identity.clone(),
-                    uv_identity.clone(),
-                    inner.python_binary.clone(),
-                    build_cancellation.clone(),
-                );
-                let verified = tokio::task::spawn_blocking(move || {
-                    let (directory, package, fingerprint, python, uv, interpreter, signal) =
-                        verification;
-                    read_prepared_state(
-                        &directory,
-                        &package,
-                        &fingerprint,
-                        &python,
-                        &uv,
-                        &interpreter,
-                        &signal,
-                    )
-                })
-                .await
-                .map_err(io_error)
-                .and_then(|outcome| outcome);
-                let result = match verified {
-                    Ok(Some(prepared)) => Ok(prepared),
-                    Ok(None) => {
-                        materialize_package(
+                let result = async {
+                    let store = PackageStore::lock(&inner, &package, &signal).await?;
+                    store
+                        .prepare(
                             &inner,
                             &package,
-                            &build_dir,
-                            &build_fingerprint,
                             &python_identity,
                             &uv_identity,
-                            &build_cancellation,
+                            &signal,
+                            rebuild,
                         )
                         .await
-                    }
-                    Err(error) => Err(error),
-                };
+                }
+                .await;
                 owner_guard.finish(result);
             }));
         }
@@ -932,10 +918,11 @@ impl PythonToolStore {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct PreparedPythonPackage {
-    fingerprint: String,
     state_dir: PathBuf,
+    source_root: PathBuf,
+    _lease: Arc<File>,
 }
 
 impl PreparedPythonPackage {
@@ -943,10 +930,13 @@ impl PreparedPythonPackage {
         &self,
         cwd: PathBuf,
     ) -> rustx_process_supervisor::interactive_process::InteractiveProcessSpec {
-        let server = self.state_dir.join(SOURCE_DIRECTORY).join(SERVER_FILE);
+        let server = self.source_root.join(SERVER_FILE);
         rustx_process_supervisor::interactive_process::InteractiveProcessSpec {
             program: venv_python(&self.state_dir),
             args: vec![
+                // Never resolve the launcher from the session's working directory.
+                "-I".into(),
+                "-B".into(),
                 "-m".into(),
                 "fastmcp.cli".into(),
                 "run".into(),
@@ -959,7 +949,6 @@ impl PreparedPythonPackage {
                 ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
                 ("FASTMCP_SHOW_SERVER_BANNER".into(), "false".into()),
                 ("FASTMCP_CHECK_FOR_UPDATES".into(), "off".into()),
-                ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
             ],
         }
     }
@@ -982,6 +971,35 @@ fn read_prepared_state(
     interpreter: &Path,
     cancellation: &ProcessSignal,
 ) -> Result<Option<PreparedPythonPackage>, PythonToolError> {
+    if !verify_environment(
+        state_dir,
+        &package.name,
+        fingerprint,
+        python_identity,
+        uv_identity,
+        interpreter,
+        cancellation,
+    )? {
+        return Ok(None);
+    }
+    let lease = File::open(state_dir).map_err(io_error)?;
+    lease.try_lock_shared().map_err(io_error)?;
+    Ok(Some(PreparedPythonPackage {
+        state_dir: state_dir.to_path_buf(),
+        source_root: snapshot_path(state_dir, package),
+        _lease: Arc::new(lease),
+    }))
+}
+
+fn verify_environment(
+    state_dir: &Path,
+    name: &str,
+    fingerprint: &str,
+    python_identity: &str,
+    uv_identity: &str,
+    interpreter: &Path,
+    cancellation: &ProcessSignal,
+) -> Result<bool, PythonToolError> {
     match state_dir.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => {
@@ -989,7 +1007,7 @@ fn read_prepared_state(
                 "published Python state must be a directory".into(),
             ));
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(io_error(error)),
     }
     let manifest_path = state_dir.join(MANIFEST_FILE);
@@ -1004,7 +1022,7 @@ fn read_prepared_state(
     })?;
     let valid = manifest.format == MANIFEST_FORMAT
         && manifest.fingerprint == fingerprint
-        && manifest.package == package.name
+        && manifest.package == name
         && manifest.entrypoint == ENTRYPOINT
         && manifest.fastmcp == MANAGED_FASTMCP_VERSION
         && manifest.python == python_identity
@@ -1018,21 +1036,7 @@ fn read_prepared_state(
              fastmcp={MANAGED_FASTMCP_VERSION}, python={python_identity:?}, \
              uv={uv_identity:?})",
             state_dir.display(),
-            package.name
-        )));
-    }
-    let source_root = state_dir.join(SOURCE_DIRECTORY);
-    let (files, _) = collect_files(&source_root, cancellation)?;
-    if source_digest(&source_root, &files, cancellation)? != manifest.source_digest {
-        return Err(PythonToolError::Storage(format!(
-            "prepared state source {} does not hash back to its manifest",
-            source_root.display()
-        )));
-    }
-    if package.source_digest != manifest.source_digest {
-        return Err(PythonToolError::Storage(format!(
-            "prepared state {} source digest does not match the discovered package",
-            state_dir.display()
+            name
         )));
     }
     let program = venv_python(state_dir);
@@ -1045,10 +1049,7 @@ fn read_prepared_state(
             state_dir.display()
         )));
     }
-    Ok(Some(PreparedPythonPackage {
-        fingerprint: fingerprint.to_owned(),
-        state_dir: state_dir.to_path_buf(),
-    }))
+    Ok(true)
 }
 
 async fn probe_runtime_identity(
@@ -1229,10 +1230,10 @@ async fn materialize_package(
             let manifest = result?;
             check_cancelled(&cancellation).map_err(io_error)?;
             std::fs::write(staging.join(MANIFEST_FILE), serde_json::to_vec(&manifest).map_err(io_error)?).map_err(io_error)?;
-            read_prepared_state(&staging, &package, &fingerprint, &python_identity, &uv_identity, &interpreter, &cancellation)?
+            let mut prepared = read_prepared_state(&staging, &package, &fingerprint, &python_identity, &uv_identity, &interpreter, &cancellation)?
                 .ok_or_else(|| PythonToolError::Storage("Python staging did not materialize".into()))?;
             let staging_name = staging.file_name().expect("exclusive staging name");
-            let destination_name = destination.file_name().expect("fingerprint name");
+            let destination_name = destination.file_name().expect("generation name");
             directory.verify().map_err(io_error)?;
             staging_directory.verify().map_err(io_error)?;
             let rename = cancellation.with_active(|| {
@@ -1245,12 +1246,11 @@ async fn materialize_package(
                 )
             });
             match rename.ok_or_else(|| PythonToolError::Environment("Python preparation was cancelled before publication".into()))? {
-                Ok(()) => Ok(PreparedPythonPackage {
-                    fingerprint: fingerprint.clone(),
-                    state_dir: destination.clone(),
-                }),
-                Err(rustix::io::Errno::EXIST) => read_prepared_state(&destination, &package, &fingerprint, &python_identity, &uv_identity, &interpreter, &cancellation)?
-                    .ok_or_else(|| PythonToolError::Storage("concurrent Python publication disappeared".into())),
+                Ok(()) => {
+                    prepared.source_root = snapshot_path(&destination, &package);
+                    prepared.state_dir = destination;
+                    Ok(prepared)
+                },
                 Err(error) => Err(io_error(error)),
             }
         })();
@@ -1272,6 +1272,10 @@ async fn materialize_package(
             .insert(path);
     }
     result
+}
+
+fn snapshot_path(state: &Path, package: &PythonToolPackage) -> PathBuf {
+    state.join(SOURCE_DIRECTORY).join(&package.source_digest)
 }
 
 async fn stage_source(
@@ -1311,8 +1315,6 @@ async fn stage_and_build(
     uv_identity: &str,
     cancellation: &ProcessSignal,
 ) -> Result<PreparedManifest, PythonToolError> {
-    let source_root = staging.join(SOURCE_DIRECTORY);
-    stage_source(package, &source_root, cancellation).await?;
     std::fs::write(
         staging.join("pyproject.toml"),
         generated_pyproject(package, python_identity),
@@ -1391,6 +1393,8 @@ async fn stage_and_build(
             )));
         }
     }
+    let source_root = snapshot_path(staging, package);
+    stage_source(package, &source_root, cancellation).await?;
     Ok(PreparedManifest {
         format: MANIFEST_FORMAT.to_owned(),
         fingerprint: fingerprint.to_owned(),
@@ -1402,7 +1406,6 @@ async fn stage_and_build(
         uv: uv_identity.to_owned(),
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
-        source_digest: package.source_digest.clone(),
     })
 }
 
@@ -1434,6 +1437,10 @@ fn preparation_environment(home: &Path) -> Vec<(String, String)> {
 }
 
 fn private_store_path(root: &Path, workspace: &Path) -> Result<PathBuf, PythonToolError> {
+    store_path(root, workspace, true)
+}
+
+fn store_path(root: &Path, workspace: &Path, create: bool) -> Result<PathBuf, PythonToolError> {
     use std::os::unix::fs::DirBuilderExt as _;
     let workspace = workspace.canonicalize().map_err(io_error)?;
     let scratch = std::env::var_os("TMPDIR")
@@ -1469,11 +1476,15 @@ fn private_store_path(root: &Path, workspace: &Path) -> Result<PathBuf, PythonTo
         Ok(())
     };
     check_overlap(&resolved)?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&resolved)
-        .map_err(io_error)?;
+    if create {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&resolved)
+            .map_err(io_error)?;
+    } else if !resolved.try_exists().map_err(io_error)? {
+        return Ok(resolved);
+    }
     let resolved = resolved.canonicalize().map_err(io_error)?;
     check_overlap(&resolved)?;
     let metadata = resolved.metadata().map_err(io_error)?;
@@ -1639,7 +1650,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_store_identity_ignores_origin_and_permissions_but_keeps_runtime_and_source() {
+    fn environment_identity_tracks_dependencies_and_runtime_independently_of_source() {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         authored(left.path());
@@ -1679,14 +1690,14 @@ mod tests {
         );
         assert_ne!(
             identity,
-            package_fingerprint_with(&original, python, uv, "4.0.4")
+            package_fingerprint_with(&original.name, &original.requirements, python, uv, "4.0.4")
         );
         std::fs::rename(
             right.path().join("common.py"),
             right.path().join("extra.py"),
         )
         .unwrap();
-        assert_ne!(
+        assert_eq!(
             identity,
             package_fingerprint(&source(right.path(), "analytics").0, python, uv)
         );
@@ -1696,11 +1707,15 @@ mod tests {
         )
         .unwrap();
         std::fs::write(right.path().join(REQUIREMENTS_FILE), b"# different bytes\n").unwrap();
+        assert_eq!(
+            identity,
+            package_fingerprint(&source(right.path(), "analytics").0, python, uv)
+        );
+        std::fs::write(right.path().join(REQUIREMENTS_FILE), b"httpx>=0.25\n").unwrap();
         assert_ne!(
             identity,
             package_fingerprint(&source(right.path(), "analytics").0, python, uv)
         );
-        assert_eq!(identity, package_fingerprint(&original, python, uv));
     }
 
     #[test]
@@ -1724,7 +1739,7 @@ mod tests {
                 &ProcessSignal::new(),
             )
         };
-        assert_eq!(inspect().unwrap(), None);
+        assert!(inspect().unwrap().is_none());
         let target = root.path().join("missing");
         std::os::unix::fs::symlink(&target, &published).unwrap();
         assert!(matches!(inspect(), Err(PythonToolError::Storage(_))));

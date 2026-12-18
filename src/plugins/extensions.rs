@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, path::Path};
 pub(crate) struct Declarations {
     pub(crate) category: Option<String>,
     pub(crate) icon: Option<String>,
+    pub(super) python: BTreeSet<String>,
     agents: BTreeSet<String>,
     workflows: BTreeSet<String>,
     hooks: BTreeSet<String>,

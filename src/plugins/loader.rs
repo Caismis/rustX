@@ -8,6 +8,7 @@ const SKILLS_PATH: &str = "skills";
 const SKILL_MARKER: &str = "SKILL.md";
 
 pub(super) trait PluginReader {
+    fn has_file(&self, relative: &Path) -> io::Result<bool>;
     fn file(&self, relative: &Path) -> io::Result<Option<Vec<u8>>>;
     fn directories(&self, relative: &Path) -> io::Result<Option<Vec<String>>>;
     fn frontmatter(&self, relative: &Path) -> io::Result<Option<Vec<u8>>>;
@@ -91,7 +92,7 @@ pub(super) fn load_descriptor(
     mut diagnostics: Vec<PluginDiagnostic>,
 ) -> PluginDescriptor {
     let skills = read_skills(reader, &mut diagnostics);
-    let servers = match reader.file(Path::new(MCP_PATH)) {
+    let mut servers = match reader.file(Path::new(MCP_PATH)) {
         Ok(Some(bytes)) => parse_servers(&bytes, &mut diagnostics),
         Ok(None) => Vec::new(),
         Err(error) => {
@@ -104,6 +105,41 @@ pub(super) fn load_descriptor(
             Vec::new()
         }
     };
+    for name in &manifest.rustx.python {
+        if crate::tools::python::validate_identifier(name).is_err()
+            || servers.iter().any(|server| server.raw_server == *name)
+            || !["server.py", "requirements.txt"].iter().all(|file| {
+                matches!(
+                    reader.has_file(&Path::new("tools").join(name).join(file)),
+                    Ok(true)
+                )
+            })
+        {
+            diagnostics.push(PluginDiagnostic::new(
+                PluginBoundary::Server { raw_server: name.chars().take(128).collect() },
+                PluginDiagnosticCode::Invalid,
+                MANIFEST_PATH,
+                "Expected a unique Python package name and tools/<name>/{server.py,requirements.txt}",
+            ).at_field("extensions.rustx.python"));
+            continue;
+        }
+        let permissions = Path::new("tools").join(name).join("permissions.toml");
+        if matches!(reader.has_file(&permissions), Ok(true)) {
+            diagnostics.push(PluginDiagnostic::new(
+                PluginBoundary::Server {
+                    raw_server: name.clone(),
+                },
+                PluginDiagnosticCode::Invalid,
+                permissions.display().to_string(),
+                "Remove permissions.toml and configure approval rules in Plugins",
+            ));
+            continue;
+        }
+        servers.push(PluginMcp {
+            raw_server: name.clone(),
+            transport: super::PluginMcpTransport::ManagedPython,
+        });
+    }
     PluginDescriptor {
         resources: super::extensions::read(reader, &manifest, &mut diagnostics),
         manifest,

@@ -357,6 +357,38 @@ mod tests {
         (reference, binding)
     }
 
+    #[tokio::test]
+    async fn plugin_python_rejects_paths_and_package_authored_permissions_before_build() {
+        use crate::managed_python::{Catalog, PythonToolError};
+        use rustx_process_supervisor::signal::ProcessSignal;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (reference, binding) = package(temp.path(), 'a', 'b');
+        let catalog = Catalog::new(temp.path());
+        let package = binding.root_path.join("tools/geometry");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("server.py"), "").unwrap();
+        std::fs::write(package.join("requirements.txt"), "").unwrap();
+        std::fs::write(package.join("permissions.toml"), "").unwrap();
+
+        for (name, message) in [
+            ("../geometry", "invalid package name"),
+            ("geometry", "permissions.toml"),
+        ] {
+            let result = catalog
+                .plugin_launch(
+                    &binding,
+                    &reference.authority,
+                    name.into(),
+                    ProcessSignal::default(),
+                )
+                .await;
+            assert!(
+                matches!(result, Err(PythonToolError::InvalidPackage(reason)) if reason.contains(message))
+            );
+        }
+    }
+
     #[test]
     fn plug641_p3_plugin_root_data_cwd_single_pass_and_opaque_args() {
         let temp = tempfile::tempdir().unwrap();

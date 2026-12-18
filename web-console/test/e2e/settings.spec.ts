@@ -58,7 +58,6 @@ test('Workspace settings save permissions and features, and keep configuration r
     await expect(settings.getByRole('note', { name: 'Agent controls' })).toHaveCount(0);
 
     await openSettingsPage(page, 'Extensions');
-    await settings.getByRole('tab', { name: 'Built-in', exact: true }).click();
     const configure = settings.getByRole('button', { name: 'Configure tools for Scheduler' });
     await configure.click();
     await expect(page.locator('#tool-scheduler')).toBeFocused();

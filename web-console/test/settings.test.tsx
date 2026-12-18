@@ -1,3 +1,4 @@
+import { standaloneEntries } from '../src/app/resources/shared/inventory';
 import { providerAction } from './settings-harness';
 import { chooseCossOption } from './coss-select';
 import { waitForSettingsSave } from './settings-harness';
@@ -353,14 +354,10 @@ it('does not equate invalid resource existence with readiness or Root authority'
   subject.source.prospective_resources = structuredClone(subject.effective.resources);
   subject.source.prospective_resources.definitions = [{ name: 'unselected', family: 'managed_python', valid: false, location: { scope: 'workspace', path: '/workspace/.agents/python/unselected' } }];
   subject.source.prospective_resources.sources = { 'python:unselected': { status: 'unavailable' } };
-  await open(subject, 'Extensions');
-  fireEvent.click(screen.getByRole('tab', { name: 'Python' }));
-  await openResourceRow('unselected');
-  expect(screen.queryByText('Valid definition')).toBeNull();
-  expect(screen.getByText('This resource is unavailable. Check its configuration and dependencies.')).toBeTruthy();
-  expect(screen.queryByText('Root selection not observed')).toBeNull();
-  expect(screen.queryByText('Allowed for the root Agent')).toBeNull();
-  expect(screen.queryByText('Prepared')).toBeNull();
+  const entries = standaloneEntries(subject.source, 'workspace', 'managed_python');
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toMatchObject({ name: 'unselected', valid: false, preparation: 'unavailable' });
+  expect(entries[0].selected).not.toBe(true);
 });
 
 it('enables context time independently of other contributions', async () => {
