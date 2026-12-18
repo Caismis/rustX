@@ -200,7 +200,7 @@ A subscription initializes its own domains. The first transition needing an
 uninitialized domain carries the original complete carrier, then subsequent
 records share the delta stream. Reconnect/replay and independent Child event
 batches establish their own bases. Complete carriers and checkpoints belong to
-the current v100/v100 vocabulary; no older protocol is decoded. When editing
+the current v100/v99 vocabulary; no older protocol is decoded. When editing
 overhead exceeds the finite frame budget, an admitted complete carrier is still
 valid. Transcript and descriptor display limits remain 32 and 8 rows; native
 display events remain bounded to 786432 encoded bytes. The native replay ring
@@ -390,7 +390,7 @@ Trace. These asynchronous read-only methods neither resume nor settle a child,
 work after child process exit, and do not depend on its live inspection socket.
 `SubagentObservation.attempt_id` is the exact current child Attempt, cleared at
 settlement. Live repairs require that identity and exact request/tool identity;
-durable terminal facts always win. Clients must upgrade together to v100/v100.
+durable terminal facts always win. Clients must upgrade together to v100/v99.
 
 
 Child statistics remain available through `agent/statistics { target, agent_id }`.
@@ -523,7 +523,7 @@ Only App Server v100 / Runtime Client v99 are supported. Earlier peers are rejec
 The earlier v22/v49 revision introduced native whole-conversation Turn/Step
 totals, measured request timing, the latest exact Attempt clock, and authored
 `SessionModelsView::Available.default_model` from the same creation capture as
-its catalog. The current v100/v100 pair retains these capabilities. A browser product preference can
+its catalog. The current v100/v99 pair retains these capabilities. A browser product preference can
 seed new Session intent; it does not alter authored configuration or existing
 Sessions.
 
@@ -2237,7 +2237,7 @@ the authored unit in that scope. Clients never write whole config documents.
 ## Current Session lifecycle contract
 
 Initialization requires exactly v100 and WebSocket requires `rustx.app-server.v100`.
-v98 and all earlier versions are rejected. Rust DTOs generate
+v99 and all earlier versions are rejected. Rust DTOs generate
 `v100.ts`, `v100.schema.json`, and the serialized fixtures; only the current version is kept.
 Manual runtime unload is absent from the public method/result vocabulary.
 Session lists have no residency field. Deletion blockers have no current-Session
