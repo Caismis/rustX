@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { PythonAction, PythonOutcome } from '../../protocol/app-server/v100';
 import { useChecks } from '../src/app/resources/python/useChecks';
 import { PythonDetail } from '../src/app/resources/python/PythonDetail';
 import { argumentsFor } from '../src/app/resources/python/Trial';
 import { permissionBlock } from '../src/app/resources/python/Permissions';
+import PythonPage from '../src/app/resources/python/PythonPage';
+import { EnvironmentManager } from '../src/app/resources/python/Environment';
+import { WorkspaceAssociations } from '../src/workspaces/associations';
+import { WorkspaceAuthority } from '../src/workspaces/authority';
+import { cfg3Client, cfg3Host } from './cfg3-fixture';
 import { cfg3Source } from './cfg3-data';
 import { chooseOption, renderEditor } from './settings-harness';
 
@@ -157,10 +162,14 @@ it('requires an explicit revision review after a rejected package write', async 
 
 it('retries a failed create without changing the draft into an overwrite', async () => {
   let attempts = 0;
-  const actions = await editor('permissions', async () => {
-    if (!attempts++) throw new Error('Resource temporarily unavailable');
-    return { kind: 'package', files, revision: 'r2' };
-  }, true);
+  const actions = await editor(
+    'permissions',
+    async () => {
+      if (!attempts++) throw new Error('Resource temporarily unavailable');
+      return { kind: 'package', files, revision: 'r2' };
+    },
+    true,
+  );
   await screen.findByText('permissions.toml');
   const save = screen.getAllByRole('button', { name: 'Save' })[0];
   fireEvent.click(save);
@@ -173,4 +182,111 @@ it('retries a failed create without changing the draft into an overwrite', async
 it('refuses numeric arguments that would be silently rounded or converted to null', () => {
   expect(() => argumentsFor({ properties: { id: { type: 'integer' } } }, { id: '9007199254740993' })).toThrow();
   expect(() => argumentsFor({}, { json: '{"nested":[1e999]}' })).toThrow();
+});
+
+it('reloads the open environment manager after a reconnect', async () => {
+  let name = 'initial';
+  const subject = cfg3Client(async op => {
+    if (op.method !== 'python/workbench') return;
+    if (op.params.action.kind === 'list')
+      return {
+        type: 'python_workbench',
+        result: {
+          kind: 'names',
+          names: op.params.scope === 'workspace' ? [name] : [],
+        },
+      };
+    return { type: 'python_workbench', result: { kind: 'environment', python: '3.12', ready: true, obsolete: '0' } };
+  });
+  const host = cfg3Host(subject);
+  const authority = new WorkspaceAuthority(host);
+  const associations = new WorkspaceAssociations(subject.client, authority);
+  render(<PythonPage visible initialWorkspace="A" {...{ host, authority, associations }} client={subject.client} />);
+  await screen.findByRole('button', { name });
+  fireEvent.click(screen.getByRole('button', { name: 'Manage environments' }));
+  await screen.findByRole('heading', { name: 'Manage environments' });
+  name = 'reconnected';
+  act(() => subject.publish({ generation: 2 }));
+  await screen.findByRole('button', { name });
+  expect(screen.queryByRole('button', { name: 'initial' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Manage environments' })).toBeTruthy();
+});
+
+it('clamps a shrinking environment list and reads the new owner of the same name', async () => {
+  const surface = (entries: { name: string; owner: 'user' | 'workspace' }[]) => (
+    <EnvironmentManager
+      active
+      entries={entries}
+      open={() => {}}
+      request={async (_, owner) => ({
+        kind: 'environment',
+        ready: true,
+        python: '3.12',
+        obsolete: '0',
+        bytes: owner === 'user' ? '1048576' : '2097152',
+      })}
+    />
+  );
+  const { rerender } = render(surface(Array.from({ length: 13 }, (_, i) => ({ name: 'tool' + i, owner: 'workspace' }))));
+  fireEvent.click(screen.getByRole('button', { name: 'Read next page' }));
+  await screen.findByRole('button', { name: 'tool12' });
+  rerender(surface([{ name: 'tool0', owner: 'workspace' }]));
+  await screen.findByText(/2.0 MB/);
+  rerender(surface([{ name: 'tool0', owner: 'user' }]));
+  expect(screen.queryByText(/2.0 MB/)).toBeNull();
+  await screen.findByText(/1.0 MB/);
+});
+
+it('retries a failed Stop delivery with the same token until the operation settles', async () => {
+  let finish: ((outcome: PythonOutcome) => void) | undefined;
+  let attempts = 0;
+  const actions = await editor('trial', async action => {
+    if (action.kind === 'inspect')
+      return new Promise(resolve => {
+        finish = resolve;
+      });
+    if (action.kind === 'cancel' && ++attempts === 1) throw new Error('Stop delivery failed');
+    finish?.({ kind: 'cancelled' });
+    return { kind: 'cancelled' };
+  });
+  const load = await screen.findByRole('button', { name: 'Load tools' });
+  await waitFor(() => expect(load.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(load);
+  const stop = await screen.findByRole('button', { name: 'Stop' });
+  fireEvent.click(stop);
+  await screen.findByText(/Stop delivery failed/);
+  expect(stop.hasAttribute('disabled')).toBe(false);
+  fireEvent.click(stop);
+  await screen.findByText('Stopped');
+  expect(screen.queryByText(/Stop delivery failed/)).toBeNull();
+  const token = actions.find(action => action.kind === 'inspect')?.token;
+  expect(actions.filter(action => action.kind === 'cancel')).toEqual([
+    { kind: 'cancel', token },
+    { kind: 'cancel', token },
+  ]);
+});
+
+it('ignores a late Stop rejection after a newer operation has started', async () => {
+  let finish: ((result: PythonOutcome) => void) | undefined;
+  let reject: ((error: Error) => void) | undefined;
+  await editor('trial', async action => {
+    if (action.kind === 'cancel')
+      return new Promise((_, fail) => {
+        reject = fail;
+      });
+    return new Promise(resolve => {
+      finish = resolve;
+    });
+  });
+  const load = await screen.findByRole('button', { name: 'Load tools' });
+  await waitFor(() => expect(load.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(load);
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+  await act(async () => finish?.({ kind: 'cancelled' }));
+  fireEvent.click(load);
+  const next = await screen.findByRole('button', { name: 'Stop' });
+  await act(async () => reject?.(new Error('Old Stop delivery failed')));
+  expect(screen.queryByText(/Old Stop delivery failed/)).toBeNull();
+  expect(next.isConnected && !next.hasAttribute('disabled')).toBe(true);
+  await act(async () => finish?.({ kind: 'cancelled' }));
 });

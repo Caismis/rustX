@@ -146,6 +146,7 @@ export default function PythonPage({ visible, client, host, authority, associati
   const config = configAuthoring(source, scope);
   const revision = config.state === 'structured' ? config.revision : undefined;
   const groups: SourceScope[] = tab === 'workspace' ? ['workspace', 'user'] : ['user'];
+  const inventoryTarget = JSON.stringify([owner, transport.generation, target]);
   const listing = useReadSnapshot<Pick<Focus, 'name' | 'owner'>[] | string>(
     (signal, publish) => {
       const list = async () => {
@@ -160,8 +161,8 @@ export default function PythonPage({ visible, client, host, authority, associati
       };
       void list().catch(error => publish(String(error)));
     },
-    [owner, transport.generation, refreshKey],
-    visible && !disabled && !focus && !manage,
+    [inventoryTarget, refreshKey],
+    visible && !disabled && !focus,
   );
   const metadata = new Map(standaloneEntries(source, scope, 'managed_python').map(row => [row.name, row]));
   const entries = (Array.isArray(listing) ? listing : []).map(entry => {
@@ -198,7 +199,27 @@ export default function PythonPage({ visible, client, host, authority, associati
           ) : manage ? (
             <div className={css.library}>
               {back}
-              <EnvironmentManager entries={entries} request={request} active={visible && !disabled} open={setFocus} />
+              {feedback ? (
+                <CatalogAlert
+                  action={
+                    <Button variant="outline" onClick={refresh}>
+                      {tx('resources:refresh')}
+                    </Button>
+                  }
+                >
+                  {feedback}
+                </CatalogAlert>
+              ) : !Array.isArray(listing) ? (
+                <CatalogListSkeleton label={tx('resources:loading')} />
+              ) : (
+                <EnvironmentManager
+                  key={inventoryTarget}
+                  entries={listing}
+                  request={request}
+                  active={visible && !disabled}
+                  open={setFocus}
+                />
+              )}
             </div>
           ) : (
             <div className={css.library}>

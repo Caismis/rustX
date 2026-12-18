@@ -11,6 +11,7 @@ import type { PythonOutcome } from '../../../../../protocol/app-server/v100';
 
 type ExtensionEntry = Pick<Focus, 'name' | 'owner'>;
 type Environment = Extract<PythonOutcome, { kind: 'environment' }>;
+const entryKey = ({ owner, name }: ExtensionEntry) => JSON.stringify([owner, name]);
 const row = 'flex flex-wrap items-center gap-3 border-b border-border py-3';
 const usage = (bytes: string) => (Number(bytes) / 1048576).toFixed(1) + ' MB';
 
@@ -27,23 +28,27 @@ export function EnvironmentManager({
 }) {
   const tx = useTranslation();
   const [measure, setMeasure] = useState(false);
-  const [page, setPage] = useState(0);
+  const [selectedPage, setPage] = useState(0);
   const [update, refresh] = useState(0);
   const size = 12;
+  const page = Math.min(selectedPage, Math.max(0, Math.ceil(entries.length / size) - 1));
+  if (page !== selectedPage) setPage(page);
   const rows = entries.slice(page * size, (page + 1) * size);
+  const rowKeys = JSON.stringify(rows.map(entryKey));
   const statuses = useReadSnapshot<Map<string, Environment | string>>(
     (signal, publish) => {
       // Leave room for commands under the Client's four-operation limit.
       const pending = rows.values();
       const results = new Map<string, Environment | string>();
       const read = async () => {
-        for (const { name, owner } of pending) {
+        for (const entry of pending) {
           if (signal.aborted) return;
+          const { name, owner } = entry;
           try {
             const result = await request(name, owner, { kind: 'status', measure }, signal);
-            if (result.kind === 'environment') results.set(name, result);
+            if (result.kind === 'environment') results.set(entryKey(entry), result);
           } catch (error) {
-            results.set(name, String(error));
+            results.set(entryKey(entry), String(error));
           }
           publish(new Map(results));
         }
@@ -51,7 +56,7 @@ export function EnvironmentManager({
       void read();
       void read();
     },
-    [page, measure, update],
+    [rowKeys, measure, update],
     active,
   );
   return (
@@ -65,9 +70,9 @@ export function EnvironmentManager({
       {!entries.length && <p>{tx('resources:python.empty')}</p>}
       {rows.map(entry => (
         <EnvironmentRow
-          key={entry.owner + entry.name}
+          key={entryKey(entry)}
           {...{ entry, request, active, open }}
-          status={statuses?.get(entry.name)}
+          status={statuses?.get(entryKey(entry))}
           refresh={() => refresh(value => value + 1)}
         />
       ))}

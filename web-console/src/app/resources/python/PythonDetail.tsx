@@ -184,7 +184,7 @@ function Editor({ focus, initial, active, request, source, scope, revision, disa
   const [failure, setFailure] = useState('');
   const [tools, setTools] = useState<PythonFunction[]>();
   const [output, setOutput] = useState<string>();
-  const [job, setJob] = useState<{ token?: string; stopping?: boolean }>();
+  const [job, setJob] = useState<{ token?: string; stopping?: boolean; cancelError?: string }>();
   const [statusVersion, bump] = useState(0);
   const [measure, setMeasure] = useState(false);
   const [locked, setLocked] = useState(false);
@@ -306,12 +306,13 @@ function Editor({ focus, initial, active, request, source, scope, revision, disa
     }
   };
   const cancel = async () => {
-    if (!job?.token) return;
-    setJob({ ...job, stopping: true });
+    if (!job?.token || job.stopping) return;
+    const token = job.token;
+    setJob({ token, stopping: true });
     try {
-      await request(name, owner, { kind: 'cancel', token: job.token });
+      await request(name, owner, { kind: 'cancel', token });
     } catch (e) {
-      setError(String(e));
+      setJob(current => (current?.token === token ? { token, cancelError: String(e) } : current));
     }
   };
   const policy = { source, scope, revision, name, definitionOwner: owner, family: 'managed_python' as const };
@@ -389,6 +390,7 @@ function Editor({ focus, initial, active, request, source, scope, revision, disa
           {tx('resources:python.save')}
         </Button>
       </header>
+      {job?.cancelError && <CatalogAlert>{job.cancelError}</CatalogAlert>}
       {(error || disabled) && (
         <CatalogAlert
           action={
