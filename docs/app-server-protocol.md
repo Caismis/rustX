@@ -2239,7 +2239,7 @@ the authored unit in that scope. Clients never write whole config documents.
 ## Current Session lifecycle contract
 
 Initialization requires exactly v101 and WebSocket requires `rustx.app-server.v101`.
-v99 and all earlier versions are rejected. Rust DTOs generate
+v100 and all earlier versions are rejected. Rust DTOs generate
 `v101.ts`, `v101.schema.json`, and the serialized fixtures; only the current version is kept.
 Manual runtime unload is absent from the public method/result vocabulary.
 Session lists have no residency field. Deletion blockers have no current-Session
