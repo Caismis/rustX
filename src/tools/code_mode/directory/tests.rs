@@ -529,6 +529,7 @@ async fn only_discovery_includes_output_metadata() {
     prepared.definition.output_schema = Some(crate::tools::mcp::CanonicalMcpTool {
         name:"fetch".into(), title:None, icons:vec![], description:"Fetch.".into(),
         annotations: None,
+        app_uri: None,
         input_schema:json!({"type":"object"}),
         output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}})),
     }.programmatic_schema().into());

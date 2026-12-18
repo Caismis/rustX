@@ -38,6 +38,9 @@ pub struct CanonicalMcpTool {
     pub input_schema: serde_json::Value,
     /// The declared schema of the tool's `structuredContent`, when it has one.
     pub output_schema: Option<serde_json::Value>,
+    /// UI resource declared by this tool on its own server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_uri: Option<String>,
 }
 
 impl CanonicalMcpTool {
@@ -75,6 +78,7 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
                     open_world_hint: a.open_world_hint,
                 })
                 .filter(|a| *a != McpToolAnnotations::default()),
+            app_uri: super::apps::resource_uri(tool.meta.as_ref()),
             icons: super::catalog::display_icons(tool.icons.as_deref()),
             input_schema,
             output_schema: tool
@@ -240,6 +244,10 @@ impl ToolExecutor for McpToolExecutor {
                             tool_id: &invocation.tool_id,
                             tool_name: &invocation.tool_name,
                             catalog_epoch,
+                            app_uri: self
+                                .expected
+                                .as_ref()
+                                .and_then(|tool| tool.app_uri.as_deref()),
                             origin: context.registered_origin,
                             standalone: self.binding.is_none(),
                         },

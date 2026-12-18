@@ -174,6 +174,7 @@ mod tests {
             title: None,
             icons: vec![],
             annotations: None,
+            app_uri: None,
             input_schema: json!({"type":"object"}),
             output_schema: Some(json!({"type":"object","required":["approved"]})),
         };

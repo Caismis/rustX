@@ -135,6 +135,7 @@ impl ManagementCatalog {
             tool.input_schema == expected.input_schema
                 && tool.output_schema == expected.output_schema
                 && tool.annotations == expected.annotations
+                && tool.app_uri == expected.app_uri
         };
         match self {
             Self::Hot(snapshot) => {

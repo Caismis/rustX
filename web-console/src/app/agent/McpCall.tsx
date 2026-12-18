@@ -1,3 +1,5 @@
+import { McpApp } from './McpApp';
+import { appMime } from './mcp-app-bridge';
 import { createContext, useMemo, type ReactNode } from 'react';
 import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v101';
 import { useTranslation } from '../../locale/react';
@@ -59,6 +61,8 @@ export function McpCall({ server, name, raw, argumentView, result, status, progr
         {argumentView ?? <Arguments raw={raw} label={input}/>}
       </div>
     </section>
+    {result?.artifacts?.filter(file => file.mime_type === appMime).map(file =>
+      <McpApp key={file.artifact_id} id={file.artifact_id} name={name} raw={raw}/>)}
     {progressText && <p className="m-0 p-3 wrap-anywhere" role="status">{progressText}</p>}
     {result && <section className="p-3">
       <h4 className="m-0 mb-1 font-medium text-muted-foreground">{output}</h4>

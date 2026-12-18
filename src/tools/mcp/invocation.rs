@@ -1,8 +1,6 @@
 use std::time::Instant;
 
-use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, ClientCapabilities, ClientRequest, ServerResult,
-};
+use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest, ServerResult};
 use rmcp::service::PeerRequestOptions;
 
 use crate::runtime::identity::McpServerId;
@@ -153,7 +151,20 @@ impl McpServerRuntime {
             .await
         {
             McpCallOutcome::Returned(reply) => {
-                translate_remote_result(*reply, context, started, &self.credentials).await
+                let app = if let Some(uri) = identity.app_uri
+                    && context.mcp_app_resources
+                    && context.programmatic_output.is_none()
+                    && self.capabilities.resources
+                    && reply.is_error != Some(true)
+                {
+                    self.app_artifact(uri, &reply, context, generation).await
+                } else {
+                    None
+                };
+                let mut result =
+                    translate_remote_result(*reply, context, started, &self.credentials).await;
+                result.artifacts.extend(app);
+                result
             }
             McpCallOutcome::Terminal(result) => result,
         };
@@ -432,7 +443,7 @@ impl McpServerRuntime {
     /// `CreateTaskResult -> working -> completed` exactly like a foreground
     /// one, and fails honestly the moment such a task asks for a human.
     ///
-    /// The connection-level handshake keeps `ClientCapabilities::default()`
+    /// The connection-level handshake advertises the UI resource type
     /// on both the legacy `initialize` path and the inline `server/discover`
     /// probe, so rustX never claims support for the legacy server-initiated
     /// `elicitation/create` callback it does not implement, and never
@@ -447,11 +458,11 @@ impl McpServerRuntime {
         if !uses_inline_lifecycle(&self.protocol_version) {
             return PeerRequestOptions::no_options();
         }
-        let mut capabilities = ClientCapabilities::default();
-        capabilities.extensions = Some(rmcp::model::ExtensionCapabilities::from([(
+        let mut capabilities = super::apps::capabilities();
+        capabilities.extensions.get_or_insert_default().insert(
             rmcp::model::TASKS_EXTENSION_ID.to_owned(),
             rmcp::model::JsonObject::new(),
-        )]));
+        );
         if context.questionnaire_requester().is_some() {
             capabilities.elicitation = Some(
                 rmcp::model::ElicitationCapability::new()
@@ -666,6 +677,7 @@ pub(crate) struct McpCallIdentity<'a> {
     pub(super) tool_id: &'a crate::runtime::identity::ToolId,
     pub(super) tool_name: &'a str,
     pub(super) catalog_epoch: Option<u64>,
+    pub(super) app_uri: Option<&'a str>,
     pub(super) origin: Option<&'a crate::tools::types::ToolOrigin>,
     pub(super) standalone: bool,
 }
@@ -678,9 +690,9 @@ impl McpCallIdentity<'_> {
         let origin = match self.origin {
             Some(origin) => origin.clone(),
             None if self.standalone => crate::tools::types::ToolOrigin::Mcp {
-                annotations: None,
                 server_id: server_id.clone(),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
             None => return None,
@@ -712,9 +724,9 @@ mod identity_tests {
         let server = McpServerId::new("transport-server");
         for origin in [
             ToolOrigin::Mcp {
-                annotations: None,
                 server_id: McpServerId::new("authored-server"),
                 source: Some("workspace".into()),
+                annotations: None,
                 plugin: None,
             },
             ToolOrigin::ManagedPython {
@@ -726,6 +738,7 @@ mod identity_tests {
                 tool_id: &tool_id,
                 tool_name: "registered-name",
                 catalog_epoch: None,
+                app_uri: None,
                 origin: Some(&origin),
                 standalone: false,
             };
@@ -736,6 +749,7 @@ mod identity_tests {
             tool_id: &tool_id,
             tool_name: "registered-name",
             catalog_epoch: None,
+            app_uri: None,
             origin: None,
             standalone: false,
         };
@@ -744,9 +758,9 @@ mod identity_tests {
         assert_eq!(
             identity.requester(&server).unwrap().origin,
             ToolOrigin::Mcp {
-                annotations: None,
                 server_id: server,
                 source: None,
+                annotations: None,
                 plugin: None,
             }
         );

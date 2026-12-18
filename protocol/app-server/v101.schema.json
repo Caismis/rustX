@@ -34270,6 +34270,13 @@
         },
         "output_schema": {
           "description": "The declared schema of the tool's `structuredContent`, when it has one."
+        },
+        "app_uri": {
+          "description": "UI resource declared by this tool on its own server.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

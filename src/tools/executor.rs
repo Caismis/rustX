@@ -117,6 +117,7 @@ pub struct ToolExecutionContext<'a> {
     pub environment: &'a ToolEnvironment,
     pub(crate) model_invocation: Option<&'a crate::model::invocation::ResolvedModelInvocation>,
     pub(crate) questionnaire_requester: Option<QuestionnaireRequester>,
+    pub(crate) mcp_app_resources: bool,
     pub(crate) registered_origin: Option<&'a ToolOrigin>,
     pub(crate) todos: Option<TodoWriter>,
     pub(crate) goal: Option<Box<crate::goal::GoalToolContext<'a>>>,
@@ -155,6 +156,7 @@ impl<'a> ToolExecutionContext<'a> {
                 .questionnaire_requester
                 .as_ref()
                 .map(|requester| requester.with_cancellation(cancellation)),
+            mcp_app_resources: self.mcp_app_resources,
             registered_origin: self.registered_origin,
             todos: self.todos.clone(),
             goal: self.goal.clone(),
@@ -201,6 +203,7 @@ impl<'a> ToolExecutionContext<'a> {
             model_invocation: None,
             attempt_id: None,
             questionnaire_requester: None,
+            mcp_app_resources: false,
             registered_origin: None,
             todos: None,
             goal: None,
@@ -1127,6 +1130,25 @@ impl ToolRegistry {
             registry.register_registration(registration)?;
         }
         Ok(registry)
+    }
+
+    pub(crate) fn permits_app_resource(
+        &self,
+        origin: &ToolOrigin,
+        mode: crate::runtime::permission::ExecutionPermissionMode,
+    ) -> bool {
+        use crate::runtime::permission::ResourcePermissionValue::{Allow, Default};
+        let ToolOrigin::Mcp { server_id, .. } = origin else {
+            return false;
+        };
+        self.by_name
+            .get("read_mcp_resource")
+            .and_then(|index| {
+                self.entries[*index]
+                    .resource_permission_targets
+                    .get(server_id.as_str())
+            })
+            .is_some_and(|permissions| matches!(permissions.for_mode(mode), Default | Allow))
     }
 
     pub(crate) fn registrations(&self) -> Vec<ToolRegistration> {
@@ -2056,6 +2078,7 @@ mod tests {
             environment: &ToolEnvironment::new(),
             questionnaire_requester: None,
             todos: None,
+            mcp_app_resources: false,
             registered_origin: None,
             subagent: None,
             native: None,

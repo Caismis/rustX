@@ -1,3 +1,4 @@
+import { appMime } from './mcp-app-bridge';
 import { McpTools, McpCall } from './McpCall';
 import { McpIcon } from '../resources/mcp/McpIcon';
 import { useContext, type ReactNode } from 'react';
@@ -50,7 +51,7 @@ export function ToolPresentation({ tool, inspect, disclosure, onExpand, placehol
       : body?.status.type === 'denied' ? tx('tools:code-mode.denied') : tx(`common:state.${state}`);
     return <ToolCard disclosure={disclosure} onExpand={onExpand} inspect={inspect}
       tool={{ id: tool.call_id ?? undefined, state, nativeName: tool.name, variant: 'generic', icon: icon ?? <McpIcon size={14}/>, title: name,
-        summary: sourceName ? server : `${server} · ${status}`, artifacts: body && <ToolArtifacts result={body}/> }}
+        summary: sourceName ? server : `${server} · ${status}`, artifacts: body && <ToolArtifacts result={{ ...body, artifacts: body.artifacts?.filter(file => file.mime_type !== appMime) }}/> }}
       body={<McpCall argumentView={placeholder} server={server} name={name} raw={tool.state.arguments} result={body}
         status={status} progress={!body && tool.state.type === 'running' ? tool.state.progress : undefined}/>}/>;
   }

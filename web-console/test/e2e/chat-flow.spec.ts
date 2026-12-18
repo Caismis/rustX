@@ -188,3 +188,33 @@ test('paged MCP arguments scroll locally without displacing the result', async (
   expect(await output.boundingBox()).toEqual(before);
   await expect(output).toBeInViewport();
 });
+
+test('MCP App stays isolated and can propose a draft only with user consent', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp&app`);
+  const call = page.locator('[data-tool-call-id="flow-lookup"]');
+  await call.locator('[data-disclosure-row]').press('Enter');
+  await expect(call.locator('iframe')).toHaveCount(0);
+  await call.getByRole('button', { name: 'Open app' }).click();
+  const frame = call.frameLocator('iframe').frameLocator('iframe');
+  await expect(frame.locator('output')).toHaveText('rustX 1');
+  expect(await frame.locator('body').evaluate(() => {
+    try { return parent.document.title; } catch { return 'isolated'; }
+  })).toBe('isolated');
+  await expect(call).toContainText('Review the match');
+  await expect(page.locator('textarea:visible').first()).toHaveValue('');
+  await call.getByRole('button', { name: 'Add to draft' }).click();
+  await expect(frame.locator('output')).toHaveText('Draft accepted');
+  await expect(page.locator('textarea:visible').first()).toHaveValue('Review the match');
+  const navigations: string[] = [];
+  await page.route('**/forbidden-navigation', route => {
+    navigations.push(route.request().url());
+    return route.abort();
+  });
+  await frame.locator('body').evaluate(() => { location.href = '/forbidden-navigation'; });
+  await expect(frame.locator('output')).toHaveCount(0);
+  expect(navigations).toEqual([]);
+  await call.getByRole('button', { name: 'Close app' }).click();
+  await expect(call.locator('iframe')).toHaveCount(0);
+  await expect(call).toContainText('Found one document');
+});

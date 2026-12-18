@@ -489,6 +489,7 @@ mod tests {
             title: None,
             icons: Vec::new(),
             annotations: None,
+            app_uri: None,
             input_schema: serde_json::json!({"type":"object","properties":{"key":{"const":i}}}),
             output_schema: None,
         };
@@ -547,6 +548,7 @@ mod tests {
             title: None,
             icons: Vec::new(),
             annotations: None,
+            app_uri: None,
             input_schema: serde_json::json!({"type":"object", "properties": {"x": {"const": i}}}),
             output_schema: Some(serde_json::json!({"type":"object"})),
         }).collect();
@@ -634,6 +636,7 @@ mod tests {
             title: None,
             icons: Vec::new(),
             annotations: None,
+            app_uri: None,
             input_schema: serde_json::json!({
                 "type": "object", "properties": {"fixture-token": {"const": "fixture-token"}}
             }),

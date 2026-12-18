@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use rmcp::ClientHandler;
-use rmcp::model::{ClientCapabilities, ClientConfig, Implementation, ProgressNotificationParam};
+use rmcp::model::{ClientConfig, Implementation, ProgressNotificationParam};
 use rmcp::service::RoleClient;
 
 use super::invalidation::ToolListChangedSink;
@@ -24,7 +24,7 @@ impl McpClientHandler {
     pub(super) fn new() -> Self {
         Self {
             info: ClientConfig::new(
-                ClientCapabilities::default(),
+                super::apps::capabilities(),
                 Implementation::new("rustx", env!("CARGO_PKG_VERSION")),
             )
             .with_protocol_version(legacy_handshake_version()),

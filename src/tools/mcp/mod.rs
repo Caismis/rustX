@@ -132,6 +132,7 @@
 #[doc(hidden)]
 pub mod fixture;
 
+mod apps;
 pub mod catalog;
 pub(crate) mod catalog_store;
 mod connect;

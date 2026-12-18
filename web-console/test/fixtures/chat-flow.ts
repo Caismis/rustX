@@ -13,6 +13,29 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     ? Array.from({ length: 250 }, (_, index) => `line ${index + 1}`).join('\n')
     : 'export function Conversation() { return <Chat />; }';
   const mcp = new URLSearchParams(location.search).has('mcp');
+  const app = new URLSearchParams(location.search).has('app');
+  if (app) server.handlers.set('artifact/read', () => ({
+    type: 'artifact_bytes',
+    data: btoa(JSON.stringify({
+      html: `<body><output>Starting</output><script>
+        const send = (method, params, id) => parent.postMessage({jsonrpc:'2.0', method, params, id}, '*');
+        let query;
+        onmessage = ({data}) => {
+          if (data.id === 1 && data.result?.hostCapabilities.message) send('ui/notifications/initialized');
+          if (data.method === 'ui/notifications/tool-input') query = data.params.arguments.query;
+          if (data.method === 'ui/notifications/tool-result') {
+            document.querySelector('output').textContent = query + ' ' + data.params.structuredContent.count;
+            send('tools/call', {name:'forbidden'}, 2);
+          }
+          if (data.id === 2 && data.error?.code === -32601)
+            send('ui/message', {role:'user', content:[{type:'text', text:'Review the match'}]}, 3);
+          if (data.id === 3 && data.result) document.querySelector('output').textContent = 'Draft accepted';
+        };
+        send('ui/initialize', {protocolVersion:'2026-01-26', appCapabilities:{}, appInfo:{name:'lookup',version:'1'}}, 1);
+      </script></body>`,
+      result: {content:[], structuredContent:{count:1}},
+    })),
+  }));
   const lookup = { id: 'flow-lookup', tool_id: 'mcp:sha256:fixture', name: 'lookup', arguments: { query: 'rustX', filters: { archived: false } } };
   if (mcp) current.capabilities.configured_tools = [{
     id: lookup.tool_id, name: lookup.name, origin: { mcp: { server_id: 'docs-local' } },
@@ -32,7 +55,9 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
       committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: answer.id }, block_index: index + 1 },
       message_id: answer.id, block_index: index + 1, call_id: call.id, tool_id: call.tool_id, name: call.name,
       state: index === 1 ? { type: 'running', arguments: JSON.stringify(call.arguments) }
-        : { type: 'settled', arguments: JSON.stringify(call.arguments), result: { status: { type: 'success' }, duration_ms: '12', content: mcp ? [
+        : { type: 'settled', arguments: JSON.stringify(call.arguments), result: { status: { type: 'success' }, duration_ms: '12',
+          artifacts: app ? [{ artifact_id: 'artifact_123', name: 'mcp-app.json', mime_type: 'application/vnd.rustx.mcp-app+json' }] : [],
+          content: mcp ? [
           { type: 'text', text: 'Found one document' }, { type: 'json', value: { matches: [{ title: 'User guide', revision: 17 }] } },
         ] : [{ type: 'text', text: readText }] } },
     })) }];

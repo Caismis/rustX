@@ -22330,6 +22330,10 @@ export interface CanonicalMcpTool {
   output_schema?: {
     [k: string]: unknown;
   };
+  /**
+   * UI resource declared by this tool on its own server.
+   */
+  app_uri?: string | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

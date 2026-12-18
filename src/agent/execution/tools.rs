@@ -1491,6 +1491,9 @@ impl AgentExecution<'_> {
         context.bound_mutation = prepared.mutation_target.clone();
         context.bound_agent = prepared.agent_target.clone();
         context.registered_origin = Some(&prepared.origin);
+        context.mcp_app_resources = self
+            .tool_registry()
+            .permits_app_resource(&prepared.origin, self.permission_reminder.mode);
         let context = match self.lifecycle.native_questionnaire_requester(
             self.request.attempt_id.clone(),
             execution_cancellation,

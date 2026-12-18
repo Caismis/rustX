@@ -115,7 +115,13 @@ impl CatalogPages {
                 params.cursor.clone_from(&self.cursor);
                 return Ok(Step::Request(params));
             };
+            if !super::super::apps::model_visible(tool.meta.as_ref()) {
+                continue;
+            }
             let mut canonical = CanonicalMcpTool::try_from(tool)?;
+            canonical.app_uri = canonical
+                .app_uri
+                .filter(|uri| credentials.redact(uri) == *uri);
             crate::tools::mcp::catalog::omit_sensitive_display(
                 &mut canonical.title,
                 &mut canonical.icons,
@@ -470,6 +476,7 @@ mod tests {
                         title: None,
                         icons: vec![],
                         annotations: None,
+                        app_uri: None,
                         input_schema: json!({"type":"object"}),
                         output_schema: None,
                     })

@@ -1,3 +1,4 @@
+import { AppDraft } from './agent/McpApp';
 import { Toast } from '../presentation/primitives/Toast';
 import { IconWarningOutline16 } from '../presentation/primitives/icons';
 import { useToastNotice } from '../locale/use-toast-notice';
@@ -463,6 +464,14 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       <ConversationWidthControls active={!!view && conversationMode === 'chat'}/>
       <ConversationQuestionPanels client={client} sessionId={view?.id}>
       <ArtifactContext.Provider value={artifacts}><SubagentSurface mode={conversationMode}><div className={conversationCss.scrollBody} data-conversation-scroll>
+      <AppDraft value={text => {
+        const current = commandable();
+        const draft = composerDraft.snapshot();
+        if (!current?.target || !draft?.supported || composerDraft.blocked(draft) ||
+            draft.conversation?.session_id !== current.id || draft.conversation.conversation_id !== current.target.conversation_id) return false;
+        composerDraft.edit(draft.incarnation, draft.text ? `${draft.text}\n${text}` : text);
+        return true;
+      }}>
       <ConversationLive previewCurrent={previewCurrent} onMode={setConversationMode} client={client} sessionId={activeSessionId} mode={conversationMode} retry={routeState.context.retry} forking={forkingResponse} historicalPending={routeState.matches('preparing')} disabled={commandOpen} onHistorical={transitionResponse}
         versionDestination={destination?.kind === 'node' && destination.sessionId === activeSessionId
           ? destination.conversationId : undefined}
@@ -476,6 +485,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
           if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
             nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
         }}/>
+      </AppDraft>
       <ConversationSeat visible={home} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} sessionId={view?.id}
         initialWorkspace={workspace ?? (center.kind === 'new-conversation' ? center.workspaceId : undefined)}
         workspacePicked={id => { if (newConversationCurrent()) { shell.send({ type: 'DRAFT.WORKSPACE', workspaceId: id }); rememberWorkspace(id); } }}

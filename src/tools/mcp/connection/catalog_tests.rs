@@ -29,6 +29,7 @@ struct Peer {
     lists: watch::Sender<usize>,
     release: watch::Sender<bool>,
     calls: Arc<AtomicUsize>,
+    reads: Arc<AtomicUsize>,
     handshakes: Arc<AtomicUsize>,
     fail: Arc<std::sync::atomic::AtomicBool>,
     duplicate: Arc<std::sync::atomic::AtomicBool>,
@@ -36,7 +37,12 @@ struct Peer {
 
 impl ServerHandler for Peer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
     }
     fn discover(
         &self,
@@ -78,6 +84,18 @@ impl ServerHandler for Peer {
             ..Default::default()
         })
     }
+    fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let content = rmcp::model::ResourceContents::text("<h1>App</h1>", request.uri)
+            .with_mime_type("text/html;profile=mcp-app");
+        std::future::ready(Ok(
+            rmcp::model::ReadResourceResult::new(vec![content]).into()
+        ))
+    }
     fn call_tool(
         &self,
         _request: CallToolRequestParams,
@@ -99,6 +117,7 @@ struct Fixture {
     shutdown: tokio_util::sync::CancellationToken,
     _temp: tempfile::TempDir,
     tools: ConversationToolRuntime,
+    app_resources: bool,
 }
 
 impl Fixture {
@@ -112,6 +131,7 @@ impl Fixture {
             lists: watch::channel(0).0,
             release: watch::channel(true).0,
             calls: Arc::default(),
+            reads: Arc::default(),
             handshakes: Arc::default(),
             fail: Arc::default(),
             duplicate: Arc::default(),
@@ -143,6 +163,7 @@ impl Fixture {
         )
         .unwrap();
         Self {
+            app_resources: false,
             peer,
             binding: McpServerBinding {
                 credentials: crate::credentials::SourceCredentials::default(),
@@ -225,7 +246,8 @@ impl Fixture {
             None,
         );
         let (definition, executor) = &entries[0];
-        let context = self.context(signal);
+        let mut context = self.context(signal);
+        context.mcp_app_resources = self.app_resources;
         let result = executor
             .start(
                 ToolInvocation {
@@ -989,4 +1011,48 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
     assert_eq!(checks.load(Ordering::SeqCst), 3);
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
     assert!(generation.retire_and_close().await.is_none());
+}
+
+#[tokio::test]
+async fn app_view_is_bound_to_the_declared_tool_and_resource_grant() {
+    let mut fixture = Fixture::new().await;
+    let mut meta = rmcp::model::MetaObject::new();
+    meta.0.insert(
+        "ui".into(),
+        serde_json::json!({"resourceUri":"ui://lookup/view"}),
+    );
+    fixture.peer.tool.lock().unwrap().meta = Some(meta.clone());
+    for granted in [false, true] {
+        fixture.app_resources = granted;
+        let connection = fixture.connection();
+        let expected = connection.discover_catalog().await.unwrap().remove(0);
+        assert_eq!(expected.app_uri.as_deref(), Some("ui://lookup/view"));
+        let result = fixture.execute(connection, expected).await;
+        assert_eq!(
+            fixture.peer.reads.load(Ordering::SeqCst),
+            usize::from(granted)
+        );
+        assert!(!result.model_facing_projection().as_text().contains("<h1>"));
+        let view = result
+            .artifacts
+            .iter()
+            .find(|item| item.mime_type.as_deref() == Some("application/vnd.rustx.mcp-app+json"));
+        assert_eq!(view.is_some(), granted);
+        if let Some(view) = view {
+            let bytes = fixture
+                .tools
+                .artifacts()
+                .read_bounded(&view.artifact_id)
+                .unwrap();
+            let bundle: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(bundle["html"], "<h1>App</h1>");
+            assert_eq!(bundle["result"]["content"], serde_json::json!([]));
+        }
+    }
+    meta.0
+        .insert("ui".into(), serde_json::json!({"visibility":["app"]}));
+    fixture.peer.tool.lock().unwrap().meta = Some(meta);
+    let connection = fixture.connection();
+    assert_eq!(connection.discover_catalog().await.unwrap().len(), 0);
+    assert_eq!(connection.close().await.len(), 0);
 }
