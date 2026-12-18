@@ -1,5 +1,9 @@
 # Architecture
 
+The [Fleet architecture draft](fleet/README.md) records proposed multi-Session
+collaboration contracts and their verification limits. The runtime described
+below remains the implementation baseline.
+
 ## Rust engineering ownership (#560)
 
 Rust 1.100 is the sole compiler baseline. Native companions follow one
