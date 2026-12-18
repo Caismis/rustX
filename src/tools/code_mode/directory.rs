@@ -45,6 +45,7 @@ struct Source {
     grant: Arc<Grant>,
     binding_gate: Semaphore,
     bound: OnceLock<Bound>,
+    prefetch_failed: OnceLock<()>,
 }
 
 struct Grant {
@@ -152,6 +153,7 @@ impl Directory {
                 if let Err(error) = directory.bind(source, &cancellation).await
                     && !cancellation.is_cancelled()
                 {
+                    source.prefetch_failed.get_or_init(|| ());
                     tracing::debug!(source = %source.grant.id, code = %error.code, "Background child MCP discovery failed");
                 }
             });
@@ -214,6 +216,7 @@ impl Directory {
                 }),
                 binding_gate: Semaphore::new(1),
                 bound: OnceLock::new(),
+                prefetch_failed: OnceLock::new(),
             })
             .collect();
         Self {

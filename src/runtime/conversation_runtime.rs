@@ -932,7 +932,7 @@ impl Drop for RuntimeInner {
 }
 
 impl RuntimeInner {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn child_code_directory(&self) -> &Arc<crate::tools::code_mode::Directory> {
         self.instance_code_directory
             .as_ref()

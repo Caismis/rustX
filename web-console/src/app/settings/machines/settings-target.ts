@@ -186,6 +186,13 @@ function publishedVersion(context: SettingsTargetContext): bigint | undefined {
   return context.publication ? BigInt(context.publication.version) : undefined;
 }
 
+function publicationAdvanced(context: SettingsTargetContext): boolean {
+  const reservation = context.rereadReservation;
+  const published = publishedVersion(context);
+  return context.connection === 'connected' && reservation !== undefined && published !== undefined
+    && (reservation.publication === undefined || published > reservation.publication);
+}
+
 function samePublication(a: ConfigurationApplication | undefined, b: ConfigurationApplication | undefined): boolean {
   return a?.scope === b?.scope && a?.version === b?.version;
 }
@@ -282,12 +289,9 @@ export const settingsTargetMachine = setup({
     owesRead: ({ context }) => context.connection === 'connected'
       && (context.unobservedSettlement !== undefined || publicationObligation(context) !== undefined),
     publicationSupersedesReservation: ({ context }) => {
-      const reservation = context.rereadReservation;
-      if (context.connection !== 'connected' || !reservation) return false;
       const selector = context.submission?.selector;
       if (selector?.kind === 'config' && selector.unit === 'approval') return false;
-      const published = publishedVersion(context);
-      return published !== undefined && (reservation.publication === undefined || published > reservation.publication);
+      return publicationAdvanced(context);
     },
     admitsSourceMutation: ({ context }) => admitsSourceMutation(context),
     cannotObserve: ({ context }) => context.connection !== 'connected',
@@ -484,8 +488,11 @@ export const settingsTargetMachine = setup({
       const { reread } = (event as unknown as { output: WriteOutcome }).output;
       if (!reread || context.rereadReservation === undefined || context.rereadReservation.token !== context.submission?.token) return;
       const published = context.publication;
-      if (reread.status === 'observed' && published && (reread.projection.application?.scope !== published.scope
-        || BigInt(reread.projection.application.version) < BigInt(published.version))) {
+      const needsRead = reread.status === 'observed'
+        ? published && (reread.projection.application?.scope !== published.scope
+          || BigInt(reread.projection.application.version) < BigInt(published.version))
+        : publicationAdvanced(context);
+      if (needsRead) {
         enqueue.raise({ type: 'READ.FORCE' });
         return;
       }

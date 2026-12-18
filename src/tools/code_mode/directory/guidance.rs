@@ -10,6 +10,7 @@ use crate::capabilities::CapabilitySnapshot;
 use crate::runtime::identity::ToolId;
 use crate::tools::types::ToolDefinition;
 
+const RETRY: &str = "Use api('namespace') to load or retry discovery.";
 const PENDING: &str =
     "Connecting in background. Look up this namespace or call a tool by name to wait.";
 
@@ -18,47 +19,23 @@ fn source_entry((id, policy, _, runtime): super::GrantRef<'_>) -> (String, Strin
     let snapshot = match runtime.connection().hot_catalog() {
         Some(Ok(snapshot)) => snapshot,
         Some(Err(())) => {
-            return (
-                namespace,
-                "Use api('namespace') to load or retry discovery.".into(),
-            );
+            return (namespace, RETRY.into());
         }
         None => return (namespace, PENDING.into()),
     };
     if super::validate_selection(id, policy, &snapshot).is_err() {
         return (namespace, "Selected tools unavailable".into());
     }
-    (namespace, source_description(policy, &snapshot))
+    (namespace, source_description(&snapshot.discovery))
 }
 
-fn source_description(
-    policy: &super::SourcePolicyDocument,
-    snapshot: &super::McpCatalogSnapshot,
-) -> String {
-    let discovery = &snapshot.discovery;
-    let mut names = String::new();
-    for tool in &discovery.tools {
-        if policy.exposure_for(&tool.name) == super::SourceExposure::Disabled {
-            continue;
-        }
-        if !names.is_empty() {
-            names.push_str(", ");
-        }
-        names.push_str(&tool.name);
-        if names.len() >= 256 {
-            break;
-        }
-    }
-    if names.is_empty() {
-        "No available tools".into()
-    } else {
-        discovery
-            .instructions
-            .as_deref()
-            .and_then(summary)
-            .or_else(|| summary(&names))
-            .unwrap_or_else(|| "Resolved namespace".into())
-    }
+fn source_description(discovery: &crate::tools::mcp::McpDiscoveryOutcome) -> String {
+    discovery
+        .instructions
+        .as_deref()
+        .and_then(summary)
+        .or_else(|| discovery.server.title.as_deref().and_then(summary))
+        .unwrap_or_else(|| "Resolved namespace".into())
 }
 
 impl Directory {
@@ -87,8 +64,14 @@ impl Directory {
                 .map(|tool| &tool.registration().definition),
             self.sources.iter().map(|source| {
                 let description = source.bound.get().map_or_else(
-                    || PENDING.into(),
-                    |bound| source_description(&source.grant.policy, &bound.snapshot),
+                    || {
+                        if source.prefetch_failed.get().is_some() {
+                            RETRY.into()
+                        } else {
+                            PENDING.into()
+                        }
+                    },
+                    |bound| source_description(&bound.snapshot.discovery),
                 );
                 (source.namespace.clone(), description)
             }),

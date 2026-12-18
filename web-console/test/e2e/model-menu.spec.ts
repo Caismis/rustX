@@ -19,6 +19,21 @@ async function stablePendingFrames(page: Page) {
  });
 }
 
+test('composer keyboard focus stays visible in forced colors', async ({ page }) => {
+ await page.emulateMedia({ forcedColors: 'active' });
+ await page.goto(fixture);
+ await page.evaluate(() => { const f = (window as any).startupFixture; f.allow('session/summary'); f.resumeCatalog(); });
+ await page.locator('button[data-session-id=A]').click();
+ await page.evaluate(() => (window as any).startupFixture.release('thread/resume'));
+ const input = page.locator('textarea').first();
+ await input.focus();
+ await page.keyboard.press('Shift+Tab');
+ await page.keyboard.press('Tab');
+ await expect(input).toBeFocused();
+ await expect(input).toHaveCSS('outline-style', 'solid');
+ await expect(input).toHaveCSS('outline-width', '2px');
+});
+
 for (const width of [1440, 390]) test(`DSH model and effort panes retain layout through native confirmation (${width})`, async ({ page }) => {
  page.setDefaultTimeout(15_000);
  const zh = width === 390, copy = (en: string, cn: string) => zh ? cn : en;
