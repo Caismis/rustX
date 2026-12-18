@@ -914,6 +914,8 @@ impl RuntimeInner {
         let approval_mode = state.config.effective_approval_mode;
         let resources = state.config.resources.clone();
         let capability = resources.capability().clone();
+        // A configuration change may have published new MCP generations since activation.
+        self.capability.prefetch_code_mode(&capability);
         let lease = self
             .capability
             .acquire_attempt_lease_for(capability)

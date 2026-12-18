@@ -102,9 +102,16 @@ type SourceGrant = (
     McpRuntimeBinding,
 );
 
+type GrantRef<'a> = (
+    &'a ToolSourceId,
+    &'a SourcePolicyDocument,
+    &'a McpServerBinding,
+    McpRuntimeBinding,
+);
+
 fn pending_grants(
     snapshot: &crate::capabilities::CapabilitySnapshot,
-) -> impl Iterator<Item = SourceGrant> + '_ {
+) -> impl Iterator<Item = GrantRef<'_>> + '_ {
     use crate::capabilities::selection::{RouteStatus, SourceDemand};
     snapshot
         .resolved_profile()
@@ -120,9 +127,9 @@ fn pending_grants(
                     }
                     let server = crate::tools::mcp::source_server_id(source);
                     Some((
-                        source.clone(),
-                        profile.tool_selection.sources.get(source)?.clone(),
-                        snapshot.mcp_servers().get(&server)?.clone(),
+                        source,
+                        profile.tool_selection.sources.get(source)?,
+                        snapshot.mcp_servers().get(&server)?,
                         snapshot.hook_mcp_binding(&server)?,
                     ))
                 })
@@ -131,13 +138,36 @@ fn pending_grants(
 }
 
 impl Directory {
+    pub(crate) fn prefetch(
+        snapshot: &crate::capabilities::CapabilitySnapshot,
+        slots: &Arc<Semaphore>,
+    ) {
+        for (id, _, _, runtime) in pending_grants(snapshot) {
+            let Some((lease, cancellation)) = runtime.begin_prefetch() else {
+                continue;
+            };
+            let slots = slots.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                let _lease = lease;
+                if let Err(error) = Self::acquire_catalog(&slots, &runtime, &cancellation).await
+                    && !cancellation.is_cancelled()
+                {
+                    tracing::debug!(source = %id, code = %error.code, "Background MCP discovery failed");
+                }
+            });
+        }
+    }
+
     pub(crate) fn from_snapshot(
         snapshot: &crate::capabilities::CapabilitySnapshot,
         slots: Arc<Semaphore>,
     ) -> Self {
         Self::new(
             snapshot.script_registrations(),
-            pending_grants(snapshot),
+            pending_grants(snapshot).map(|(id, policy, binding, runtime)| {
+                (id.clone(), policy.clone(), binding.clone(), runtime)
+            }),
             slots,
         )
         .with_instructions(snapshot)
@@ -210,6 +240,15 @@ impl Directory {
             }
         }
         for source in &self.sources {
+            if self.agent_store.is_none()
+                && source.bound.get().is_none()
+                && let Some(Ok(snapshot)) = source.grant.runtime.connection().hot_catalog()
+                && source.grant.validate_selection(&snapshot).is_ok()
+            {
+                source
+                    .bound
+                    .get_or_init(|| Self::bind_snapshot(source, snapshot));
+            }
             let namespace = match source.bound.get() {
                 Some(bound) => {
                     tools.extend(&bound.tools);
@@ -322,6 +361,16 @@ impl Directory {
         let grant = &source.grant;
         let snapshot = self.agent_catalog(grant, cancellation).await?;
         grant.validate_selection(&snapshot)?;
+        let bound = Self::bind_snapshot(source, snapshot);
+        cancellation
+            .with_active(|| {
+                source.bound.get_or_init(|| bound);
+            })
+            .ok_or_else(cancelled)
+    }
+
+    fn bind_snapshot(source: &Source, snapshot: Arc<McpCatalogSnapshot>) -> Bound {
+        let grant = &source.grant;
         let tools = snapshot
             .discovery
             .tools
@@ -341,11 +390,7 @@ impl Directory {
                 )
             })
             .collect();
-        cancellation
-            .with_active(|| {
-                source.bound.get_or_init(|| Bound { snapshot, tools });
-            })
-            .ok_or_else(cancelled)
+        Bound { snapshot, tools }
     }
 
     async fn agent_catalog(
@@ -354,7 +399,7 @@ impl Directory {
         cancellation: &ExecutionCancellation,
     ) -> Result<Arc<McpCatalogSnapshot>, HostError> {
         let Some(store) = &self.agent_store else {
-            return self.acquire_catalog(grant, cancellation).await;
+            return Self::acquire_catalog(&self.slots, &grant.runtime, cancellation).await;
         };
         let source = grant.id.to_string();
         let unavailable = |error: crate::durable::ConversationStoreError| {
@@ -365,7 +410,7 @@ impl Directory {
                 .map_err(|error| diagnostic("catalog_unavailable", error.to_string()))?;
             return Ok(McpCatalogSnapshot::new(discovery));
         }
-        let snapshot = self.acquire_catalog(grant, cancellation).await?;
+        let snapshot = Self::acquire_catalog(&self.slots, &grant.runtime, cancellation).await?;
         grant.validate_selection(&snapshot)?;
         let encoded = serde_json::to_string(&snapshot.discovery)
             .map_err(|error| diagnostic("catalog_unavailable", error.to_string()))?;
@@ -377,11 +422,11 @@ impl Directory {
     }
 
     async fn acquire_catalog(
-        &self,
-        grant: &Grant,
+        slots: &Semaphore,
+        runtime: &McpRuntimeBinding,
         cancellation: &ExecutionCancellation,
     ) -> Result<Arc<McpCatalogSnapshot>, HostError> {
-        let connection = grant.runtime.connection();
+        let connection = runtime.connection();
         let publication = connection
             .catalog_publication()
             .filter(|authority| authority.eligible());
@@ -404,7 +449,7 @@ impl Directory {
         let _permit = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(cancelled()),
-            permit = self.slots.acquire() => permit.expect("Session metadata capacity stays open"),
+            permit = slots.acquire() => permit.expect("Session metadata capacity stays open"),
         };
         let discovery = connection
             .discover_programmatic(cancellation)
@@ -424,23 +469,31 @@ impl Directory {
 
 impl Grant {
     fn validate_selection(&self, snapshot: &McpCatalogSnapshot) -> Result<(), HostError> {
-        if let SourceToolSelection::Exact(names) = &self.policy.selection {
-            for name in names.as_slice() {
-                if snapshot
-                    .discovery
-                    .tools
-                    .binary_search_by(|tool| tool.name.cmp(name))
-                    .is_err()
-                {
-                    return Err(diagnostic(
-                        "exact_tool_absent",
-                        format!("source {} is missing selected tool {name:?}", self.id),
-                    ));
-                }
+        validate_selection(&self.id, &self.policy, snapshot)
+    }
+}
+
+fn validate_selection(
+    id: &ToolSourceId,
+    policy: &SourcePolicyDocument,
+    snapshot: &McpCatalogSnapshot,
+) -> Result<(), HostError> {
+    if let SourceToolSelection::Exact(names) = &policy.selection {
+        for name in names.as_slice() {
+            if snapshot
+                .discovery
+                .tools
+                .binary_search_by(|tool| tool.name.cmp(name))
+                .is_err()
+            {
+                return Err(diagnostic(
+                    "exact_tool_absent",
+                    format!("source {id} is missing selected tool {name:?}"),
+                ));
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 impl Tool {

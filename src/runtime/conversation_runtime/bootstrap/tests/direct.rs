@@ -268,7 +268,7 @@ async fn direct_schema_replacement_rejects_old_arguments_without_exposing_pendin
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connects() {
+async fn code_mode_background_discovery_preserves_adapter_prefix_and_global_search() {
     use crate::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection,
     };
@@ -327,9 +327,23 @@ async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connect
         )
         .await;
         runtime.activate();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !runtime
+                .capability()
+                .current_snapshot()
+                .code_mode_directory()
+                .unwrap()
+                .render()
+                .contains("fixture vocabulary")
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         runtime.submit_inbound(text_content(task)).await.unwrap();
         await_settled_ledger(&runtime, 0).await;
-        assert_eq!(peer.control.catalog_reads() > 0, named);
+        assert_eq!(peer.control.catalog_reads(), 1);
         let turns = model.requests();
         assert_eq!(turns.len(), 2);
         assert!(!turns[0].tools.iter().any(|tool| tool.name == "read"));
@@ -339,6 +353,11 @@ async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connect
     let result = serde_json::to_string(&requests[3].messages).unwrap();
     assert!(result.contains("script-only-receipt"), "{result}");
     let echo = peer.control.echo().replace('-', "_");
+    assert!(
+        serde_json::to_string(&requests[1].messages)
+            .unwrap()
+            .contains(&echo)
+    );
     assert!(result.contains(&echo), "{result}");
     assert_wire_prefix(&requests).await;
     peer.shutdown().await;

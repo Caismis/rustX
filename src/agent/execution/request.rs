@@ -222,12 +222,14 @@ impl AgentExecution<'_> {
                 }
                 let snapshot = self.capability.snapshot();
                 native.skill_guidance = snapshot.skill_catalog_for(&tools);
-                if native.code_mode.is_some() {
-                    native.code_mode = Some(crate::tools::code_mode::Directory::model_directory(
-                        snapshot, &tools,
-                    ));
-                }
             }
+        }
+        // Background discovery can finish between model requests without a profile change.
+        if native.code_mode.is_some() {
+            native.code_mode = Some(crate::tools::code_mode::Directory::model_directory(
+                self.capability.snapshot(),
+                &tools,
+            ));
         }
         let code_mode = if let Some(current) = &native.code_mode {
             let state = self

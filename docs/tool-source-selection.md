@@ -121,8 +121,10 @@ for restrictions. Saved changes can differ from a live instance.
 First Send prepares direct MCP demand, including exact direct overrides, before
 `code_only` hides declarations. A qualified snapshot can supply the catalog without
 a Session connection. Direct All needs a catalog to resolve inherited names.
-Mixed exposure shares one catalog and connection owner. Purely script-only MCP
-stays lazy, including when every Exact tool overrides a direct default. Managed
+Mixed exposure shares one catalog and connection owner. Script-only MCP
+discovery starts in the background at activation, including when every Exact tool
+overrides a direct default. The first model request does not wait. Global search
+uses ready catalogs. A named query or call can wait for its source. Managed
 Python retains its package preparation. Workflow Tool nodes and MCP hooks own
 their independent demand.
 

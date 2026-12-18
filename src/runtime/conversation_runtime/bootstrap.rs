@@ -1236,6 +1236,9 @@ impl ConversationRuntime {
             if !activated {
                 return;
             }
+            self.inner
+                .capability
+                .prefetch_code_mode(state.config.resources.capability());
         }
         let submissions = std::mem::take(
             &mut *self

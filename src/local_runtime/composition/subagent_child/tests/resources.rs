@@ -156,7 +156,7 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
 }
 
 #[tokio::test]
-async fn child_binds_only_its_frozen_exact_namespace_on_first_use() {
+async fn child_prefetches_only_its_frozen_exact_namespace() {
     use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
     use crate::runtime::agent_profile::{AgentProfileAuthority, AgentScope, resolve_agent_profile};
     use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
@@ -213,7 +213,12 @@ async fn child_binds_only_its_frozen_exact_namespace_on_first_use() {
     );
     assert!(lease.snapshot().resource_sources().is_empty());
     let directory = lease.code_directory();
-    assert_eq!(server.control.catalog_reads(), 0);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        server.control.wait_catalog(1),
+    )
+    .await
+    .unwrap();
     let cancellation = ExecutionCancellation::detached(
         CancellationSignal::new(),
         CancellationReason::UserRequested,

@@ -3752,3 +3752,73 @@ async fn late_job_owner_conflict_releases_both_runtime_claims() {
     assert!(!tools.is_conversation_runtime_bound());
     assert!(!capability.is_conversation_runtime_bound());
 }
+
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_mode_background_discovery_never_gates_first_request() {
+    use crate::capabilities::selection::{SourceExposure, SourcePolicyDocument};
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+    let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
+    fixture.control.hold_catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let id = crate::runtime::identity::McpServerId::new("docs");
+    let (runtime, model) = headless_runtime_with_options(
+        &dir,
+        vec![one_turn_script(), one_turn_script()],
+        None,
+        None,
+        HeadlessRuntimeOptions {
+            source_policy: SourcePolicyDocument {
+                exposure: SourceExposure::CodeMode,
+                ..SourcePolicyDocument::DIRECT_ALL
+            },
+            mcp_servers: [(id, fixture.binding())].into(),
+            ..HeadlessRuntimeOptions::default()
+        },
+    )
+    .await;
+    runtime.activate();
+    let timeout = std::time::Duration::from_secs(10);
+    tokio::time::timeout(timeout, async {
+        fixture.control.wait_catalog(1).await;
+        runtime.submit_inbound(text_content("hello")).await.unwrap();
+        await_settled_ledger(&runtime, 0).await;
+    })
+    .await
+    .expect("first turn completes while tools/list is blocked");
+    assert!(
+        model.requests()[0]
+            .effective_system_prompt
+            .contains("mcp__docs — Connecting in background")
+    );
+    fixture.control.release_catalog();
+    let snapshot = runtime.capability().current_snapshot();
+    tokio::time::timeout(timeout, async {
+        while !snapshot
+            .code_mode_directory()
+            .unwrap()
+            .render()
+            .contains("fixture vocabulary")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background discovery publishes the namespace");
+    runtime.submit_inbound(text_content("again")).await.unwrap();
+    await_settled_ledger(&runtime, 1).await;
+    let requests = model.requests();
+    assert_eq!(
+        requests[0].effective_system_prompt,
+        requests[1].effective_system_prompt
+    );
+    assert!(
+        serde_json::to_string(&requests[1].messages)
+            .unwrap()
+            .contains("Updated namespace mcp__docs — Use the fixture vocabulary")
+    );
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    runtime.shutdown().await.unwrap();
+    fixture.shutdown().await;
+}

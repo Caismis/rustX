@@ -1568,6 +1568,13 @@ impl CapabilityCoordinator {
         Ok(store)
     }
 
+    pub(crate) fn prefetch_code_mode(&self, snapshot: &CapabilitySnapshot) {
+        crate::tools::code_mode::Directory::prefetch(
+            snapshot,
+            &self.inner.source_preparation_slots,
+        );
+    }
+
     pub(crate) fn build_code_directory(
         &self,
         snapshot: &CapabilitySnapshot,

@@ -36,6 +36,25 @@ impl McpConnection {
             .as_ref()
             .map_or(0, |authority| authority.invalidation.epoch(&self.server_id))
     }
+
+    /// None while discovery is pending, Err when a scoped lookup is needed
+    /// to retry or read a spilled catalog. Never do file I/O for the prompt.
+    pub(crate) fn hot_catalog(
+        &self,
+    ) -> Option<Result<Arc<crate::tools::mcp::catalog_store::McpCatalogSnapshot>, ()>> {
+        if let Some(snapshot) = self.catalog_publication().and_then(CatalogPublication::get) {
+            return Some(Ok(snapshot));
+        }
+        let completed = self.catalog.completed.try_lock().ok()?;
+        let outcome = completed.as_ref()?;
+        match &outcome.tools {
+            Ok(ManagementCatalog::Hot(snapshot)) if outcome.epoch == self.catalog_epoch() => {
+                Some(Ok(snapshot.clone()))
+            }
+            _ => Some(Err(())),
+        }
+    }
+
     pub(crate) fn catalog_snapshot(
         &self,
     ) -> Option<(u64, Result<Arc<McpDiscoveryOutcome>, String>)> {
