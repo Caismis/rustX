@@ -155,6 +155,40 @@ async fn resource_only_child_uses_frozen_binding_despite_new_settings_and_siblin
     core.shutdown().await.unwrap();
 }
 
+async fn assert_unscoped_child_discovery(
+    lease: &crate::capabilities::AttemptCapabilityLease,
+    cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while lease
+            .model_directory(&[])
+            .render()
+            .contains("Connecting in background")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let tools = lease
+        .code_directory()
+        .discover(
+            rustx_code_mode_protocol::Discovery::AllTools,
+            vec![],
+            cancellation,
+        )
+        .await
+        .unwrap();
+    assert!(tools.to_string().contains("echo"), "{tools}");
+    assert!(!tools.to_string().contains("pulse"), "{tools}");
+    assert!(
+        !lease
+            .model_directory(&[])
+            .render()
+            .contains("Connecting in background")
+    );
+}
+
 #[tokio::test]
 async fn child_prefetches_only_its_frozen_exact_namespace() {
     use crate::capabilities::{AvailableToolCatalog, CapabilitySourceState};
@@ -212,17 +246,16 @@ async fn child_prefetches_only_its_frozen_exact_namespace() {
         [crate::tools::code_mode::NAME]
     );
     assert!(lease.snapshot().resource_sources().is_empty());
+    let store = core.runtime().tool_runtime().sqlite_store();
+    let lease =
+        lease.with_instance_code_directory(Some(core.runtime().inner.child_code_directory()));
     let directory = lease.code_directory();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        server.control.wait_catalog(1),
-    )
-    .await
-    .unwrap();
     let cancellation = ExecutionCancellation::detached(
         CancellationSignal::new(),
         CancellationReason::UserRequested,
     );
+    assert_unscoped_child_discovery(&lease, &cancellation).await;
+    assert!(store.agent_catalog("documents").unwrap().is_some());
     let path = |name| ["mcp__documents".to_owned(), name];
     assert!(
         directory

@@ -28,6 +28,13 @@ fn source_entry((id, policy, _, runtime): super::GrantRef<'_>) -> (String, Strin
     if super::validate_selection(id, policy, &snapshot).is_err() {
         return (namespace, "Selected tools unavailable".into());
     }
+    (namespace, source_description(policy, &snapshot))
+}
+
+fn source_description(
+    policy: &super::SourcePolicyDocument,
+    snapshot: &super::McpCatalogSnapshot,
+) -> String {
     let discovery = &snapshot.discovery;
     let mut names = String::new();
     for tool in &discovery.tools {
@@ -42,7 +49,7 @@ fn source_entry((id, policy, _, runtime): super::GrantRef<'_>) -> (String, Strin
             break;
         }
     }
-    let description = if names.is_empty() {
+    if names.is_empty() {
         "No available tools".into()
     } else {
         discovery
@@ -51,8 +58,7 @@ fn source_entry((id, policy, _, runtime): super::GrantRef<'_>) -> (String, Strin
             .and_then(summary)
             .or_else(|| summary(&names))
             .unwrap_or_else(|| "Resolved namespace".into())
-    };
-    (namespace, description)
+    }
 }
 
 impl Directory {
@@ -74,15 +80,18 @@ impl Directory {
         )
     }
 
-    #[cfg(test)]
-    pub(super) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> CodeModeDirectory {
+    pub(crate) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> CodeModeDirectory {
         guidance(
             self.prepared
                 .iter()
                 .map(|tool| &tool.registration().definition),
-            self.sources
-                .iter()
-                .map(|source| (source.namespace.clone(), PENDING.into())),
+            self.sources.iter().map(|source| {
+                let description = source.bound.get().map_or_else(
+                    || PENDING.into(),
+                    |bound| source_description(&source.grant.policy, &bound.snapshot),
+                );
+                (source.namespace.clone(), description)
+            }),
             direct,
             |namespace, _| self.instructions.get(namespace).cloned(),
         )

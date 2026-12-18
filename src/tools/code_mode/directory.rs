@@ -138,6 +138,26 @@ fn pending_grants(
 }
 
 impl Directory {
+    // Children own their directory across attempts. Use the same binding gate
+    // and durable first-catalog rule as a named lookup, including on resume.
+    pub(crate) fn prefetch_child(self: &Arc<Self>) {
+        for (index, source) in self.sources.iter().enumerate() {
+            let Some((lease, cancellation)) = source.grant.runtime.begin_prefetch() else {
+                continue;
+            };
+            let directory = Arc::clone(self);
+            tokio::spawn(async move {
+                let _lease = lease;
+                let source = &directory.sources[index];
+                if let Err(error) = directory.bind(source, &cancellation).await
+                    && !cancellation.is_cancelled()
+                {
+                    tracing::debug!(source = %source.grant.id, code = %error.code, "Background child MCP discovery failed");
+                }
+            });
+        }
+    }
+
     pub(crate) fn prefetch(
         snapshot: &crate::capabilities::CapabilitySnapshot,
         slots: &Arc<Semaphore>,

@@ -226,10 +226,7 @@ impl AgentExecution<'_> {
         }
         // Background discovery can finish between model requests without a profile change.
         if native.code_mode.is_some() {
-            native.code_mode = Some(crate::tools::code_mode::Directory::model_directory(
-                self.capability.snapshot(),
-                &tools,
-            ));
+            native.code_mode = Some(self.capability.model_directory(&tools));
         }
         let code_mode = if let Some(current) = &native.code_mode {
             let state = self

@@ -2819,6 +2819,16 @@ impl AttemptCapabilityLease {
         self
     }
 
+    pub(crate) fn model_directory(
+        &self,
+        declared: &[crate::tools::types::ModelToolDefinition],
+    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+        if let Some(directory) = &self.instance_code_directory {
+            return directory.guidance(&declared.iter().map(|tool| &tool.id).collect());
+        }
+        crate::tools::code_mode::Directory::model_directory(&self.snapshot, declared)
+    }
+
     pub(crate) fn code_directory(&self) -> &crate::tools::code_mode::Directory {
         self.instance_code_directory.as_deref().unwrap_or_else(|| {
             self.code_directory.get_or_init(|| {

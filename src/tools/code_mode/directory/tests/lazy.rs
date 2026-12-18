@@ -200,10 +200,11 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
             .is_null()
         );
     }
-    assert_eq!(
-        directory.guidance(&std::collections::BTreeSet::new()),
-        prompt
-    );
+    let current = directory
+        .guidance(&std::collections::BTreeSet::new())
+        .render();
+    assert!(!current.contains("- mcp__docs — Connecting in background"));
+    assert!(current.contains("- mcp__sleeping — Connecting in background"));
     assert_eq!(first.control.catalog_reads(), 1);
     assert_eq!(other.control.catalog_reads(), 0);
     assert_eq!(first.control.accepted_calls(), 0);

@@ -1,5 +1,5 @@
 use oxc::allocator::Allocator;
-use oxc::ast::ast::{Expression, ObjectPropertyKind};
+use oxc::ast::ast::{CallExpression, Expression, ObjectPropertyKind, Statement};
 use oxc::ast::{AstKind, Comment};
 use oxc::parser::{ParseOptions, Parser};
 use oxc::semantic::{AstNode, AstNodes, Semantic, SemanticBuilder};
@@ -78,70 +78,55 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
 }
 
 fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
-    // Check direct calls to the built-ins before a later output error can waste
-    // earlier tool calls. Local helpers with the same names are valid.
-    // A script can install a global helper or feature-test it at runtime.
+    // Only reject direct calls in the straight-line part of the outer body.
+    // The worker diagnoses conditional calls and nested functions if they run.
+    let Some(AstKind::FunctionBody(body)) = semantic
+        .nodes()
+        .iter()
+        .map(AstNode::kind)
+        .find(|kind| matches!(kind, AstKind::FunctionBody(_)))
+    else {
+        return Ok(());
+    };
     let dynamic_emit = semantic
         .scoping()
         .root_unresolved_references()
-        .contains_key("globalThis")
-        || semantic.nodes().iter().any(|node| {
-            matches!(node.kind(),
-            AstKind::UnaryExpression(expr) if expr.operator == UnaryOperator::Typeof
-                && matches!(&expr.argument, Expression::Identifier(id) if id.name == "emit"))
-        });
+        .contains_key("globalThis");
     let mut problems = Vec::new();
-    for node in semantic.nodes().iter() {
-        let AstKind::CallExpression(call) = node.kind() else {
+    let mut returned = false;
+    for statement in &body.statements {
+        if returned {
+            break;
+        }
+        let expr = match statement {
+            Statement::ExpressionStatement(stmt) => &stmt.expression,
+            Statement::VariableDeclaration(decl) => {
+                let [binding] = decl.declarations.as_slice() else {
+                    continue;
+                };
+                let Some(expr) = &binding.init else { continue };
+                expr
+            }
+            Statement::ReturnStatement(stmt) => {
+                returned = true;
+                let Some(expr) = &stmt.argument else { break };
+                expr
+            }
+            Statement::EmptyStatement(_) | Statement::FunctionDeclaration(_) => continue,
+            _ => break,
+        };
+        let expr = match expr {
+            Expression::AwaitExpression(awaited) => &awaited.argument,
+            other => other,
+        };
+        let Expression::CallExpression(call) = expr else {
             continue;
         };
-        if call.optional {
-            continue;
+        if matches!(&call.callee, Expression::Identifier(id) if id.name == "exit") {
+            break;
         }
-        let hint = match &call.callee {
-            Expression::Identifier(id) if semantic.is_unresolved_reference(id.node_id()) => {
-                match id.name.as_str() {
-                    "emit" if !dynamic_emit => {
-                        "emit() is undefined. Use text(value) or return value."
-                    }
-                    "ALL_TOOLS" => {
-                        "ALL_TOOLS is an array. Use return ALL_TOOLS without parentheses."
-                    }
-                    _ => continue,
-                }
-            }
-            callee => {
-                let Some(member) = callee.get_member_expr() else {
-                    continue;
-                };
-                let object = match member.object() {
-                    Expression::AwaitExpression(expr) => &expr.argument,
-                    other => other,
-                };
-                let Expression::CallExpression(base) = object else {
-                    continue;
-                };
-                let Expression::Identifier(id) = &base.callee else {
-                    continue;
-                };
-                if id.name != "api" || !semantic.is_unresolved_reference(id.node_id()) {
-                    continue;
-                }
-                let Some(property) = member.static_property_name() else {
-                    continue;
-                };
-                match property.as_str().unwrap_or_default() {
-                    "searchTools" => {
-                        "api() resolves to documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
-                    }
-                    "ALL_TOOLS" => {
-                        "ALL_TOOLS is a global array. Use return ALL_TOOLS or return await api() for the overview."
-                    }
-                    "describeTool" => "Use return await describeTool(name) directly.",
-                    "describeNamespace" => "Use return await describeNamespace(name) directly.",
-                    _ => continue,
-                }
-            }
+        let Some(hint) = helper_hint(call, semantic, dynamic_emit) else {
+            continue;
         };
         problems.push(format!(
             "{}\n{hint}",
@@ -158,6 +143,53 @@ fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn helper_hint(
+    call: &CallExpression<'_>,
+    semantic: &Semantic<'_>,
+    dynamic_emit: bool,
+) -> Option<&'static str> {
+    if call.optional {
+        return None;
+    }
+    Some(match &call.callee {
+        Expression::Identifier(id) if semantic.is_unresolved_reference(id.node_id()) => {
+            match id.name.as_str() {
+                "emit" if !dynamic_emit => "emit() is undefined. Use text(value) or return value.",
+                "ALL_TOOLS" => "ALL_TOOLS is an array. Use return ALL_TOOLS without parentheses.",
+                _ => return None,
+            }
+        }
+        callee => {
+            let member = callee.get_member_expr()?;
+            let object = match member.object() {
+                Expression::AwaitExpression(expr) => &expr.argument,
+                other => other,
+            };
+            let Expression::CallExpression(base) = object else {
+                return None;
+            };
+            let Expression::Identifier(id) = &base.callee else {
+                return None;
+            };
+            if id.name != "api" || !semantic.is_unresolved_reference(id.node_id()) {
+                return None;
+            }
+            let property = member.static_property_name()?;
+            match property.as_str().unwrap_or_default() {
+                "searchTools" => {
+                    "api() resolves to documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
+                }
+                "ALL_TOOLS" => {
+                    "ALL_TOOLS is a global array. Use return ALL_TOOLS or return await api() for the overview."
+                }
+                "describeTool" => "Use return await describeTool(name) directly.",
+                "describeNamespace" => "Use return await describeNamespace(name) directly.",
+                _ => return None,
+            }
+        }
+    })
 }
 
 fn location(code: &str, offset: usize) -> String {
@@ -296,11 +328,7 @@ mod tests {
         ] {
             assert!(error.contains(hint), "{error}");
         }
-        assert!(
-            parse("const out = await tools.write({}); out.forEach(x => emit(x));")
-                .unwrap_err()
-                .contains("before execution")
-        );
+        parse("const out = await tools.read({}); out.forEach(x => emit(x));").unwrap();
         parse("const emit = text; emit(1); const api = () => ({searchTools(){}}); api().searchTools();").unwrap();
         parse("text('emit(1)'); // api().ALL_TOOLS()").unwrap();
         assert!(
@@ -313,6 +341,11 @@ mod tests {
     #[test]
     fn helper_checks_preserve_runtime_guards_and_cover_literal_members() {
         for code in [
+            "if (false) emit(1); return 42;",
+            "function unused() { emit(1); } return 42;",
+            "return 42; emit(1);",
+            "return 42; api().searchTools('web');",
+            "exit(); emit(1);",
             "globalThis.emit = text; emit(23)",
             "if (typeof emit === 'function') emit(42); else text(42)",
             "return api().searchTools?.('web') ?? 'fallback'",
