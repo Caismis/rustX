@@ -311,12 +311,7 @@ impl Directory {
             found = self.catalog().lookup(&name)?;
         }
         let Some(Lookup::Known(tool)) = found else {
-            return Err(diagnostic(
-                "tool_unavailable",
-                format!(
-                    "Tool {name:?} is unavailable in this directory. Use api() to inspect admitted tools."
-                ),
-            ));
+            return Err(self.catalog().missing_tool(&name));
         };
         if cancellation.is_cancelled() {
             return Err(cancelled());

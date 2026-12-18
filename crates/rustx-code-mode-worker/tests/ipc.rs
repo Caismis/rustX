@@ -387,7 +387,10 @@ async fn promise_rejection_retains_host_diagnostics_and_early_return_discards_pe
     let (first, _) = host.request().await;
     let _ = host.request().await;
     host.reject(first, "denied", "one child remains").await;
-    assert_eq!(host.failed(FailureKind::Script).await, "one child remains");
+    assert_eq!(
+        host.failed(FailureKind::Script).await,
+        "Error [denied]: one child remains"
+    );
 }
 
 #[tokio::test]
@@ -602,10 +605,9 @@ async fn console_and_detected_images_survive_script_failure_in_emission_order() 
     for line in ["Error: oops", "debug undefined"] {
         host.output(Output::Console { line: line.into() }).await;
     }
-    assert_eq!(
-        host.failed(FailureKind::Script).await,
-        "failure after output"
-    );
+    let failure = host.failed(FailureKind::Script).await;
+    assert!(failure.starts_with("Error: failure after output\n"));
+    assert!(failure.contains("codemode.js:"));
     for invalid in [
         "'https://example.org/photo'",
         "{image_url:'http://example.org/'}",
@@ -638,7 +640,13 @@ async fn budgets_and_stalls_are_terminal_and_retain_partial_output() {
         .failed(FailureKind::Script)
         .await;
     assert!(!error.is_empty() && error.len() <= MAX_DIAGNOSTIC_BYTES);
-    assert!(error.chars().all(|c| c == '😀'));
+    assert!(
+        error
+            .strip_prefix("Error: ")
+            .unwrap()
+            .chars()
+            .all(|c| c == '😀')
+    );
     Host::start("return new ArrayBuffer(257 * 1024 * 1024);")
         .await
         .failed(FailureKind::Script)
@@ -916,3 +924,34 @@ async fn terminal_checkpoint_includes_calls_beyond_the_transport_window() {
 
 #[path = "ipc/measure.rs"]
 mod measure;
+
+#[tokio::test]
+async fn exceptions_report_script_coordinates_without_running_custom_accessors() {
+    let mut host =
+        Host::start("// @options: {}\nconst tools = await api().searchTools('web');").await;
+    let _ = host.request().await;
+    let error = host.failed(FailureKind::Script).await;
+    assert!(error.contains("TypeError: not a function"), "{error}");
+    assert!(error.contains("codemode.js:2:27"), "{error}");
+    let error = Host::start("function bad() { emit(1); }\nbad();")
+        .await
+        .failed(FailureKind::Script)
+        .await;
+    assert!(
+        error.contains("ReferenceError: emit is not defined"),
+        "{error}"
+    );
+    assert!(
+        error.contains("text(value)")
+            && error.contains("codemode.js:1:")
+            && error.contains("codemode.js:2:")
+    );
+    let error = Host::start("const api = await api();")
+        .await
+        .failed(FailureKind::Script)
+        .await;
+    assert!(error.contains("hides the global api"), "{error}");
+    let error = Host::start("const e = new Error('safe'); for (const key of ['name','stack']) Object.defineProperty(e,key,{get(){ text('unexpected'); throw 1; }}); throw e;")
+        .await.failed(FailureKind::Script).await;
+    assert!(error.starts_with("Error: safe"), "{error}");
+}

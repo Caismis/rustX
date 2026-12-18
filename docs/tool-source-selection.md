@@ -185,6 +185,20 @@ can bind its server. Discovery never appends provider schemas. A known tool can 
 without a discovery step. Nonidentifier characters become `_`. A name that
 matches several tools after normalization requires disambiguation.
 
+### Correct a failed script
+
+Call discovery helpers directly. For example, use `return await searchTools("web")`
+or `return ALL_TOOLS`. The host checks common mistakes such as
+`api().searchTools(...)`, `ALL_TOOLS()` and undeclared `emit(...)` calls before
+dispatch. A preflight failure reports the source location and confirms that
+no tool ran. Locally declared helpers can use the same names.
+
+For work that would be costly to repeat, emit the needed result or receipt
+with `text(value)` before further processing. If a later step throws, inspect
+the script location, call statuses and prior output. Reuse the emitted values
+and retry only missing work. Check external state before retrying a call with
+an uncertain outcome. Local variables disappear when the script ends.
+
 ### Start a command and keep its receipt
 
 ```js

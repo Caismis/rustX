@@ -470,9 +470,16 @@ impl<'a> Replay<'a> {
                 _ => {}
             }
         }
-        let mut text = String::new();
+        if rows.is_empty() {
+            return Ok("No tool calls were made. Fix the script and try again.\n".into());
+        }
+        let mut text =
+            String::from("Tool calls before failure (external effects were not rolled back):\n");
+        if rows.iter().any(|(_, _, status)| *status == "completed") {
+            text.push_str("Reuse any results already in Output. Do not repeat completed actions. Retry only missing work.\n");
+        }
         if unknown {
-            text.push_str("A child has an unknown external outcome.\n");
+            text.push_str("Verify unknown outcomes before retrying any affected call.\n");
         }
         for (id, name, status) in rows {
             let _ = writeln!(text, "#{id} {name:.80} {status}");

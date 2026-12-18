@@ -2,7 +2,7 @@ use oxc::allocator::Allocator;
 use oxc::ast::ast::{Expression, ObjectPropertyKind};
 use oxc::ast::{AstKind, Comment};
 use oxc::parser::{ParseOptions, Parser};
-use oxc::semantic::{AstNode, AstNodes, SemanticBuilder};
+use oxc::semantic::{AstNode, AstNodes, Semantic, SemanticBuilder};
 use oxc::span::SourceType;
 use oxc::syntax::operator::UnaryOperator;
 use serde_json::{Map, Number, Value};
@@ -39,7 +39,14 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         })
         .parse();
     if let Some(error) = parsed.diagnostics.errors().next() {
-        return Err(format!("JavaScript syntax error: {error}"));
+        let offset = error
+            .labels
+            .first()
+            .map_or(PREFIX.len(), |label| label.offset() as usize);
+        return Err(format!(
+            "JavaScript syntax error: {error}\n{}\nNo tool calls were made.",
+            location(code, offset)
+        ));
     }
     if parsed.program.body.len() != 1 {
         return Err("Expected the body of one async JavaScript function".into());
@@ -49,9 +56,17 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         .with_build_nodes(true)
         .build(&parsed.program);
     if let Some(error) = checked.diagnostics.errors().next() {
-        return Err(format!("JavaScript syntax error: {error}"));
+        let offset = error
+            .labels
+            .first()
+            .map_or(PREFIX.len(), |label| label.offset() as usize);
+        return Err(format!(
+            "JavaScript syntax error: {error}\n{}\nNo tool calls were made.",
+            location(code, offset)
+        ));
     }
     let nodes = checked.semantic.nodes();
+    check_helpers(code, &checked.semantic)?;
     let references = nodes
         .iter()
         .filter_map(|node| reference(nodes, node))
@@ -60,6 +75,76 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         options,
         references,
     })
+}
+
+fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
+    // Check direct calls to the built-ins before a later output error can waste
+    // earlier tool calls. Local helpers with the same names are valid.
+    let mut problems = Vec::new();
+    for node in semantic.nodes().iter() {
+        let AstKind::CallExpression(call) = node.kind() else {
+            continue;
+        };
+        let hint = match &call.callee {
+            Expression::Identifier(id) if semantic.is_unresolved_reference(id.node_id()) => {
+                match id.name.as_str() {
+                    "emit" => "emit() is undefined. Use text(value) or return value.",
+                    "ALL_TOOLS" => {
+                        "ALL_TOOLS is an array. Use return ALL_TOOLS without parentheses."
+                    }
+                    _ => continue,
+                }
+            }
+            Expression::StaticMemberExpression(member) => {
+                let Expression::CallExpression(base) = &member.object else {
+                    continue;
+                };
+                let Expression::Identifier(id) = &base.callee else {
+                    continue;
+                };
+                if id.name != "api" || !semantic.is_unresolved_reference(id.node_id()) {
+                    continue;
+                }
+                match member.property.name.as_str() {
+                    "searchTools" => {
+                        "api() returns a Promise for documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
+                    }
+                    "ALL_TOOLS" => {
+                        "ALL_TOOLS is a global array. Use return ALL_TOOLS or return await api() for the overview."
+                    }
+                    "describeTool" => "Use return await describeTool(name) directly.",
+                    "describeNamespace" => "Use return await describeNamespace(name) directly.",
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        problems.push(format!(
+            "{}\n{hint}",
+            location(code, call.span.start as usize)
+        ));
+        if problems.len() == 4 {
+            break;
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "Script failed before execution. No tool calls were made.\n{}",
+            problems.join("\n")
+        ));
+    }
+    Ok(())
+}
+
+fn location(code: &str, offset: usize) -> String {
+    let offset = code.floor_char_boundary(offset.saturating_sub(PREFIX.len()).min(code.len()));
+    let before = &code[..offset];
+    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    let column = before[start..].chars().count() + 1;
+    let snippet = code[start..].lines().next().unwrap_or_default();
+    let snippet = &snippet[..snippet.floor_char_boundary(160.min(snippet.len()))];
+    format!("codemode.js:{line}:{column}  {snippet}")
 }
 
 fn options(source: &str, comments: &[Comment]) -> Result<ProgramOptions, String> {
@@ -171,6 +256,32 @@ fn number_literal(number: f64) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catches_discovery_and_output_errors_before_dispatch() {
+        let error = parse("// @options: {}\nconst tools = await api().searchTools('web');\nconst all = await api().ALL_TOOLS();\nemit(all);").unwrap_err();
+        for hint in [
+            "codemode.js:2:21",
+            "await searchTools(query)",
+            "return ALL_TOOLS",
+            "text(value)",
+            "No tool calls were made",
+        ] {
+            assert!(error.contains(hint), "{error}");
+        }
+        assert!(
+            parse("const out = await tools.write({}); out.forEach(x => emit(x));")
+                .unwrap_err()
+                .contains("before execution")
+        );
+        parse("const emit = text; emit(1); const api = () => ({searchTools(){}}); api().searchTools();").unwrap();
+        parse("text('emit(1)'); // api().ALL_TOOLS()").unwrap();
+        assert!(
+            parse("text(1);\nconst n = ;")
+                .unwrap_err()
+                .contains("codemode.js:2:")
+        );
+    }
 
     #[test]
     fn reads_whole_chains_and_one_literal_argument_even_in_dead_code() {
