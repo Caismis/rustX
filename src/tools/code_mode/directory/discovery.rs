@@ -270,7 +270,7 @@ impl<'a> Answer<'a, '_> {
             .map(|(key, _)| identifier(key))
             .collect::<Vec<_>>();
         if !names.is_empty() {
-            self.blocks.push(format!("// Pending namespaces not searched: {}. Use api(\"{}\") or call a tool by name to connect.", names.join(", "), names[0]));
+            self.blocks.push(format!("// Pending namespaces not searched: {}. Use api(\"{}\") or call a tool by name to wait.", names.join(", "), names[0]));
         }
     }
 

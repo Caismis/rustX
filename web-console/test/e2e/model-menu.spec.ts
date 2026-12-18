@@ -19,11 +19,26 @@ async function stablePendingFrames(page: Page) {
  });
 }
 
+test('composer keyboard focus stays visible in forced colors', async ({ page }) => {
+ await page.emulateMedia({ forcedColors: 'active' });
+ await page.goto(fixture);
+ await page.evaluate(() => { const f = (window as any).startupFixture; f.allow('session/summary'); f.resumeCatalog(); });
+ await page.locator('button[data-session-id=A]').click();
+ await page.evaluate(() => (window as any).startupFixture.release('thread/resume'));
+ const input = page.locator('textarea').first();
+ await input.focus();
+ await page.keyboard.press('Shift+Tab');
+ await page.keyboard.press('Tab');
+ await expect(input).toBeFocused();
+ await expect(input).toHaveCSS('outline-style', 'solid');
+ await expect(input).toHaveCSS('outline-width', '2px');
+});
+
 for (const width of [1440, 390]) test(`DSH model and effort panes retain layout through native confirmation (${width})`, async ({ page }) => {
  page.setDefaultTimeout(15_000);
  const zh = width === 390, copy = (en: string, cn: string) => zh ? cn : en;
  await page.addInitScript(zh => { localStorage.setItem('rustx-locale-v1', zh ? 'zh' : 'en'); localStorage.setItem('rustx-appearance-v1', zh ? 'dark' : 'light'); }, zh);
- await page.setViewportSize({ width: 1440, height: 900 });
+ await page.setViewportSize({ width: 1600, height: 900 });
  const errors: string[] = [];
  page.on('pageerror', error => errors.push(error.message));
  page.on('console', message => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
@@ -41,6 +56,23 @@ for (const width of [1440, 390]) test(`DSH model and effort panes retain layout 
  }
  await expect(page.getByText(/Saved message 19:/)).toBeVisible();
  await trigger.click();
+ if (width === 1440) {
+  // A resize during entrance must reposition the menu without sliding it across the page.
+  const positioner = page.locator('[data-slot=popover-positioner]:has([data-model-menu])');
+  const motion = await positioner.evaluateHandle(el => {
+   const properties: string[] = [];
+   el.addEventListener('transitionrun', event => {
+    if (event.target === el) properties.push((event as TransitionEvent).propertyName);
+   });
+   return properties;
+  });
+  await page.setViewportSize({ width, height: 900 });
+  await expect.poll(() => positioner.evaluate(el => {
+   const anchor = document.querySelector('[data-model-select]')!.getBoundingClientRect();
+   return Math.abs(el.getBoundingClientRect().right - anchor.right);
+  })).toBeLessThan(1);
+  expect(await motion.jsonValue()).toEqual([]);
+ }
  if (await page.getByRole('menuitem', { name: copy('Model', '模型'), exact: true }).isVisible()) await page.getByRole('menuitem', { name: copy('Model', '模型'), exact: true }).click();
  await page.getByRole('menuitemradio', { name: 'fixture/native', exact: true }).click();
  await expect(trigger).toHaveAttribute('aria-expanded', 'false');

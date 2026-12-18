@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-const INTRO: &str = "Code Mode\nAgent Status updates supersede this initial directory. Use return await api() for the current overview, api('tool') for signatures and api('namespace') to connect a pending source. Only named or scoped discovery connects pending sources. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.";
+const INTRO: &str = "Code Mode\nAgent Status updates supersede this initial directory. Use return await api() for the current overview, api('tool') for signatures and api('namespace') to discover tools. MCP connects in the background. Named calls and scoped lookups wait for the source. Unscoped searchTools(query) and ALL_TOOLS cover resolved tools only. Emit results with return, text or image. Inspect returned business errors, including MCP isError, content and structuredContent. Text blocks remain text.";
 const NAMESPACES: &str = "\nNamespaces";
 const TOOLS: &str = "\nOther script tools";
 const MORE: &str = "\nMore entries omitted. Use return await api() for discovery.";

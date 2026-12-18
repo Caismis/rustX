@@ -566,7 +566,7 @@ async fn t12_workflow_scratch_disconnect_retains_physical_request_until_settleme
     use futures_util::FutureExt as _;
     use sha2::{Digest, Sha256};
     use tokio::io::AsyncWriteExt as _;
-    bounded(async {
+    bounded(Box::pin(async {
         let fixture = Fixture::with_session_count(None, 0).await;
         let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
         super::protocol::initialize(&connection).await;
@@ -593,7 +593,7 @@ async fn t12_workflow_scratch_disconnect_retains_physical_request_until_settleme
         operations.wait_for(|count| *count == 0).await.unwrap();
         assert_eq!(draining.await, [] as [std::string::String; 0]);
         fixture.close().await;
-    }).await;
+    })).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

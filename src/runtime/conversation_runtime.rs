@@ -932,6 +932,13 @@ impl Drop for RuntimeInner {
 }
 
 impl RuntimeInner {
+    #[cfg(all(test, feature = "mcp-fixture"))]
+    pub(crate) fn child_code_directory(&self) -> &Arc<crate::tools::code_mode::Directory> {
+        self.instance_code_directory
+            .as_ref()
+            .expect("child directory")
+    }
+
     fn lock_state(&self) -> MutexGuard<'_, CoordinatorState> {
         match self.state.lock() {
             Ok(guard) => guard,

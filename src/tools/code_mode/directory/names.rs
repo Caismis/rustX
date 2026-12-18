@@ -147,6 +147,29 @@ impl<'a> Catalog<'a> {
         Ok(())
     }
 
+    pub(super) fn missing_tool(&self, name: &str) -> HostError {
+        use std::fmt::Write as _;
+        let mut message = format!("Tool {name:?} is unavailable in this directory.");
+        if let Ok(Some(namespace)) = self.namespace(name) {
+            let _ = write!(
+                message,
+                " This is a namespace. Use return await api({namespace:?}) to list its tools."
+            );
+        } else {
+            let query = name.rsplit("__").next().unwrap_or(name);
+            let suggestions = self
+                .rank(query, None, 5)
+                .into_iter()
+                .map(|tool| format!("tools.{}", tool.id))
+                .collect::<Vec<_>>();
+            if !suggestions.is_empty() {
+                let _ = write!(message, " Related tools: {}.", suggestions.join(", "));
+            }
+            message.push_str(" Use return await api() to inspect admitted tools.");
+        }
+        diagnostic("tool_unavailable", message)
+    }
+
     pub(super) fn lookup(&self, name: &str) -> Result<Option<Lookup<'a>>, HostError> {
         let found = self.find(name)?;
         if let Some(Lookup::Known(tool)) = &found {

@@ -268,7 +268,7 @@ async fn direct_schema_replacement_rejects_old_arguments_without_exposing_pendin
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connects() {
+async fn code_mode_background_discovery_preserves_adapter_prefix_and_global_search() {
     use crate::capabilities::selection::{
         SourceExposure, SourcePolicyDocument, SourceToolSelection,
     };
@@ -327,9 +327,23 @@ async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connect
         )
         .await;
         runtime.activate();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !runtime
+                .capability()
+                .current_snapshot()
+                .code_mode_directory()
+                .unwrap()
+                .render()
+                .contains("fixture vocabulary")
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         runtime.submit_inbound(text_content(task)).await.unwrap();
         await_settled_ledger(&runtime, 0).await;
-        assert_eq!(peer.control.catalog_reads() > 0, named);
+        assert_eq!(peer.control.catalog_reads(), 1);
         let turns = model.requests();
         assert_eq!(turns.len(), 2);
         assert!(!turns[0].tools.iter().any(|tool| tool.name == "read"));
@@ -339,7 +353,95 @@ async fn actual_discovery_preserves_adapter_prefix_and_only_named_search_connect
     let result = serde_json::to_string(&requests[3].messages).unwrap();
     assert!(result.contains("script-only-receipt"), "{result}");
     let echo = peer.control.echo().replace('-', "_");
+    assert!(
+        serde_json::to_string(&requests[1].messages)
+            .unwrap()
+            .contains(&echo)
+    );
     assert!(result.contains(&echo), "{result}");
     assert_wire_prefix(&requests).await;
     peer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_mode_correction_reaches_the_next_request_without_repeating_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let reader = FakeTool::new(
+        crate::scripted_suites::common::tool("read", "tool-read"),
+        success_result("saved-result"),
+    );
+    let calls = reader.calls();
+    let mut registry = ToolRegistry::new();
+    reader.register(&mut registry);
+    let script = |id, code: &str| {
+        call(
+            id,
+            "codemode",
+            crate::tools::code_mode::TOOL_ID,
+            json!({"code": code}),
+        )
+    };
+    let (runtime, model) = headless_runtime_with_options(
+        &directory,
+        vec![
+            script(
+                "bad-output",
+                "const out = await tools.read({});\nemit(out);",
+            ),
+            script(
+                "partial",
+                "text(await tools.read({}));\nthrow new Error('format failed');",
+            ),
+            script("no-call", "throw new TypeError('invalid format');"),
+            one_turn_script(),
+        ],
+        Some(registry),
+        None,
+        HeadlessRuntimeOptions::default(),
+    )
+    .await;
+    runtime.activate();
+    runtime
+        .submit_inbound(text_content("read once"))
+        .await
+        .unwrap();
+    await_settled_ledger(&runtime, 0).await;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    let response = |index: usize| {
+        let result = requests[index]
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message.as_canonical()? {
+                crate::message::types::MessageBlock::Tool(tool) => Some(&tool.result),
+                _ => None,
+            })
+            .expect("tool result in the next model request");
+        serde_json::to_string(result).unwrap()
+    };
+    let rejected = response(1);
+    assert!(
+        rejected.contains("No tool calls were made")
+            && rejected.contains("text(value)")
+            && rejected.contains("codemode.js:2:1"),
+        "{rejected}"
+    );
+    let partial = response(2);
+    for hint in [
+        "Error: format failed",
+        "codemode.js:2:",
+        "saved-result",
+        "read completed",
+        "Do not repeat completed actions",
+    ] {
+        assert!(partial.contains(hint), "{partial}");
+    }
+    let failed = response(3);
+    assert!(
+        failed.contains("No tool calls were made") && !failed.contains("external effects"),
+        "{failed}"
+    );
+    assert_eq!(calls.borrow().len(), 1);
+    runtime.shutdown().await.unwrap();
 }

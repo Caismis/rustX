@@ -2661,6 +2661,54 @@ function requestApproval(actor: ReturnType<typeof settingsActor>) {
   actor.send({ type: 'UNIT.EDIT', identity: approvalIdentity, selector: revisionSelector(mutation), revision: 'workspace-1', value: 'full_access' });
   actor.send({ type: 'UNIT.SUBMIT', identity: approvalIdentity, selector: revisionSelector(mutation), revision: 'workspace-1', mutation });
 }
+it.each([['2', false], ['3', false], ['3', true]] as const)('approval reread at version 2 must cover publication %s before sending (conflict %s)', async (version, conflict) => {
+  const scripted = scriptedPort(true);
+  const application = (v: string) => workspaceApplication('/workspace', v);
+  const actor = settingsActor(scripted.port, application('1'), true);
+  scripted.reads[0].resolve({ ...approvalSource('workspace-1', 'plan'), application: application('1') });
+  await flush();
+  requestApproval(actor);
+  reconnect(actor, 1, application(version));
+  await flush();
+  expect(scripted.reads).toHaveLength(1);
+  const projection = { ...approvalSource('workspace-2', 'full_access'), application: application('2') };
+  scripted.writes[0].resolve({ acknowledgement: sourceReceipt(projection), reread: { status: 'observed', projection } });
+  await flush();
+  if (version === '3') {
+    expect(workspaceApprovalBlock(actor)).toBeDefined();
+    scripted.reads[1].resolve({ ...(conflict ? approvalSource('workspace-3', 'plan') : projection), application: application('3') });
+    await flush();
+  }
+  expect(scripted.reads).toHaveLength(version === '3' ? 2 : 1);
+  expect(workspaceApprovalBlock(actor)).toBe(conflict ? 'workspace:approval.conflict' : undefined);
+  expect(actor.getSnapshot().context.observation?.application?.version).toBe(version);
+  actor.stop();
+});
+it('a newer publication recovers a failed approval reread without repeating the write', async () => {
+  const scripted = scriptedPort(true);
+  const application = (v: string) => workspaceApplication('/workspace', v);
+  const actor = settingsActor(scripted.port, application('1'), true);
+  scripted.reads[0].resolve({ ...approvalSource('workspace-1', 'plan'), application: application('1') });
+  await flush();
+  requestApproval(actor);
+  reconnect(actor, 1, application('3'));
+  await flush();
+  expect(scripted.reads).toHaveLength(1);
+  scripted.writes[0].resolve({
+    acknowledgement: sourceReceipt(approvalSource('workspace-2', 'full_access')),
+    reread: { status: 'failed', error: new Error('transient read failure') },
+  });
+  await flush();
+  expect(workspaceApprovalBlock(actor)).toBeDefined();
+  expect(scripted.reads).toHaveLength(2);
+  scripted.reads[1].resolve({ ...approvalSource('workspace-2', 'full_access'), application: application('3') });
+  await flush();
+  expect(workspaceApprovalBlock(actor)).toBeUndefined();
+  expect(actor.getSnapshot().context.observation?.application?.version).toBe('3');
+  expect(scripted.writes).toHaveLength(1);
+  expect(scripted.reads).toHaveLength(2);
+  actor.stop();
+});
 it('first-submit readiness remains closed across approval write, confirmed commit and failed reread until exact source observation', async () => {
   const scripted = scriptedPort(); const actor = settingsActor(scripted.port, undefined, true);
   scripted.reads[0].resolve(approvalSource('workspace-1', 'plan')); await flush();

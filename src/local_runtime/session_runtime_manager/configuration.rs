@@ -946,8 +946,16 @@ impl SessionRuntimeManager {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     fn capture_bound_consumers(&self, bound: Vec<BoundCapture>) -> BoundCaptureOutcome {
+        self.capture_consumers(bound, None)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn capture_consumers(
+        &self,
+        bound: Vec<BoundCapture>,
+        approval: Option<(&str, &str)>,
+    ) -> BoundCaptureOutcome {
         let mut outcome = BoundCaptureOutcome::default();
         for BoundCapture {
             session,
@@ -983,7 +991,29 @@ impl SessionRuntimeManager {
                     .map(|clock| clock.load(std::sync::atomic::Ordering::Acquire))
             };
             let before = membership_cut();
-            let mut capture = if matches!(mode, BoundObservationMode::Membership) {
+            let updated = approval.and_then(|(old, new)| {
+                let application = self.applications.lock();
+                let (previous, _) = application.latest_bound_source(session.as_str())?;
+                if previous.input.authoring != input.authoring {
+                    return None;
+                }
+                let previous = previous.clone();
+                let mut observed = application
+                    .bound_source_reads(session.as_str(), lane.as_ref()?)?
+                    .clone();
+                drop(application);
+                let capture = self
+                    .configuration
+                    .capture_approval(&previous, &endpoint, old, new)?;
+                observed
+                    .documents
+                    .insert(input.cwd.join("rustx.toml"), new.into());
+                reads = observed;
+                Some(capture)
+            });
+            let mut capture = if let Some(updated) = updated {
+                Ok(updated)
+            } else if matches!(mode, BoundObservationMode::Membership) {
                 let previous = self
                     .sessions
                     .configuration_bindings
@@ -1159,6 +1189,7 @@ impl SessionRuntimeManager {
     pub(crate) async fn read_registered_workspace_settings(
         &self,
         id: uuid::Uuid,
+        approval_revision: Option<String>,
     ) -> Result<super::super::configuration::settings::SourceSettings, SourceSettingsError> {
         use super::super::configuration::settings::{
             self, SessionModelsView, SettingsError, SourceTarget,
@@ -1216,9 +1247,45 @@ impl SessionRuntimeManager {
             result.agent_resources = None;
             let credentials = &owner.credentials;
             let input = super::super::configuration::SessionConfigInput::new(directory);
-            let capture = owner
-                .configuration
-                .capture_session_application(&input, credentials, Some(&endpoint))
+            let confirmed = approval_revision.as_deref().and_then(|revision| {
+                if result.workspace.as_ref()?.revision != revision {
+                    return None;
+                }
+                let previous = owner
+                    .applications
+                    .lock()
+                    .registered_desired_source(&endpoint)?
+                    .clone();
+                // The settings panel has already read the physical agent documents.
+                // Compare both membership and contents, including shadowed user agents.
+                let agent_count = previous
+                    .role_sources
+                    .values()
+                    .map(|source| 1 + usize::from(source.overridden.is_some()))
+                    .sum::<usize>();
+                if result.agents.len() != agent_count
+                    || result.agents.iter().any(|agent| {
+                        previous.source_revisions.get(&agent.source.path)
+                            != Some(&agent.source.revision)
+                    })
+                {
+                    return None;
+                }
+                owner
+                    .configuration
+                    .confirm_approval(&previous, &endpoint, revision)
+            });
+            let capture = confirmed
+                .map_or_else(
+                    || {
+                        owner.configuration.capture_session_application(
+                            &input,
+                            credentials,
+                            Some(&endpoint),
+                        )
+                    },
+                    Ok,
+                )
                 .and_then(|captured| captured.context);
             let available = owner
                 .applications
@@ -1415,6 +1482,12 @@ impl SessionRuntimeManager {
             if current != expected {
                 return Err(directory::conflict(&target, &expected, &current));
             }
+            let approval = matches!(
+                mutation,
+                SourceMutation::Config {
+                    mutation: ConfigMutation::Approval { .. }
+                }
+            );
             let membership = membership::is_membership(&mutation);
             let publish_catalog = creation_catalog_change(&mutation);
             let authors_config = file == Path::new("rustx.toml");
@@ -1559,6 +1632,27 @@ impl SessionRuntimeManager {
                 if authors_config && write.is_ok() {
                     owner.configuration.repair_bound_source(&endpoint);
                 }
+                if approval
+                    && let Ok(revision) = &write
+                    && let Some(previous) = application.registered_creation_source(&endpoint)
+                    && let Some(updated) = owner
+                        .configuration
+                        .capture_approval(previous, &endpoint, &current, revision)
+                    && let Some(lane) = endpoint.control()
+                    && endpoint
+                        .with_live_control_lane(&lane, || {
+                            application.record_registered_source(&endpoint, Ok(updated));
+                        })
+                        .is_some()
+                {
+                    return owner.finish_transaction(
+                        &target,
+                        true,
+                        application,
+                        write,
+                        Some(&current),
+                    );
+                }
                 owner.capture_registered_creation_source(&mut application, &endpoint);
                 if let Some(removing) = publish_catalog {
                     application.publish_creation_catalog(
@@ -1586,7 +1680,7 @@ impl SessionRuntimeManager {
                 .require_registered_workspace(directory)
                 .map_err(|_| SourceSettingsError::Source(SettingsError::ExecutionUnavailable))?;
             return self
-                .read_registered_workspace_settings(registration.id)
+                .read_registered_workspace_settings(registration.id, None)
                 .await;
         }
         let owner = self.clone();

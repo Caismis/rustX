@@ -14,6 +14,8 @@ const MAX_SAFE_NUMBER: f64 = MAX_SAFE_INTEGER as f64;
 pub(crate) struct JsCodec<'js> {
     object_prototype: Object<'js>,
     own_data: Function<'js>,
+    error_stack: Function<'js>,
+    error_name: Function<'js>,
     bigint_decimal: Function<'js>,
     error: Constructor<'js>,
 }
@@ -31,6 +33,88 @@ impl From<rquickjs::Error> for ValueError {
     }
 }
 
+fn bounded_string(value: rquickjs::String<'_>) -> Option<String> {
+    let value = value.to_cstring().ok()?;
+    let bytes = value.as_bytes();
+    let prefix = &bytes[..bytes.len().min(MAX_DIAGNOSTIC_BYTES)];
+    let text = String::from_utf8_lossy(prefix);
+    Some(text[..text.floor_char_boundary(MAX_DIAGNOSTIC_BYTES.min(text.len()))].to_owned())
+}
+
+fn format_exception(
+    name: &str,
+    message: &str,
+    code: Option<&str>,
+    stack: &str,
+    source: &str,
+) -> String {
+    use std::fmt::Write as _;
+    let mut text = match code {
+        Some(code) => format!("{name} [{code}]: {message}"),
+        None => format!("{name}: {message}"),
+    };
+    for frame in stack.lines() {
+        let Some((prefix, location)) = frame.split_once("<input>:") else {
+            continue;
+        };
+        if prefix.contains("<eval>") {
+            continue;
+        }
+        let Some((line, column)) = location.split_once(':') else {
+            continue;
+        };
+        // AsyncFunction adds two lines before its body and evaluate_body adds strict mode.
+        let Some(line) = line
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(3))
+            .filter(|n| *n > 0)
+        else {
+            continue;
+        };
+        // QuickJS columns count UTF-8 bytes. Match the host's character columns.
+        let (digits, suffix) = column.split_at(column.trim_end_matches(')').len());
+        let Some(byte) = digits.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
+            continue;
+        };
+        let column = source
+            .split(['\n', '\u{2028}', '\u{2029}'])
+            .flat_map(|row| row.strip_suffix('\r').unwrap_or(row).split('\r'))
+            .nth(line - 1)
+            .and_then(|row| row.get(..byte))
+            .map_or(byte, |prefix| prefix.chars().count())
+            + 1;
+        let _ = write!(text, "\n{prefix}codemode.js:{line}:{column}{suffix}");
+    }
+    if name == "ReferenceError" {
+        if message == "emit is not defined" {
+            text.push_str("\nUse text(value) or return value to output a result.");
+        } else if let Some(local) = message.strip_suffix(" is not initialized")
+            && matches!(
+                local,
+                "tools"
+                    | "api"
+                    | "ALL_TOOLS"
+                    | "searchTools"
+                    | "describeTool"
+                    | "describeNamespace"
+                    | "text"
+                    | "image"
+                    | "load"
+                    | "store"
+                    | "exit"
+                    | "console"
+            )
+        {
+            let _ = write!(
+                text,
+                "\nRename the local variable {local}. It hides the global {local}."
+            );
+        }
+    }
+    text
+}
+
 impl<'js> JsCodec<'js> {
     pub(crate) fn new(ctx: &Ctx<'js>) -> rquickjs::Result<Self> {
         Ok(Self {
@@ -41,6 +125,20 @@ impl<'js> JsCodec<'js> {
                     const prop = descriptor(object, key);
                     return prop && hasOwn(prop, 'value') ? prop.value : undefined;
                 })(Object.getOwnPropertyDescriptor, Object.hasOwn)",
+            )?,
+            // Capture QuickJS's native getter before running script code. Never invoke a
+            // script-provided stack/name/message accessor while reporting an exception.
+            error_stack: ctx.eval("Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Error.prototype, 'stack').get)")?,
+            error_name: ctx.eval(
+                "((proto, type, ref, syntax, range, uri, evaluation, aggregate) => error => {
+                    const p = proto(error);
+                    return p === type ? 'TypeError' : p === ref ? 'ReferenceError' :
+                        p === syntax ? 'SyntaxError' : p === range ? 'RangeError' :
+                        p === uri ? 'URIError' : p === evaluation ? 'EvalError' :
+                        p === aggregate ? 'AggregateError' : 'Error';
+                })(Object.getPrototypeOf, TypeError.prototype, ReferenceError.prototype,
+                    SyntaxError.prototype, RangeError.prototype, URIError.prototype,
+                    EvalError.prototype, AggregateError.prototype)",
             )?,
             bigint_decimal: ctx.eval(
                 "(decimal => n => n >= -9223372036854775808n && n <= 18446744073709551615n
@@ -77,23 +175,32 @@ impl<'js> JsCodec<'js> {
         ctx: &Ctx<'js>,
         kind: FailureKind,
         error: &rquickjs::Error,
+        source: &str,
     ) -> Diagnostic {
         let message = if matches!(error, rquickjs::Error::Exception) {
             let thrown = ctx.catch();
-            thrown
+            let message = thrown
                 .as_string()
                 .cloned()
                 .or_else(|| self.error_field(&thrown, "message"))
-                .and_then(|string| string.to_cstring().ok())
-                .map_or_else(
-                    || format!("JavaScript threw a {}", thrown.type_of()),
-                    |message| {
-                        String::from_utf8_lossy(
-                            &message.as_bytes()[..message.len().min(MAX_DIAGNOSTIC_BYTES)],
-                        )
-                        .into_owned()
-                    },
-                )
+                .and_then(bounded_string)
+                .unwrap_or_else(|| format!("JavaScript threw a {}", thrown.type_of()));
+            if thrown.is_error() && !thrown.is_proxy() {
+                let name = self
+                    .error_name
+                    .call::<_, String>((thrown.clone(),))
+                    .unwrap_or_else(|_| "Error".into());
+                let stack = self
+                    .error_stack
+                    .call::<_, rquickjs::String>((thrown.clone(),))
+                    .ok()
+                    .and_then(bounded_string)
+                    .unwrap_or_default();
+                let code = self.error_field(&thrown, "code").and_then(bounded_string);
+                format_exception(&name, &message, code.as_deref(), &stack, source)
+            } else {
+                message
+            }
         } else {
             error.to_string()
         };

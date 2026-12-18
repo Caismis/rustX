@@ -175,7 +175,7 @@ export function Questionnaire(props: QuestionnaireProps) {
             {shape.type === 'boolean' ? <div className="row">
               <Button variant={draft.boolean === true ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: true }))}>{tx('interactions:questionnaire.true')}</Button>
               <Button variant={draft.boolean === false ? 'default' : 'outline'} disabled={disabled} onClick={() => updateDraft(() => ({ ...emptyDraft(), boolean: false }))}>{tx('interactions:questionnaire.false')}</Button>
-            </div> : hasOptions ? shape.allow_custom && (record === undefined || draft.text !== '') && <div className={clsx(questionCss.customRow, draft.text !== '' && questionCss.customRowActive)}>
+            </div> : hasOptions ? shape.allow_custom && (record === undefined || draft.text !== '') && <div className={clsx(questionCss.customRow, draft.text !== '' && questionCss.optionSelected)}>
               {multi ? <span className={clsx(questionCss.checkbox, draft.text !== '' && questionCss.checkboxChecked)} aria-hidden>{draft.text !== '' && <IconCheckOutline14 size={12} />}</span>
                 : <span className={questionCss.number} aria-hidden><IconEditOutline16 size={12}/></span>}
               <AnswerField variant="inline" value={draft.text} disabled={disabled} placeholder={tx('interactions:questionnaire.placeholder')} onChange={draftText} onKeyDown={continueFromText}/>

@@ -1568,6 +1568,13 @@ impl CapabilityCoordinator {
         Ok(store)
     }
 
+    pub(crate) fn prefetch_code_mode(&self, snapshot: &CapabilitySnapshot) {
+        crate::tools::code_mode::Directory::prefetch(
+            snapshot,
+            &self.inner.source_preparation_slots,
+        );
+    }
+
     pub(crate) fn build_code_directory(
         &self,
         snapshot: &CapabilitySnapshot,
@@ -2810,6 +2817,16 @@ impl AttemptCapabilityLease {
     ) -> Self {
         self.instance_code_directory = directory.cloned();
         self
+    }
+
+    pub(crate) fn model_directory(
+        &self,
+        declared: &[crate::tools::types::ModelToolDefinition],
+    ) -> rustx_types::context::code_mode::CodeModeDirectory {
+        if let Some(directory) = &self.instance_code_directory {
+            return directory.guidance(&declared.iter().map(|tool| &tool.id).collect());
+        }
+        crate::tools::code_mode::Directory::model_directory(&self.snapshot, declared)
     }
 
     pub(crate) fn code_directory(&self) -> &crate::tools::code_mode::Directory {

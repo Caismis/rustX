@@ -17,9 +17,7 @@ use crate::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
 use crate::runtime::identity::{AgentId, AttemptId, JobId, MessageId};
 use crate::runtime::types::{CancellationReason, DurabilityGate};
 use crate::session_execution_support::ExecutionFixture;
-use crate::tools::background::{
-    ConversationBackgroundRegistry, JobKillOutcome, JobOutput, JobStatus,
-};
+use crate::tools::background::{JobKillOutcome, JobStatus, live_job_output};
 use crate::tools::environment::ToolEnvironment;
 use crate::tools::types::{
     ToolExecutionResult, ToolExecutionStatus, ToolInvocation, ToolInvocationId, ToolInvocationMode,
@@ -204,23 +202,6 @@ async fn cancelling_after_transfer_preserves_the_same_shell_write_and_exit() {
         .unwrap();
 }
 
-async fn live_output(
-    jobs: &ConversationBackgroundRegistry,
-    id: JobId,
-    deadline: Option<Instant>,
-) -> JobOutput {
-    loop {
-        let snapshot = jobs.job_output(id, deadline).await.unwrap();
-        assert_eq!(snapshot.timed_out, deadline.is_some());
-        assert_eq!(snapshot.job.status, JobStatus::Running);
-        match snapshot.full_output_error.as_deref() {
-            Some("execution connection is busy") => tokio::task::yield_now().await,
-            Some(error) => panic!("live Job output failed: {error}"),
-            None => return snapshot,
-        }
-    }
-}
-
 #[tokio::test]
 async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads() {
     let (fixture, execution, mut ready, mut release) = shell();
@@ -254,7 +235,7 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
     let pid = fs::read_to_string(jobs.resources().workspace.root().join("starts")).unwrap();
     attempt.cancel();
     let expected = format!("first\n{}\nmiddle\n", "0".repeat(BASH_PREVIEW_BYTES * 2));
-    let wait = live_output(jobs, id, Some(Instant::now() + TEST_LIVENESS_GUARD));
+    let wait = live_job_output(jobs, id, Some(Instant::now() + TEST_LIVENESS_GUARD));
     tokio::pin!(wait);
     assert!(futures_util::poll!(&mut wait).is_pending());
     writeln!(release, "append").unwrap();
@@ -280,11 +261,11 @@ async fn explicit_job_outlives_deadlines_and_keeps_its_growing_log_across_reads(
         );
         assert_eq!(jobs.job_list().unwrap().jobs, [timed.job.clone()]);
         timed.timed_out = false;
-        assert_eq!(live_output(jobs, id, None).await, timed);
+        assert_eq!(live_job_output(jobs, id, None).await, timed);
         writeln!(release, "append").unwrap();
         let complete = format!("{expected}last\n");
         loop {
-            let snapshot = live_output(jobs, id, None).await;
+            let snapshot = live_job_output(jobs, id, None).await;
             assert!(complete[expected.len() - BASH_PREVIEW_BYTES..].contains(&snapshot.output));
             assert_eq!(snapshot.output.len(), BASH_PREVIEW_BYTES);
             if snapshot.output.ends_with("last\n") {

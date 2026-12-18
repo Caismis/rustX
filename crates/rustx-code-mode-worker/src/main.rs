@@ -147,7 +147,7 @@ fn evaluate(
 }
 
 fn evaluate_body<'js>(ctx: &Ctx<'js>, bridge: &Bridge<'js>, code: &str) -> Result<(), Diagnostic> {
-    let js_error = |kind, error| bridge.with(|state| state.codec.diagnose(ctx, kind, &error));
+    let js_error = |kind, error| bridge.with(|state| state.codec.diagnose(ctx, kind, &error, code));
     bridge
         .install(ctx)
         .map_err(|error| js_error(FailureKind::Worker, error))?;

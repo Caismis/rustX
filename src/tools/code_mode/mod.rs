@@ -70,7 +70,7 @@ pub(crate) fn registration() -> ToolRegistration {
             id: ToolId::new(TOOL_ID),
             name: NAME.into(),
             output_schema: None,
-            description: "Run an isolated async JavaScript body. Inspect admitted tools with api(), searchTools(query), describeTool(name), describeNamespace(name) and ALL_TOOLS. Invoke await tools.name({...}). Emit text(value), image(value), console.log or return a value. store(key,value) and load(key) share JSON after success. exit() ends the script. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. The script timeout bounds work the script still owns, including nested calls. Only the outer elevation_reason requests human approval of the complete script. Failures do not undo external actions.".into(),
+            description: "Run an isolated async JavaScript body. Use return await api('namespace') for docs or return await searchTools('query') for matches. ALL_TOOLS is an array. Call await tools.name({...}). Output via return, text(value), image(value) or console.log. No emit(). store(key,value) and load(key) share JSON after success. exit() stops. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. Timeout includes owned calls. Only outer elevation_reason requests whole-script approval. External actions persist. Check completed calls before retrying.".into(),
             input_schema: json!({
                 "type":"object",
                 "properties":{"code":{"type":"string"}},
@@ -251,15 +251,13 @@ async fn finish_script(
             }
             Err(_) => String::new(),
         };
-        format!(
-            "Script failed. Store changes were discarded. External actions may already have taken effect.\n{summary}"
-        )
+        format!("Script failed. Store changes were discarded.\n{summary}")
     };
     result.content.insert(
         0,
         ToolResultContent::Text(crate::message::content::TextBlock {
             text: format!(
-                "{header}Wall time: {:.3} seconds",
+                "{header}Wall time: {:.3} seconds\nOutput:",
                 started.elapsed().as_secs_f64()
             ),
         }),

@@ -52,7 +52,9 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
             return crate::common::FixtureReply::body(200, "OK", "text/event-stream", answer);
         }
         let code = if phase == "denied" {
-            r#"text(await api("mcp__fixture__echo")); return await tools.mcp__fixture__echo({});"#.to_owned()
+            "text(ALL_TOOLS.map(tool => tool.name)); return await tools.mcp__fixture__echo({});".to_owned()
+        } else if phase == "resumed" {
+            r#"text({ phase: "resumed", tools: await searchTools("echo") });"#.to_owned()
         } else {
             format!(r#"text({{ phase: "{phase}", tool: await api("mcp__fixture__echo") }});"#)
         };
@@ -163,6 +165,10 @@ async fn named_code_mode_reuses_its_first_binding_across_send_message() {
             Some((id.to_owned(), tool["content"].to_string()))
         })
         .collect();
+    assert!(
+        output["denied"].contains("mcp__fixture__echo"),
+        "{output:?}"
+    );
     assert!(output["denied"].contains("denied"), "{output:?}");
     for phase in ["created", "resumed"] {
         let value = &output[phase];

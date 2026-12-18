@@ -311,7 +311,7 @@
     "type": "function",
     "function": {
       "name": "codemode",
-      "description": "Run an isolated async JavaScript body. Inspect admitted tools with api(), searchTools(query), describeTool(name), describeNamespace(name) and ALL_TOOLS. Invoke await tools.name({...}). Emit text(value), image(value), console.log or return a value. store(key,value) and load(key) share JSON after success. exit() ends the script. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. The script timeout bounds work the script still owns, including nested calls. Only the outer elevation_reason requests human approval of the complete script. Failures do not undo external actions.",
+      "description": "Run an isolated async JavaScript body. Use return await api('namespace') for docs or return await searchTools('query') for matches. ALL_TOOLS is an array. Call await tools.name({...}). Output via return, text(value), image(value) or console.log. No emit(). store(key,value) and load(key) share JSON after success. exit() stops. Optional first line // @options: {\"max_output_tokens\":10000,\"timeout_seconds\":60}. Timeout includes owned calls. Only outer elevation_reason requests whole-script approval. External actions persist. Check completed calls before retrying.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,

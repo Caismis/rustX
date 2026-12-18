@@ -73,7 +73,11 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
         Arc::new(Semaphore::new(1)),
     );
     let prompt = directory.guidance(&std::collections::BTreeSet::new());
-    assert!(prompt.render().contains("- mcp__docs — Pending connection"));
+    assert!(
+        prompt
+            .render()
+            .contains("- mcp__docs — Connecting in background")
+    );
     let path = ["MCP".into(), "Docs".into(), identifier(&echo)];
     assert!(
         matches!(directory.resolve_plan(&path), Ok(Some(PlanTarget::PendingMcp(Some(policy)))) if policy == permissions)
@@ -196,10 +200,11 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
             .is_null()
         );
     }
-    assert_eq!(
-        directory.guidance(&std::collections::BTreeSet::new()),
-        prompt
-    );
+    let current = directory
+        .guidance(&std::collections::BTreeSet::new())
+        .render();
+    assert!(!current.contains("- mcp__docs — Connecting in background"));
+    assert!(current.contains("- mcp__sleeping — Connecting in background"));
     assert_eq!(first.control.catalog_reads(), 1);
     assert_eq!(other.control.catalog_reads(), 0);
     assert_eq!(first.control.accepted_calls(), 0);
@@ -208,4 +213,108 @@ async fn global_snapshot_and_plan_do_not_wait_for_a_held_named_discovery() {
     assert!(sleeping.retire_and_close().await.is_none());
     first.shutdown().await;
     other.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_child_prefetch_offers_scoped_retry_and_recovers() {
+    let root = tempfile::tempdir().unwrap();
+    let retirement = McpRuntimeRetirementRegistry::new();
+    let control = HttpFixtureControl::new();
+    let offline = HttpFixture::start(control.clone()).await;
+    let binding = offline.binding();
+    let endpoint = offline.endpoint.clone();
+    offline.shutdown().await;
+    let id = McpServerId::new("docs");
+    let connection = McpConnection::lazy(
+        id.clone(),
+        binding.clone(),
+        crate::tools::Workspace::new(root.path()).unwrap(),
+        Arc::default(),
+        CancellationSignal::new(),
+    );
+    let server = McpRuntimeGeneration::from_connection(
+        id.clone(),
+        connection,
+        None,
+        tokio::runtime::Handle::current(),
+        &retirement,
+    );
+    let policy = SourcePolicyDocument {
+        exposure: SourceExposure::CodeMode,
+        selection: SourceToolSelection::All,
+        resources: None,
+        resume_code_mode: false,
+        resume_code_tools: std::collections::BTreeSet::new(),
+        tool_exposure: BTreeMap::new(),
+    };
+    let directory = Arc::new(Directory::new(
+        [],
+        [(
+            ToolSourceId::Mcp(id.clone()),
+            policy.clone(),
+            binding.clone(),
+            server.binding(),
+        )],
+        Arc::new(Semaphore::new(1)),
+    ));
+    let guidance = || {
+        directory
+            .guidance(&std::collections::BTreeSet::new())
+            .render()
+    };
+    directory.prefetch_child();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !guidance().contains("retry discovery") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!guidance().contains("Connecting in background"));
+    let address = endpoint
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap();
+    let online = HttpFixture::start_on(address, control).await;
+    let answer = ask(&directory, Discovery::Api, vec![json!("mcp__docs")]).await;
+    assert!(
+        answer
+            .as_str()
+            .unwrap()
+            .contains(&identifier(&online.control.echo()))
+    );
+    assert!(!guidance().contains("retry discovery"));
+    assert_eq!(online.control.catalog_reads(), 1);
+    let bound = directory.sources[0].bound.get().unwrap();
+    let mut discovery = (*bound.snapshot.discovery).clone();
+    discovery.instructions = None;
+    discovery.server.title = None;
+    let visible = |discovery| {
+        let view = Directory::new(
+            [],
+            [(
+                ToolSourceId::Mcp(id.clone()),
+                policy.clone(),
+                binding.clone(),
+                server.binding(),
+            )],
+            Arc::new(Semaphore::new(1)),
+        );
+        let source = &view.sources[0];
+        source.bound.get_or_init(|| {
+            Directory::bind_snapshot(source, McpCatalogSnapshot::new(Arc::new(discovery)))
+        });
+        view.guidance(&std::collections::BTreeSet::new())
+    };
+    let before = visible(discovery.clone());
+    assert!(discovery.tools.pop().is_some());
+    let after = visible(discovery);
+    assert_eq!(before.render(), after.render());
+    assert_eq!(
+        before, after,
+        "membership alone must not change Agent Status"
+    );
+    assert!(server.retire_and_close().await.is_none());
+    online.shutdown().await;
 }

@@ -346,8 +346,12 @@ impl<'js> Bridge<'js> {
                         Ok(value) => pending.resolve.call::<_, ()>((value,)),
                         Err(error) => {
                             let (code, message) = self.with(|state| {
-                                let reason =
-                                    state.codec.diagnose(ctx, FailureKind::InvalidValue, &error);
+                                let reason = state.codec.diagnose(
+                                    ctx,
+                                    FailureKind::InvalidValue,
+                                    &error,
+                                    "",
+                                );
                                 if matches!(error, rquickjs::Error::Allocation)
                                     || reason.message.contains("out of memory")
                                 {
@@ -377,7 +381,7 @@ impl<'js> Bridge<'js> {
             }
         };
         result.map_err(|error| {
-            self.with(|state| state.codec.diagnose(ctx, FailureKind::Worker, &error))
+            self.with(|state| state.codec.diagnose(ctx, FailureKind::Worker, &error, ""))
         })?;
         Ok(())
     }
@@ -589,7 +593,7 @@ impl ApiError {
     fn into_diagnostic<'js>(self, ctx: &Ctx<'js>, codec: &JsCodec<'js>) -> Diagnostic {
         match self {
             Self::Invalid(message) => diagnostic(FailureKind::InvalidValue, message),
-            Self::Vm(error) => codec.diagnose(ctx, FailureKind::InvalidValue, &error),
+            Self::Vm(error) => codec.diagnose(ctx, FailureKind::InvalidValue, &error, ""),
             Self::Stopped(error) => error,
         }
     }

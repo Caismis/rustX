@@ -3582,6 +3582,12 @@ Discovery does not hash or watch package payloads.
   business invocation against the current Session transport. rustX disables
   the SDK response cache in `start_client_service` for every connection
   generation, so a remote `ttlMs` does not suppress an explicit refresh.
+- **Script-only MCP discovery does not delay the first model request.** A
+  Session can start one background catalog acquisition per admitted generation.
+  Retirement cancels that acquisition. Its lease keeps the transport alive
+  until the task exits. Ready catalogs can inform the next request through
+  Agent Status. The committed prompt stays fixed until context rebuild.
+  Named lookups can wait for their source and must validate its selection.
 - **Direct admission requires complete declarations.** A qualified catalog
   hit supplies declarations without opening a Session connection. A miss
   requires complete discovery. Discovery failure or timeout rejects Direct All

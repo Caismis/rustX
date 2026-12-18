@@ -116,8 +116,9 @@ export interface SettingsTargetContext {
    *
    * The reservation also records the native publication watermark it was
    * established against: the version published for this target's own source
-   * scope at that moment. The
-   * Host's reread is issued after the write commits, so it answers every
+   * scope at that moment.
+   * Approval writes compare the returned application version directly before
+   * adoption. For other writes, the Host's reread answers every
    * publication up to that watermark and no newer one. Whether a later
    * publication supersedes the reservation is decided against this watermark
    * alone — never against the current presentation observation, which every
@@ -183,6 +184,13 @@ function publicationObligation(context: SettingsTargetContext): bigint | undefin
 
 function publishedVersion(context: SettingsTargetContext): bigint | undefined {
   return context.publication ? BigInt(context.publication.version) : undefined;
+}
+
+function publicationAdvanced(context: SettingsTargetContext): boolean {
+  const reservation = context.rereadReservation;
+  const published = publishedVersion(context);
+  return context.connection === 'connected' && reservation !== undefined && published !== undefined
+    && (reservation.publication === undefined || published > reservation.publication);
 }
 
 function samePublication(a: ConfigurationApplication | undefined, b: ConfigurationApplication | undefined): boolean {
@@ -281,10 +289,9 @@ export const settingsTargetMachine = setup({
     owesRead: ({ context }) => context.connection === 'connected'
       && (context.unobservedSettlement !== undefined || publicationObligation(context) !== undefined),
     publicationSupersedesReservation: ({ context }) => {
-      const reservation = context.rereadReservation;
-      if (context.connection !== 'connected' || !reservation) return false;
-      const published = publishedVersion(context);
-      return published !== undefined && (reservation.publication === undefined || published > reservation.publication);
+      const selector = context.submission?.selector;
+      if (selector?.kind === 'config' && selector.unit === 'approval') return false;
+      return publicationAdvanced(context);
     },
     admitsSourceMutation: ({ context }) => admitsSourceMutation(context),
     cannotObserve: ({ context }) => context.connection !== 'connected',
@@ -480,6 +487,15 @@ export const settingsTargetMachine = setup({
     offerOwnedReread: enqueueActions(({ context, event, enqueue }) => {
       const { reread } = (event as unknown as { output: WriteOutcome }).output;
       if (!reread || context.rereadReservation === undefined || context.rereadReservation.token !== context.submission?.token) return;
+      const published = context.publication;
+      const needsRead = reread.status === 'observed'
+        ? published && (reread.projection.application?.scope !== published.scope
+          || BigInt(reread.projection.application.version) < BigInt(published.version))
+        : publicationAdvanced(context);
+      if (needsRead) {
+        enqueue.raise({ type: 'READ.FORCE' });
+        return;
+      }
       enqueue.raise(reread.status === 'observed'
         ? { type: 'READ.ADOPT', projection: reread.projection }
         : { type: 'READ.REREAD_FAILED', error: reread.error });
@@ -612,7 +628,7 @@ export const settingsTargetMachine = setup({
               mutation: (event as Extract<SettingsTargetEvent, { type: 'UNIT.SUBMIT' }>).mutation,
             }),
             onDone: [
-              { guard: 'carriesOwnedReread', target: 'observing', actions: ['offerOwnedReread', 'recordAcknowledgement', raise({ type: 'COMMIT.PENDING' })] },
+              { guard: 'carriesOwnedReread', target: 'observing', actions: [raise({ type: 'COMMIT.PENDING' }), 'offerOwnedReread', 'recordAcknowledgement'] },
               { target: 'observing', actions: ['recordAcknowledgement', raise({ type: 'READ.FORCE' })] },
             ],
             onError: [

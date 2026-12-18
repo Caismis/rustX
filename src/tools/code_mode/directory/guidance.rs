@@ -10,7 +10,33 @@ use crate::capabilities::CapabilitySnapshot;
 use crate::runtime::identity::ToolId;
 use crate::tools::types::ToolDefinition;
 
-const PENDING: &str = "Pending connection";
+const RETRY: &str = "Use api('namespace') to load or retry discovery.";
+const PENDING: &str =
+    "Connecting in background. Look up this namespace or call a tool by name to wait.";
+
+fn source_entry((id, policy, _, runtime): super::GrantRef<'_>) -> (String, String) {
+    let namespace = source_namespace(id);
+    let snapshot = match runtime.connection().hot_catalog() {
+        Some(Ok(snapshot)) => snapshot,
+        Some(Err(())) => {
+            return (namespace, RETRY.into());
+        }
+        None => return (namespace, PENDING.into()),
+    };
+    if super::validate_selection(id, policy, &snapshot).is_err() {
+        return (namespace, "Selected tools unavailable".into());
+    }
+    (namespace, source_description(&snapshot.discovery))
+}
+
+fn source_description(discovery: &crate::tools::mcp::McpDiscoveryOutcome) -> String {
+    discovery
+        .instructions
+        .as_deref()
+        .and_then(summary)
+        .or_else(|| discovery.server.title.as_deref().and_then(summary))
+        .unwrap_or_else(|| "Resolved namespace".into())
+}
 
 impl Directory {
     pub(crate) fn model_directory(
@@ -20,7 +46,7 @@ impl Directory {
         let direct = declared.iter().map(|tool| &tool.id).collect();
         guidance(
             snapshot.script_definitions(),
-            pending_grants(snapshot).map(|(id, ..)| source_namespace(&id)),
+            pending_grants(snapshot).map(source_entry),
             &direct,
             |_, definition| {
                 let source = definition.origin.source()?;
@@ -31,13 +57,24 @@ impl Directory {
         )
     }
 
-    #[cfg(test)]
-    pub(super) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> CodeModeDirectory {
+    pub(crate) fn guidance(&self, direct: &BTreeSet<&ToolId>) -> CodeModeDirectory {
         guidance(
             self.prepared
                 .iter()
                 .map(|tool| &tool.registration().definition),
-            self.sources.iter().map(|source| source.namespace.clone()),
+            self.sources.iter().map(|source| {
+                let description = source.bound.get().map_or_else(
+                    || {
+                        if source.prefetch_failed.get().is_some() {
+                            RETRY.into()
+                        } else {
+                            PENDING.into()
+                        }
+                    },
+                    |bound| source_description(&bound.snapshot.discovery),
+                );
+                (source.namespace.clone(), description)
+            }),
             direct,
             |namespace, _| self.instructions.get(namespace).cloned(),
         )
@@ -46,7 +83,7 @@ impl Directory {
 
 fn guidance<'a>(
     definitions: impl Iterator<Item = &'a ToolDefinition>,
-    pending: impl Iterator<Item = String>,
+    sources: impl Iterator<Item = (String, String)>,
     direct: &BTreeSet<&ToolId>,
     instructions: impl Fn(&str, &ToolDefinition) -> Option<Arc<str>>,
 ) -> CodeModeDirectory {
@@ -74,9 +111,7 @@ fn guidance<'a>(
     for id in ambiguous_tools {
         directory.omitted |= directory.tools.remove(&id);
     }
-    for namespace in pending {
-        groups.insert(namespace, PENDING.into());
-    }
+    groups.extend(sources);
     let mut ambiguous = BTreeSet::new();
     for (namespace, summary) in groups {
         let id = identifier(&namespace);

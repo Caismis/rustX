@@ -1,8 +1,8 @@
 use oxc::allocator::Allocator;
-use oxc::ast::ast::{Expression, ObjectPropertyKind};
+use oxc::ast::ast::{CallExpression, Expression, ObjectPropertyKind, Statement};
 use oxc::ast::{AstKind, Comment};
 use oxc::parser::{ParseOptions, Parser};
-use oxc::semantic::{AstNode, AstNodes, SemanticBuilder};
+use oxc::semantic::{AstNode, AstNodes, Semantic, SemanticBuilder};
 use oxc::span::SourceType;
 use oxc::syntax::operator::UnaryOperator;
 use serde_json::{Map, Number, Value};
@@ -39,7 +39,14 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         })
         .parse();
     if let Some(error) = parsed.diagnostics.errors().next() {
-        return Err(format!("JavaScript syntax error: {error}"));
+        let offset = error
+            .labels
+            .first()
+            .map_or(PREFIX.len(), |label| label.offset() as usize);
+        return Err(format!(
+            "JavaScript syntax error: {error}\n{}\nNo tool calls were made.",
+            location(code, offset)
+        ));
     }
     if parsed.program.body.len() != 1 {
         return Err("Expected the body of one async JavaScript function".into());
@@ -49,9 +56,17 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         .with_build_nodes(true)
         .build(&parsed.program);
     if let Some(error) = checked.diagnostics.errors().next() {
-        return Err(format!("JavaScript syntax error: {error}"));
+        let offset = error
+            .labels
+            .first()
+            .map_or(PREFIX.len(), |label| label.offset() as usize);
+        return Err(format!(
+            "JavaScript syntax error: {error}\n{}\nNo tool calls were made.",
+            location(code, offset)
+        ));
     }
     let nodes = checked.semantic.nodes();
+    check_helpers(code, &checked.semantic)?;
     let references = nodes
         .iter()
         .filter_map(|node| reference(nodes, node))
@@ -60,6 +75,135 @@ pub(crate) fn parse(code: &str) -> Result<ProgramInput, String> {
         options,
         references,
     })
+}
+
+fn check_helpers(code: &str, semantic: &Semantic<'_>) -> Result<(), String> {
+    // Only reject direct calls in the straight-line part of the outer body.
+    // The worker diagnoses conditional calls and nested functions if they run.
+    let Some(AstKind::FunctionBody(body)) = semantic
+        .nodes()
+        .iter()
+        .map(AstNode::kind)
+        .find(|kind| matches!(kind, AstKind::FunctionBody(_)))
+    else {
+        return Ok(());
+    };
+    let dynamic_emit = semantic
+        .scoping()
+        .root_unresolved_references()
+        .contains_key("globalThis");
+    let mut problems = Vec::new();
+    let mut returned = false;
+    for statement in &body.statements {
+        if returned {
+            break;
+        }
+        let expr = match statement {
+            Statement::ExpressionStatement(stmt) => &stmt.expression,
+            Statement::VariableDeclaration(decl) => {
+                let [binding] = decl.declarations.as_slice() else {
+                    continue;
+                };
+                let Some(expr) = &binding.init else { continue };
+                expr
+            }
+            Statement::ReturnStatement(stmt) => {
+                returned = true;
+                let Some(expr) = &stmt.argument else { break };
+                expr
+            }
+            Statement::EmptyStatement(_) | Statement::FunctionDeclaration(_) => continue,
+            _ => break,
+        };
+        let expr = match expr {
+            Expression::AwaitExpression(awaited) => &awaited.argument,
+            other => other,
+        };
+        let Expression::CallExpression(call) = expr else {
+            continue;
+        };
+        if matches!(&call.callee, Expression::Identifier(id) if id.name == "exit") {
+            break;
+        }
+        let Some(hint) = helper_hint(call, semantic, dynamic_emit) else {
+            continue;
+        };
+        problems.push(format!(
+            "{}\n{hint}",
+            location(code, call.span.start as usize)
+        ));
+        if problems.len() == 4 {
+            break;
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "Script failed before execution. No tool calls were made.\n{}",
+            problems.join("\n")
+        ));
+    }
+    Ok(())
+}
+
+fn helper_hint(
+    call: &CallExpression<'_>,
+    semantic: &Semantic<'_>,
+    dynamic_emit: bool,
+) -> Option<&'static str> {
+    if call.optional {
+        return None;
+    }
+    Some(match &call.callee {
+        Expression::Identifier(id) if semantic.is_unresolved_reference(id.node_id()) => {
+            match id.name.as_str() {
+                "emit" if !dynamic_emit => "emit() is undefined. Use text(value) or return value.",
+                "ALL_TOOLS" => "ALL_TOOLS is an array. Use return ALL_TOOLS without parentheses.",
+                _ => return None,
+            }
+        }
+        callee => {
+            let member = callee.get_member_expr()?;
+            let object = match member.object() {
+                Expression::AwaitExpression(expr) => &expr.argument,
+                other => other,
+            };
+            let Expression::CallExpression(base) = object else {
+                return None;
+            };
+            let Expression::Identifier(id) = &base.callee else {
+                return None;
+            };
+            if id.name != "api" || !semantic.is_unresolved_reference(id.node_id()) {
+                return None;
+            }
+            let property = member.static_property_name()?;
+            match property.as_str().unwrap_or_default() {
+                "searchTools" => {
+                    "api() resolves to documentation text. Use const hits = await searchTools(query); return hits; Avoid naming the result tools because it hides the global tools object."
+                }
+                "ALL_TOOLS" => {
+                    "ALL_TOOLS is a global array. Use return ALL_TOOLS or return await api() for the overview."
+                }
+                "describeTool" => "Use return await describeTool(name) directly.",
+                "describeNamespace" => "Use return await describeNamespace(name) directly.",
+                _ => return None,
+            }
+        }
+    })
+}
+
+fn location(code: &str, offset: usize) -> String {
+    let offset = code.floor_char_boundary(offset.saturating_sub(PREFIX.len()).min(code.len()));
+    let before = &code[..offset];
+    let breaks = ['\n', '\r', '\u{2028}', '\u{2029}'];
+    let line = before.matches(breaks).count() - before.matches("\r\n").count() + 1;
+    let start = before
+        .rsplit_once(breaks)
+        .map_or(0, |(_, tail)| offset - tail.len());
+    let column = before[start..].chars().count() + 1;
+    let snippet = code[start..].split(breaks).next().unwrap_or_default();
+    let snippet = &snippet[..snippet.floor_char_boundary(160.min(snippet.len()))];
+    format!("codemode.js:{line}:{column}  {snippet}")
 }
 
 fn options(source: &str, comments: &[Comment]) -> Result<ProgramOptions, String> {
@@ -171,6 +315,61 @@ fn number_literal(number: f64) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catches_discovery_and_output_errors_before_dispatch() {
+        let error = parse("// @options: {}\nconst tools = await api().searchTools('web');\nconst all = await api().ALL_TOOLS();\nemit(all);").unwrap_err();
+        for hint in [
+            "codemode.js:2:21",
+            "await searchTools(query)",
+            "return ALL_TOOLS",
+            "text(value)",
+            "No tool calls were made",
+        ] {
+            assert!(error.contains(hint), "{error}");
+        }
+        parse("const out = await tools.read({}); out.forEach(x => emit(x));").unwrap();
+        parse("const emit = text; emit(1); const api = () => ({searchTools(){}}); api().searchTools();").unwrap();
+        parse("text('emit(1)'); // api().ALL_TOOLS()").unwrap();
+        assert!(
+            parse("text(1);\nconst n = ;")
+                .unwrap_err()
+                .contains("codemode.js:2:")
+        );
+    }
+
+    #[test]
+    fn helper_checks_preserve_runtime_guards_and_cover_literal_members() {
+        for code in [
+            "if (false) emit(1); return 42;",
+            "function unused() { emit(1); } return 42;",
+            "return 42; emit(1);",
+            "return 42; api().searchTools('web');",
+            "exit(); emit(1);",
+            "globalThis.emit = text; emit(23)",
+            "if (typeof emit === 'function') emit(42); else text(42)",
+            "return api().searchTools?.('web') ?? 'fallback'",
+        ] {
+            parse(code).unwrap();
+        }
+        for code in [
+            "await tools.write({}); api()['searchTools']('web')",
+            "await tools.write({}); (await api()).searchTools('web')",
+        ] {
+            assert!(
+                parse(code)
+                    .unwrap_err()
+                    .contains("await searchTools(query)")
+            );
+        }
+        for newline in ["\r", "\r\n", "\u{2028}", "\u{2029}"] {
+            assert!(
+                parse(&format!("text(1);{newline}const a=;"))
+                    .unwrap_err()
+                    .contains("codemode.js:2:9")
+            );
+        }
+    }
 
     #[test]
     fn reads_whole_chains_and_one_literal_argument_even_in_dead_code() {

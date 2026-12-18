@@ -204,10 +204,21 @@ async fn deadline_elapsed(deadline: Option<Instant>) {
 fn worker_outcome(result: RunResult) -> Stop {
     match result {
         RunResult::Succeeded { changes } => Stop::Finished(changes),
-        RunResult::Failed { error } if error.kind == FailureKind::DeadlineExceeded => {
-            Stop::Cancelled(HARD_DEADLINE)
+        RunResult::Failed { error } => {
+            let label = match error.kind {
+                FailureKind::Syntax => "Syntax error",
+                FailureKind::Script => "Script error",
+                FailureKind::InvalidValue => "Invalid script value",
+                FailureKind::OutputLimit => "Output limit",
+                FailureKind::StalledPromise => "Unresolved promise",
+                FailureKind::Cancelled => "Script cancelled",
+                FailureKind::Protocol | FailureKind::HostDisconnected | FailureKind::Worker => {
+                    "Sandbox error"
+                }
+                FailureKind::DeadlineExceeded => return Stop::Cancelled(HARD_DEADLINE),
+            };
+            Stop::Failed(format!("{label}: {}", error.message))
         }
-        RunResult::Failed { error } => Stop::Failed(error.message),
     }
 }
 

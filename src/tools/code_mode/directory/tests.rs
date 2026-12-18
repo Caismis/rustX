@@ -619,3 +619,17 @@ fn directory_omits_direct_ungrouped_names() {
     );
     assert_eq!(view.tools.len(), 1);
 }
+
+#[tokio::test]
+async fn missing_tool_points_to_admitted_tools_and_namespace_discovery() {
+    let dir = directory([remote("docs", "search_pages")]);
+    for (name, hint) in [
+        ("search", "tools.mcp__docs__search_pages"),
+        ("mcp__docs", "api(\"mcp__docs\")"),
+    ] {
+        let Err(error) = dir.resolve(&[name.into()], &cancel()).await else {
+            panic!("unexpected match")
+        };
+        assert!(error.message.contains(hint), "{}", error.message);
+    }
+}

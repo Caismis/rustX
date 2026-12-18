@@ -3204,6 +3204,24 @@ pub(crate) mod test_sync {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) async fn live_job_output(
+    jobs: &ConversationBackgroundRegistry,
+    id: JobId,
+    deadline: Option<tokio::time::Instant>,
+) -> JobOutput {
+    loop {
+        let snapshot = jobs.job_output(id, deadline).await.unwrap();
+        assert_eq!(snapshot.timed_out, deadline.is_some());
+        assert_eq!(snapshot.job.status, JobStatus::Running);
+        match snapshot.full_output_error.as_deref() {
+            Some("execution connection is busy") => tokio::task::yield_now().await,
+            Some(error) => panic!("live Job output failed: {error}"),
+            None => return snapshot,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_os = "linux")]

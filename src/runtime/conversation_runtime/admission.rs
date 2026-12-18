@@ -189,6 +189,14 @@ impl SemanticInboundClass {
 }
 
 impl RuntimeInner {
+    pub(super) fn prefetch_code_mode(&self, capability: &crate::capabilities::CapabilitySnapshot) {
+        if let Some(directory) = &self.instance_code_directory {
+            directory.prefetch_child();
+        } else {
+            self.capability.prefetch_code_mode(capability);
+        }
+    }
+
     /// The one native residency idle rule.
     ///
     /// The coordinator lock serializes the lifecycle transition with inbound
@@ -914,6 +922,8 @@ impl RuntimeInner {
         let approval_mode = state.config.effective_approval_mode;
         let resources = state.config.resources.clone();
         let capability = resources.capability().clone();
+        // A configuration change may have published new MCP generations since activation.
+        self.prefetch_code_mode(&capability);
         let lease = self
             .capability
             .acquire_attempt_lease_for(capability)

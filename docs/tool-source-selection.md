@@ -121,8 +121,10 @@ for restrictions. Saved changes can differ from a live instance.
 First Send prepares direct MCP demand, including exact direct overrides, before
 `code_only` hides declarations. A qualified snapshot can supply the catalog without
 a Session connection. Direct All needs a catalog to resolve inherited names.
-Mixed exposure shares one catalog and connection owner. Purely script-only MCP
-stays lazy, including when every Exact tool overrides a direct default. Managed
+Mixed exposure shares one catalog and connection owner. Script-only MCP
+discovery starts in the background at activation, including when every Exact tool
+overrides a direct default. The first model request does not wait. Global search
+uses ready catalogs. A named query or call can wait for its source. Managed
 Python retains its package preparation. Workflow Tool nodes and MCP hooks own
 their independent demand.
 
@@ -182,6 +184,20 @@ pending namespaces alongside known matches. A named tool or scoped query
 can bind its server. Discovery never appends provider schemas. A known tool can be called
 without a discovery step. Nonidentifier characters become `_`. A name that
 matches several tools after normalization requires disambiguation.
+
+### Correct a failed script
+
+Call discovery helpers directly. For example, use `return await searchTools("web")`
+or `return ALL_TOOLS`. The host checks common mistakes such as
+`api().searchTools(...)`, `ALL_TOOLS()` and undeclared `emit(...)` calls before
+dispatch. A preflight failure reports the source location and confirms that
+no tool ran. Locally declared helpers can use the same names.
+
+For work that would be costly to repeat, emit the needed result or receipt
+with `text(value)` before further processing. If a later step throws, inspect
+the script location, call statuses and prior output. Reuse the emitted values
+and retry only missing work. Check external state before retrying a call with
+an uncertain outcome. Local variables disappear when the script ends.
 
 ### Start a command and keep its receipt
 

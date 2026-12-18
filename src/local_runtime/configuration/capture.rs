@@ -83,6 +83,7 @@ impl UserConfigManager {
             resource_io: crate::runtime::CancellationSignal::new(),
             repairs: repair::RepairLedger::default(),
             plugin_index: std::sync::Arc::default(),
+            workflow_cache: super::super::workflow_resources::WorkflowCache::default(),
             #[cfg(test)]
             test_hooks: ConfigurationHooks::default(),
         })
@@ -194,6 +195,144 @@ impl UserConfigManager {
             &mut application::BoundSourceReads::default(),
             || {},
         )
+    }
+
+    // An approval receipt fences only rustx.toml. The confirming read also
+    // exposes resource revisions and inspection, even before a watcher runs.
+    pub(in crate::local_runtime) fn confirm_approval(
+        &self,
+        previous: &ProspectiveSessionConfig,
+        endpoint: &std::sync::Arc<LocalExecutionEndpoint>,
+        revision: &str,
+    ) -> Option<application::CapturedApplication> {
+        let revisions = &previous.source_revisions;
+        let user = self.sources.home_directory.join("rustx/.agents");
+        let actual = super::super::resource_directory::resource_revision(
+            &user,
+            SourceScope::User,
+            &self.resource_io,
+            Some(&mut super::super::resource_directory::WorkflowRevision::default()),
+        );
+        if !super::super::resource_directory::same_capture(revisions.get(&user)?, &actual)
+            || BoundDefinitions::capture(endpoint)
+                .ok()?
+                .revisions()
+                .any(|(root, current)| revisions.get(&root) != Some(&current))
+        {
+            return None;
+        }
+        let instructions = endpoint
+            .workspace()
+            .join(crate::runtime::resources::PROJECT_CONTEXT_FILENAME);
+        let document = BoundInstructions::capture(
+            endpoint,
+            &instructions,
+            &mut std::collections::BTreeSet::new(),
+        )
+        .ok()?;
+        if document
+            .as_ref()
+            .map(|(bytes, _)| super::super::settings::revision(Some(bytes)))
+            .as_ref()
+            != revisions.get(&instructions)
+            || super::super::managed_python_resources::discover_bound(endpoint, &self.resource_io)
+                .ok()?
+                != previous.managed_python
+        {
+            return None;
+        }
+        let mut skills =
+            crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
+                automatic: previous.skill_sources.clone(),
+            })
+            .with_cancellation(self.resource_io.clone())
+            .discover_bound(endpoint)
+            .ok()?;
+        skills.admit_plugin_packages(plugin_skill_packages(
+            &previous.plugin_catalogs,
+            &previous.plugin_bindings,
+        ));
+        if skills.revision() != previous.skill_discovery.revision() {
+            return None;
+        }
+        self.capture_approval(previous, endpoint, revision, revision)
+    }
+
+    pub(in crate::local_runtime) fn capture_approval(
+        &self,
+        previous: &ProspectiveSessionConfig,
+        endpoint: &LocalExecutionEndpoint,
+        before: &str,
+        after: &str,
+    ) -> Option<application::CapturedApplication> {
+        let path = endpoint.workspace().join("rustx.toml");
+        if previous.workflow_client != Some(endpoint.plugin_pair_revision())
+            || previous.source_revisions.get(&path)? != before
+        {
+            return None;
+        }
+        let (layers, documents) = self
+            .capture_layers(&previous.input, Some(endpoint), &mut BTreeMap::new())
+            .ok()?;
+        if layers.revisions.get(&path)? != after
+            || layers.revisions.iter().any(|(file, revision)| {
+                file != &path && previous.source_revisions.get(file) != Some(revision)
+            })
+        {
+            return None;
+        }
+        // MCP documents are independent of rustx.toml and can change between
+        // the approval write and the host's confirming read.
+        let user_mcp = self.sources.home_directory.join("rustx/.agents/mcp.toml");
+        let workspace_mcp = endpoint
+            .workspace()
+            .join(super::super::mcp_resources::WORKSPACE_DOCUMENT);
+        for (document, bytes) in [
+            (
+                &user_mcp,
+                super::super::settings::read_document(&user_mcp).ok()?,
+            ),
+            (&workspace_mcp, read_bound_mcp(endpoint).ok()?),
+        ] {
+            if previous.source_revisions.get(document)?
+                != &super::super::settings::revision(bytes.as_deref())
+            {
+                return None;
+            }
+        }
+        let config = layers.merged.clone().resolve().ok()?;
+        if !config.hooks.is_empty() {
+            return None;
+        }
+        self.verify_documents(&documents, &layers.revisions).ok()?;
+        let mut provenance = layers.provenance;
+        RuntimeLayer::record_default_origins(&config, &mut provenance);
+        let mut context = previous.clone();
+        context.source_revisions.insert(path, after.into());
+        let revision = plugin_binding_revision(
+            source_manifest_revision(&context.source_revisions),
+            &context.plugin_bindings,
+        );
+        context
+            .component_revisions
+            .insert(application::ApplyUnit::ExecutionPolicy, revision.clone());
+        std::sync::Arc::make_mut(&mut context.config).approval_mode = config.approval_mode;
+        context.effective.approval_mode = layers.merged.approval_mode;
+        context.provenance.insert(
+            "approval_mode".into(),
+            provenance.get("approval_mode")?.clone(),
+        );
+        Some(application::CapturedApplication {
+            process: layers.merged.app_server.clone().unwrap_or_default(),
+            policy: IndependentPolicy {
+                config,
+                effective: layers.merged,
+                provenance,
+                revision: revision.clone(),
+            },
+            revision,
+            context: Ok(context),
+        })
     }
 
     pub(crate) fn capture_session_application(
@@ -1096,12 +1235,13 @@ impl UserConfigManager {
             );
             previous.workflows.as_ref().clone()
         } else {
-            super::super::workflow_resources::load_sources(
-                definitions_workspace,
-                &host.home_directory.join("rustx/.agents"),
-                bound_definitions.as_ref(),
-            )
-            .map_err(LaunchFailure::resource)?
+            self.workflow_cache
+                .load(
+                    definitions_workspace,
+                    &host.home_directory.join("rustx/.agents"),
+                    bound_definitions.as_ref(),
+                )
+                .map_err(LaunchFailure::resource)?
         };
         if let Some(resources) = session_resources {
             if retained.membership.is_none() {

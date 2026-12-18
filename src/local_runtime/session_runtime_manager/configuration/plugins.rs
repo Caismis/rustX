@@ -400,11 +400,25 @@ impl SessionRuntimeManager {
         &self,
         target: &SourceTarget,
         bound_source: bool,
+        application: std::sync::MutexGuard<
+            '_,
+            crate::local_runtime::configuration::application::ApplicationState,
+        >,
+        result: Result<String, SettingsError>,
+    ) -> Result<SourceWriteReceipt, SettingsError> {
+        self.finish_transaction(target, bound_source, application, result, None)
+    }
+
+    pub(super) fn finish_transaction(
+        &self,
+        target: &SourceTarget,
+        bound_source: bool,
         mut application: std::sync::MutexGuard<
             '_,
             crate::local_runtime::configuration::application::ApplicationState,
         >,
         result: Result<String, SettingsError>,
+        approval_base: Option<&str>,
     ) -> Result<SourceWriteReceipt, SettingsError> {
         let publish = result.is_ok() || matches!(&result, Err(SettingsError::Committed));
         let bound = if publish {
@@ -425,7 +439,7 @@ impl SessionRuntimeManager {
                 .iter()
                 .map(|capture| capture.session.clone())
                 .collect();
-            self.capture_bound_consumers(bound);
+            self.capture_consumers(bound, approval_base.zip(result.as_deref().ok()));
             if let Some(directory) = target.workspace().filter(|_| bound_source) {
                 let mut application = self.applications.lock();
                 application.record_bound_reconciliation(target, directory, &consumers);

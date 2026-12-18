@@ -785,8 +785,8 @@ for it.
 The startup wait covers required preparation, including MCP Direct sources that
 need discovery and sources used by admitted Workflow Tool nodes or MCP hooks.
 Direct can use a qualified catalog snapshot for declarations without opening a
-Session connection. Purely script-only MCP demand stays lazy until an explicit
-namespace query or call. A direct override requires direct preparation even
+Session connection. Script-only MCP discovery runs in the background after activation.
+A named query or call can wait for the selected server. A direct override requires direct preparation even
 in `code_only`. An All Resources helper can negotiate its selected source on demand.
 
 Without already accepted executable intent, preparation before submission consumes
@@ -1091,7 +1091,7 @@ The first executable Attempt waits for the initial preparation batch to settle.
 Direct MCP can admit Tool declarations from a qualified snapshot, with the
 Session connection and live contract checked at use. A catalog miss and live
 Workflow or hook demand require negotiation and complete discovery during
-preparation. Code Mode alone leaves the MCP catalog lazy. Direct All requires a
+preparation. Code Mode alone never gates the first request on discovery. Direct All requires a
 complete catalog, which may be empty. Direct Exact also requires every selected
 name from its configured source. Missing credentials, failed discovery, timeout,
 or a missing selected name rejects the candidate before the first model request.
