@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useTranslation } from '../../../locale/react';
 import { EnumSelect } from '../../../presentation/primitives/EnumSelect';
-import type { PythonFunction } from '../../../../../protocol/app-server/v99';
+import type { PythonFunction } from '../../../../../protocol/app-server/v100';
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);

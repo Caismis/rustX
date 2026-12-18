@@ -701,7 +701,7 @@ or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 The host enumerates immediate installation directories and watches their
-manifests. The host reads Workspace plugin directories over Execution Protocol v21.
+manifests. The host reads Workspace plugin directories over Execution Protocol v22.
 Update the Client and Server together. Each page has up to 128 names. The host
 continues after the last name under the same directory revision. A changed
 revision invalidates the scan. A package's parsing budget applies independently

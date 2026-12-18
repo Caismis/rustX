@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import type { CheckpointPageItem, TraceRecord, TraceRequestMessage, TraceRequestSummary } from '../../protocol/app-server/v99.ts';
+import type { CheckpointPageItem, TraceRecord, TraceRequestMessage, TraceRequestSummary } from '../../protocol/app-server/v100.ts';
 import { requestSelections } from '../src/app-server/request-input.ts';
 import { inputBoundaries, boundarySeats } from '../src/presentation/input-boundaries.ts';
 import { RequestInputView } from '../src/ui/components/request-input.ts';

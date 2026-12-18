@@ -4846,14 +4846,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v99 records first-submission intent
+source state; App Server v100 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v99, the only external product control protocol, and
+console speak App Server v100, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7548,7 +7548,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v99 carries references to Workflow documents.
+App Server v100 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the
@@ -7809,7 +7809,7 @@ leaves the physical outcome unknown. See the [execution-protocol ADR](execution-
 Bound workspace configuration watching splits ownership across four layers so native watcher types never enter runtime contracts or the agent kernel.
 
 - **Execution Client (`ConfigWatcher`).** `Machine` owns one shared `ConfigWatcher` (`crates/execution-client/src/watch/config.rs`) backed by a single native `notify::RecommendedWatcher`. A zero-lock pre-filter inside the `notify` callback drops non-mutating events before acquiring registry locks, forwarding only `EventKind::Create`, `EventKind::Modify`, `EventKind::Remove`, `need_rescan`, and backend errors. Subscriptions match incoming paths against both requested and canonical spellings. When a requested configuration root does not exist yet, `ConfigWatcher` attaches to the nearest existing ancestor inside the workspace and promotes the watch component by component as missing directories appear. Eligible sessions on the same machine pair share native registrations through reference counts keyed by `(AuthorizationScope, actual_path)` and effective `RecursiveMode`, while distinct workspaces stay isolated.
-- **Execution Protocol (v21).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
+- **Execution Protocol (v22).** `crates/execution-protocol/src/watch.rs` and `crates/execution-protocol/src/lib.rs` carry bounded `ConfigWatchRequest::{Sync, Drain}` and `ConfigWatchReply::{Synced, Drained, Refused}` (including `ConfigWatchBatch.coverage_lost` for native watch repair) on the data lane, `ControlPoll.ready_watches` for context-scoped wakeups on the control lane, and `ControlRequest::CancelConfigWatch` paired with `ControlReply::ConfigWatchCancelled` for teardown cancellation.
 - **Execution Server (`rustx-execution-server`).** The Server handles transport dispatch, wire-bound validation (`MAX_CONFIG_WATCH_SPECS`, `MAX_CONFIG_WATCH_PATHS`, `MAX_CONFIG_WATCH_BYTES`, and `MAX_READY_CONFIG_WATCHES`), disconnect cleanup, and `ControlHandle` wakeup subscriptions (`ConfigWatchWakeGuard`) without blocking the control lane.
 - **`SessionRuntimeManager` (`source_watch/bound.rs`).** The manager owns refresh policy, source-grouped coalescing keyed by `(pair_id, workspace)`, bounded burst debouncing (`40 ms` coalescing window), selective cache retention that preserves unrelated workspaces and managed-Python caches when non-Python families change, and teardown cancellation. When native coverage is complete, no periodic polling timer runs.
 

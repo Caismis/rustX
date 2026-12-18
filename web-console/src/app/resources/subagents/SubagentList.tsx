@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v99';
+import type { SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v100';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';

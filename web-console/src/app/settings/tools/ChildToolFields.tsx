@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AgentContextDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v99';
+import type { AgentContextDocument, ToolSelectionDocument, WorkflowAgentChoices } from '../../../../../protocol/app-server/v100';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../../../locale/react';
 import { Choice, Toggle } from '../primitives/aria';

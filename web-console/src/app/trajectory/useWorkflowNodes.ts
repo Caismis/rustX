@@ -5,7 +5,7 @@ import { validateCanonicalInspectionPage } from '../../../../protocol/app-server
 import { runWithCutRecovery } from '../../client/trace-content';
 import { traceReaderIdentity, traceReaderScope, type TraceCache } from '../../client/trace';
 import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
-import type { TraceRecord } from '../../../../protocol/app-server/v99';
+import type { TraceRecord } from '../../../../protocol/app-server/v100';
 import { workflowCollection, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
 type WorkflowStateMap = Record<string, { key: string; epoch: number; value: WorkflowNodes }>;

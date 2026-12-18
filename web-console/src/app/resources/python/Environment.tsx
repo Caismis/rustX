@@ -7,7 +7,7 @@ import { CatalogAlert } from '../../../presentation/catalog/CatalogFeedback';
 import { useTranslation } from '../../../locale/react';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import type { Focus, Request } from './PythonPage';
-import type { PythonOutcome } from '../../../../../protocol/app-server/v99';
+import type { PythonOutcome } from '../../../../../protocol/app-server/v100';
 
 type ExtensionEntry = Pick<Focus, 'name' | 'owner'>;
 type Environment = Extract<PythonOutcome, { kind: 'environment' }>;
