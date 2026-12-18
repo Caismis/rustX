@@ -408,16 +408,6 @@ impl PackageDirectory {
         Ok((deepest, missing))
     }
 
-    /// Splits `relative` into its containing directory and leaf name —
-    /// the shape `fstatat`/`renameat`-style calls need.
-    fn parent_entry(&self, relative: &Path) -> io::Result<(Self, std::ffi::OsString)> {
-        let leaf = relative
-            .file_name()
-            .ok_or_else(|| invalid("operation requires a leaf path"))?;
-        let parent = self.descend(relative.parent().unwrap_or_else(|| Path::new("")))?;
-        Ok((parent, leaf.to_os_string()))
-    }
-
     /// Stamps the metadata of `relative` inside this directory. Every
     /// intermediate component resolves no-follow as a directory and the
     /// leaf is `fstatat`'ed with `AT_SYMLINK_NOFOLLOW` — a symlinked leaf
@@ -437,11 +427,19 @@ impl PackageDirectory {
             self.verify()?;
             return Ok(metadata);
         }
-        let (parent, leaf) = self.parent_entry(relative)?;
+        let leaf = relative
+            .file_name()
+            .ok_or_else(|| invalid("operation requires a leaf path"))?;
+        let parent = relative
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| self.descend(path))
+            .transpose()?;
+        let parent = parent.as_ref().unwrap_or(self);
         parent.verify()?;
         let metadata = FileMetadata::stat(&nix::sys::stat::fstatat(
             parent.fd.as_ref(),
-            leaf.as_os_str(),
+            leaf,
             nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
         )?)?;
         parent.verify()?;

@@ -752,9 +752,9 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     }, plugin.native);
   }
 
-  private readSettings(id: string) {
+  private readSettings(id: string, approvalRevision?: string) {
     return this.requestWorkspace<import('../../protocol/app-server/v100.ts').SourceSettings>({
-      operation: 'read-settings', workspace_id: id,
+      operation: 'read-settings', workspace_id: id, ...(approvalRevision && { approval_revision: approvalRevision }),
     });
   }
 
@@ -771,12 +771,12 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     commit: ({ id, endpoint, expected_directory, upload_id }) => this.lane(id, async () => {
       const cwd = await this.resolveExpectedDirectory(id, endpoint, expected_directory);
       const target = { kind: 'workspace' as const, directory: cwd };
-      const acknowledgement = await this.requestWorkspace<{ revision: string }>({
+      const acknowledgement = await this.requestWorkspace<{ revision: string; approval?: boolean }>({
         operation: 'commit-settings', workspace_id: id, upload_id, resource_transfer: false,
       });
       let reread: WorkspaceConfigurationReread;
       try {
-        const projection = await this.readSettings(id);
+        const projection = await this.readSettings(id, acknowledgement.approval ? acknowledgement.revision : undefined);
         reread = await this.resolveExpectedDirectory(id, endpoint, cwd) === cwd
           ? { status: 'observed', projection }
           : { status: 'failed', error: 'Workspace authority changed during the authoritative reread' };

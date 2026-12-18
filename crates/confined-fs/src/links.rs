@@ -49,6 +49,36 @@ impl PackageDirectory {
         {
             return Err(invalid("invalid relative resource path"));
         }
+        if let Some(name) = relative.file_name()
+            && let Some(directory) = relative.parent()
+            && let Ok(parent) = self.descend(directory)
+        {
+            let leaf = Path::new(name);
+            match parent.entry_metadata(leaf) {
+                Ok(metadata) if !metadata.is_symlink => {
+                    if parent.entry_metadata(leaf).map_err(conflict_if_absent)? != metadata {
+                        return Err(conflict());
+                    }
+                    return Ok(ResourceResolution {
+                        entry: Some(ResolvedEntry {
+                            relative_path: directory.join(name),
+                            metadata,
+                        }),
+                        link_paths: vec![],
+                        unresolved_path: None,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(ResourceResolution {
+                        entry: None,
+                        link_paths: vec![],
+                        unresolved_path: Some(directory.join(name)),
+                    });
+                }
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
         let mut remaining: VecDeque<OsString> = relative
             .components()
             .map(|part| part.as_os_str().to_owned())
@@ -170,6 +200,33 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn direct_resource_lookup_tracks_the_first_missing_entry_and_linked_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+        let lookup = || {
+            root.resolve_resource(&workspace, Path::new("skills/pkg/SKILL.md"))
+                .unwrap()
+        };
+        assert_eq!(lookup().unresolved_path.unwrap(), Path::new("skills"));
+        std::fs::create_dir_all(workspace.join("skills/pkg")).unwrap();
+        assert_eq!(
+            lookup().unresolved_path.unwrap(),
+            Path::new("skills/pkg/SKILL.md")
+        );
+        std::fs::write(workspace.join("skills/pkg/SKILL.md"), "OK").unwrap();
+        assert_eq!(lookup().entry.unwrap().metadata.size, 2);
+        std::fs::rename(workspace.join("skills"), workspace.join("catalog")).unwrap();
+        symlink("catalog", workspace.join("skills")).unwrap();
+        let linked = lookup();
+        assert_eq!(linked.link_paths, [Path::new("skills")]);
+        assert_eq!(
+            linked.entry.unwrap().relative_path,
+            Path::new("catalog/pkg/SKILL.md")
+        );
+    }
 
     #[test]
     fn a_hidden_non_utf8_name_counts_at_the_page_boundary() {

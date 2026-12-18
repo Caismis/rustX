@@ -152,7 +152,7 @@ pub(crate) struct CapturedApplication {
     pub(crate) context: Result<super::ProspectiveSessionConfig, String>,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct BoundSourceReads {
     pub(crate) documents: BTreeMap<std::path::PathBuf, String>,
     pub(crate) skills: Option<crate::skills::SkillWatchObservation>,
@@ -217,6 +217,25 @@ impl Default for ConfigurationApplications {
 }
 
 impl ConfigurationApplications {
+    pub(crate) fn prepare_initial(
+        &self,
+        configuration: &super::UserConfigManager,
+        input: &super::SessionConfigInput,
+        credentials: &crate::credentials::CredentialSnapshot,
+        endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+    ) -> ([u64; 2], Option<Result<CapturedApplication, String>>) {
+        let state = self.lock();
+        let cut = state.source_cut(&input.cwd);
+        if input.authoring.is_empty() && state.registered_creation_source(endpoint).is_some() {
+            return (cut, None);
+        }
+        drop(state);
+        (
+            cut,
+            Some(configuration.capture_session_application(input, credentials, Some(endpoint))),
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn is_deferred(&self, scope: &str) -> bool {
         self.lock().deferred.contains(scope)
@@ -630,7 +649,7 @@ impl ApplicationState {
         endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
         input: &super::SessionConfigInput,
         credentials: &crate::credentials::CredentialSnapshot,
-        capture: Result<CapturedApplication, String>,
+        capture: Option<Result<CapturedApplication, String>>,
         persisted: bool,
     ) -> Result<super::AdmittedSessionConfig, String> {
         let registration = endpoint
@@ -642,7 +661,9 @@ impl ApplicationState {
                 return Self::admit_initial(available.clone(), input, credentials, persisted);
             }
         }
-        let mut capture = capture?.context?;
+        let mut capture = capture
+            .ok_or("Workspace configuration changed during admission")??
+            .context?;
         Self::validate_default(&capture, credentials)?;
         capture.validate_resource_authority()?;
         capture.input.model = None;
@@ -674,6 +695,23 @@ impl ApplicationState {
 
     pub(crate) fn allow_registered_publication(&mut self, scope: String, source: &std::path::Path) {
         self.scope_sources.insert(scope, source.to_path_buf());
+    }
+
+    pub(crate) fn registered_desired_source(
+        &self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+    ) -> Option<&super::ProspectiveSessionConfig> {
+        let path = endpoint.workspace();
+        if self.registered_sources.get(path) != Some(&endpoint.workspace_registration_id()?) {
+            return None;
+        }
+        self.desired_sources
+            .get(path)?
+            .as_ref()
+            .ok()?
+            .context
+            .as_ref()
+            .ok()
     }
 
     pub(crate) fn registered_creation_source(

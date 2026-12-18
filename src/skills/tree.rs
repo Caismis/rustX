@@ -12,7 +12,7 @@ pub(super) use rustx_types::skills::tree::{Entry, Native, SkillTree};
 pub(crate) type ObservedSkillDirectories =
     std::collections::BTreeMap<PathBuf, Option<std::collections::BTreeSet<std::ffi::OsString>>>;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SkillWatchObservation {
     pub(crate) paths: ObservedSkillDirectories,
     pub(crate) complete: bool,

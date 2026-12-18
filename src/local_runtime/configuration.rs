@@ -77,6 +77,7 @@ pub struct UserConfigManager {
     runtime_root_origin: Origin,
     pub(super) resource_io: crate::runtime::CancellationSignal,
     repairs: repair::RepairLedger,
+    workflow_cache: super::workflow_resources::WorkflowCache,
     pub(super) plugin_index: std::sync::Arc<crate::plugins::PluginIndex>,
     #[cfg(test)]
     pub(crate) test_hooks: ConfigurationHooks,

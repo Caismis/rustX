@@ -20,16 +20,34 @@ pub(super) fn load_sources(
     user_root: &Path,
     bound: Option<&BoundDefinitions<'_>>,
 ) -> Result<WorkflowCatalog, RuntimeResourceLoadError> {
-    load_sources_with_policy(workspace, user_root, bound, WorkflowPolicy::default())
+    WorkflowCache::default().load(workspace, user_root, bound)
+}
+
+// Keep only the last discovery, before session overlays, plugins or admission.
+// Each read still enumerates and hashes the current authorized files.
+#[derive(Clone, Debug, Default)]
+pub(super) struct WorkflowCache(std::sync::Arc<std::sync::Mutex<Option<WorkflowCatalog>>>);
+
+impl WorkflowCache {
+    pub(super) fn load(
+        &self,
+        workspace: Option<&Path>,
+        user_root: &Path,
+        bound: Option<&BoundDefinitions<'_>>,
+    ) -> Result<WorkflowCatalog, RuntimeResourceLoadError> {
+        load_sources_with_policy(workspace, user_root, bound, WorkflowPolicy::default(), self)
+    }
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn load_sources_with_policy(
+fn load_sources_with_policy(
     workspace: Option<&Path>,
     user_root: &Path,
     bound: Option<&BoundDefinitions<'_>>,
     policy: WorkflowPolicy,
+    cache: &WorkflowCache,
 ) -> Result<WorkflowCatalog, RuntimeResourceLoadError> {
+    let previous = cache.0.lock().expect("workflow cache").clone();
     let mut programs = Vec::new();
     let mut diagnostics = Vec::new();
     let mut candidates = std::collections::BTreeMap::new();
@@ -107,9 +125,15 @@ pub(super) fn load_sources_with_policy(
         .and_then(|bytes| {
             let source_revision = super::settings::revision(Some(&bytes));
             revision = Some(source_revision.clone());
-            parse_source(&id, &path, &bytes).map(|document| (source_revision, document))
-        })
-        .and_then(|(source_revision, document)| {
+            if let Some(catalog) = &previous
+                && let Some(program) = catalog.get(&id)
+                && program.policy() == policy
+                && program.run_snapshot().source_revision == source_revision
+                && !catalog.presentation_diagnostics.contains_key(&id)
+            {
+                return Ok(program.as_ref().clone());
+            }
+            let document = parse_source(&id, &path, &bytes)?;
             let warnings: Vec<_> = document
                 .presentation_diagnostics(&crate::runtime::workflow::authoring::declared_output)
                 .into_iter()
@@ -146,6 +170,7 @@ pub(super) fn load_sources_with_policy(
     catalog.locations = locations;
     catalog.discovery_diagnostics = diagnostics;
     catalog.presentation_diagnostics = presentation;
+    *cache.0.lock().expect("workflow cache") = Some(catalog.clone());
     Ok(catalog)
 }
 
@@ -512,6 +537,27 @@ mod tests {
     }
 
     #[test]
+    fn reloading_workflows_observes_edits_errors_and_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cache = WorkflowCache::default();
+        let load = || cache.load(None, root, None).unwrap();
+        let id = WorkflowId::parse("literal").unwrap();
+        let path = root.join("workflows/literal.yaml");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, PROGRAM).unwrap();
+        assert_eq!(load().get(&id).unwrap().description(), "Return a literal");
+        assert_eq!(load().get(&id).unwrap().description(), "Return a literal");
+        std::fs::write(&path, PROGRAM.replace("literal", "changed")).unwrap();
+        assert_eq!(load().get(&id).unwrap().description(), "Return a changed");
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(load().invalid().contains_key(&id));
+        std::fs::remove_file(path).unwrap();
+        assert!(!load().invalid().contains_key(&id));
+        assert!(load().get(&id).is_none());
+    }
+
+    #[test]
     fn compiler_capacity_and_run_policy_follow_discovery_and_session_overlays() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -519,17 +565,18 @@ mod tests {
         policy.run.agent_runs = 500;
         policy.run.parallel = 12;
         let id = WorkflowId::parse("literal").unwrap();
-        let empty = load_sources_with_policy(None, root, None, policy).unwrap();
+        let cache = WorkflowCache::default();
+        let empty = load_sources_with_policy(None, root, None, policy, &cache).unwrap();
         let mut session = crate::local_runtime::session_inputs::SessionResources::default();
         session.workflows.insert(id.clone(), PROGRAM.to_owned());
         let overlay = apply_session(empty, &session).unwrap();
         assert_eq!(overlay.get(&id).unwrap().policy(), policy);
         std::fs::create_dir_all(root.join("workflows")).unwrap();
         std::fs::write(root.join("workflows/literal.yaml"), PROGRAM).unwrap();
-        let loaded = load_sources_with_policy(None, root, None, policy).unwrap();
+        let loaded = load_sources_with_policy(None, root, None, policy, &cache).unwrap();
         assert_eq!(loaded.get(&id).unwrap().policy(), policy);
         policy.compile.nodes = 1;
-        let rejected = load_sources_with_policy(None, root, None, policy).unwrap();
+        let rejected = load_sources_with_policy(None, root, None, policy, &cache).unwrap();
         assert_eq!(
             rejected.invalid()[&id].inspection.category,
             Some("workflow_capacity")

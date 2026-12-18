@@ -116,8 +116,9 @@ export interface SettingsTargetContext {
    *
    * The reservation also records the native publication watermark it was
    * established against: the version published for this target's own source
-   * scope at that moment. The
-   * Host's reread is issued after the write commits, so it answers every
+   * scope at that moment.
+   * Approval writes compare the returned application version directly before
+   * adoption. For other writes, the Host's reread answers every
    * publication up to that watermark and no newer one. Whether a later
    * publication supersedes the reservation is decided against this watermark
    * alone — never against the current presentation observation, which every
@@ -283,6 +284,8 @@ export const settingsTargetMachine = setup({
     publicationSupersedesReservation: ({ context }) => {
       const reservation = context.rereadReservation;
       if (context.connection !== 'connected' || !reservation) return false;
+      const selector = context.submission?.selector;
+      if (selector?.kind === 'config' && selector.unit === 'approval') return false;
       const published = publishedVersion(context);
       return published !== undefined && (reservation.publication === undefined || published > reservation.publication);
     },
@@ -480,6 +483,12 @@ export const settingsTargetMachine = setup({
     offerOwnedReread: enqueueActions(({ context, event, enqueue }) => {
       const { reread } = (event as unknown as { output: WriteOutcome }).output;
       if (!reread || context.rereadReservation === undefined || context.rereadReservation.token !== context.submission?.token) return;
+      const published = context.publication;
+      if (reread.status === 'observed' && published && (reread.projection.application?.scope !== published.scope
+        || BigInt(reread.projection.application.version) < BigInt(published.version))) {
+        enqueue.raise({ type: 'READ.FORCE' });
+        return;
+      }
       enqueue.raise(reread.status === 'observed'
         ? { type: 'READ.ADOPT', projection: reread.projection }
         : { type: 'READ.REREAD_FAILED', error: reread.error });

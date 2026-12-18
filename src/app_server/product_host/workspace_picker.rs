@@ -53,6 +53,7 @@ enum Request {
     },
     ReadSettings {
         workspace_id: Uuid,
+        approval_revision: Option<String>,
     },
     BeginSettings {
         workspace_id: Uuid,
@@ -201,9 +202,12 @@ async fn manage(
             manager.remove_workspace(workspace_id).await?;
             Value::Null
         }
-        Request::ReadSettings { workspace_id } => {
+        Request::ReadSettings {
+            workspace_id,
+            approval_revision,
+        } => {
             let settings = manager
-                .read_registered_workspace_settings(workspace_id)
+                .read_registered_workspace_settings(workspace_id, approval_revision)
                 .await
                 .map_err(settings_error)?;
             serde_json::to_value(settings)?
@@ -242,11 +246,22 @@ async fn manage(
             if cancelled.is_cancelled() {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
+            let approval = matches!(
+                mutation,
+                crate::local_runtime::configuration::settings::SourceMutation::Config {
+                    mutation:
+                        crate::local_runtime::configuration::settings::ConfigMutation::Approval { .. }
+                }
+            );
             let receipt = manager
                 .write_registered_workspace_settings(workspace_id, expected_revision, mutation)
                 .await
                 .map_err(settings_error)?;
-            serde_json::json!({"revision": receipt.revision, "configuration_revision": receipt.configuration_revision})
+            let mut result = serde_json::json!({"revision": receipt.revision, "configuration_revision": receipt.configuration_revision});
+            if approval {
+                result["approval"] = Value::Bool(true);
+            }
+            result
         }
     })
 }

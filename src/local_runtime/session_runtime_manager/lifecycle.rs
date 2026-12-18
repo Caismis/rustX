@@ -525,11 +525,11 @@ impl SessionRuntimeManager {
             };
             self.repair_user_source();
             self.repair_bound_workspace(&endpoint);
-            let source_cut = self.applications.lock().source_cut(&input.cwd);
-            let capture = self.configuration.capture_session_application(
+            let (source_cut, capture) = self.applications.prepare_initial(
+                &self.configuration,
                 &input,
                 &self.credentials,
-                Some(&endpoint),
+                &endpoint,
             );
             #[cfg(test)]
             self.configuration

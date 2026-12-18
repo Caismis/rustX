@@ -146,11 +146,11 @@ impl SessionRuntimeManager {
             owner.repair_user_source();
             owner.repair_bound_workspace(&endpoint);
             for _ in 0..3 {
-                let cut = owner.applications.lock().source_cut(&input.cwd);
-                let capture = owner.configuration.capture_session_application(
+                let (cut, capture) = owner.applications.prepare_initial(
+                    &owner.configuration,
                     &input,
                     &owner.credentials,
-                    Some(&endpoint),
+                    &endpoint,
                 );
                 let mut application = owner.applications.lock();
                 if application.source_cut(&input.cwd) == cut {
