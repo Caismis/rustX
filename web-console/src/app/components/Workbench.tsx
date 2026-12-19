@@ -177,7 +177,7 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     if (files.length >= PREVIEW_POLICY.tabsPerSession && !files.some(tab => tab.contentId === reference)) {
       const ticket = ++navigation.current;
       const resolved = await call({ kind: 'resolve', path }, lifetime.current?.signal).catch(() => undefined);
-      if (ticket !== navigation.current || !retained.current() || lifetime.current?.signal.aborted) return false;
+      if (ticket !== navigation.current || dock.getSnapshot().state.activePaneId !== paneId || !retained.current() || lifetime.current?.signal.aborted) return false;
       const match = resolved?.path && files.find(tab => tab.contentId === `file:${resolved.path}`);
       if (match && dock.getSnapshot().state.tabs[match.id]) {
         dock.focusTab(match.id);
@@ -197,12 +197,12 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     const pending = { line, tool };
     references.current.set(reference, pending);
     setFileFocus(n => n + 1);
-    const ticket = navigation.current, signal = lifetime.current?.signal;
+    const signal = lifetime.current?.signal;
     const admitted = () => {
       if (signal?.aborted || references.current.get(reference) !== pending || !dock.getSnapshot().state.tabs[id]) return false;
       const current = dock.getSnapshot().state;
       const selected = getPane(current, current.activePaneId).activeTabId === id;
-      if ((ticket === navigation.current || selected) && retained.current()) return true;
+      if (selected && retained.current()) return true;
       dock.closeTab(id);
       return false;
     };
@@ -223,12 +223,12 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     } catch (cause) {
       if (!admitted()) return false;
       const kind = cause instanceof WorkspaceHostError ? cause.kind : undefined;
-      if (tool && retained.readToolFile && scope && (kind === 'outside_workspace' || kind === 'mapping_unavailable')) {
-        const read = retained.readToolFile;
+      if (tool && retained.toolFileReader && scope && (kind === 'outside_workspace' || kind === 'mapping_unavailable')) {
+        const read = retained.toolFileReader(tool, path);
         const external: WorkbenchCall = async (request, active) => {
           if (request.kind === 'office') throw new Error('converter_unavailable');
           if (request.kind !== 'preview' || request.path !== path || !active) throw new Error('preview_unavailable');
-          const preview = await previewDemands(host, scope).privateReads.run(active, () => read(tool, path, request.read, active));
+          const preview = await previewDemands(host, scope).privateReads.run(active, () => read(request.read, active));
           return { preview };
         };
         external.external = true;

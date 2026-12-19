@@ -165,12 +165,12 @@ it('stops at the requested external text window and rejects a version change bet
       dataBase64: btoa(offset === '0' ? 'one\n2\n' : 'three'),
       metadata: { size: '11', revision: offset === '0' ? 'v1' : 'v2', identity: 'same', isFile: true, isDirectory: false, isSymlink: false } } };
   });
-  const read = retained.readToolFile!, signal = new AbortController().signal;
-  const page = await read(source, '/external/file.txt', { kind: 'text', offset: 2, limit: 1 }, signal);
+  const read = retained.toolFileReader!(source, '/external/file.txt'), signal = new AbortController().signal;
+  const page = await read({ kind: 'text', offset: 2, limit: 1 }, signal);
   expect(new TextDecoder().decode(page.data)).toBe('2');
   expect(page).toMatchObject({ lines: 1, offset: 2, eof: false, version: 'v1' });
   expect(offsets).toEqual(['0']);
-  await expect(read(source, '/external/file.txt', { kind: 'bytes' }, signal)).rejects.toThrow('source_changed');
+  await expect(read({ kind: 'bytes' }, signal)).rejects.toThrow('source_changed');
   expect(offsets).toEqual(['0', '0', '6']);
 });
 
@@ -202,4 +202,47 @@ it('keeps a pending tab selected again before its path resolves', async () => {
   await act(async () => { release(); await pending; });
   expect(ui.getByRole('tab', { selected: true }).textContent).toContain('b.txt');
   expect(ui.getByText('Contents of b.txt')).toBeTruthy();
+});
+
+it('a delayed reference does not reclaim focus from a newer split', async () => {
+  const f = await fixture();
+  const ordinary = server.workspaceHost.workbench!;
+  let release!: () => void;
+  server.workspaceHost.workbench = async (scope, call, signal) => {
+    if (call.request.kind === 'resolve') await new Promise<void>(resolve => { release = resolve; });
+    return ordinary(scope, call, signal);
+  };
+  let pending!: Promise<boolean>;
+  await act(async () => { pending = f.ref.current!.openFile('slow.txt'); });
+  const before = f.dock.getSnapshot().state.activePaneId;
+  act(() => { f.dock.splitPane(before); });
+  const next = f.dock.getSnapshot().state.activePaneId;
+  expect(next).not.toBe(before);
+  await act(async () => { release(); await pending; });
+  expect(f.dock.getSnapshot().state.activePaneId).toBe(next);
+});
+
+it('sequential external pages start at the next line byte and pin its revision', async () => {
+  const { retained } = await fixture();
+  const source = { occurrence: nativeTool('tool-read', 'read', {}, []).occurrence };
+  const text = '0123456789abcde\n'.repeat(15000);
+  const starts: number[] = [], revisions: unknown[] = [];
+  let transferred = 0;
+  server.handlers.set('fs/readToolFile', request => {
+    if (request.method !== 'fs/readToolFile') throw Error('unexpected request');
+    const { offset, maxBytes, expectedRevision } = request.params;
+    const start = Number(offset), part = text.slice(start, start + maxBytes);
+    starts.push(start); revisions.push(expectedRevision); transferred += part.length;
+    return { type: 'file_chunk', chunk: { offset, nextOffset: start + part.length === text.length ? null : String(start + part.length),
+      dataBase64: btoa(part), metadata: { size: String(text.length), revision: 'v1', identity: 'recorded', isFile: true, isDirectory: false, isSymlink: false } } };
+  });
+  const signal = new AbortController().signal;
+  const read = retained.toolFileReader!(source, '/outside.txt');
+  for (const offset of [1, 5001, 10001]) {
+    const page = await read({ kind: 'text', offset, limit: 5000 }, signal);
+    expect(page.lines).toBe(5000);
+  }
+  expect(starts).toEqual([0, 65536, 80000, 145536, 160000, 225536]);
+  expect(revisions).toEqual([undefined, 'v1', 'v1', 'v1', 'v1', 'v1']);
+  expect(transferred).toBeLessThanOrEqual(text.length + 2 * 65536);
 });

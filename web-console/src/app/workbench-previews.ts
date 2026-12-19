@@ -1,8 +1,7 @@
 import { createContext } from 'react';
 import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v101';
-import type { FileReadOptions, FileBytes } from '../../shared/file-preview';
 import type { FileReference } from '../presentation/markdown/FileLinks';
-import { readToolFile } from '../client/tool-file';
+import { toolFileReader } from '../client/tool-file';
 import type { AppServerClient } from '../client/app-server';
 import { PreviewContentCache } from '../client/preview-content';
 import { PREVIEW_POLICY } from '../client/preview-policy';
@@ -17,7 +16,7 @@ import { sameEndpoint } from '../../shared/workspaces/endpoint';
 export type ToolFileSource = { occurrence: RuntimeClientToolOccurrence; child_sequence?: number; agent_id?: string };
 export const ToolFileLinks = createContext<((file: FileReference, source: ToolFileSource) => void) | undefined>(undefined);
 interface RetainedWorkbench {
-  readToolFile?: (source: ToolFileSource, path: string, read: FileReadOptions, signal: AbortSignal) => Promise<FileBytes>;
+  toolFileReader?: (source: ToolFileSource, path: string) => ReturnType<typeof toolFileReader>;
   views: Map<TabId, FileTabView>;
   navigators: Map<PaneId, WorkbenchNavigatorState>;
   current(): boolean;
@@ -51,7 +50,7 @@ export class WorkbenchPreviewRetention {
     const retained = this.records.get(key);
     if (retained) { this.records.delete(key); this.records.set(key, retained); return retained; }
     const record: RetainedWorkbench = { current,
-      readToolFile: attachment && ((source, path, read, signal) => readToolFile(this.client.request.bind(this.client), { ...source, target: attachment, path }, read, current, signal)),
+      toolFileReader: attachment && ((source, path) => toolFileReader(this.client.request.bind(this.client), { ...source, target: attachment, path }, current)),
       views: new Map<TabId, FileTabView>(), navigators: new Map<PaneId, WorkbenchNavigatorState>() };
     if (!current()) return record;
     if (this.records.size >= PREVIEW_POLICY.retainedSessions) { const oldest = this.records.entries().next().value!; this.dispose(oldest[1]); this.records.delete(oldest[0]); }

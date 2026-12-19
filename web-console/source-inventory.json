@@ -1041,7 +1041,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "fe1f93005bea19a0986298158668680d6a34a457a5893b076d9b64d7c6f00319",
+      "local_sha256": "bb82e21f73ff91b8e20c3225f458001fbae37c56bec40f516bd141b2a9e48948",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",

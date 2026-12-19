@@ -7,18 +7,29 @@ import { RpcFailure } from './errors';
 const chunkBytes = 65_536;
 type ToolFile = { target: AttachmentTarget; occurrence: RuntimeClientToolOccurrence; child_sequence?: number; agent_id?: string; path: string };
 
+interface Cursor { line: number; offset: number; version: string; identity: string }
+
+export function toolFileReader(request: ConnectionRequest, file: ToolFile, current: () => boolean) {
+  let next: Cursor | undefined;
+  return (read: FileReadOptions, signal: AbortSignal) => {
+    const cursor = read.kind === 'text' && read.offset === next?.line ? next : undefined;
+    next = undefined;
+    return readToolFile(request, file, read, current, signal, cursor, value => { next = value; });
+  };
+}
+
 /** Each chunk is read against the same recorded tool occurrence and revision. */
-export async function readToolFile(request: ConnectionRequest, file: ToolFile, read: FileReadOptions, current: () => boolean, signal: AbortSignal): Promise<FileBytes> {
+async function readToolFile(request: ConnectionRequest, file: ToolFile, read: FileReadOptions, current: () => boolean, signal: AbortSignal, cursor: Cursor | undefined, advance: (next: Cursor) => void): Promise<FileBytes> {
   const range = read.kind === 'bytes' ? read.range : undefined;
-  const start = range?.offset ?? 0;
+  const start = cursor?.offset ?? range?.offset ?? 0;
   let version: string | undefined, identity: string | undefined, bytes = 0, offset = start;
   let data: Uint8Array<ArrayBuffer> | undefined;
-  let line = 1, written = 0;
+  let line = cursor?.line ?? 1, written = 0;
   const owned = () => !signal.aborted && current();
   do {
     if (!owned()) throw new Error('obsolete');
     const maxBytes = Math.min(chunkBytes, range ? range.length - (offset - start) : chunkBytes);
-    const { chunk } = await request({ method: 'fs/readToolFile', params: { ...file, offset: String(offset), maxBytes, expectedRevision: version } },
+    const { chunk } = await request({ method: 'fs/readToolFile', params: { ...file, offset: String(offset), maxBytes, expectedRevision: version ?? cursor?.version } },
       'file_chunk', undefined, owned, signal).catch(error => {
         if (error instanceof RpcFailure) {
           const kind = error.error.data?.kind;
@@ -32,6 +43,7 @@ export async function readToolFile(request: ConnectionRequest, file: ToolFile, r
       });
     if (!owned()) throw new Error('obsolete');
     const meta = chunk.metadata;
+    if (cursor && (meta.revision !== cursor.version || meta.identity !== cursor.identity)) throw new WorkspaceHostError('source_changed', 'source_changed');
     if (!data) {
       bytes = Number(meta.size);
       version = meta.revision;
@@ -54,6 +66,7 @@ export async function readToolFile(request: ConnectionRequest, file: ToolFile, r
       if (written >= data.length) throw new Error('too_large');
       data[written++] = byte;
       if (read.kind === 'text' && byte === 10 && ++line === read.offset + read.limit) {
+        advance({ line, offset: offset + i + 1, version, identity: meta.identity });
         return { data: data.slice(0, written - 1), version, bytes, offset: read.offset, lines: read.limit, eof: offset + i + 1 === bytes };
       }
     }

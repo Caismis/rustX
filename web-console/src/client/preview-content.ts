@@ -19,7 +19,7 @@ export interface PreviewContentSnapshot {
   revision: number; mode?: PreviewLoadMode; loading: boolean;
   text?: string; data?: Uint8Array<ArrayBuffer>; source?: GeometrySource; version?: string;
   nativeStep?: NativeStepPreviewTiming;
-  page?: PreviewTextPage; error?: unknown; failedOffset?: number; loadedLines: number;
+  page?: PreviewTextPage; error?: unknown; failedRead?: Extract<Intent, { kind: 'read' }>; loadedLines: number;
 }
 type Intent = { kind: 'read'; offset: number; appendOnly?: boolean } | { kind: 'validate' };
 function windowStart(line: number) {
@@ -157,19 +157,19 @@ export class PreviewContentOwner {
     const start = this.state.page?.offset;
     if (!start || start === 1 || !this.visible || !this.reader.current() || this.state.loading) return;
     this.pending = { kind: 'read', offset: windowStart(start - 1) };
-    this.publish({ loading: true, error: undefined, failedOffset: undefined }); this.drain();
+    this.publish({ loading: true, error: undefined, failedRead: undefined }); this.drain();
   }
   more(appendOnly = false) {
     if (!this.visible || !this.reader.current() || this.state.mode !== 'pages' || !this.state.page || this.state.page.eof || this.state.loading) return;
     if (appendOnly && (this.manualPage.has(this.state.page) || this.state.page.lines >= WINDOW_LINES)) return;
     this.pending = { kind: 'read', offset: this.state.page.offset + this.state.page.lines, appendOnly };
-    this.publish({ loading: true, error: undefined, failedOffset: undefined }); this.drain();
+    this.publish({ loading: true, error: undefined, failedRead: undefined }); this.drain();
   }
   retry() {
     if (!this.reader.current() || this.state.loading) return;
-    if (this.state.failedOffset && this.state.text !== undefined) {
-      this.pending = { kind: 'read', offset: this.state.failedOffset };
-      this.publish({ loading: true, error: undefined, failedOffset: undefined }); this.drain();
+    if (this.state.failedRead && this.state.text !== undefined) {
+      this.pending = this.state.failedRead;
+      this.publish({ loading: true, error: undefined, failedRead: undefined }); this.drain();
     } else this.refresh();
   }
   private drain() {
@@ -306,7 +306,7 @@ export class PreviewContentOwner {
           if (intent.kind === 'validate' || ['authorization_revoked', 'source_missing', 'source_unavailable', 'source_changed', 'obsolete'].includes(fileSourceFailure(error) ?? '')) {
             this.saved = undefined; this.resume = undefined; this.wantedLines = 0; this.state = { revision: this.state.revision + 1, mode, loading: false, loadedLines: 0 };
           }
-          this.publish({ error, failedOffset: intent.kind === 'read' ? intent.offset : undefined, loading: false });
+          this.publish({ error, failedRead: intent.kind === 'read' ? intent : undefined, loading: false });
         }
       }
     })();

@@ -273,3 +273,25 @@ it('automatic paging never evicts the text still being read', async () => {
   expect(f.owner.getSnapshot().page?.offset).toBe(15001);
   f.owner.dispose();
 });
+
+it('retrying a failed automatic append leaves a full window in place until explicit navigation', async () => {
+  const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
+  const prefix = 'x'.repeat(1500000), tail = 'y'.repeat(1000000);
+  f.page(0, prefix, 'v1', false);
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  f.owner.more(true);
+  await f.waitCall(() => f.pages.length === 2);
+  f.pages[1].result.reject(new Error('temporary'));
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  f.owner.retry();
+  await f.waitCall(() => f.pages.length === 3);
+  f.page(2, tail);
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().page?.offset).toBe(1);
+  f.owner.more();
+  await f.waitCall(() => f.pages.length === 4);
+  f.page(3, tail);
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().page?.offset).toBe(2);
+  f.owner.dispose();
+});
