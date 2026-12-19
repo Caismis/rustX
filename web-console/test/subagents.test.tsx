@@ -306,14 +306,22 @@ it('Release fences unsent meter requests waiting behind the real six-slot ordina
   expect(server.requests.filter(row => row.request.method === 'agent/statistics')).toHaveLength(0);
 });
 
-it.each([1, 80])('actual 64-request saturation defers %i stable Agent demands until capacity returns, without render retries', async count => {
+it.each([1, 80])('mixed reader saturation defers %i stable Agent demands until capacity returns, without render retries', async count => {
   const { useSubagents } = await import('../src/app/agent/subagent-context');
   const server = new Server(); servers.push(server);
   server.snapshots.get('A')!.agents = Array.from({ length: count }, (_, i) => ({ ...agent, agent_id: `child-${i}` }));
   await server.attached('A');
-  server.held.add('session/statistics'); server.held.add('agent/statistics');
-  const baseline = server.requests.filter(row => row.request.method === 'session/statistics').length;
-  const blockers = Array.from({ length: 64 }, () => server.client.request({ method: 'session/statistics', params: { session_id: 'A' } }, 'session_statistics').catch(() => {}));
+  const held = ['session/statistics', 'server/info', 'session/settings', 'session/projections'] as const;
+  for (const method of held) server.held.add(method);
+  server.held.add('agent/statistics');
+  const baseline = server.requests.length;
+  const target = server.client.target('A');
+  const blockers = Promise.all([
+    ...Array.from({ length: 16 }, () => server.client.request({ method: 'session/statistics', params: { session_id: 'A' } }, 'session_statistics')),
+    ...Array.from({ length: 16 }, () => server.client.request({ method: 'server/info', params: {} }, 'server_info')),
+    ...Array.from({ length: 16 }, () => server.client.request({ method: 'session/settings', params: { session_id: 'A' } }, 'settings')),
+    ...Array.from({ length: 14 }, () => server.client.request({ method: 'session/projections', params: { target, after: '0', limit: 1 } }, 'projections')),
+  ]);
   const request = vi.spyOn(server.client, 'request');
   const attempts = () => request.mock.calls.filter(([op]) => op.method === 'agent/statistics');
   const reads = () => server.requests.filter(row => row.request.method === 'agent/statistics');
@@ -326,14 +334,19 @@ it.each([1, 80])('actual 64-request saturation defers %i stable Agent demands un
   for (let i = 0; i < 10; i++) ui.rerender(view());
   await act(async () => {});
   expect(attempts()).toHaveLength(Math.min(count, 2));
-  const first = server.requests.filter(row => row.request.method === 'session/statistics')[baseline];
+  await act(async () => {
+    await expect(server.client.request({ method: 'turn/interrupt', params: { target, turnId: 'attempt-A' } }, 'cancellation_accepted'))
+      .resolves.toMatchObject({ type: 'cancellation_accepted' });
+  });
+  expect(reads()).toHaveLength(0);
+  const first = server.requests[baseline];
   await act(async () => { server.reply(first.request); });
   expect(attempts().length).toBeGreaterThan(Math.min(count, 2));
   expect(ui.getByText('0:0')).toBeTruthy();
   await act(async () => {
-    server.held.delete('session/statistics');
-    for (const row of server.requests.filter(row => row.request.method === 'session/statistics').slice(baseline + 1)) server.reply(row.request);
-    await Promise.all(blockers);
+    for (const method of held) server.held.delete(method);
+    for (const row of server.requests.slice(baseline + 1)) if (held.some(method => method === row.request.method)) server.reply(row.request);
+    await blockers;
   });
   let maximum = 0;
   for (let i = 0; i < count; i++) {

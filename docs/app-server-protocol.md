@@ -2346,6 +2346,13 @@ The Child inspection handshake carries read-only identity/capabilities; explicit
 bounded checkpoint/event/content/page requests follow. It carries no snapshot.
 One absolute fifteen-second budget covers Child observation setup and reads.
 
+The Web Console applies its response deadline (30 seconds by default) to
+both observation and cancellation. A missing response closes the connection,
+including when the reader has already cancelled. The Web Console limits
+each non-control read method to 16 queued and sent requests combined.
+At 62 pending requests it defers further non-control reads so cancellation
+can use the last two slots.
+
 Frozen Child canonical message pages keep the `source_cut` supplied by
 `agent/transcript`, independently of subsequent live checkpoints. Their
 `CheckpointReadCut` carries the exact Child conversation and activation, revision
