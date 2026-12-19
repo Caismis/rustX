@@ -261,11 +261,39 @@ it.each([{ image: true, mimeType: undefined }, { image: false, mimeType: 'image/
   expect(server.requests.filter(row => row.request.method === 'artifact/read')).toHaveLength(1);
   ui.unmount(); lease.dispose(); expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:1');
 });
-it('an extensionless typed image cannot allocate a URL for SVG bytes', async () => {
+it('an extensionless typed SVG renders in an isolated image without a same-origin object URL', async () => {
   const f = await fixture(); server.handlers.set('artifact/read', () => ({ type: 'artifact_bytes', data: btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>') }));
   const lease = f.resources.acquire(2, { kind: 'artifact', id: 'artifact_1' });
   const ui = render(<ArtifactPreview artifact={{ source: lease.source, name: 'artifact_1', image: true, mimeType: 'image/svg+xml' }} resources={lease} {...viewState}/>);
-  await act(async () => {}); expect(ui.getByRole('alert')).toBeTruthy(); expect(create).not.toHaveBeenCalled(); expect(ui.container.querySelector('img')).toBeNull();
+  await act(async () => {});
+  const image = ui.getByRole('img', { name: 'artifact_1', hidden: true });
+  expect(image.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
+  expect(create).not.toHaveBeenCalled();
+  fireEvent.error(image);
+  expect(ui.getByRole('alert')).toBeTruthy();
+});
+it('keeps managed PNG admission even when both filename and payload suggest SVG', async () => {
+  const f = await fixture();
+  server.handlers.set('artifact/read', () => ({ type: 'artifact_bytes', data: btoa('<svg xmlns="http://www.w3.org/2000/svg"/>') }));
+  const lease = f.resources.acquire(2, { kind: 'artifact', id: 'artifact_1' });
+  const ui = render(<ArtifactPreview artifact={{ source: lease.source, name: 'image.svg', image: true, mimeType: 'image/png' }} resources={lease} {...viewState}/>);
+  await act(async () => {});
+  expect(ui.getByRole('alert')).toBeTruthy();
+  expect(create).not.toHaveBeenCalled();
+  expect(ui.container.querySelector('img')).toBeNull();
+});
+it('a delivered SVG switches from isolated image to literal source', async () => {
+  const f = await fixture(), svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>throw Error()</script></svg>';
+  const delivered = { ...file, path: 'docs/image.svg', name: 'image.svg', mime_type: 'image/svg+xml' };
+  const lease = f.resources.acquire(2, { ...source, file: delivered });
+  const artifact = { source: lease.source, name: delivered.name, image: true };
+  const ui = render(<ArtifactPreview artifact={artifact} resources={lease} {...viewState}/>);
+  await act(async () => f.reply(0, btoa(svg), delivered));
+  expect(ui.container.querySelector('img')?.src).toBe('data:image/svg+xml;base64,' + btoa(svg));
+  ui.rerender(<ArtifactPreview artifact={artifact} resources={lease} {...viewState} viewState={{ viewer: 'code' }}/>);
+  await act(async () => f.reply(1, btoa(svg), delivered));
+  expect(ui.container.querySelector('.cm-content')?.textContent).toContain(svg);
+  expect(ui.container.querySelector('script,img')).toBeNull();
 });
 it('an extensionless managed Markdown artifact retains its typed renderer', async () => {
   const f = await fixture(); server.handlers.set('artifact/read', () => ({ type: 'artifact_bytes', data: btoa('# Typed Markdown') }));
@@ -360,18 +388,16 @@ it('600 KiB text previews through the page reader without allocating an original
 
 it('keeps Markdown source literal when a window starts inside a code fence', async () => {
   const f = await fixture();
-  const ui = render(<ArtifactPreview artifact={{ source, name: 'large.md', image: false, mimeType: 'text/markdown' }} resources={f.lease} {...viewState}/>);
+  const ui = render(<ArtifactPreview artifact={{ source, name: 'large.md', image: false, mimeType: 'text/markdown' }} resources={f.lease} {...viewState} viewState={{textLoadedLines: 5002}}/>);
   const page = (index: number, offset: number, text: string) => f.calls[index].response.resolve({
     file, data: new TextEncoder().encode(text), bytes: 30100, version: 'one', offset, lines: offset === 1 ? 5000 : 2, eof: offset > 1,
   });
-  await act(async () => page(0, 1, 'first\n'.repeat(4999) + '```'));
-  fireEvent.click(ui.getByRole('button', { name: 'Load more' }));
-  await act(async () => page(1, 5001, '# literal\n```'));
+  await act(async () => page(0, 5001, '# literal\n```'));
   expect(ui.queryByRole('heading', { name: 'literal' })).toBeNull();
   expect(ui.container.querySelector('pre')?.textContent).toBe('# literal\n```');
 });
 
-it('navigates session file windows with absolute line targets and resets scroll', async () => {
+it('appends session file pages with continuous absolute line numbers', async () => {
   const f = await fixture();
   const ui = render(<ArtifactPreview artifact={{ source, name: 'large.txt', image: false, mimeType: 'text/plain' }} resources={f.lease} {...viewState}/>);
   const page = (index: number, offset: number) => f.calls[index].response.resolve({
@@ -384,13 +410,9 @@ it('navigates session file windows with absolute line targets and resets scroll'
   fireEvent.click(ui.getByRole('button', { name: 'Load more' }));
   expect(f.calls[1].read.read).toMatchObject({ offset: 5001 });
   await act(async () => page(1, 5001));
-  expect(body.scrollTop).toBe(0);
-  expect(body.querySelector('pre')?.textContent).toBe('tail');
-  expect(body.querySelector('[data-textpreview-line="5001"]')).toBeTruthy();
-  fireEvent.click(ui.getByRole('button', { name: 'Previous page' }));
-  expect(f.calls[2].read.read).toMatchObject({ offset: 1 });
-  await act(async () => page(2, 1));
-  expect(body.querySelector('[data-textpreview-line="5000"]')?.textContent).toBe('last');
+  expect(body.querySelector('[data-textpreview-line="5001"]')?.textContent).toBe('tail');
+  expect(body.querySelector('[data-textpreview-line="5000"]')?.textContent).toBe('last\n');
+  expect(ui.queryByRole('button', { name: 'Previous page' })).toBeNull();
 });
 
 it('text pagination appends one document and restarts instead of mixing file versions', async () => {
@@ -491,7 +513,7 @@ it('reactivation reads only the saved text window and restores its scroll positi
   expect(f.calls).toHaveLength(1);
   expect(ui.container.querySelector('pre')?.textContent).toBe('tail');
   expect(ui.container.querySelector('[data-preview-scroll="body"]')?.scrollTop).toBe(1234);
-  expect(changed).toHaveBeenLastCalledWith({ textLoadedLines: 5001 });
+  expect(changed).toHaveBeenLastCalledWith({ textLoadedLines: 5001, textFirstLine: 5001 });
 });
 it('typed committed cards distinguish Preview and Download; prose/JSON/failed facts cannot grant access', () => {
   const openPreview = vi.fn(), download = vi.fn(), intents = { openPreview, download };

@@ -3,7 +3,7 @@ import { LoadingIndicator } from '../../../presentation/primitives/LoadingIndica
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { MarkdownBody } from './MarkdownBody';
 import { useLocale, useTranslation } from '../../../locale/react';
-import { ImagePreview } from '../documents/ImagePreview';
+import { ImagePreview, svgImageUrl } from '../documents/ImagePreview';
 import { excelFormat } from './excel/format';
 import { en, zh } from '../../../locale/dictionaries/workbench-excel';
 import { HtmlBody } from './html/HtmlBody';
@@ -11,7 +11,7 @@ import { DocumentResources } from '../../../presentation/markdown/DocumentResour
 import { httpsUrl } from '../../../presentation/markdown/url-policy';
 import { relativeDocumentPath, WorkspaceImage } from './resources';
 import type { FileTabView, WorkbenchCall } from '../WorkbenchFiles';
-import type { Viewer } from './definitions';
+import { isSvgImage, type Viewer } from './definitions';
 import { FILE_PREVIEW_LIMITS } from '../../../../shared/file-preview.ts';
 import { validateRaster } from '../../../client/raster';
 import { DocumentDependencies } from './dependencies';
@@ -19,7 +19,7 @@ import { GeometryDocument } from '../documents/GeometryDocument';
 const Excel = lazy(() => import('./excel/excel').then(m => ({ default: m.ExcelBody })));
 const Pdf = lazy(() => import('../documents/PdfPreview'));
 const limits = { maxBytes: FILE_PREVIEW_LIMITS.spreadsheetBytes, maxCells: FILE_PREVIEW_LIMITS.spreadsheetCells, timeoutMs: FILE_PREVIEW_LIMITS.parserTimeoutMs };
-export function DocumentBody({ pending, mode, text, bytes, path, view, signal, retry, call, onOpen, visible = true }: {pending?: boolean;visible?: boolean;mode: Viewer;text: string;bytes: Uint8Array<ArrayBuffer>;path: string;view: FileTabView;signal: AbortSignal;retry: () => void; call:WorkbenchCall;onOpen:(path:string)=>void}) {
+export function DocumentBody({ streaming, pending, mode, text, bytes, path, view, signal, retry, call, onOpen, visible = true }: {streaming?: boolean;pending?: boolean;visible?: boolean;mode: Viewer;text: string;bytes: Uint8Array<ArrayBuffer>;path: string;view: FileTabView;signal: AbortSignal;retry: () => void; call:WorkbenchCall;onOpen:(path:string)=>void}) {
   const tx = useTranslation(), locale = useLocale();
   const dependencies = useMemo(() => new DocumentDependencies(call, () => view.preview?.owner.refresh(), mode === 'html' ? bytes.byteLength : 0), [call, path, mode]);
   useEffect(() => () => dependencies.dispose(), [dependencies]);
@@ -35,7 +35,7 @@ export function DocumentBody({ pending, mode, text, bytes, path, view, signal, r
     const sameCopy = () => view.current() && view.preview?.owner === owner && owner.getSnapshot().revision === snapshot.revision && (snapshot.source ? owner.getSnapshot().source === snapshot.source : owner.getSnapshot().version === snapshot.version && owner.getSnapshot().data === snapshot.data);
     return <GeometryDocument visible={visible} bytes={snapshot.source ? undefined : snapshot.data} source={snapshot.source} name={path} previewFormat={snapshot.nativeStep ? 'glb' : undefined} copyId={`${snapshot.revision}:${snapshot.source ? 'stream' : snapshot.version}`} signal={signal} current={() => !signal.aborted && sameCopy()} takeSource={() => snapshot.data && sameCopy() ? owner.takeGeometryBytes(snapshot.data) : undefined} releaseSource={() => { if (snapshot.data && sameCopy()) owner.releaseGeometryBytes(snapshot.data); }} viewState={state} onViewStateChange={patch => { if (!signal.aborted && sameCopy()) change(patch); }} onGeometryRetire={geometry => { if (sameCopy()) view.document = { ...view.document, geometry }; }}/>
   }
-  if (mode === 'markdown') return <DocumentResources.Provider value={{image:(url,alt)=>{const resolved=relativeDocumentPath(path,url);if(resolved)return <WorkspaceImage key={resolved} path={resolved} alt={alt} dependencies={dependencies}/>;const src=httpsUrl(url);return src?<img src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" style={{maxWidth:'100%'}}/>:<span>{alt}</span>;},link:(url,children)=>{const resolved=relativeDocumentPath(path,url);return resolved?<a href={url} onClick={event=>{event.preventDefault();onOpen(resolved);}}>{children}</a>:undefined;}}}><MarkdownBody text={text}/></DocumentResources.Provider>;
+  if (mode === 'markdown') return <DocumentResources.Provider value={{image:(url,alt)=>{const resolved=relativeDocumentPath(path,url);if(resolved)return <WorkspaceImage key={resolved} path={resolved} alt={alt} dependencies={dependencies}/>;const src=httpsUrl(url);return src?<img src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" style={{maxWidth:'100%'}}/>:<span>{alt}</span>;},link:(url,children)=>{const resolved=relativeDocumentPath(path,url);return resolved?<a href={url} onClick={event=>{event.preventDefault();onOpen(resolved);}}>{children}</a>:undefined;}}}><MarkdownBody text={text} streaming={streaming}/></DocumentResources.Provider>;
   if (mode === 'html') return <HtmlBody data={bytes} path={path} call={call} signal={signal} dependencies={dependencies}/>;
   if (mode === 'image') return <ImageBody bytes={bytes} path={path} view={view} signal={signal}/>;
   if (mode === 'office' && !visible) return null;
@@ -50,7 +50,19 @@ export function DocumentBody({ pending, mode, text, bytes, path, view, signal, r
 function ImageBody({bytes,path,view,signal}: {bytes:Uint8Array<ArrayBuffer>;path:string;view:FileTabView;signal:AbortSignal}) {
   const tx = useTranslation(), [url,setUrl] = useState(''), [metadata, setMetadata] = useState(view.document ?? {});
   const [error, setError] = useState(false);
-  useEffect(()=>{ setError(false); try { validateRaster(bytes); const mime = `image/${path.split('.').at(-1)}`; const next = URL.createObjectURL(new Blob([bytes],{type:mime}));setUrl(next);return ()=>URL.revokeObjectURL(next); } catch { setError(true); } },[bytes,path]);
+  useEffect(() => {
+    setError(false);
+    try {
+      if (isSvgImage(path)) {
+        setUrl(svgImageUrl(bytes));
+        return;
+      }
+      validateRaster(bytes);
+      const next = URL.createObjectURL(new Blob([bytes], { type: `image/${path.split('.').at(-1)}` }));
+      setUrl(next);
+      return () => URL.revokeObjectURL(next);
+    } catch { setError(true); }
+  }, [bytes, path]);
   if (error) return <p role="alert">{tx('artifacts:document.malformed')}</p>;
   return url ? <ImagePreview url={url} name={path} signal={signal} decodeError={() => setError(true)} viewState={metadata} onViewStateChange={patch => { view.document = { ...view.document, ...patch }; setMetadata(view.document); }}/> : <LoadingIndicator label={tx('artifacts:document.loading')}/>;
 }

@@ -933,11 +933,32 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<RangeRead> {
         let relative = workspace_relative(self.workspace(), path)?;
+        self.dispatch_range(&relative, offset, max_bytes, expected_revision)
+    }
+
+    pub(crate) fn read_tool_range(
+        &self,
+        path: &Path,
+        offset: u64,
+        max_bytes: u32,
+        expected_revision: Option<&str>,
+    ) -> io::Result<RangeRead> {
+        let path = client_file_path(self.workspace(), path, false)?;
+        self.dispatch_range(&path, offset, max_bytes, expected_revision)
+    }
+
+    fn dispatch_range(
+        &self,
+        relative: &Path,
+        offset: u64,
+        max_bytes: u32,
+        expected_revision: Option<&str>,
+    ) -> io::Result<RangeRead> {
         if matches!(self.authority, EndpointAuthority::Context { .. }) {
             let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
             return self.with_bounded_data_connection(deadline, |connection| {
                 connection.read_range_admitted(
-                    &relative,
+                    relative,
                     offset,
                     max_bytes,
                     expected_revision,
@@ -948,7 +969,7 @@ impl LocalExecutionEndpoint {
             });
         }
         self.with_connection(None, false, |connection| {
-            connection.read_range(&relative, offset, max_bytes, expected_revision)
+            connection.read_range(relative, offset, max_bytes, expected_revision)
         })
     }
 
@@ -4943,6 +4964,16 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        assert_eq!(range.bytes, b"ab");
+        let client = answer.join().unwrap();
+        let external = Path::new("/client-only/outside.txt");
+        let answer = std::thread::spawn(move || answer_range(client, external));
+        let preview = endpoint.clone();
+        let range =
+            tokio::task::spawn_blocking(move || preview.read_tool_range(external, 0, 64, None))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(range.bytes, b"ab");
         let mut client = answer.join().unwrap();
 

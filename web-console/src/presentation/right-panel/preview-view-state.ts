@@ -17,6 +17,7 @@ export interface PreviewViewState {
   bodyScrollTop?: number;
   bodyScrollLeft?: number;
   textLoadedLines?: number;
+  textFirstLine?: number;
   pdfZoom?: { readonly kind: 'fit-width' } | { readonly kind: 'fixed'; readonly scale: number };
   pdfScrollTop?: number;
   pdfScrollLeft?: number;

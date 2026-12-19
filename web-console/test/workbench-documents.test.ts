@@ -10,7 +10,7 @@ import {splitFrontmatter} from '../src/app/components/workbench-documents/frontm
 import {readSidebarLayout,writeSidebarLayout} from '../src/app/components/workbench-persistence';
 import {DockController} from '../src/presentation/dockkit/engine/controller';
 describe('Harness document defaults',()=>{
- it.each([['note.MD','markdown'],['note.markdown','markdown'],['page.htm','html'],['photo.png','image'],['photo.svg','code'],['slides.pdf','pdf'],['report.docx','office'],['book.xlsx','excel'],['data.csv','excel'],['main.py','code'],['README','text']])('%s selects %s',(path,viewer)=>expect(viewersForPath(path)[0]).toBe(viewer));
+ it.each([['note.MD','markdown'],['note.markdown','markdown'],['page.htm','html'],['photo.png','image'],['photo.svg','image'],['slides.pdf','pdf'],['report.docx','office'],['book.xlsx','excel'],['data.csv','excel'],['main.py','code'],['README','text']])('%s selects %s',(path,viewer)=>expect(viewersForPath(path)[0]).toBe(viewer));
  it.each(['book.xls','old.doc','old.ppt','video.mp4','archive.zip','icon.ico'])('%s is unsupported before acquiring content', path => expect(viewersForPath(path)).toEqual([]));
  it.each([['book.XLSX','xlsx'],['data.CSV','csv'],['data.TSV','tsv']])('%s selects its supported spreadsheet parser',(path,format)=>expect(excelFormat(path)).toBe(format));
  it.each(['book.xls','book.XLS','book.xlsm'])('%s has no spreadsheet parser',path=>expect(()=>excelFormat(path)).toThrow());
@@ -30,7 +30,9 @@ describe('Harness document defaults',()=>{
    expect(viewersForArtifact({source:{kind:'artifact'},name:'opaque-id',image:false,mimeType:'text/html; charset=UTF-8'})).toEqual(['html','code','text']);
  });
  it('offers source only for text documents',()=>{
-   expect(viewersForPath('image.svg')).toContain('text');
+   expect(viewersForPath('image.SVG')).toEqual(['image','code','text']);
+   expect(viewersForArtifact({source:{kind:'artifact'},name:'opaque',image:true,mimeType:'image/svg+xml; charset=UTF-8'})).toEqual(['image','code','text']);
+   expect(viewersForArtifact({source:{kind:'artifact'},name:'image.svg',image:true,mimeType:'image/png'})).toEqual(['image']);
    expect(viewersForPath('note.md')).toEqual(['markdown','code','text']);
    for(const path of ['image.png','file.pdf','book.xlsx','file.docx'])expect(viewersForPath(path)).not.toContain('text');
  });

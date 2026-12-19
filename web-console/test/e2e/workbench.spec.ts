@@ -187,7 +187,12 @@ test('file tree and source tabs preserve their own view state and use Harness to
   await expect(file.locator('[data-path-label]')).toHaveAttribute('title', /\/src\/test.py$/);
   await expect(file.locator('[data-line-numbers]')).toBeVisible();
   await expect(file.locator('[data-code-block-banner]')).toContainText('python');
-  await expect(file.locator('pre.shiki')).toBeVisible();
+  await expect(file.locator('.cm-line span').first()).toBeVisible();
+  await file.locator('.cm-content').press('Control+f');
+  const find = file.getByRole('textbox', { name: 'Find', exact: true });
+  await find.fill('greet'); await find.press('Enter');
+  await expect(file.locator('.cm-searchMatch').first()).toContainText('greet');
+  await find.press('Escape'); await expect(find).toHaveCount(0);
   const wrap = file.getByRole('button', { name: 'Wrap lines', exact: true });
   await expect(wrap).toHaveAttribute('aria-pressed', 'true');
   await wrap.click(); await expect(wrap).toHaveAttribute('aria-pressed', 'false');
@@ -205,15 +210,20 @@ test('file tree and source tabs preserve their own view state and use Harness to
   await tree.getByRole('button', { name: 'test.py', exact: true }).click();
   await expect(panel.getByRole('tab', { name: 'test.py', exact: false })).toHaveCount(1);
   await expect(wrap).toHaveAttribute('aria-pressed', 'false');
-  const { writeFileSync } = await import('node:fs');
+  const { readFileSync, writeFileSync } = await import('node:fs');
   await expect(file.locator('[data-path-label]')).toHaveAttribute('title', /rustx-workbench-browser-/);
   const cwd = await file.locator('[data-path-label]').getAttribute('title');
   expect(cwd).toContain('/rustx-workbench-browser-');
-  writeFileSync(cwd!, 'print("refreshed")\n');
-  await file.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(file.locator('pre')).toHaveText('print("refreshed")');
-  await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''));
-  await page.screenshot({ path: info.outputPath('file-python-dark.png') });
+  const original = readFileSync(cwd!);
+  try {
+    writeFileSync(cwd!, 'print("refreshed")\n');
+    await file.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(file.locator('.cm-content')).toHaveText('print("refreshed")');
+    await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''));
+    await page.screenshot({ path: info.outputPath('file-python-dark.png') });
+  } finally {
+    writeFileSync(cwd!, original);
+  }
   await panel.getByRole('tab', { name: 'test.py', exact: false }).getByRole('button', { name: 'Close', exact: true }).click();
   await expect(tree.getByRole('button', { name: 'test.py', exact: true })).toBeVisible();
   await tree.getByRole('button', { name: 'src', exact: true }).click();
@@ -236,7 +246,7 @@ test('file tree and source tabs preserve their own view state and use Harness to
   await panel.screenshot({ path: info.outputPath('files-tree-zh.png') });
   await panel.getByRole('button', { name: 'test.py', exact: true }).click();
   await expect(panel.getByRole('button', { name: '查看方式' })).toHaveText('代码');
-  await expect(file.locator('pre.shiki')).toBeVisible();
+  await expect(file.locator('.cm-content')).toBeVisible();
   await panel.screenshot({ path: info.outputPath('file-python-zh.png') });
   expect(errors).toEqual([]);
 });

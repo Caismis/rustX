@@ -1,5 +1,13 @@
 # File-preview behavior alignment
 
+## Sidebar source and tool references
+
+Workspace and delivery tabs share a read-only CodeMirror view with line numbers, wrapping, copy and search over loaded text. The viewer parses common languages incrementally and uses the existing Shiki grammars for other supported languages. Chat keeps its code blocks. Scrolling near the end requests the next page. Up to three 5,000-line pages fit in a window, subject to the existing text size limit. Earlier windows remain accessible through Previous page. A direct line link can start at a distant page.
+
+A conversation link opens a pending tab immediately. A successful native Read, Write or Edit, including a settled Code Mode child, can reopen its exact external file through the originating Session. Errors stay with the tab. Outside the workspace, desktop launch, sibling resources, automatic watching and Host Office conversion are unavailable. External tabs are not persisted. Ordinary links do not gain tool access.
+
+## Earlier alignment
+
 2026-11-06 update against Harness `ce7073d51254c26cd63b22a60835b8f948deb447`: shared PreviewFrame and quiet LoadingIndicator for all sidebar states, source-line text rendering, image loading/fit inset/panning, and pane-owned workspace navigation (560px push, 400px overlay, narrow/fullscreen fill). Directory expansion, width, scroll and held tree focus survive file replacement; the navigator shares the Files page's tree. Existing Markdown, code, spreadsheet, HTML and zoom source ports retain native ownership. Office uses visible-page PDF rendering, bounded content-addressed PDFs and an on-demand sandbox for each uncached conversion. Native source admission, supported-format policy and original file actions remain explicit rustX integration boundaries.
 
 
@@ -125,12 +133,14 @@ historical runs are not evidence for a newer head.
   Workbench interactive HTML remains an explicit opt-in under its existing
   workspace authority. A delivered Markdown reference grants no related-file
   access. DSH's broad resource/plugin/permission model is not migrated.
-- SVG is source/code only; ICO and legacy DOC/PPT/XLS remain unsupported. OOXML,
+- SVG opens in Image with Code and Text alternatives. The browser decodes it
+  through an isolated data URL in an image element, with scripts and external
+  references disabled. ICO and legacy DOC/PPT/XLS remain unsupported. OOXML,
   raster and spreadsheet admission is retained rather than admitting formats
   without equivalent bounded pre-parser checks. CSV/TSV and safe text viewer
   alternatives share the supported spreadsheet/text presentation.
   Native typed managed images retain their image/MIME classification even with
-  extensionless display names; SVG/ICO payloads still fail raster admission.
+  extensionless display names. Raster admission still rejects SVG and ICO bytes.
 - DSH resource metadata is not globally bounded. rustX retains eight inactive
   results / 64 MiB and 32 shared Host target observations (with at most 128 lookup
   edges each); native ownership observers also cap at 32. Workbench admits 64

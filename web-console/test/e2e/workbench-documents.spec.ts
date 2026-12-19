@@ -15,14 +15,14 @@ test('document registry defaults to rendered Markdown and retains explicit sourc
   await page.screenshot({path:info.outputPath('markdown-rendered.png')});
   await panel.getByRole('button',{name:'View as',exact:true}).click();
   await page.getByRole('menuitem',{name:'Code',exact:true}).click();
-  await expect(panel.locator('[data-workbench-file] code')).toContainText('# Rendered document');
+  await expect(panel.locator('[data-workbench-file] .cm-content')).toContainText('# Rendered document');
   await panel.getByRole('tab',{name:/Files/}).click();
   await panel.getByRole('button',{name:'guide.md',exact:true}).click();
-  await expect(panel.locator('[data-workbench-file] code')).toBeVisible();
+  await expect(panel.locator('[data-workbench-file] .cm-content')).toBeVisible();
   await panel.getByRole('button',{name:'View as',exact:true}).click();
   await page.getByRole('menuitem',{name:'Markdown',exact:true}).click();
   await panel.getByRole('link',{name:'Read source'}).click();
-  await expect(panel.locator('[data-workbench-file="src/test.py"] pre')).toContainText('def greet');
+  await expect(panel.locator('[data-workbench-file="src/test.py"] .cm-content')).toContainText('def greet');
   expect(errors).toEqual([]);
 });
 test('HTML, image, PDF and spreadsheets use specialized viewers',async({page},info)=>{
@@ -34,7 +34,16 @@ test('HTML, image, PDF and spreadsheets use specialized viewers',async({page},in
   const open=async(name:string)=>{await panel.getByRole('tab',{name:/Files/}).click();await panel.getByRole('button',{name,exact:true}).click();};
   await open('page.html');await expect(panel.frameLocator('iframe').getByRole('heading',{name:'HTML document'})).toBeVisible();
   expect(await panel.frameLocator('iframe').getByRole('heading').evaluate(el=>getComputedStyle(el).color)).toBe('rgb(200, 0, 0)');
-  await open('diagram.svg');await expect(panel.locator('[data-workbench-file] code')).toContainText('<svg');
+  const external:string[]=[];
+  await page.route('https://svg.invalid/**',route=>{external.push(route.request().url());return route.abort();});
+  await open('diagram.svg');
+  const diagram=panel.locator('[data-image-preview] img');
+  await expect(diagram).toBeVisible();
+  expect(await diagram.evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBe(800);
+  await panel.getByRole('button',{name:'View as',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Code',exact:true}).click();
+  await expect(panel.locator('[data-workbench-file] .cm-content')).toContainText('<svg');
+  expect(external).toEqual([]);
   await open('diagram.png');await expect(panel.locator('[data-document-zoom-frame] img')).toBeVisible();
   await page.screenshot({path:info.outputPath('image-preview.png')});
   await open('sample.pdf');await expect(panel.locator('canvas').first()).toBeVisible();

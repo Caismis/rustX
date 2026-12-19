@@ -1,3 +1,7 @@
+import { createContext } from 'react';
+import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v101';
+import type { FileReference } from '../presentation/markdown/FileLinks';
+import { toolFileReader } from '../client/tool-file';
 import type { AppServerClient } from '../client/app-server';
 import { PreviewContentCache } from '../client/preview-content';
 import { PREVIEW_POLICY } from '../client/preview-policy';
@@ -9,7 +13,14 @@ import type { PaneId, TabId } from '../presentation/dockkit/contract/types';
 import type { WorkbenchNavigatorState } from './components/WorkbenchNavigator';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { sameEndpoint } from '../../shared/workspaces/endpoint';
-interface RetainedWorkbench { views: Map<TabId, FileTabView>; navigators: Map<PaneId, WorkbenchNavigatorState>; current(): boolean }
+export type ToolFileSource = { occurrence: RuntimeClientToolOccurrence; child_sequence?: number; agent_id?: string };
+export const ToolFileLinks = createContext<((file: FileReference, source: ToolFileSource) => void) | undefined>(undefined);
+interface RetainedWorkbench {
+  toolFileReader?: (source: ToolFileSource, path: string) => ReturnType<typeof toolFileReader>;
+  views: Map<TabId, FileTabView>;
+  navigators: Map<PaneId, WorkbenchNavigatorState>;
+  current(): boolean;
+}
 /** App-private retention, never a path/permission registry. Every result is
  * still reauthorized by its source adapter before a body can restore it. */
 export class WorkbenchPreviewRetention {
@@ -38,7 +49,9 @@ export class WorkbenchPreviewRetention {
     const key = JSON.stringify([generation, revision, hostRevision, scope?.authorityId, scope?.endpoint, captured]);
     const retained = this.records.get(key);
     if (retained) { this.records.delete(key); this.records.set(key, retained); return retained; }
-    const record = { current, views: new Map<TabId, FileTabView>(), navigators: new Map<PaneId, WorkbenchNavigatorState>() };
+    const record: RetainedWorkbench = { current,
+      toolFileReader: attachment && ((source, path) => toolFileReader(this.client.request.bind(this.client), { ...source, target: attachment, path }, current)),
+      views: new Map<TabId, FileTabView>(), navigators: new Map<PaneId, WorkbenchNavigatorState>() };
     if (!current()) return record;
     if (this.records.size >= PREVIEW_POLICY.retainedSessions) { const oldest = this.records.entries().next().value!; this.dispose(oldest[1]); this.records.delete(oldest[0]); }
     this.records.set(key, record); return record;

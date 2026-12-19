@@ -123,13 +123,13 @@ export function CodeModeChildren({ run, parent, messageId }: {
   return <>
     {error && <TraceErrorNotice error={error} errorKind={errorKind} onRetry={run.retry} />}
     {rows.length > 0 && <ol aria-label={tx('tools:code-mode.children')} className={`${blockCss.inset} flex list-none flex-col gap-1`}>
-      {rows.map(child => <li key={child.sequence} data-code-mode-child={child.sequence}><CodeModeChildCard child={child} panelId={JSON.stringify([message, parent?.block_index, child.sequence])}/></li>)}
+      {rows.map(child => <li key={child.sequence} data-code-mode-child={child.sequence}><CodeModeChildCard parent={parent} child={child} panelId={JSON.stringify([message, parent?.block_index, child.sequence])}/></li>)}
     </ol>}
     {!error && rows.length < total && <Button size="xs" variant="ghost" className="self-start ml-(--message-inset)" onClick={run.more}>{tx('tools:code-mode.show-more', { count: Math.min(total - rows.length, CODE_MODE_PAGE_SIZE) })}</Button>}
   </>;
 }
 
-function CodeModeChildCard({ child, panelId }: { child: CodeModeChild; panelId: string }) {
+function CodeModeChildCard({ child, parent, panelId }: { parent?: RuntimeClientToolOccurrence; child: CodeModeChild; panelId: string }) {
   const tx = useTranslation();
   let state: ToolCardView['state'];
   let status: string;
@@ -162,7 +162,7 @@ function CodeModeChildCard({ child, panelId }: { child: CodeModeChild; panelId: 
   }
   return <div className="flex min-w-0 items-start gap-2 max-[560px]:flex-col max-[560px]:gap-0">
     <div className="min-w-0 flex-1 max-[560px]:w-full">
-      {lifecycle ? <ToolPresentation tool={{ name: child.name, tool_id: child.tool_id, state: lifecycle }}
+      {lifecycle ? <ToolPresentation occurrence={parent} childSequence={child.sequence} tool={{ name: child.name, tool_id: child.tool_id, state: lifecycle }}
         panelId={panelId} sourceName={display?.source} titleOverride={title} icon={icon}/>
         : <ToolCard tool={{ variant: 'generic', state, nativeName: child.name, title, icon, input: child.arguments ?? undefined,
           output: detail ?? tx('tools:code-mode.details-unavailable'), summary: '' }}/>}

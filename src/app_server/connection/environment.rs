@@ -45,12 +45,52 @@ pub(in crate::app_server) fn error(error: std::io::Error) -> RpcError {
     };
     domain(data)
 }
+fn file_query_error(io: std::io::Error) -> RpcError {
+    use std::io::ErrorKind;
+    match io.kind() {
+        ErrorKind::NotConnected | ErrorKind::BrokenPipe => domain(ErrorData::ExecutionUnavailable),
+        ErrorKind::WouldBlock => domain(ErrorData::EnvironmentCapacityOrConflict),
+        _ => error(io),
+    }
+}
+
+fn tool_read_error(io: std::io::Error) -> RpcError {
+    use std::io::ErrorKind;
+    match io.kind() {
+        ErrorKind::AlreadyExists => domain(ErrorData::SessionFileRead {
+            reason: crate::tools::session_files::SessionFileReadFailure::Replaced,
+        }),
+        ErrorKind::ResourceBusy => domain(ErrorData::EnvironmentCapacityOrConflict),
+        _ => file_query_error(io),
+    }
+}
+
+fn file_chunk(range: rustx_execution_server::RangeRead) -> MethodResult {
+    MethodResult::FileChunk {
+        chunk: rustx_confined_fs::FileChunk {
+            data_base64: base64::engine::general_purpose::STANDARD.encode(range.bytes),
+            offset: range.offset,
+            next_offset: range.next_offset,
+            metadata: rustx_confined_fs::FileMetadata {
+                is_directory: false,
+                is_file: true,
+                is_symlink: false,
+                mode: 0,
+                size: range.metadata.size.get(),
+                revision: range.metadata.revision,
+                identity: range.metadata.identity,
+                modified_at_ms: range.metadata.modified_at_ms,
+            },
+        },
+    }
+}
+
 impl AppServerConnection {
     async fn execution_file_query(
         &self,
         session_id: crate::local_runtime::session::SessionId,
         owner: crate::app_server::host::ServerOperation,
-        query: impl FnOnce(&ExecutionEndpoint) -> std::io::Result<MethodResult> + Send + 'static,
+        query: impl FnOnce(&ExecutionEndpoint) -> Result<MethodResult, RpcError> + Send + 'static,
     ) -> Result<MethodResult, RpcError> {
         let manager = self.host.manager().clone();
         let closed = self.service_events.closed.clone();
@@ -67,13 +107,7 @@ impl AppServerConnection {
             if !authorized() {
                 return Err(domain(ErrorData::EnvironmentUnauthorized));
             }
-            let result = query(&endpoint).map_err(|io| match io.kind() {
-                std::io::ErrorKind::NotConnected | std::io::ErrorKind::BrokenPipe => {
-                    domain(ErrorData::ExecutionUnavailable)
-                }
-                std::io::ErrorKind::WouldBlock => domain(ErrorData::EnvironmentCapacityOrConflict),
-                _ => error(io),
-            })?;
+            let result = query(&endpoint)?;
             if !authorized() {
                 return Err(domain(ErrorData::EnvironmentUnauthorized));
             }
@@ -162,30 +196,54 @@ impl AppServerConnection {
                 let bounded =
                     u32::try_from(max_bytes).map_err(|_| domain(ErrorData::InvalidParams))?;
                 self.execution_file_query(session_id, owner, move |endpoint| {
-                    let range = endpoint.read_range(
-                        std::path::Path::new(&path),
-                        offset,
-                        bounded,
-                        expected_revision.as_deref(),
-                    )?;
-                    Ok(MethodResult::FileChunk {
-                        chunk: rustx_confined_fs::FileChunk {
-                            data_base64: base64::engine::general_purpose::STANDARD
-                                .encode(range.bytes),
-                            offset: range.offset,
-                            next_offset: range.next_offset,
-                            metadata: rustx_confined_fs::FileMetadata {
-                                is_directory: false,
-                                is_file: true,
-                                is_symlink: false,
-                                mode: 0,
-                                size: range.metadata.size.get(),
-                                revision: range.metadata.revision,
-                                identity: range.metadata.identity,
-                                modified_at_ms: range.metadata.modified_at_ms,
-                            },
-                        },
-                    })
+                    let range = endpoint
+                        .read_range(
+                            std::path::Path::new(&path),
+                            offset,
+                            bounded,
+                            expected_revision.as_deref(),
+                        )
+                        .map_err(file_query_error)?;
+                    Ok(file_chunk(range))
+                })
+                .await
+            }
+            Method::FsReadToolFile {
+                target,
+                agent_id,
+                occurrence,
+                child_sequence,
+                path,
+                offset,
+                max_bytes,
+                expected_revision,
+            } => {
+                if !(1..=rustx_execution_protocol::MAX_RAW_CHUNK_BYTES).contains(&max_bytes) {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                let route = self.route(&target)?;
+                let denied = || domain(ErrorData::EnvironmentUnauthorized);
+                self.execution_file_query(target.session_id, owner, move |endpoint| {
+                    let authority = route.attachment.read_authority().map_err(|_| denied())?;
+                    let verified = authority
+                        .tool_file_path(
+                            agent_id.as_ref(),
+                            &occurrence,
+                            child_sequence,
+                            endpoint.workspace(),
+                            &path,
+                        )
+                        .ok_or_else(denied)?;
+                    let range = endpoint
+                        .read_tool_range(
+                            &verified,
+                            offset,
+                            u32::try_from(max_bytes).map_err(|_| denied())?,
+                            expected_revision.as_deref(),
+                        )
+                        .map_err(tool_read_error)?;
+                    route.attachment.read_authority().map_err(|_| denied())?;
+                    Ok(file_chunk(range))
                 })
                 .await
             }
@@ -194,6 +252,7 @@ impl AppServerConnection {
                     endpoint
                         .entry_metadata(std::path::Path::new(&path))
                         .map(|metadata| MethodResult::FileMetadata { metadata })
+                        .map_err(file_query_error)
                 })
                 .await
             }
@@ -220,6 +279,7 @@ impl AppServerConnection {
                             expected_revision.as_deref(),
                         )
                         .map(|page| MethodResult::DirectoryPage { page })
+                        .map_err(file_query_error)
                 })
                 .await
             }
@@ -406,5 +466,31 @@ impl AppServerConnection {
         })
         .await
         .map_err(|_| domain(ErrorData::OutcomeUnknown))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn external_read_conflicts_are_distinct_from_admission_pressure() {
+        assert!(matches!(
+            tool_read_error(ErrorKind::AlreadyExists.into()).data,
+            Some(ErrorData::SessionFileRead {
+                reason: crate::tools::session_files::SessionFileReadFailure::Replaced
+            })
+        ));
+        for kind in [ErrorKind::WouldBlock, ErrorKind::ResourceBusy] {
+            assert!(matches!(
+                tool_read_error(kind.into()).data,
+                Some(ErrorData::EnvironmentCapacityOrConflict)
+            ));
+        }
+        assert!(matches!(
+            file_query_error(ErrorKind::AlreadyExists.into()).data,
+            Some(ErrorData::EnvironmentCapacityOrConflict)
+        ));
     }
 }

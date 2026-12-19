@@ -248,6 +248,21 @@ pub enum Method {
         #[serde(rename = "expectedRevision")]
         expected_revision: Option<String>,
     },
+    #[serde(rename = "fs/readToolFile")]
+    FsReadToolFile {
+        target: AttachmentTarget,
+        agent_id: Option<crate::runtime::identity::AgentId>,
+        occurrence: crate::observation::tool::RuntimeClientToolOccurrence,
+        #[schemars(range(min = 1))]
+        child_sequence: Option<u32>,
+        path: String,
+        offset: u64,
+        #[serde(rename = "maxBytes")]
+        #[schemars(range(min = 1, max = 65536))]
+        max_bytes: usize,
+        #[serde(rename = "expectedRevision")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "fs/writeFile")]
     FsWriteFile {
         #[serde(rename = "sessionId")]
@@ -1511,6 +1526,7 @@ impl Method {
             | Self::SkillsList { .. }
             | Self::SkillsRead { .. }
             | Self::FsReadFile { .. }
+            | Self::FsReadToolFile { .. }
             | Self::FsReadDirectory { .. }
             | Self::FsGetMetadata { .. }
             | Self::ThreadToolsRead { .. }

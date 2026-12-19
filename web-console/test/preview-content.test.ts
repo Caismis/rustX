@@ -253,3 +253,45 @@ it('eviction closes the observation once and a return waits for its actual retir
   retired.resolve(); await successor.promise; owner.dispose();
   expect(observations).toBe(2); expect(pages).toBe(1);
 });
+
+it('automatic paging never evicts the text still being read', async () => {
+  const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
+  for (let index = 0; index < 3; index++) {
+    if (index) f.owner.more(true);
+    await f.waitCall(() => f.pages.length === index + 1);
+    f.pages[index].result.resolve({ offset: 5000 * index + 1, text: Array(5000).fill('line').join('\n'), lines: 5000, version: 'v1', eof: false });
+    await until(f.owner, () => !f.owner.getSnapshot().loading);
+  }
+  f.owner.more(true);
+  expect(f.owner.getSnapshot().page).toMatchObject({ offset: 1, lines: 15000 });
+  expect(f.owner.getSnapshot().loading).toBe(false);
+  f.owner.more();
+  await f.waitCall(() => f.pages.length === 4);
+  expect(f.pages[3].offset).toBe(15001);
+  f.page(3, 'last');
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().page?.offset).toBe(15001);
+  f.owner.dispose();
+});
+
+it('retrying a failed automatic append leaves a full window in place until explicit navigation', async () => {
+  const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
+  const prefix = 'x'.repeat(1500000), tail = 'y'.repeat(1000000);
+  f.page(0, prefix, 'v1', false);
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  f.owner.more(true);
+  await f.waitCall(() => f.pages.length === 2);
+  f.pages[1].result.reject(new Error('temporary'));
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  f.owner.retry();
+  await f.waitCall(() => f.pages.length === 3);
+  f.page(2, tail);
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().page?.offset).toBe(1);
+  f.owner.more();
+  await f.waitCall(() => f.pages.length === 4);
+  f.page(3, tail);
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().page?.offset).toBe(2);
+  f.owner.dispose();
+});

@@ -56,10 +56,10 @@ it('opens a distant code line directly and navigates to the preceding window', a
   try {
     await act(async () => { ui = render(<WorkspaceFile path="example.ts" call={call} view={view} onOpen={() => {}}/>); });
     expect(offsets).toEqual([85001]); expect(view.line).toBeUndefined();
-    expect(ui.container.querySelector('pre')?.textContent).toContain('85002');
+    expect(ui.container.querySelector('.cm-content')?.textContent).toContain('85002');
     await act(async () => { fireEvent.click(ui.getByRole('button', { name: 'Previous page' })); });
     expect(offsets).toEqual([85001, 80001]);
-    expect(ui.container.querySelector('pre')?.textContent).toContain('80001');
+    expect(ui.container.querySelector('.cm-content')?.textContent).toContain('80001');
   } finally { ui?.unmount(); view.preview?.dispose(); }
 });
 

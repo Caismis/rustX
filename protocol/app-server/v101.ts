@@ -104,6 +104,19 @@ export type Request1 =
       };
     }
   | {
+      method: 'fs/readToolFile';
+      params: {
+        target: AttachmentTarget;
+        agent_id?: AgentId | null;
+        occurrence: RuntimeClientToolOccurrence;
+        child_sequence?: number | null;
+        path: string;
+        offset: string;
+        maxBytes: number;
+        expectedRevision?: string | null;
+      };
+    }
+  | {
       method: 'fs/writeFile';
       params: {
         sessionId: SessionId;
@@ -1690,47 +1703,6 @@ export type RuntimeIncarnationId = string;
  */
 export type AttachmentId = string;
 /**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CorrelationId".
- */
-export type CorrelationId = string;
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ClassificationInput".
- */
-export type ClassificationInput =
-  | {
-      text: string;
-      mode: 'text';
-    }
-  | {
-      message_id: MessageId;
-      mode: 'history';
-    };
-/**
- * Identifies a committed canonical message block.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "MessageId".
- */
-export type MessageId = string;
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AuxiliaryCallId".
- */
-export type AuxiliaryCallId = string;
-/**
- * Bounded consumer-defined attribution, never execution authority.
- *
- * Purpose names, activation causes and business references use this same text
- * contract. Consumers own their vocabulary; adding a consumer does not change
- * the Store schema. Values must not contain prompts, output or secrets.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AuxiliaryAttribution".
- */
-export type AuxiliaryAttribution = string;
-/**
  * Identifies an Agent independently of its finite activations.
  * For a continuable child, this is the durable Agent-domain identity of
  * its child Conversation and remains unchanged across resume.
@@ -1739,17 +1711,6 @@ export type AuxiliaryAttribution = string;
  * via the `definition` "AgentId".
  */
 export type AgentId = string;
-/**
- * Identifies a durable artifact produced or referenced by the runtime.
- *
- * An artifact is identified by an opaque runtime-owned id, never by a
- * local filesystem path: paths are executor concerns and are not a
- * universal durable artifact identity.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ArtifactId".
- */
-export type ArtifactId = string;
 /**
  * A message address or a committed Workflow manifest. Only delivery readers
  * may dereference the latter, under the owning Conversation's journal cut.
@@ -1770,6 +1731,71 @@ export type CanonicalContentLocator =
       position: number;
       type: 'by_ledger_position';
     };
+/**
+ * Identifies a committed canonical message block.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageId".
+ */
+export type MessageId = string;
+/**
+ * A stable index identifying one content block within the ordered content
+ * list of the canonical message being assembled.
+ *
+ * Streaming facts (text deltas, reasoning deltas, provider continuation
+ * state, tool-call content) reference the block they belong to by this
+ * index, so interleaved and multiple blocks remain unambiguous without
+ * exposing any provider-specific block id type.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ContentBlockIndex".
+ */
+export type ContentBlockIndex = number;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CorrelationId".
+ */
+export type CorrelationId = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ClassificationInput".
+ */
+export type ClassificationInput =
+  | {
+      text: string;
+      mode: 'text';
+    }
+  | {
+      message_id: MessageId;
+      mode: 'history';
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AuxiliaryCallId".
+ */
+export type AuxiliaryCallId = string;
+/**
+ * Bounded consumer-defined attribution, never execution authority.
+ *
+ * Purpose names, activation causes and business references use this same text
+ * contract. Consumers own their vocabulary; adding a consumer does not change
+ * the Store schema. Values must not contain prompts, output or secrets.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AuxiliaryAttribution".
+ */
+export type AuxiliaryAttribution = string;
+/**
+ * Identifies a durable artifact produced or referenced by the runtime.
+ *
+ * An artifact is identified by an opaque runtime-owned id, never by a
+ * local filesystem path: paths are executor concerns and are not a
+ * universal durable artifact identity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ArtifactId".
+ */
+export type ArtifactId = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionNodeId".
@@ -1807,19 +1833,6 @@ export type TraceCursor = string;
  * via the `definition` "RequestId".
  */
 export type RequestId = string;
-/**
- * A stable index identifying one content block within the ordered content
- * list of the canonical message being assembled.
- *
- * Streaming facts (text deltas, reasoning deltas, provider continuation
- * state, tool-call content) reference the block they belong to by this
- * index, so interleaved and multiple blocks remain unambiguous without
- * exposing any provider-specific block id type.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ContentBlockIndex".
- */
-export type ContentBlockIndex = number;
 /**
  * Identifies one attempt to execute an agent manifest.
  *
@@ -10856,6 +10869,26 @@ export interface WriteParams {
   closeStdin?: boolean;
 }
 /**
+ * Every attached operation addresses all routing domains explicitly.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AttachmentTarget".
+ */
+export interface AttachmentTarget {
+  session_id: SessionId;
+  conversation_id: ConversationId;
+  runtime_incarnation: RuntimeIncarnationId;
+  attachment_id: AttachmentId;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientToolOccurrence".
+ */
+export interface RuntimeClientToolOccurrence {
+  locator: CanonicalContentLocator;
+  block_index: ContentBlockIndex;
+}
+/**
  * Ordered Hosted declarations, identified by a digest of their JSON records.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10907,18 +10940,6 @@ export interface ResourcePermissionSet {
   full_access: 'default' | 'allow' | 'ask' | 'deny';
 }
 /**
- * Every attached operation addresses all routing domains explicitly.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AttachmentTarget".
- */
-export interface AttachmentTarget {
-  session_id: SessionId;
-  conversation_id: ConversationId;
-  runtime_incarnation: RuntimeIncarnationId;
-  attachment_id: AttachmentId;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ClassificationSubmission".
  */
@@ -10951,14 +10972,6 @@ export interface ArtifactContinuation {
 export interface UploadMetadata {
   name: string;
   size: number;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientToolOccurrence".
- */
-export interface RuntimeClientToolOccurrence {
-  locator: CanonicalContentLocator;
-  block_index: ContentBlockIndex;
 }
 /**
  * Runtime-owned identity, independent of model `ToolCall` text.

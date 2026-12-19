@@ -17,12 +17,12 @@ export function workbenchFixture(): Plugin {
     writeFileSync(join(root, 'src/file10.txt'), 'ten'); writeFileSync(join(root, 'src/file2.txt'), 'two');
     mkdirSync(join(root, 'docs'));
     writeFileSync(join(root, 'docs/モルガン_解説.md'), '# モルガン 解説\n\n**Rendered file reference**');
-    writeFileSync(join(root, 'lines.py'), Array.from({length: 150}, (_, i) => `# line ${i + 1}`).join('\n'));
+    writeFileSync(join(root, 'lines.py'), Array.from({length: 6200}, (_, i) => `# line ${i + 1}`).join('\n'));
     writeFileSync(join(root, 'docs/guide.md'), '---\ntitle: Sidebar documentation\nauthor: Example\n---\n# Rendered document\n\n| Feature | Status |\n| --- | --- |\n| Markdown | Ready |\n\n**Bold text** and $x^2$.\n\n![diagram](diagram.png)\n\n[Read source](../src/test.py)\n');
     const diagram = new PNG({ width: 800, height: 300 });
     for (let at = 0; at < diagram.data.length; at += 4) { diagram.data[at] = 66; diagram.data[at + 1] = 133; diagram.data[at + 2] = 244; diagram.data[at + 3] = 255; }
     writeFileSync(join(root, 'docs/diagram.png'), PNG.sync.write(diagram));
-    writeFileSync(join(root, 'docs/diagram.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300"><rect width="800" height="300" fill="#4285f4"/></svg>');
+    writeFileSync(join(root, 'docs/diagram.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300"><rect width="800" height="300" fill="#4285f4"/><script>throw Error("SVG script ran")</script><image href="https://svg.invalid/external.png" width="50" height="50"/></svg>');
     writeFileSync(join(root, 'docs/page.html'), '<!doctype html><style>h1{color:rgb(200,0,0)}</style><h1>HTML document</h1><script>parent.postMessage("unexpected-script", "*")</script>');
     writeFileSync(join(root, 'docs/interactive.html'), '<!doctype html><link rel="stylesheet" href="counter.css?v=1"><button id="counter">Count 0</button><output id="boundary"></output><script src="counter.js?v=1"></script>');
     writeFileSync(join(root, 'docs/counter.css'), '#counter{color:rgb(12,34,56)}');

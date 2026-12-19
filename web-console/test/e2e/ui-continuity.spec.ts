@@ -150,7 +150,7 @@ test('completed Workflow hydration retains manual expansion', async ({ page }) =
 });
 test('a no-op file probe retains highlighted code and keyboard focus', async ({ page }) => {
   await page.goto(origin + '/test/fixtures/ui-continuity.html?scene=preview');
-  const code = page.locator('pre.shiki'); await expect(code).toBeVisible();
+  const code = page.locator('.cm-content'); await expect(code).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.continuity.previewState().watched)).toBe(true);
   await code.focus(); await code.evaluate(element => element.setAttribute('data-retained-code', 'true'));
   await page.evaluate(() => window.continuity.probePreview());

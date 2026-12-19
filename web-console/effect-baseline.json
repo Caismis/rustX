@@ -385,15 +385,15 @@
     "src/app/components/ArtifactPreview.tsx": [
       {
         "owner": "ArtifactPreview",
-        "hash": "25200c7968c5"
+        "hash": "73de6c72e774"
       },
       {
         "owner": "ArtifactPreview",
-        "hash": "7bfdca6a079b"
+        "hash": "98a7f8b6fe37"
       },
       {
         "owner": "ArtifactPreview",
-        "hash": "e65288a320c4"
+        "hash": "4870bd01e79e"
       }
     ],
     "src/app/components/Workbench.tsx": [
@@ -415,7 +415,7 @@
       },
       {
         "owner": "Workbench",
-        "hash": "f5baa6a8d8e0"
+        "hash": "e58f87529caa"
       },
       {
         "owner": "Workbench",
@@ -453,11 +453,11 @@
       },
       {
         "owner": "WorkspaceFile",
-        "hash": "b5952b6a2cc0"
+        "hash": "777b533fb1eb"
       },
       {
         "owner": "WorkspaceFile",
-        "hash": "31c81d5d1666"
+        "hash": "feca14f0f462"
       },
       {
         "owner": "WorkspaceFile",
@@ -515,7 +515,7 @@
       },
       {
         "owner": "ImageBody",
-        "hash": "55e7922cd5ca"
+        "hash": "2ad7c7356825"
       }
     ],
     "src/app/components/workbench-documents/excel/excel.tsx": [

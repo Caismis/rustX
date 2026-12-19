@@ -125,27 +125,22 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
       await card(name).getByRole('button', { name: `Preview ${name} in sidebar`, exact: true }).click();
       if (name === 'pixel.png') { const image = panel.getByRole('img', { name: 'pixel.png', exact: true }); await expect(image).toBeVisible(); expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1); }
       else if (name === 'data.bin') await expect(panel.getByText('This artifact has no supported inline viewer.')).toBeVisible();
-      else await expect(panel.locator('pre')).toBeVisible();
+      else await expect(panel.locator(name === 'source.rs' ? '.cm-content' : 'pre')).toBeVisible();
       if (name === 'source.rs') {
         const wrap = panel.getByRole('button', { name: 'Wrap lines', exact: true });
         await expect(wrap).toHaveAttribute('aria-pressed', 'true'); await wrap.click();
-        await expect(panel.locator('.line').first()).toHaveCSS('white-space', 'pre');
-        await wrap.click(); await expect(panel.locator('.line').first()).toHaveCSS('white-space', 'pre-wrap');
+        await expect(panel.locator('.cm-content').first()).toHaveCSS('white-space', 'pre');
+        await wrap.click(); await expect(panel.locator('.cm-content').first()).toHaveCSS('white-space', 'break-spaces');
       }
       if(name==='large.txt'){
         await expect(panel.locator('pre')).toContainText('Preview line 4999');
-        await panel.getByRole('button',{name:'Load more',exact:true}).dispatchEvent('click');
-        await expect(panel.locator('pre')).toContainText('Preview line 9999');
-        await expect(panel.locator('pre')).not.toContainText('Preview line 4999');
-        const more = panel.getByRole('button', { name: 'Load more', exact: true });
-        await more.click();
-        await expect(panel.locator('pre')).toContainText('Preview line 11999');
-        await expect(panel.locator('pre')).not.toContainText('Preview line 9999');
-        await expect(more).toHaveCount(0);
-        await panel.getByRole('button', { name: 'Previous page', exact: true }).click();
-        await expect(panel.locator('pre')).toContainText('Preview line 9999');
-        await more.click();
-        await expect(panel.locator('pre')).toContainText('Preview line 11999');
+        const body = panel.locator('[data-preview-scroll="body"]');
+        for (const line of [9999, 11999]) {
+          await body.evaluate(node => { node.scrollTop = node.scrollHeight; });
+          await expect(panel.locator('pre')).toContainText('Preview line ' + line);
+          await expect(panel.locator('pre')).toContainText('Preview line 4999');
+        }
+        await expect(panel.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
         await panel.locator('[data-preview-scroll="body"]').evaluate(element => { element.scrollTop = element.scrollHeight; });
         const restoredScroll = await panel.locator('[data-preview-scroll="body"]').evaluate(element => element.scrollTop);
         await card('source.rs').getByRole('button', { name: 'Preview source.rs in sidebar', exact: true }).click();
@@ -172,7 +167,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
       await card('source.rs').scrollIntoViewIfNeeded();
       const before = await viewport.evaluate(el => el.scrollTop);
       await card('source.rs').getByRole('button', { name: 'Preview source.rs in sidebar', exact: true }).click();
-      await expect(panel.locator('pre')).toBeVisible(); await close();
+      await expect(panel.locator('.cm-content')).toBeVisible(); await close();
       await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeCloseTo(before, 0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
@@ -181,7 +176,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await page.getByRole('button', { name: '主页', exact: true }).click();
     await card('source.rs').getByRole('button', { name: '在侧边栏预览 source.rs', exact: true }).click();
     const chinese = page.getByRole('complementary', { name: '预览', exact: true });
-    await expect(chinese.locator('pre')).toBeVisible();
+    await expect(chinese.locator('.cm-content')).toBeVisible();
     await download(chinese.getByRole('button', { name: '下载制品', exact: true }), 'source.rs', readFileSync(join(fixture.workspaceA, 'source.rs')));
     await chinese.getByRole('button', { name: /^关闭预览 / }).first().click(); await expect.poll(countUrls).toBe(0);
     const hostScope = await fixture.workspaceHost.host.listWorkspaces();
@@ -207,7 +202,7 @@ test('managed Artifact Markdown/text/code previews download original bytes throu
     const name = `报告 managed file.${extension}`;
     await page.getByRole('button', { name: `Preview ${name}`, exact: true }).click();
     if (extension === 'md') await expect(page.getByRole('heading', { name: 'Managed report' })).toBeVisible();
-    else await expect(page.locator('pre')).toContainText('Original **bytes**');
+    else await expect(page.locator(extension === 'rs' ? '.cm-content' : 'pre')).toContainText('Original **bytes**');
     const event = page.waitForEvent('download'); await page.getByRole('button', { name: 'Download artifact', exact: true }).click(); const download = await event;
     expect(download.suggestedFilename()).toBe(name); const path = testInfo.outputPath(`download-${extension}`); await download.saveAs(path); expect(readFileSync(path)).toEqual(bytes);
     await page.getByRole('button', { name: 'Close preview', exact: true }).click();

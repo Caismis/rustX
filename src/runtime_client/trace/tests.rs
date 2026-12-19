@@ -503,13 +503,27 @@ fn bash_call(call_id: &str) -> ToolCall {
     }
 }
 
-#[test]
-fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
-    use crate::runtime_client::trace_observation::{history_cut, history_page, history_value_read};
-    use base64::Engine as _;
-    use rustx_types::tools::invocation::NativeInvocationFact;
+fn code_mode_read_child(
+    child_sequence: u32,
+    fact: rustx_types::tools::invocation::NativeInvocationFact,
+) -> E {
     use rustx_types::tools::types::ToolInvocationId;
+    E::NativeToolInvocation {
+        invocation_id: ToolInvocationId::Programmatic {
+            attempt_id: AttemptId::new("attempt-a"),
+            parent: ToolCallOccurrenceRef::new(
+                MessageId::new("program"),
+                ContentBlockIndex::new(0),
+            ),
+            child_sequence,
+        },
+        tool_id: ToolId::new("tool-read"),
+        fact,
+    }
+}
 
+fn prepared_code_mode_read() -> (SqliteConversationStore, String) {
+    use rustx_types::tools::invocation::NativeInvocationFact;
     let store = store("conv_829cdfa7-11c2-7c14-9270-fff65910f499");
     start(&store);
     let call = ToolCall {
@@ -528,29 +542,29 @@ fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
         },
         3,
     );
-    let child = |fact| E::NativeToolInvocation {
-        invocation_id: ToolInvocationId::Programmatic {
-            attempt_id: AttemptId::new("attempt-a"),
-            parent: ToolCallOccurrenceRef::new(
-                MessageId::new("program"),
-                ContentBlockIndex::new(0),
-            ),
-            child_sequence: 1,
-        },
-        tool_id: ToolId::new("tool-read"),
-        fact,
-    };
     let arguments = serde_json::json!({"path":"大".repeat(10_000)}).to_string();
     append(
         &store,
-        child(NativeInvocationFact::Prepared {
-            tool_name: "read".into(),
-            arguments_digest: "digest".into(),
-            arguments: Some(arguments.clone()),
-            display: None,
-        }),
+        code_mode_read_child(
+            1,
+            NativeInvocationFact::Prepared {
+                tool_name: "read".into(),
+                arguments_digest: "digest".into(),
+                arguments: Some(arguments.clone()),
+                display: None,
+            },
+        ),
         4,
     );
+    (store, arguments)
+}
+
+#[test]
+fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
+    use crate::runtime_client::trace_observation::{history_cut, history_page, history_value_read};
+    use base64::Engine as _;
+    use rustx_types::tools::invocation::NativeInvocationFact;
+    let (store, arguments) = prepared_code_mode_read();
     let cut = history_cut(&store).unwrap();
     let domain = "messages.message:program.code-mode:0";
     let parent = history_page(&store, &cut, domain, 0, 1).unwrap();
@@ -560,7 +574,11 @@ fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
     assert_eq!(page.items[0].identity, "1");
     assert!(page.items[0].deferred && page.items[0].value.is_none());
     assert_eq!(page.next_offset, None);
-    append(&store, child(NativeInvocationFact::Started), 5);
+    append(
+        &store,
+        code_mode_read_child(1, NativeInvocationFact::Started),
+        5,
+    );
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
@@ -588,6 +606,73 @@ fn deferred_code_mode_child_reads_preserve_the_selected_native_cut() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["type"],
         "running"
+    );
+}
+
+#[test]
+fn code_mode_preview_requires_the_exact_successful_child() {
+    use rustx_types::tools::invocation::NativeInvocationFact;
+    let (store, _) = prepared_code_mode_read();
+    append(
+        &store,
+        code_mode_read_child(1, NativeInvocationFact::Started),
+        5,
+    );
+    append(
+        &store,
+        code_mode_read_child(
+            3,
+            NativeInvocationFact::Prepared {
+                tool_name: "read".into(),
+                arguments_digest: "digest".into(),
+                arguments: Some(serde_json::json!({"path": "/client/external"}).to_string()),
+                display: None,
+            },
+        ),
+        6,
+    );
+    append(
+        &store,
+        code_mode_read_child(3, NativeInvocationFact::Started),
+        7,
+    );
+    append(
+        &store,
+        code_mode_read_child(
+            3,
+            NativeInvocationFact::Completed {
+                status: ToolExecutionStatus::Success,
+                result: None,
+            },
+        ),
+        8,
+    );
+    let host = crate::runtime_client::host::RuntimeClientHost::new_durable(
+        std::sync::Arc::new(store),
+        None,
+    )
+    .unwrap();
+    let parent = crate::observation::tool::RuntimeClientToolOccurrence {
+        locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+            message_id: MessageId::new("program"),
+        },
+        block_index: ContentBlockIndex::new(0),
+    };
+    let preview = |sequence, path: &str| {
+        host.inner.tool_file_path(
+            None,
+            &parent,
+            Some(sequence),
+            std::path::Path::new("/client/workspace"),
+            path,
+        )
+    };
+    assert_eq!(preview(1, &"大".repeat(10_000)), None);
+    assert_eq!(preview(2, "/client/external"), None);
+    assert_eq!(preview(3, "/client/forged"), None);
+    assert_eq!(
+        preview(3, "/client/external"),
+        Some(std::path::PathBuf::from("/client/external"))
     );
 }
 

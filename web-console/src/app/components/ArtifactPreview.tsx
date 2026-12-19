@@ -6,9 +6,8 @@ import { ArtifactPreview as Preview } from '../../presentation/right-panel/Artif
 import { documentKind } from '../../../shared/documents.ts';
 import { DocumentPreview } from './documents/DocumentPreview';
 import type { PreviewViewStateProps } from '../../presentation/right-panel/preview-view-state';
-import { viewersForArtifact, loadsBytes } from './workbench-documents/definitions';
-import { ImagePreview } from './documents/ImagePreview';
-import { CodeBlock } from '../../presentation/markdown/CodeBlock';
+import { isSvgImage, viewersForArtifact, loadsBytes } from './workbench-documents/definitions';
+import { ImagePreview, svgImageUrl } from './documents/ImagePreview';
 import { languageForPath } from '../../presentation/primitives/file-language';
 import { ViewerMenu } from './workbench-documents/ViewerMenu';
 import { MarkdownBody } from './workbench-documents/MarkdownBody';
@@ -25,26 +24,31 @@ export function ArtifactPreview({ artifact, resources, viewState, onViewStateCha
   const choices = viewersForArtifact(artifact);
   const mode = viewState.viewer && choices.includes(viewState.viewer) ? viewState.viewer : choices[0];
   const kind = mode === 'html' ? 'html' : loadsBytes(mode) || mode === 'office' ? documentKind(artifact.name) : undefined;
+  const svg = isSvgImage(artifact.name, mime);
   const office = mode === 'office' && (kind === 'docx' || kind === 'pptx');
   const paged = mode !== undefined && !loadsBytes(mode) && !office;
   const owner = resources.content!, content = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   const [image, setImage] = useState<{ url?: string; error?: string }>({});
   const saveViewState: PreviewViewStateProps['onViewStateChange'] = patch => { if (resources.current()) onViewStateChange(patch); };
   const sameGeometryCopy = () => owner.getSnapshot().revision === content.revision && (content.source ? owner.getSnapshot().source === content.source : owner.getSnapshot().version === content.version && owner.getSnapshot().data === content.data);
-  useEffect(() => { if (mode === 'geometry') preloadGeometry(artifact.name); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : office ? kind : paged ? 'pages' : 'bytes', viewState.textLoadedLines); }, [owner, kind, office, paged, mode, artifact.name]);
+  useEffect(() => { if (mode === 'geometry') preloadGeometry(artifact.name); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : office ? kind : paged ? 'pages' : 'bytes', viewState.textLoadedLines, viewState.textFirstLine); }, [owner, kind, office, paged, mode, artifact.name]);
   useEffect(() => {
-    if (content.text !== undefined) saveViewState({ textLoadedLines: content.loadedLines });
+    if (content.text !== undefined) saveViewState({ textLoadedLines: content.loadedLines, textFirstLine: content.page?.offset });
   }, [owner, content.text, content.loadedLines]);
   useEffect(() => {
     setImage({});
     if (mode !== 'image' || !content.data || !resources.current()) return;
     try {
+      if (svg) {
+        setImage({ url: svgImageUrl(content.data) });
+        return;
+      }
       validateRaster(content.data);
       const url = resources.retain(content.data, artifact.mimeType); setImage({ url });
       return () => resources.release(url);
     } catch { setImage({ error: tx('artifacts:document.malformed') }); }
-  }, [resources, content.data, mode, artifact.mimeType]);
-  const markdown = mode === 'markdown' && (!content.page || content.page.offset === 1 && content.page.eof);
+  }, [resources, content.data, mode, svg, artifact.mimeType]);
+  const markdown = mode === 'markdown' && (!content.page || content.page.offset === 1);
   const initialLoading = content.loading && content.text === undefined && content.data === undefined && content.source === undefined;
   const retry = () => owner.retry();
   const decodeError = () => setImage(value => ({ ...value, error: tx('artifacts:copy.image-could-not-be-decoded') }));
@@ -52,11 +56,12 @@ export function ArtifactPreview({ artifact, resources, viewState, onViewStateCha
   const error = failure === undefined ? image.error : tx(`artifacts:document.${failure}`);
   return <Preview name={artifact.name} path={artifact.source.kind === 'session_file' ? artifact.source.file.path : artifact.name} image={false} markdown={markdown}
     viewers={<ViewerMenu choices={choices} mode={mode} select={viewer => saveViewState({ viewer })}/>}
-    renderText={mode === 'code' ? text => <CodeBlock code={text} lang={typedMarkdown ? 'markdown' : mime === 'text/html' ? 'html' : languageForPath(artifact.name)} lineNumbers firstLine={content.page?.offset} copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')}/> : markdown ? text => <MarkdownBody text={text} streaming={content.page !== undefined && !content.page.eof}/> : undefined}
+    sourceLanguage={mode === 'code' ? typedMarkdown ? 'markdown' : mime === 'text/html' ? 'html' : mime === 'image/svg+xml' ? 'xml' : languageForPath(artifact.name) ?? '' : undefined}
+    renderText={markdown ? text => <MarkdownBody text={text} streaming={content.page !== undefined && !content.page.eof}/> : undefined}
     text={paged ? content.text : undefined} error={error} retryable={!['source_missing','source_unavailable','authorization_revoked','obsolete'].includes(failure ?? '') && !(failure === 'too_large' && content.text === undefined)} loading={initialLoading} loadingLabel={mode === 'geometry' ? <GeometryLoading stage="reading"/> : undefined}
     notice={mode !== 'geometry' && !owner.automaticRefresh ? tx('artifacts:document.manual-refresh') : undefined}
     firstLine={content.page?.offset} onPrevious={() => owner.previous()}
-    hasMore={paged && content.page !== undefined && !content.page.eof} moreLoading={content.loading} onLoadMore={() => owner.more()}
+    hasMore={paged && content.page !== undefined && !content.page.eof} moreLoading={content.loading} onLoadMore={appendOnly => owner.more(appendOnly)}
     viewState={viewState} onViewStateChange={saveViewState} onDownload={() => { if (resources.current()) onDownload(); }}
     refresh={() => owner.refresh()} retry={retry}>
     {mode === 'geometry' ? <GeometryDocument visible={visible} bytes={content.source ? undefined : content.data} source={content.source} name={artifact.name} copyId={`${content.revision}:${content.source ? 'stream' : content.version}`} signal={resources.signal} current={() => resources.current() && sameGeometryCopy()} takeSource={() => content.data && sameGeometryCopy() ? owner.takeGeometryBytes(content.data) : undefined} releaseSource={() => { if (content.data && sameGeometryCopy()) owner.releaseGeometryBytes(content.data); }} viewState={viewState} onViewStateChange={saveViewState} onGeometryRetire={geometry => { if (resources.sourceCurrent() && sameGeometryCopy()) onViewStateChange({ geometry }); }}/>
