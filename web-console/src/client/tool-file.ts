@@ -32,7 +32,9 @@ async function readToolFile(request: ConnectionRequest, file: ToolFile, read: Fi
     const { chunk } = await request({ method: 'fs/readToolFile', params: { ...file, offset: String(offset), maxBytes, expectedRevision: version ?? cursor?.version } },
       'file_chunk', undefined, owned, signal).catch(error => {
         if (error instanceof RpcFailure) {
-          const kind = error.error.data?.kind;
+          const detail = error.error.data;
+          if (detail?.kind === 'session_file_read' && detail.reason === 'replaced') throw new WorkspaceHostError('source_changed', 'source_changed');
+          const kind = detail?.kind;
           const code = kind === 'environment_unauthorized' ? 'authorization_revoked'
             : kind === 'environment_resource_not_found' ? 'source_missing'
             : kind === 'stale_attachment' ? 'obsolete'

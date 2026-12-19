@@ -1,3 +1,4 @@
+import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError } from '../shared/workspaces/host';
 import { nativeTool } from './native-tool-cases';
 import { Tool } from '../src/app/agent/Tool';
@@ -245,4 +246,40 @@ it('sequential external pages start at the next line byte and pin its revision',
   expect(starts).toEqual([0, 65536, 80000, 145536, 160000, 225536]);
   expect(revisions).toEqual([undefined, 'v1', 'v1', 'v1', 'v1', 'v1']);
   expect(transferred).toBeLessThanOrEqual(text.length + 2 * 65536);
+});
+
+it.each(['save', 'busy'])('handles an external file %s between pages', async action => {
+  const { ui, ref } = await fixture();
+  const path = '/outside/changes.txt';
+  const ordinary = server.workspaceHost.workbench!;
+  server.workspaceHost.workbench = async (scope, call, signal) => {
+    if (call.request.kind === 'resolve') throw new WorkspaceHostError('outside', 'outside_workspace');
+    return ordinary(scope, call, signal);
+  };
+  const offsets: string[] = [];
+  server.handlers.set('fs/readToolFile', request => {
+    if (request.method !== 'fs/readToolFile') throw Error('unexpected request');
+    const { offset, expectedRevision } = request.params;
+    offsets.push(offset);
+    if (expectedRevision) {
+      throw new RpcFailure({ code: -32000, message: 'read refused', data: action === 'save'
+        ? { kind: 'session_file_read', reason: 'replaced' } : { kind: 'environment_capacity_or_conflict' } });
+    }
+    const old = offsets.length === 1;
+    const text = old ? 'original\n'.repeat(5000) + 'end' : 'new revision';
+    return { type: 'file_chunk', chunk: { offset, nextOffset: null, dataBase64: btoa(text),
+      metadata: { size: String(text.length), revision: old ? 'v1' : 'v2', identity: 'recorded', isFile: true, isDirectory: false, isSymlink: false } } };
+  });
+  await act(async () => { await ref.current!.openFile(path, undefined, { occurrence: nativeTool('tool-read', 'read', { path }, []).occurrence }); });
+  const load = await ui.findByRole('button', { name: 'Load more' });
+  await act(async () => { fireEvent.click(load); });
+  if (action === 'save') {
+    expect(offsets).toEqual(['0', '45000', '0']);
+    expect(ui.container.querySelector('pre')?.textContent).toBe('new revision');
+    expect(ui.queryByRole('alert')).toBeNull();
+  } else {
+    expect(offsets).toEqual(['0', '45000']);
+    expect(ui.container.querySelector('pre')?.textContent).toContain('original');
+    expect(ui.getByRole('alert').textContent).toContain('Preview capacity reached');
+  }
 });
