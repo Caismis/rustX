@@ -401,30 +401,40 @@ diagnostic states, not GPU-completion or presentation timestamps.
 
 The Section toggle opens controls for one uncapped cut for visual inspection.
 It starts off on a new copy. The first enable and Reset section use the center
-of the complete model on Z and retain the positive side. Changing the axis
-centers the plane on that axis and keeps the chosen side. A native range
+of the complete model on Z and retain the positive side. The X, Y and Z axis
+buttons center the plane on that axis and keep the chosen side. A native range
 control uses up to 1,000 representable steps over the complete axis extent,
-with exact endpoints. A zero-extent axis fixes the plane at its only
-coordinate. Toggling off and back on restores the settings for that copy.
-Camera and visibility changes leave the physical position alone.
+with exact endpoints, and its value label uses one step's precision. A
+zero-extent axis fixes the plane at its only coordinate. Toggling off and back
+on restores the settings for that copy. Camera and visibility changes leave the
+physical position alone. Enabling Section adds the control row below the
+canvas, resizing it once; later position, axis and side edits keep the layout
+fixed.
 
 The axis is the common model/world axis after occurrence transforms and before
 presentation centering. If `p` is a point in that frame and `a` the chosen
 axis, the retained half-space is
 `direction × (p[a] − offset) >= −tolerance`, where `direction` is +1 or −1
-and `tolerance` is eight float32 epsilons times the complete extent on that
-axis. The same biased plane applies to CPU ray hits and renderer clipping in
-centered coordinates. Rendering preserves authored face culling, opacity,
-material groups and PBR behavior. Hit testing uses the same sidedness and
-geometric surfaces, including for transparent materials. Selecting a clipped
-occurrence preserves its identity. Section mode tints its retained original
-surfaces, and the outline shader clips existing edges. The open cut consists
-only of retained surface and outline fragments.
+and `tolerance` starts at eight float32 epsilons times the complete model
+diagonal. A flat axis keeps this margin for on-plane surfaces. On a nonzero
+axis the margin is capped at 1/2,000 of its extent so a thin part can still
+be cut. The same biased plane applies to CPU ray hits and renderer clipping
+in centered coordinates. Rendering preserves authored face culling, opacity, material
+groups and PBR behavior. Hit testing uses the same sidedness and geometric
+surfaces, including for transparent materials. Selecting a clipped occurrence
+preserves its identity. Section mode tints its retained original surfaces, and
+the outline shader clips existing edges. The open cut consists only of retained
+surface and outline fragments.
 
 Fit and Focus intersect their existing visible bounds with the half-space.
 These boxes are conservative and may include empty space. A standard view
 uses full-model bounds if its cut is empty. Reset view uses the uncut
 full-model bounds and initial pose. Reset section adjusts only the plane.
+When the conservative visible bounds that Fit uses lie entirely on the
+discarded side, the viewer reports that the section hides all visible parts.
+Reset section returns the cut to the centered Z plane, and turning Section off
+restores the uncut view. Those boxes can extend past the retained surfaces, so
+a cut can also leave an empty view without this report.
 The plane is copy-bound inert state. It is retained for the same copy through
 parking and layout changes, and a refreshed copy starts with the toggle off.
 Section interaction and navigation use original surfaces throughout a cut.
