@@ -13,6 +13,7 @@
 - [Supervision and resource management](#supervision-and-resource-management)
 - [Future reuse and recovery](#future-reuse-and-recovery)
 - [Decision record and open work](#decision-record-and-open-work)
+- [Proposed implementation phases](#proposed-implementation-phases)
 - [Verification and release gates](verification/README.md)
 
 ## Scope and ownership
@@ -107,6 +108,8 @@ Stop All follows native interruption semantics for children and background jobs.
 
 A successful close must exclude any subsequent acceptance under that old authority. A candidate sequence closes new admission, drains or fences outstanding commit rights, reconciles uncertain writes, then durably commits closure before acknowledging it. An interrupted close recovers from committed facts. A durable deletion decision must fence new work and permit recovery to finish physical cleanup. Preserve operation ownership until late writes are ruled out. See [native deletion ownership](../session-deletion-ownership.md).
 
+**Command identity.** Give every retryable mutation a stable caller-scoped operation identity and compare its semantic payload on reuse. This includes lifecycle changes, membership and edge edits, task changes, publication and resource creation. A retry reconciles the original outcome without a second effect. Conflicting reuse fails. Revision checks protect against a different operation based on stale state. Neither an operation ID nor a historical receipt grants fresh authority. After deletion, reject stale work without recreating its owner.
+
 ## Authority and topology
 
 The first release supports peers, a hub with spokes, and mixtures of both. A user may configure the initial graph or approve later changes. The same Fleet may move between these patterns over time. A Creator records origin. A Coordinator describes work. Neither conveys administrative rights. A disconnected graph, isolated members and zero in-degree or out-degree are legal. Removing a member never removes its recruits or adds edges. Show affected relations and connectivity changes before approval. Repair requires an explicit authorized edit.
@@ -135,7 +138,7 @@ Here E can read B's post. B cannot wake E or delegate directly to E. The Board o
 | Stop All or Delete | User only | Forbidden |
 | Discover team, inspect cards, read Board and tasks | Allowed | Current member during an active Run |
 | Publish a message | Allowed | Ordinary, subject to outgoing edges and current authority |
-| Create, claim or update shared tasks, edit own supplemental description | Allowed | Ordinary, no implicit delegation |
+| Shared task operations and own supplemental description | Allowed | Ordinary, subject to [task permissions](#shared-work-records), no implicit delegation |
 | Spawn | Allowed | Creation matrix below |
 | Invite an existing Session, Leave, Retire, change another member's duties, edit topology or member limit | Allowed | Privileged |
 | Direct input to a Session | Native user action regardless of Fleet state | No impersonation of human input |
@@ -146,7 +149,9 @@ A stopped Fleet retains its bindings. Users can manage retained relationships. A
 
 A user may start with existing Sessions. A Root can create a team in place, invite existing Sessions or recursively spawn new Roots. Static and autonomous teams use the same mechanisms. Initial collaboration does not require a template service.
 
-**Spawn intent.** The proposed fields are `name`, `brief`, optional `workspace`, `model`, `profile` and `approval_mode`. A profile selection must be valid for native Root creation. A Named Subagent Profile cannot be applied to a Root. Keep context selection, including a possible native Fork, independent of workspace selection.
+**Membership changes.** Invite binds an existing Root in place, retaining its native configuration, history and working directory. Leave ends the caller's own membership. Retire removes a specified member. Neither implies interrupt, deletion, reassignment of recruits or restoration of a former configuration. A user may also change membership while the team is stopped. Capacity and native binding exclusions still apply. A departing member can join another team only after release commits.
+
+**Spawn intent.** The proposed fields are `name`, `brief`, optional `workspace`, `model`, `profile` and `approval_mode`. A profile selection must be valid for native Root creation. A Named Subagent Profile cannot be applied to a Root. Model selection may include a native reasoning level. Workspace inheritance means reuse of the directory and its configuration baseline. Resolve effective capabilities through native creation rather than blindly copying creator-specific Session overrides, approvals or trust. A template's eligibility alone cannot authorize a higher effective mode. Keep context selection independent of Workspace selection. Native Session Fork is an allowed context source where the native Fork contract permits it. It conveys no authority, does not copy the working directory and cannot bypass cross-Workspace reference restrictions. The precise combinations supported by the creation API remain open.
 
 | Workspace source | Effect |
 | --- | --- |
@@ -209,6 +214,8 @@ A member can discover the entire roster, including disconnected members. Candida
 | Native Session | Effective Skills, Workflows, model, reasoning level, permission mode and observed status | Use the effective [capability snapshot](../../src/capabilities/snapshot.rs) when available. Distinguish unavailable facts from empty capabilities |
 | Membership | Name, Membership ID, team duties and supplemental user or Agent description | Explicit claims cannot grant tools or override policy. Keep through Stop and remove from the current directory on departure |
 
+Use the same descriptive fields (Root description, Skills and Workflows) for template discovery and member discovery. A prospective environment describes its declarations. An existing member reports what is effective in its Session. Keep capability visibility separate from reachability, including for isolated members.
+
 Cards exclude private history, credentials, full tool schemas, System Prompt, default disclosure of absolute Workspace paths and inferred long-term experience. No additional model call, dedicated card editor or persistent copy of dynamic capabilities. Recompute when native changes take effect. A different membership has its own team description.
 
 Candidate Root tool vocabulary follows the operations below. Keep App Server commands and tool calls on the same authorization and recovery paths. Tool names and grouping are provisional.
@@ -224,7 +231,41 @@ Candidate Root tool vocabulary follows the operations below. Keep App Server com
 
 ### Shared work records
 
-A Fleet Task answers what needs attention, who is currently working on it and what they report. Keep a stable task identity, title, description, creator, optional assignee, status and timestamps. Candidate statuses are `Pending`, `InProgress`, `Completed` and `Cancelled`. Members can create, inspect, claim and update work. Release unfinished assignments when an assignee leaves. Tasks persist across Runs.
+A Fleet Task records a piece of work, its current assignee if any, and reported progress. Persist `FleetId`, `TaskId`, title, description, creator (`User` or originating `MembershipId`), optional assignee `MembershipId`, status, revision and timestamps. Tasks persist across Runs. Use exact Membership identities for all member checks. Rejoining the same Session cannot recover rights from an earlier Membership.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending : Create
+    Pending --> InProgress : Claim or assign
+    InProgress --> InProgress : User reassigns
+    InProgress --> Pending : Release or assignee leaves
+    InProgress --> Completed : Complete
+    Pending --> Completed : User completes
+    Pending --> Cancelled : Cancel
+    InProgress --> Cancelled : Cancel
+    Completed --> [*]
+    Cancelled --> [*]
+```
+
+`Pending` means unassigned. `InProgress` records a current assignment even if the Session is idle. `Completed` and `Cancelled` are terminal. Preserve their historical attribution and create a new task for follow-up work. Release keeps the work available. Cancellation ends it.
+
+**Task permissions.** Users can perform every valid operation, including taking over or reassigning open work, without a topology check. Members require a current grant in the active Run. The table applies to open tasks unless stated otherwise.
+
+| Operation | Member rule |
+| --- | --- |
+| Read or create | Read all tasks, including terminal records. Create unassigned work |
+| Claim for self | Only an unassigned `Pending` task |
+| Assign to another member | Only an unassigned `Pending` task and a current target in this Fleet with a direct outgoing edge from caller to target |
+| Take over or reassign assigned work | User only, even if the caller created the task |
+| Edit title or description | Only the creator while unassigned. Once assigned, only the user may change these fields |
+| Report progress, release or complete | Only the current assignee |
+| Cancel | Only the creator while unassigned, or the current assignee |
+
+**Atomic changes.** Create uses a stable operation identity. Every subsequent caller mutation, including user changes, claim, assignment, release, completion and cancellation, must supply `expected_revision`. Check scope, current authority, operation-specific permissions, state and revision in the same SQLite write transaction. Use a conditional update for claim and assignment matching Fleet, task, revision, `Pending` and a null assignee. Commit the assignee, status, timestamp and revision increment together. A generic edit cannot bypass a transition guard.
+
+Exactly one contender can change a given revision. Reject stale writes without overwriting the winner. Return the latest authoritative task snapshot to a caller still entitled to read it. A denied or missing target must not disclose inaccessible data. The caller reviews the result before issuing a new change. Reconcile an uncertain retry by operation identity before considering a fresh mutation.
+
+Removing an edge after assignment leaves the assignment intact. Leave or Retire atomically returns all unfinished work held by that Membership to `Pending`, clears the assignee and advances each affected revision and timestamp. Stop alone preserves assignments. An old completion request cannot overwrite a release or a later claim.
 
 Task edits never grant execution authority, wake members or synchronize Session Todos. Send a normal authorized message with a task reference to request action. Completion is a progress report. No required assignee, deliverable, acceptance workflow, dependency DAG, deadline, automatic dispatch or automatic team completion follows from it.
 
@@ -238,6 +279,8 @@ Task edits never grant execution authority, wake members or synchronize Session 
 | Recognized milestones or deliverables | No Fleet-level artifact system. Native Session delivery cards continue to serve users |
 
 These uses overlap. They do not require four stores. A message may carry `files` containing an absolute `path` and optional `description`. Resolve relative paths against the sender's Workspace at publication. Never infer them from the receiver's working directory. Persist the reference with the message and read the file only on demand through native tools. No copy, hash, snapshot, retention grant, virtual namespace or implied permission accompanies it. The receiver may see newer contents, a missing file or an inaccessible path. A shared App Server usually permits common host paths but cannot guarantee reachability. Use separately named iterations or explicitly copy a needed input. Native working directories provide no general confidentiality boundary.
+
+Prefer native `UserContentBlock` representations at the receiving boundary. Carry structured datasets such as JSON as file references where appropriate. Keep the structured reference on the Board even if the model receives a readable path. No separate Fleet Part hierarchy, audio or video transport, automatic attachment import, or artifact submission is required. A future Fleet artifact would represent an explicit team milestone or deliverable with separate submission authority. Existing Session delivery cards do not imply such recognition.
 
 ### Input and evidence
 
@@ -357,7 +400,11 @@ There is no dedicated `@monitor`, automatic stall detector, business completion 
 
 **Provenance and cleanup.** All Roots appear equally in the ordinary Session list. Preserve immutable creation provenance separately for Sessions and Managed Workspaces. Support labels, filters and explicit bulk operations, including cleanup by origin after Fleet deletion. Useful facts include origin type, original Fleet ID and name, direct creator identity and name, time and stable creation operation. Keep current membership separate from origin. No live foreign key may require a deleted Fleet to exist. Bulk actions report each outcome and respect membership, use, residency and native deletion protections. Never silently leave a Fleet or delete a shared Workspace as part of Session cleanup. No automatic garbage collection based on origin or inactivity.
 
-**Product boundary.** Retain an independent Fleet destination and a lightweight entry from the member Session. Users must be able to observe, intervene in and operate multiple Sessions from the Fleet, including direct input, steering, approvals and native interruption. Preserve original targets and provenance. Control-plane shutdown does not revoke direct user authority. Layout, split panes, aggregation, navigation and detailed interaction design are outside this architecture decision.
+**Member navigation.** The [static mockup](mockup.html) predates this decision. Its right-hand Session panel is superseded by the following default. Keep an independent Fleet destination and a lightweight entry from the member Session. Selecting a Member card opens that member's complete native Session in the full main area. Reserve side drawers for secondary information. A breadcrumb or the member list returns the user to the Fleet. Preserve the Session and Conversation binding, drafts and activity across navigation.
+
+The default single-member view coexists with the requirement to observe, intervene in and operate multiple Sessions from the Fleet, including direct input, steering, approvals and native interruption. Preserve original targets and provenance. Control-plane shutdown does not revoke direct user authority. The exact layout for simultaneous work remains a separate interaction decision.
+
+**Observation and pending actions.** Surface native execution, unloaded, approval, input, failure and uncertainty facts independently. An aggregate view must route each decision to its original owner. Fleet approval expiry must never dismiss a native interaction. Approval aggregation, token reporting and detailed views remain product design work. No aggregate activity metric controls collaboration.
 
 ## Future reuse and recovery
 
@@ -380,6 +427,8 @@ flowchart TB
 | Checkpoint and Restore | A saved historical cut from which to continue or retry | Rebuild a new instance. Preserve all later facts and independently evolved resources |
 
 Honor linear facts. Restore adds a creation event. Never rewind another Session, overwrite an evolved Workspace, resurrect historical grants or replay messages, approvals, scheduler claims, tool executions or external effects. Allocate fresh operational identities. Retain historical provenance separately. User deletion remains an explicit independent operation. Neither global event sourcing nor append-only representations for all mutable records follow from this rule.
+
+Keep organization definitions, team progress, native Session history, working data and live authority distinguishable. When carrying over a Board or task snapshot, map live assignees and edges to new Memberships while preserving historical authorship. Inherited posts are history only. Never enqueue them as new deliveries. Future designs must decide how to represent departed authors, unaccepted work, native Goals and independent external effects at the chosen cut.
 
 Preserve stable identities and explicit relationships. Two Sessions sharing X should share one X' when duplicated together. Native Workspace duplication of data would differ from today's environment-only instantiation. Future copies must distinguish historical absolute paths from deliberately remapped references. Unstructured historical text, local services, external files and APIs may remain external. No current guarantee of reproducible file bytes, a global consistent cut or complete host restoration. Crash recovery continues from the latest committed facts. Restart opens a new collaboration period. Neither operation selects a historical cut.
 
@@ -407,19 +456,21 @@ Preserve stable identities and explicit relationships. Two Sessions sharing X sh
 | Durable commands | Choose stable caller identity for tools and typed clients, payload equality, conflict handling, lost-reply lookup, retry retention, lock order, shutdown and deletion recovery. Preserve decisions across cancellation |
 | Dispatch | Verify per-direction FIFO with overlapping broadcasts, competing workers, failed lookups and crashes. Define scanning, batching, backpressure, diagnostics and repair of permanently unavailable targets |
 | Native integration | Implement trusted correlation and evidence, decide exact capability refresh and inactive-tool behavior, preserve steering, timestamps, cold recovery and historical evidence without reviving authority |
-| Public contract | Finalize typed operations, error and observation schemas, root-only tool names, user-authored Board provenance and ordering, task edit conflicts and assignment permissions, name and role edits, card freshness, field lengths and pagination |
+| Public contract | Finalize typed operations, error and observation schemas, root-only tool names, user-authored Board provenance and ordering, name and role edits, card freshness, field lengths and pagination |
 | Creation | Specify Root profile selection and optional Fork context, initial brief admission, reservation recovery and native operation lookup. Verify that effective configuration changes cannot invalidate approval silently |
 | Environment safety | Enumerate native copy paths, secret handling, links, absolute paths, external dependency diagnostics, trust renewal, partial copy cleanup and source eligibility checks |
 | Future work | Cross-server cooperation, private channels, stronger isolation, formal deliverables, optional additional template resources, transferable objectives, and the consistency and remapping contract for historical copies remain outside release one |
 
-### Implementation sequence for review
+### Proposed implementation phases
 
-1. Establish binding exclusion, stable command identity, trusted native ingress and the operation authorization tests. Extend the models before relying on FIFO.
-2. Deliver an end-to-end team of existing Sessions with membership, directed edges, public Board, reliable asynchronous delivery, close, delete and recovery. Exercise this without template instantiation.
-3. Add member discovery, shared tasks, path references, typed observation and direct user intervention. Keep collaboration information separate from native execution state.
-4. Add guarded dynamic creation, origin filtering and bulk cleanup. Implement native Workspace instantiation independently and then expose it as a Spawn source. Exercise the competing-resource and failure cases before recursive operation.
+| Phase | Usable outcome | Evidence before moving on |
+| --- | --- | --- |
+| 1. Existing Sessions collaborate | A user binds two existing Roots, opens a Run, exchanges directed messages over the public Board, then stops or disbands the team | Verify binding exclusion, stable commands, trusted admission, per-direction FIFO, crash recovery and closure without templates |
+| 2. Users coordinate work | Discover members, share path references, manage tasks and operate native Sessions from the Fleet | Race task writes, verify permissions and preserve input and approval targets across member navigation and concurrent views |
+| 3. Members assemble teams | A Root forms a team, invites existing Sessions and recursively spawns with `inherit` or `existing`. Users can filter by origin and manage resources in bulk | Exercise approval, capacity, idempotent creation, departure and independent cleanup under concurrent changes |
+| 4. Reuse professional environments | Users can instantiate native Workspaces independently. Spawn can select `template` | Verify copy scope, source eligibility, credential exclusion, trust renewal, effective permissions and partial failure recovery |
 
-This sequence defines integration checkpoints. Issue sizing, PR count, detailed API and UI design remain separate planning work.
+Native Workspace work can proceed in parallel with the first three phases. Each phase includes the typed interfaces and tests needed for its outcome. These are proposed integration checkpoints. Issue sizing, PR count and detailed API and UI design remain separate planning work.
 
 ### Engineering precedents
 

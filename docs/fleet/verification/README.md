@@ -60,4 +60,14 @@ The initial review used commit `0a7cec2ea`. Selected Rust suites passed 49 durab
 | Native creation and templates | Effective configuration, permission and workspace identity at creation | Force faults after each creation step, race Invite for capacity, exercise path escape and secret handling, verify no duplicate or silently elevated resource |
 | [Native Scheduler](../../scheduler.md) and independent controls | Fixed target, missed occurrence, permission and interruption contracts | Exercise Stop All partial failure, independent schedules after Stop, supervisor reassignment and lack of automatic membership on Fork |
 
+## Task and navigation acceptance checks
+
+These are implementation gates for the [shared task contract](../README.md#shared-work-records). The delivery and Spawn models above do not cover them.
+
+- Use independent SQLite connections to race two claims, claim against assignment and claim against a user edit on the same revision. Exactly one write wins. Verify one increment, the winner's snapshot on authorized conflicts and no silent retry.
+- Exercise each operation as user, creator, assignee and unrelated member. Check stale user revisions, generic edits attempting reassignment, wrong-way or indirect edges, other Fleets, stopped Runs and rejoined Memberships.
+- Race assignment against edge removal and target departure. Only an edge present at commit permits assignment. Later edge removal retains it. Race completion against release, Leave and Retire. Verify that departure releases only unfinished assignments and stale writes cannot affect a subsequent claimant.
+- Retry after a lost commit reply. Verify no duplicate creation or second revision increment. Check terminal history, Stop and Restart, and the absence of implicit wakeups, Inbox writes or Session Todo changes on task edits.
+- Open a Member card, use the full native Session in the main area and return to the Fleet. Exercise simultaneous members and confirm each draft, approval, steering action and interrupt remains bound to its intended target.
+
 Before implementation sign-off, map every modeled commit and guard to real code, inject faults at those boundaries, and replay failing traces against the implementation. Keep unknown outcomes visible. A green bounded search cannot replace those tests.
