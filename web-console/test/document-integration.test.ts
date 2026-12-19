@@ -46,7 +46,7 @@ it('rejects source version changes and revoked authorization without publishing 
   reads = 0;
   await expect(documents.deriveDocument(request, async () => { if (++reads === 2) throw new Error('revoked'); return source; }, new AbortController().signal)).rejects.toThrow('revoked');
 });
-it('real sandbox converts real DOCX and PPTX and reauthorizes all three reads', async () => {
+it('real sandbox converts real DOCX and PPTX and reauthorizes before publication', async () => {
   conversion.real = true;
   if (!['linux', 'darwin'].includes(process.platform)) {
     const { request, source } = fixture('docx');
@@ -65,8 +65,8 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform)).each(['docx', 'pptx']
   conversion.real = true;
   const bytes = readFileSync(new URL(`./fixtures/documents/linked.${extension}`, import.meta.url));
   let reads = 0;
-  const result = await documents.deriveWorkspaceOffice(extension, async () => { reads++; return { data: Uint8Array.from(bytes) }; }, new AbortController().signal);
-  expect(reads).toBe(3);
+  const result = await documents.deriveWorkspaceOffice(extension, async () => { reads++; return { data: Uint8Array.from(bytes), version: 'v1' }; }, new AbortController().signal);
+  expect(reads).toBe(4);
   expect(result.preview.kind).toBe('pdf');
   if (result.preview.kind === 'pdf') expect(Buffer.from(result.preview.data).subarray(0, 5).toString()).toBe('%PDF-');
 }, process.platform === 'darwin' ? 70000 : 20000);
@@ -76,11 +76,24 @@ it('reauthorization compares Session-file fields, not their JSON property order'
   const file = { scope: { conversation_id: 'c', device: '1', inode: '2' }, path: 'a.docx', name: 'a.docx', mime_type: 'application/docx' };
   const reordered = { mime_type: file.mime_type, name: file.name, path: file.path, scope: { inode: '2', device: '1', conversation_id: 'c' } };
   let reads = 0;
-  await expect(documents.deriveDocument(request, async () => ({ ...source, file: ++reads === 1 ? file : reordered }), new AbortController().signal)).resolves.toMatchObject({ preview: { kind: 'pdf' } });
-  reads = 0;
   await expect(documents.deriveDocument(request, async () => ({ ...source, file: ++reads === 1 ? file : { ...reordered, scope: { ...reordered.scope, inode: '3' } } }), new AbortController().signal)).rejects.toThrow('source_changed');
+  reads = 0;
+  await expect(documents.deriveDocument(request, async () => ({ ...source, file: ++reads === 1 ? file : reordered }), new AbortController().signal)).resolves.toMatchObject({ preview: { kind: 'pdf' } });
 });
 
 let documents: OfficeDocuments;
 beforeEach(() => { documents = new OfficeDocuments(); });
 afterEach(async () => { await documents.dispose(); });
+
+it.skipIf(!['linux', 'darwin'].includes(process.platform))('renders the categories of a chart backed by an embedded workbook', async () => {
+  conversion.real = true;
+  const data = readFileSync(new URL('./fixtures/documents/chart.pptx', import.meta.url));
+  const result = await documents.deriveWorkspaceOffice('pptx', async () => ({ data, version: 'chart' }), new AbortController().signal);
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: result.preview.data });
+  try {
+    const page = await (await task.promise).getPage(1);
+    const text = (await page.getTextContent()).items.map(item => 'str' in item ? item.str : '').join('');
+    for (const label of ['North', 'East', 'West']) expect(text).toContain(label);
+  } finally { await task.destroy(); }
+}, 70000);

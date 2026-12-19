@@ -8,10 +8,12 @@ export const OOXML_LIMITS = Object.freeze({
 type Entry = { name: string; start: number; end: number; size: number; crc: number; method: number };
 const rejected = (): never => { throw new Error('archive_rejected'); };
 
+export const embeddedWorkbook = /^(?:word|ppt)\/embeddings\/[^/]+\.xlsx$/i;
+
 /** Validate the complete directory and every local header before inflating anything.
- * ZIP64, encryption, split archives, ambiguous names and nested packages fail closed.
+ * ZIP64, encryption, split archives, ambiguous names and non-workbook nested packages fail closed.
  * Inflation has a second hard output bound independent of attacker-declared sizes. */
-export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
+export function admitOoxml(source: Uint8Array, budget = { entries: 0, expanded: 0 }): Map<string, Buffer> {
   if (source.byteLength > OOXML_LIMITS.source) throw new Error('too_large');
   const bytes = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
   if (bytes.length < 22) return rejected();
@@ -20,9 +22,9 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
   if (end < 0 || bytes.readUInt32LE(end) !== 0x06054b50 || end + 22 + bytes.readUInt16LE(end + 20) !== bytes.length) return rejected();
   const count = bytes.readUInt16LE(end + 10), directory = bytes.readUInt32LE(end + 16);
   if (bytes.readUInt16LE(end + 4) || bytes.readUInt16LE(end + 6) || count !== bytes.readUInt16LE(end + 8)
-    || !count || count > OOXML_LIMITS.entries || directory + bytes.readUInt32LE(end + 12) !== end) return rejected();
+    || !count || (budget.entries += count) > OOXML_LIMITS.entries || directory + bytes.readUInt32LE(end + 12) !== end) return rejected();
   const entries: Entry[] = [], names = new Set<string>();
-  let at = directory, expanded = 0;
+  let at = directory;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for (let n = 0; n < count; n++) {
     if (at + 46 > end || bytes.readUInt32LE(at) !== 0x02014b50) return rejected();
@@ -36,15 +38,15 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
     let name: string;
     try { name = decoder.decode(bytes.subarray(at + 46, at + 46 + length)); } catch { return rejected(); }
     if (name.startsWith('/') || /[\\:\x00-\x1f\x7f%]/.test(name) || name.split('/').some(p => p === '.' || p === '..' || !p)
-      || /\.(?:zip|docx|pptx|xlsx|xlsm|exe|dll)$/i.test(name)
+      || (/\.(?:zip|docx|pptx|xlsx|xlsm|exe|dll)$/i.test(name) && !embeddedWorkbook.test(name))
       // Office stores ordinary printer settings in a binary part. Other binary
       // parts (including VBA and embedded OLE objects) remain inadmissible.
       || (/\.bin$/i.test(name) && !/^(?:word|ppt|xl)\/printerSettings\/printerSettings[0-9]+\.bin$/.test(name))) return rejected();
     const key = name.toLowerCase();
-    if (names.has(key) || [...names].some(p => p.startsWith(`${key}/`) || key.startsWith(`${p}/`))) return rejected();
+    if (names.has(key)) return rejected();
     names.add(key);
-    expanded += size;
-    if (expanded > OOXML_LIMITS.expanded || local + 30 > directory || bytes.readUInt32LE(local) !== 0x04034b50
+    budget.expanded += size;
+    if (budget.expanded > OOXML_LIMITS.expanded || local + 30 > directory || bytes.readUInt32LE(local) !== 0x04034b50
       || bytes.readUInt16LE(local + 6) !== flags || bytes.readUInt16LE(local + 8) !== method) return rejected();
     const localLength = bytes.readUInt16LE(local + 26), localExtra = bytes.readUInt16LE(local + 28);
     const start = local + 30 + localLength + localExtra, finish = start + compressed;
@@ -61,11 +63,17 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
         p += 4 + len;
       }
     }
-    if (entries.some(e => local < e.end && finish > e.start)) return rejected();
     entries.push({ name, start: local, end: finish, size, crc, method });
     at += 46 + length + extra + comment;
   }
   if (at !== end) return rejected();
+  // Check ancestors once all names are known, independent of directory order.
+  for (const name of names) {
+    for (let slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1)) {
+      if (names.has(name.slice(0, slash))) return rejected();
+    }
+  }
+  // Exact adjacency also excludes overlapping entries.
   let boundary = 0;
   for (const entry of [...entries].sort((a, b) => a.start - b.start)) {
     if (entry.start !== boundary) return rejected();
@@ -80,7 +88,7 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
       const payload = bytes.subarray(start, entry.end);
       data = entry.method === 0 ? Buffer.from(payload) : inflateRawSync(payload, { maxOutputLength: Math.max(1, entry.size) });
     } catch { return rejected(); }
-    if (data.length !== entry.size || crc32(data) !== entry.crc || (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50)) return rejected();
+    if (data.length !== entry.size || crc32(data) !== entry.crc || (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50 && !embeddedWorkbook.test(entry.name))) return rejected();
     files.set(entry.name, data);
   }
   if (!files.has('[Content_Types].xml') || !files.has('_rels/.rels')) return rejected();

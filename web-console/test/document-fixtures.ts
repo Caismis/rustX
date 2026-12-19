@@ -1,6 +1,6 @@
 import { crc32, deflateRawSync } from 'node:zlib';
 
-export function zip(entries: { name: string; data: string; size?: number; compress?: boolean }[]) {
+export function zip(entries: { name: string; data: string | Buffer; size?: number; compress?: boolean }[]) {
   const local: Buffer[] = [], central: Buffer[] = []; let offset = 0;
   for (const entry of entries) {
     const name = Buffer.from(entry.name), data = Buffer.from(entry.data), payload = entry.compress ? deflateRawSync(data) : data;

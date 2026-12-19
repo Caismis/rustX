@@ -9,7 +9,8 @@ import { OfficeSettlementError } from './office-cgroup.ts';
 import { OfficePreviewCache } from './cache.ts';
 
 type SourceBytes = { data: Uint8Array; file?: DocumentResult['file']; version?: string };
-const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+type OfficeSource = { read: () => Promise<SourceBytes>; probe?: () => Promise<string> };
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 async function waitForWarmup(warming: Promise<void>, signal: AbortSignal): Promise<void> {
   let abort!: () => void;
   try {
@@ -28,6 +29,7 @@ export class OfficeDocuments {
   private readonly lifetime = new AbortController();
   private readonly tasks = new Set<Promise<DocumentResult>>();
   private disposal?: Promise<void>;
+  warm() { return this.converter.warm(); }
   dispose(): Promise<void> {
     this.lifetime.abort(); this.cache.clear();
     return this.disposal ??= (async () => {
@@ -36,44 +38,40 @@ export class OfficeDocuments {
       if (failure?.status === 'rejected') throw failure.reason;
     })();
   }
-  private run(extension: DocumentRequest['extension'], read: () => Promise<SourceBytes>, max: number, signal: AbortSignal) {
+  private run(extension: DocumentRequest['extension'], input: OfficeSource, signal: AbortSignal) {
     this.lifetime.signal.throwIfAborted();
-    const work = this.deriveBytes(extension, read, max, AbortSignal.any([signal, this.lifetime.signal]));
+    const work = this.deriveBytes(extension, input, AbortSignal.any([signal, this.lifetime.signal]));
     this.tasks.add(work); void work.finally(() => this.tasks.delete(work)).catch(() => {});
     return work;
   }
   async deriveDocument(request: DocumentRequest, read: () => Promise<SourceBytes>, signal: AbortSignal): Promise<DocumentResult> {
-    return this.run(request.extension, read, FILE_PREVIEW_LIMITS.officeBytes, signal);
+    return this.run(request.extension, { read }, signal);
   }
 
   /** Workspace paths are admitted by the Host; they never become retained native deliveries. */
-  async deriveWorkspaceOffice(extension: 'docx' | 'pptx', read: () => Promise<SourceBytes>, signal: AbortSignal): Promise<DocumentResult> {
-    return this.run(extension, read, FILE_PREVIEW_LIMITS.officeBytes, signal);
+  async deriveWorkspaceOffice(extension: 'docx' | 'pptx', read: (mode: 'probe' | 'full') => Promise<{ data: Uint8Array; version: string }>, signal: AbortSignal): Promise<DocumentResult> {
+    return this.run(extension, { read: () => read('full'), probe: async () => (await read('probe')).version }, signal);
   }
-  private async deriveBytes(extension: DocumentRequest['extension'], read: () => Promise<SourceBytes>, max: number, signal: AbortSignal): Promise<DocumentResult> {
-    const source = await read();
+  private async deriveBytes(extension: DocumentRequest['extension'], input: OfficeSource, signal: AbortSignal): Promise<DocumentResult> {
+    const max = FILE_PREVIEW_LIMITS.officeBytes;
+    const version = input.probe ? await input.probe() : undefined;
+    if (version !== undefined) {
+      signal.throwIfAborted();
+      const cached = this.cache.getWorkspace(extension, version);
+      if (cached) return { digest: cached.digest, preview: { kind: 'pdf', data: Uint8Array.from(cached.pdf) } };
+    }
+    const source = await input.read();
     signal.throwIfAborted();
+    if (version !== undefined && version !== source.version) throw new Error('source_changed');
     if (source.data.byteLength > max) throw new Error('too_large');
-    const bytes = Buffer.from(source.data);
-    const sourceDigest = digest(bytes);
-    const decode = (source: SourceBytes) => {
-      const bytes = Buffer.from(source.data);
-      if (bytes.length > max) throw new Error('too_large');
-      if (digest(bytes) !== sourceDigest) throw new Error('source_changed');
-      return bytes;
-    };
-    const reauthorize = async () => {
-      signal.throwIfAborted();
-      const current = await read(); decode(current);
-      if (!sameSessionFile(current.file, source.file) || current.version !== source.version) throw new Error('source_changed');
-      signal.throwIfAborted();
-    };
+    const sourceDigest = digest(source.data);
     const key = `${extension}:${sourceDigest}`;
-    const cached = this.cache.get(key);
+    const cached = this.cache.get(key, version);
     if (cached) {
-      await reauthorize();
+      // The fresh authorized snapshot and cache lookup have no intervening await.
       return { digest: sourceDigest, file: source.file, preview: { kind: 'pdf', data: Uint8Array.from(cached) } };
     }
+    const bytes = Buffer.from(source.data);
     const warming = this.converter.warm(); void warming.catch(() => {});
     const worker = new Worker(new URL('./worker.ts', import.meta.url), {
       execArgv: [], env: {},
@@ -95,10 +93,27 @@ export class OfficeDocuments {
       });
     } finally { cleanup(); await worker.terminate(); worker.removeAllListeners(); }
     await waitForWarmup(warming, signal);
-    await reauthorize();
+    signal.throwIfAborted();
+    const revalidate = async () => {
+      if (input.probe) {
+        const current = await input.probe();
+        signal.throwIfAborted();
+        if (current !== version) throw new Error('source_changed');
+      } else {
+        const current = await input.read();
+        signal.throwIfAborted();
+        if (current.data.byteLength > max) throw new Error('too_large');
+        if (!sameSessionFile(current.file, source.file) || current.version !== source.version
+          || digest(current.data) !== sourceDigest) throw new Error('source_changed');
+      }
+    };
+    await revalidate();
+    signal.throwIfAborted();
     const pdf = await this.converter.render(bytes, extension, signal);
-    await reauthorize();
-    this.cache.retain(key, pdf);
+    signal.throwIfAborted();
+    await revalidate();
+    signal.throwIfAborted();
+    this.cache.retain(key, pdf, version);
     return { digest: sourceDigest, file: source.file, preview: { kind: 'pdf', data: Uint8Array.from(pdf) } };
   }
 }

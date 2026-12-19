@@ -55,7 +55,7 @@ retires every incompatible active occurrence lease, including its original URL.
 | Lookup edges per observed target | 128 path components, descriptor identity rechecked around installation |
 | Workbench Markdown / opt-in HTML dependencies | 64 declarations, 1 serialized operation per body, related bytes plus complete HTML source 32 MiB; text prefixes keep their separate bound and shared 32-target observation capacity still applies |
 | Original PDF / converted PDF input to viewer | 32 MiB / 100 MiB |
-| PDF pages | 100 |
+| PDF pages | 1,000 |
 | Browser PDF workers / active renders | 2 workers; rendering serializes within each visible PDF-backed owner |
 | Each page or scratch canvas | 4096 per side / 4,194,304 pixels; checked before allocation |
 | PDF.js scratch canvases | At most 128 per document (256 aggregate), 16,777,216 pixels per document; bounded factory rejects before create/reset |
@@ -66,7 +66,7 @@ retires every incompatible active occurrence lease, including its original URL.
 | Office ZIP individual / total expansion | 50 MiB / 250 MiB |
 | ZIP declared expansion ratio | 200:1 |
 | Node parser worker | 1, 15 seconds; V8 old/young heap 64/16 MiB, stack 2 MiB |
-| Office XML depth / elements per part | 64 / 200,000 |
+| Office XML depth / elements per part | 64 / 1,000,000 |
 | Browser spreadsheet source / rectangular cell area / parser deadline | 16 MiB / 250,000 cells across worksheets / 15 seconds |
 | Browser XLSX ZIP entries / path bytes | 10,000 / 240 |
 | Browser XLSX ZIP individual / total expansion / declared ratio | 32 MiB / 64 MiB / 200:1 |
@@ -131,7 +131,9 @@ Ordinary merges retain their cached master value and read-only rendering.
 These archive limits bound decompressed bytes, not browser process RSS or the
 object overhead of parsing XML and constructing workbook models.
 Office preflight rejects ZIP64, streaming data descriptors, explicit directory entries, unindexed ZIP payloads, split/encrypted archives, ambiguous/duplicate/path-conflicting names,
-traversal, absolute paths, nested packages and malformed headers are rejected.
+traversal, absolute paths and malformed headers. Only one level of XLSX under
+`word/embeddings/` or `ppt/embeddings/` is admitted for chart data. The workbook
+must pass XML and relationship checks and shares the outer entry and expansion budgets.
 All central and local headers are checked before any inflation. Each inflate
 also has an actual output cap, followed by size/CRC validation. No ZIP entry is
 ever extracted as a filesystem path.
@@ -160,10 +162,16 @@ Artifacts still use the original `artifact_read` owner. Session files still use
 the original descriptor-open, root and historical mapping owner. Ordinary App
 Server schemas remain unchanged; older private payloads are not accepted.
 
-The Host reserves its operation before reading, copies the first authorized
-source into a private snapshot and computes its SHA-256. It reauthorizes and
-compares the source version and exact digest after parsing before conversion,
-and after conversion before publication. The delivery identity must also remain equal.
+Workspace Office opens first read one byte through the authorized descriptor walk.
+An unchanged device, inode, size, mtime and ctime (nanosecond timestamps) plus
+extension can reuse the cached PDF. On a miss, the Host reads the full file once,
+checks the probe version, and looks up its SHA-256. A new conversion requires matching
+authorized one-byte probes immediately before rendering and before publication.
+
+For Session files and Artifacts the Host reserves its operation before reading, copies the first authorized
+source into a private snapshot and computes its SHA-256. A cache hit returns synchronously from
+that authorized snapshot. A miss parses the snapshot, then
+reauthorizes and compares the version and exact digest before rendering and again before publication. The delivery identity must also remain equal.
 There is no path-keyed cache and no result that can bypass a fresh authorization.
 An operation consumes an immutable private snapshot while the original Session
 file retains mutable-reopen semantics. The in-memory result cache additionally
@@ -180,8 +188,9 @@ loading completion.
 Host retirement aborts parser/converter work. Its slot is held until the worker
 terminates and the process pipes close and temporary directory cleanup completes.
 There are no automatic retries or unknown-outcome conversion joins.
-Converter startup belongs to the Host and may overlap request-owned OOXML
-preflight. After its parser has terminated, a cancelled request stops waiting
+After initial workspace registration the Host starts its single converter in
+the background. Startup can overlap browser loading and request-owned OOXML
+preflight. A failed warmup leaves the console available. After its parser has terminated, a cancelled request stops waiting
 for startup and releases document admission immediately. The same warming slot
 remains available to the next request; Host close still retires and awaits it.
 Once a request starts rendering, cancellation retains admission until the
@@ -197,8 +206,8 @@ Physical settlement failures preserve the owner whose obligation is unknown:
 
 `LocalWorkspaceHost` maps `OfficeSettlementError` to converter-only uncertainty
 and preserves a nested `file_settlement_unknown` unchanged. The document path
-reads the source, settles its parser, reauthorizes, runs Office for DOCX/PPTX,
-then reauthorizes again; those sequential owners must not be conflated. The
+reads the source, settles its parser, runs Office for DOCX/PPTX,
+then reauthorizes; those sequential owners must not be conflated. The
 browser HTTP adapter preserves every typed settlement failure even after caller
 cancellation. Unknown document transport cannot be narrowed to converter-only
 uncertainty because the missing response could conceal a native read.
@@ -250,7 +259,7 @@ schema, authority or filesystem policy changes.
 
 The Host preflights OOXML in a Node worker before submitting document bytes to
 LibreOffice; its Host-owned converter may warm concurrently. VBA,
-ActiveX, embeddings, external links/relationships and DTDs are rejected. Only
+ActiveX, other embeddings, external resources and DTDs are rejected. Ordinary HTTP, HTTPS and mailto hyperlinks are allowed. Only
 DOCX and PPTX are submitted to the converter. A fresh private profile sets macro
 security to level 3. This setting alone is not the sandbox boundary.
 
@@ -318,8 +327,9 @@ supplied, with no proxy/token/desktop variables. The network namespace has no Ho
 connection. prlimit supplies only supplementary file-size/FD/core-dump limits.
 The exact fixed boundary lives in `web-console/host/documents/office-sandbox.ts`.
 
-`/etc` is empty except for a read-only `/etc/libreoffice/registry` mount when
-that system directory exists. Debian/Ubuntu's `/usr` package symlinks require
+The sandbox mounts the system LibreOffice registry (`/etc/libreoffice/registry`),
+font configuration (`/etc/fonts`) and font cache (`/var/cache/fontconfig`) read-only
+when present. Debian/Ubuntu's `/usr` package symlinks require
 this registry; distributions storing it under `/usr` need no extra mount.
 No other Host `/etc` configuration is exposed. This does not relax namespace,
 macro, temporary-disk, process or network restrictions.
@@ -354,7 +364,7 @@ Host retains its admission slot and reports converter_unavailable; it does not
 admit another operation on an unknown outcome.
 A healthy job closes its UNO document and removes the private output before sending a settlement trailer. The Host then removes the staged source and disarms its deadline before releasing the derivation seat. The private UNO Desktop, process tree, profile and converter slot remain for the next document. Cancellation after rendering admission, timeout, malformed output or an idle crash retires the whole tree and removes the private directory before replacement. Unknown retirement poisons the slot. Host close retires the converter and clears the bounded PDF cache. Failed/oversized output never publishes; stderr is discarded.
 
-The Linux worker uses a private UNO named pipe with no Host socket mount or network listener. Hidden, read-only loading disables macro execution and linked-content updates. macOS retains one kit `createConverter` in its worker, matching Harness's converter-instance ownership. The kit's internal helper lifecycle is library-owned. Linux process reuse is covered by a real four-document test, independently of the successful-PDF cache. Local different-file measurements: initial startup and DOCX 1,795 ms, then DOCX 30 ms, PPTX 85 ms and a second PPTX 43 ms, with unchanged worker/engine identity. The first engine bootstrap remains a one-time cost.
+The Linux worker uses a private UNO named pipe with no Host socket mount or network listener. Hidden, read-only loading disables macro execution and linked-content updates. macOS retains one kit `createConverter` in its worker, matching Harness's converter-instance ownership. The kit's internal helper lifecycle is library-owned. Linux process reuse is covered by a real four-document test, independently of the successful-PDF cache. The first engine bootstrap remains a one-time cost.
 
 ## Document contract ownership
 

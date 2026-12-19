@@ -63,3 +63,27 @@ it('rejects external relationships, macros, entity declarations and malformed di
   expect(() => inspectOoxml(pack({ 'word/custom.xml': '<!DOCTYPE x [<!ENTITY boom "boom">]><x>&boom;</x>' }), 'docx')).toThrow('archive_rejected');
   expect(() => admitOoxml(fixture('xlsx').subarray(0, 100))).toThrow('archive_rejected');
 });
+it('accepts a large document body up to the XML element budget', () => {
+  const pack = (count: number) => zip([
+    { name: '[Content_Types].xml', data: '<Types/>' },
+    { name: '_rels/.rels', data: '<Relationships><Relationship Id="1" Type="x/officeDocument" Target="word/document.xml"/></Relationships>' },
+    { name: 'word/document.xml', data: `<document>${'<p/>'.repeat(count)}</document>` },
+  ]);
+  expect(() => inspectOoxml(pack(999999), 'docx')).not.toThrow();
+  expect(() => inspectOoxml(pack(1000000), 'docx')).toThrow('parser_limit');
+});
+it('checks embedded chart workbooks inside the outer package budget', () => {
+  const pack = (outer: Buffer, inner: Buffer) => zip([
+    ...Array.from(admitOoxml(outer), ([name, data]) => ({ name, data })),
+    { name: 'ppt/embeddings/Microsoft_Excel_Sheet1.xlsx', data: inner },
+  ]);
+  const slide = fixture('pptx'), book = fixture('xlsx');
+  expect(() => inspectOoxml(pack(slide, book), 'pptx')).not.toThrow();
+  expect(() => inspectOoxml(pack(slide, slide), 'pptx')).toThrow('malformed');
+  expect(() => inspectOoxml(pack(slide, pack(book, book)), 'pptx')).toThrow('archive_rejected');
+  const parts = admitOoxml(book);
+  parts.set('xl/activeX/control.xml', Buffer.from('<x/>'));
+  expect(() => inspectOoxml(pack(slide, zip(Array.from(parts, ([name, data]) => ({ name, data })))), 'pptx')).toThrow('archive_rejected');
+  expect(() => admitOoxml(book, { entries: OOXML_LIMITS.entries, expanded: 0 })).toThrow('archive_rejected');
+  expect(() => admitOoxml(book, { entries: 0, expanded: OOXML_LIMITS.expanded })).toThrow('archive_rejected');
+});

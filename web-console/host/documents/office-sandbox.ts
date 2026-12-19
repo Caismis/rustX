@@ -43,6 +43,7 @@ export async function startOfficeSandbox(directory: string, command: string[], s
     '--dev-bind', '/dev/random', '/dev/random', '--dev-bind', '/dev/urandom', '/dev/urandom',
     '--symlink', '/proc/self/fd', '/dev/fd', '--symlink', '/tmp/shm', '/dev/shm', '--dir', '/etc',
     '--ro-bind-try', '/etc/libreoffice/registry', '/etc/libreoffice/registry',
+    '--ro-bind-try', '/etc/fonts', '/etc/fonts', '--ro-bind-try', '/var/cache/fontconfig', '/var/cache/fontconfig',
     '--ro-bind', directory, '/input', '--size', String(limits.writableBytes), '--tmpfs', '/tmp',
     '--dir', '/tmp/shm', '--remount-ro', '/', '--chdir', '/tmp',
     '--', '/usr/bin/prlimit', `--fsize=${limits.fileBytes}`, `--nofile=${limits.fileDescriptors}`, '--core=0', ...command];
