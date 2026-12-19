@@ -401,6 +401,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: crate::runtime::identity::McpServerId::new("remote"),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
             ToolOrigin::ManagedPython {

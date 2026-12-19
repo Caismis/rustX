@@ -48,6 +48,7 @@ impl ReviewSpecification {
                     question: content,
                     header,
                     answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                        external_url: None,
                         options: actions
                             .into_iter()
                             .map(|title| OptionSpecification {

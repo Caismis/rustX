@@ -1208,6 +1208,7 @@ mod tests {
                         header: "Pick".to_owned(),
                         answer: crate::events::interaction::AnswerSpecification::SingleChoice(
                             crate::events::interaction::SingleChoiceSpecification {
+                                external_url: None,
                                 options: vec![crate::events::interaction::OptionSpecification {
                                     label: "a".to_owned(),
                                     description: "first".to_owned(),

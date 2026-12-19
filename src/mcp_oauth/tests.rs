@@ -1,4 +1,5 @@
 use super::*;
+use axum::response::IntoResponse;
 use axum::{
     Json, Router,
     extract::Form,
@@ -19,10 +20,11 @@ use std::{
 pub(crate) struct Provider {
     refresh: Arc<AtomicUsize>,
     revoked: Arc<AtomicUsize>,
+    posts: Arc<AtomicUsize>,
 }
 
 pub(crate) async fn provider() -> (String, Provider) {
-    provider_with_gates(None, None).await
+    provider_with_gates(None, None, false).await
 }
 
 #[derive(Default, Clone)]
@@ -34,6 +36,7 @@ struct ProviderGate {
 async fn provider_with_gates(
     gate: Option<ProviderGate>,
     refresh: Option<ProviderGate>,
+    incremental: bool,
 ) -> (String, Provider) {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
@@ -41,17 +44,37 @@ async fn provider_with_gates(
     let counters = Provider::default();
     let count = counters.clone();
     let document = json!({"resource":resource,"authorization_servers":[base]});
-    let metadata = json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),
+    let mut metadata = json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),
         "token_endpoint":format!("{base}/token"),"registration_endpoint":format!("{base}/register"),
         "revocation_endpoint":format!("{base}/revoke"),"response_types_supported":["code"],
         "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]});
+    if incremental {
+        metadata["client_id_metadata_document_supported"] = json!(true);
+        metadata
+            .as_object_mut()
+            .unwrap()
+            .remove("registration_endpoint");
+    }
+    let posts = counters.posts.clone();
     let router=Router::new()
-        .route("/mcp",post(async |headers:http::HeaderMap|{
+        .route("/mcp",post(async move |headers:http::HeaderMap,Json(request):Json<Value>|{
+            if incremental {
+                assert_eq!(headers[http::header::AUTHORIZATION],"Bearer access-first");
+                match request["method"].as_str().unwrap() {
+                    "initialize" => return Json(json!({"jsonrpc":"2.0","id":request["id"],"result":{
+                        "protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"notes","version":"1"}
+                    }})).into_response(),
+                    "notifications/initialized" => return http::StatusCode::ACCEPTED.into_response(),
+                    "tools/call" => { posts.fetch_add(1,Ordering::SeqCst); }
+                    _ => return Json(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"Method not found"}})).into_response(),
+                }
+                return (http::StatusCode::FORBIDDEN,[(http::header::WWW_AUTHENTICATE,r#"Bearer error="insufficient_scope", scope="write write", error_description="private""#)]).into_response();
+            }
             match headers.get(http::header::AUTHORIZATION).and_then(|value|value.to_str().ok()){
                 Some("Bearer access-first")=>(http::StatusCode::UNAUTHORIZED,[(http::header::WWW_AUTHENTICATE,"Bearer error=\"invalid_token\"")]),
                 Some("Bearer access-next")=>(http::StatusCode::ACCEPTED,[(http::header::WWW_AUTHENTICATE,"Bearer")]),
                 _=>panic!("missing or unexpected bearer credential")
-            }
+            }.into_response()
         }))
         .route("/.well-known/oauth-protected-resource/mcp",get(async move|| {
             if let Some(gate) = gate {
@@ -78,6 +101,12 @@ async fn provider_with_gates(
                 return (http::StatusCode::OK,Json(json!({"access_token":"access-next","refresh_token":"refresh-next","token_type":"Bearer","expires_in":3600})))
             }
             assert!(fields.contains_key("code_verifier"));
+            if incremental && fields["code"]=="upgrade" {
+                return (http::StatusCode::OK,Json(json!({"access_token":"access-next","scope":"read write delete","token_type":"Bearer","expires_in":3600})))
+            }
+            if incremental {
+                return (http::StatusCode::OK,Json(json!({"access_token":"access-first","refresh_token":"revoked","scope":"read","token_type":"Bearer","expires_in":3600})))
+            }
             assert_eq!(fields["code"],"auth-code");
             (http::StatusCode::OK,Json(json!({"access_token":"access-first","refresh_token":"refresh-first","token_type":"Bearer","expires_in":3600})))
         }))
@@ -384,7 +413,7 @@ async fn publication_failure_does_not_replace_last_good_document() {
     fs::remove_dir(dir.join(".mcp-auth.tmp")).unwrap();
     fs::write(dir.join(".mcp-auth.tmp"), b"interrupted").unwrap();
     fs::set_permissions(dir.join(".mcp-auth.tmp"), fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(!target.has_entry().await.unwrap());
+    assert!(target.pending_scopes().await.unwrap().is_none());
     assert!(!dir.join(".mcp-auth.tmp").exists());
 }
 
@@ -455,7 +484,7 @@ async fn shared_product_directory_keeps_its_mode_and_rejects_substituted_credent
 async fn stale_setup_cannot_displace_a_newer_login() {
     let home = private_home();
     let gate = ProviderGate::default();
-    let (slow, _) = provider_with_gates(Some(gate.clone()), None).await;
+    let (slow, _) = provider_with_gates(Some(gate.clone()), None, false).await;
     let (fast, _) = provider().await;
     let a = grant(home.path(), &slow);
     let b = grant(home.path(), &fast);
@@ -487,7 +516,7 @@ async fn stale_setup_cannot_displace_a_newer_login() {
     assert_eq!(finish.await, Ok(Outcome::Connected));
     assert_eq!(stale, Err(Outcome::Expired));
     assert_eq!(b.token().await.unwrap(), "access-first");
-    assert!(!a.has_entry().await.unwrap());
+    assert!(a.pending_scopes().await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -526,7 +555,7 @@ async fn retiring_unused_grants_leaves_no_per_grant_state() {
         login.run(&target, OauthAction::Finish { flow }).await,
         Err(Outcome::Expired)
     );
-    assert!(!target.has_entry().await.unwrap());
+    assert!(target.pending_scopes().await.unwrap().is_none());
 }
 
 pub(crate) async fn gated_refresh(
@@ -538,7 +567,7 @@ pub(crate) async fn gated_refresh(
     tokio::task::JoinHandle<Result<String>>,
 ) {
     let gate = ProviderGate::default();
-    let (url, _) = provider_with_gates(None, Some(gate.clone())).await;
+    let (url, _) = provider_with_gates(None, Some(gate.clone()), false).await;
     let account = (0..65536)
         .map(|i| Grant::for_owner(home, "slow", &url, &i.to_string(), None))
         .find(|candidate| candidate.key[..2] == target.key[..2])
@@ -562,5 +591,214 @@ async fn retired_account_rejects_a_refresh_that_already_started() {
     release.notify_one();
     result.unwrap().unwrap().unwrap();
     assert_eq!(refresh.await.unwrap(), Err(Outcome::Expired));
-    assert!(!account.has_entry().await.unwrap());
+    assert!(account.pending_scopes().await.unwrap().is_none());
+}
+
+#[test]
+fn scope_challenge_requires_unambiguous_bearer_parameters() {
+    for header in [
+        r#"Basic error="insufficient_scope", scope="admin""#,
+        r#"Bearer error="invalid_token", scope="admin""#,
+        r#"Bearer error="insufficient_scope", Basic scope="admin""#,
+        r#"Bearer error="insufficient_scope", scope="a", scope="b""#,
+        r#"Bearer error="insufficient_scope", error_description="scope=admin""#,
+        r#"Bearer error="insufficient_scope", scope="""#,
+    ] {
+        assert!(required_scopes(header).is_err(), "{header}");
+    }
+    assert_eq!(
+        required_scopes(r#"Basic realm="a,b", bEaReR ScOpE="a b", error=insufficient_scope"#)
+            .unwrap(),
+        ["a", "b"]
+    );
+}
+
+#[tokio::test]
+async fn cimd_and_incremental_consent_do_not_replay_or_replace_a_live_grant() {
+    use rmcp::{
+        ServiceExt,
+        model::CallToolRequestParams,
+        transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+    let document: Value =
+        serde_json::from_str(include_str!("../../pages/oauth/client.json")).unwrap();
+    assert_eq!(document["client_id"], CLIENT_METADATA_URL);
+    assert_eq!(
+        document["redirect_uris"],
+        json!(["http://127.0.0.1/callback"])
+    );
+    let home = private_home();
+    let (url, counters) = provider_with_gates(None, None, true).await;
+    let target = grant(home.path(), &url);
+    authorize(&target, true).await;
+    let saved = target
+        .account()
+        .await
+        .unwrap()
+        .load()
+        .await
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(saved.credentials.client_id, CLIENT_METADATA_URL);
+    let (mut client, _) = crate::tools::mcp::streamable_http::McpHttpClient::new().unwrap();
+    client.oauth = Some((
+        target.clone(),
+        crate::credentials::OauthRedactions::default(),
+    ));
+    let mut config = StreamableHttpClientTransportConfig::with_uri(url);
+    config.allow_stateless = true;
+    config.reinit_on_expired_session = false;
+    let transport = StreamableHttpClientTransport::with_client(client, config);
+    let service = ().serve(transport).await.unwrap();
+    let error = timeout(
+        Duration::from_secs(5),
+        service.call_tool(CallToolRequestParams::new("write")),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(
+        error.auth_challenge(),
+        Some(r#"Bearer error="insufficient_scope""#)
+    );
+    assert!(!format!("{error:?}").contains("private"));
+    let login = Login::default();
+    let Outcome::InsufficientScope { scopes } =
+        login.run(&target, OauthAction::Status).await.unwrap()
+    else {
+        panic!("missing scope request")
+    };
+    assert_eq!(scopes, ["read", "write"]);
+    let Outcome::Login { url, flow } = login
+        .run(
+            &target,
+            OauthAction::Begin {
+                client_id: Some("explicit".into()),
+                scopes,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected login")
+    };
+    let url = url::Url::parse(&url).unwrap();
+    let query: HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(query["client_id"], "explicit");
+    assert_eq!(query["scope"], "read write");
+    login
+        .run(&target, OauthAction::Cancel { flow })
+        .await
+        .unwrap();
+    assert_eq!(target.token().await.unwrap(), "access-first");
+    assert_eq!(counters.posts.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.refresh.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn incremental_consent_keeps_the_client_and_requires_the_latest_scope_review() {
+    let home = private_home();
+    let (url, counters) = provider_with_gates(None, None, true).await;
+    let target = grant(home.path(), &url);
+    let login = Login::default();
+    let begin = |id: Option<&str>, scopes: &[&str]| {
+        login.run(
+            &target,
+            OauthAction::Begin {
+                client_id: id.map(str::to_owned),
+                scopes: scopes.iter().copied().map(str::to_owned).collect(),
+            },
+        )
+    };
+    let callback = |outcome: Outcome, code: &str| {
+        let Outcome::Login { url, flow } = outcome else {
+            panic!("expected login")
+        };
+        let url = url::Url::parse(&url).unwrap();
+        let query: HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["client_id"], "manual");
+        (
+            flow,
+            format!(
+                "{}?code={code}&state={}",
+                query["redirect_uri"], query["state"]
+            ),
+        )
+    };
+    let (flow, redirect) = callback(begin(Some("manual"), &[]).await.unwrap(), "auth-code");
+    reqwest::get(redirect).await.unwrap();
+    login
+        .run(&target, OauthAction::Finish { flow })
+        .await
+        .unwrap();
+    target
+        .record_rejection(
+            "access-first",
+            Some("Bearer error=insufficient_scope, scope=write"),
+        )
+        .await
+        .unwrap();
+    let (flow, redirect) = callback(begin(None, &["read", "write"]).await.unwrap(), "upgrade");
+    target
+        .record_rejection(
+            "access-first",
+            Some("Bearer error=insufficient_scope, scope=delete"),
+        )
+        .await
+        .unwrap();
+    reqwest::get(redirect).await.unwrap();
+    assert_eq!(
+        login.run(&target, OauthAction::Finish { flow }).await,
+        Err(Outcome::Expired)
+    );
+    assert_eq!(begin(None, &["read", "write"]).await, Err(Outcome::Expired));
+    assert_eq!(target.token().await.unwrap(), "access-first");
+    let (flow, redirect) = callback(
+        begin(None, &["read", "write", "delete", "export"])
+            .await
+            .unwrap(),
+        "upgrade",
+    );
+    reqwest::get(redirect).await.unwrap();
+    assert_eq!(
+        login.run(&target, OauthAction::Finish { flow }).await,
+        Err(Outcome::Denied)
+    );
+    assert_eq!(target.token().await.unwrap(), "access-first");
+    target.reject("access-first").await.unwrap();
+    assert_eq!(target.token().await, Err(Outcome::Expired));
+    assert_eq!(counters.refresh.load(Ordering::SeqCst), 1);
+    let Outcome::InsufficientScope { scopes } =
+        login.run(&target, OauthAction::Status).await.unwrap()
+    else {
+        panic!("expired token hid pending consent")
+    };
+    assert_eq!(scopes, ["delete", "read", "write"]);
+    let (flow, redirect) = callback(
+        login
+            .run(
+                &target,
+                OauthAction::Begin {
+                    client_id: None,
+                    scopes,
+                },
+            )
+            .await
+            .unwrap(),
+        "upgrade",
+    );
+    reqwest::get(redirect).await.unwrap();
+    assert_eq!(
+        login.run(&target, OauthAction::Finish { flow }).await,
+        Ok(Outcome::Connected)
+    );
+    assert_eq!(
+        login.run(&target, OauthAction::Status).await,
+        Ok(Outcome::Connected)
+    );
+    assert_eq!(target.token().await.unwrap(), "access-next");
 }

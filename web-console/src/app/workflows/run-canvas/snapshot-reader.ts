@@ -4,7 +4,7 @@ import type {
   CheckpointReadCut,
   WorkflowFileDocument,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v100';
+} from '../../../../../protocol/app-server/v101';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { RequestNotDispatched, RpcFailure } from '../../../client/errors';
 import { organizeDocument } from '../ui/editor/layout';

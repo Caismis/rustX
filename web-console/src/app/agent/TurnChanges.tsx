@@ -1,5 +1,5 @@
 import { useContext, useMemo } from 'react';
-import type { ChangesSummary } from '../../../../protocol/app-server/v100';
+import type { ChangesSummary } from '../../../../protocol/app-server/v101';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { ChangedFiles } from '../../presentation/attachments/ChangedFiles';
 import { useObservationSource, observationSourceIdentity } from './ObservationSource';

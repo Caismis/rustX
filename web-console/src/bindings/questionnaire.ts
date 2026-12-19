@@ -1,7 +1,7 @@
 import { displayText, message, type Message, type Translate } from '../locale/translation';
-import type { QuestionSpecification, QuestionnaireAnswerEntry, QuestionnaireSubmission } from '../../../protocol/app-server/v100';
+import type { QuestionSpecification, QuestionnaireAnswerEntry, QuestionnaireSubmission } from '../../../protocol/app-server/v101';
 import { readScalarAnswer, type ScalarAnswerRejection } from '../../../protocol/app-server/number';
-import { exceededAnswerLimit } from '../../../protocol/app-server/questionnaire';
+import { exceededAnswerLimit, hasObviousEmailTypo } from '../../../protocol/app-server/questionnaire';
 export class QuestionnaireValidationError extends Error {
   constructor(tx: Translate, readonly questionIndex: number, readonly notice: Message) { super(displayText(tx, notice)); }
 }
@@ -32,6 +32,7 @@ export function submission(tx: Translate, questions: QuestionSpecification[], dr
     let answer: QuestionnaireAnswerEntry['answer'];
     switch (shape.type) {
       case 'text': {
+        if (shape.format === 'email' && hasObviousEmailTypo(draft.text)) throw invalid(message('interactions:copy.invalid-email'));
         if (shape.min_length != null && [...draft.text].length < shape.min_length) throw invalid(message('interactions:copy.value-text-length-is-outside-the-declared-bounds', { p0: question.header }));
         answer = { type: 'text', value: { value: draft.text } }; break;
       }

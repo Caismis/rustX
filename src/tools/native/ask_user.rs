@@ -171,6 +171,7 @@ impl AskUserInput {
                         })
                     } else {
                         AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                            external_url: None,
                             options,
                             allow_custom: true,
                         })

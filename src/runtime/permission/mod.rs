@@ -25,6 +25,7 @@ pub use decision::{
     ElevationReason, PermissionDecision, PermissionDecisionKind, PermissionFacts,
     evaluate_permission,
 };
+pub(crate) use matrix::annotated_permission;
 pub use matrix::{BuiltinPermissionAction, BuiltinToolKind, builtin_action_for};
 pub use mode::ExecutionPermissionMode;
 pub use reminder::{PermissionReminderState, permission_reminder_text};

@@ -787,6 +787,7 @@ async fn interaction_audit_survives_client_detach_and_reattach() {
                                 header: "Target".to_owned(),
                                 answer: AnswerSpecification::SingleChoice(
                                     SingleChoiceSpecification {
+                                        external_url: None,
                                         options: vec![
                                             OptionSpecification {
                                                 label: "staging".to_owned(),

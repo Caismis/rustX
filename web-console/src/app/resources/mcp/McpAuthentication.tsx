@@ -1,5 +1,5 @@
 import { createContext, useContext, useRef, useState } from 'react';
-import type { McpWrite, OauthAction, OauthResult, SourceTarget } from '../../../../../protocol/app-server/v100';
+import type { McpWrite, OauthAction, OauthResult, SourceTarget } from '../../../../../protocol/app-server/v101';
 import { randomUuid } from '../../../../../protocol/app-server/random';
 import { MoreHorizontalIcon } from 'lucide-react';
 import { Menu } from '../../../presentation/primitives/Menu';
@@ -93,7 +93,8 @@ function Authorization({id,client, target, url, grant}: Props) {
     void call({kind: 'status'}).then(publish, () => publish({kind: 'failed'}));
   }, [client, id, url, grant, target.kind, target.kind === 'workspace' ? target.directory : '']);
   const state = result ?? initial;
-  const connected = authorized ?? (initial?.kind === 'connected');
+  const requested = authorized === undefined && initial?.kind === 'insufficient_scope' ? initial.scopes : undefined;
+  const connected = authorized ?? (initial?.kind === 'connected' || !!requested);
   const run = async (action: OauthAction) => {
     const attempt = ++generation.current;
     setBusy(true);
@@ -126,7 +127,7 @@ function Authorization({id,client, target, url, grant}: Props) {
       }
     }
   };
-  const begin = () => void run({kind:'begin', client_id:clientId.trim() || undefined, scopes:scopes.trim().split(/\s+/).filter(Boolean)});
+  const begin = () => void run({kind:'begin', client_id:clientId.trim() || undefined, scopes:[...new Set([...(requested ?? []), ...scopes.trim().split(/\s+/).filter(Boolean)])]});
   const needsClient = state?.kind === 'client_required';
   const pending = state?.kind === 'login';
   const hasAccount = connected || state?.kind === 'expired' || (authorized === undefined && initial?.kind === 'expired');
@@ -158,8 +159,11 @@ function Authorization({id,client, target, url, grant}: Props) {
           </Button>}
       </>}
     </div>
+    {requested && !pending && <p className={mcpCss.hintCls}>
+      {tx('settings:mcp.review-scopes')} <code className="break-all">{requested.join(' ')}</code>
+    </p>}
     {pending && <RemoteCallback onSubmit={redirect => call({kind:'redirect',flow:state.flow,redirect})} />}
-    {(needsClient || state?.kind === 'denied') && <div className="grid gap-3 sm:grid-cols-2">
+    {(!pending && (needsClient || state?.kind === 'denied' || !!requested)) && <div className="grid gap-3 sm:grid-cols-2">
       <label className={mcpCss.fieldLabel}>{tx('settings:mcp.client')}<Input disabled={busy} value={clientId} onChange={event => setClientId(event.target.value)} /></label>
       <label className={mcpCss.fieldLabel}>{tx('settings:mcp.scope')}<Input disabled={busy} value={scopes} onChange={event => setScopes(event.target.value)} /></label>
     </div>}

@@ -1,5 +1,5 @@
 /** Independent full-event oracle used by both reference clients' tests. */
-import type {RuntimeClientCheckpoint, RuntimeClientEvent, SnapshotDelta, TranscriptDelta} from '../v100.ts';
+import type {RuntimeClientCheckpoint, RuntimeClientEvent, SnapshotDelta, TranscriptDelta} from '../v101.ts';
 
 export function listDelta<T>(base: readonly T[], next: readonly T[]) {
   const values: T[] = [];

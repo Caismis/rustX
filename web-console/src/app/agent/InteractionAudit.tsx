@@ -1,6 +1,6 @@
 import { blockCss } from '../../presentation/agent/blockCss';
 import { useContext, useState } from 'react';
-import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v100';
+import type { InteractionSettlement, QuestionnaireAnswerEntry, QuestionSpecification, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v101';
 import { useTranslation } from '../../locale/react';
 import { DisclosureRow } from '../../presentation/primitives/DisclosureRow';
 import { IconQuestionOutline14 } from '../../presentation/primitives/icons';
@@ -52,6 +52,7 @@ export function InteractionAudit({ item, settlement }: { item: Requested | Settl
   const title = subject?.type === 'approval' ? `${tx('interactions:audit.approval')} · ${subject.tool_name}`
       : subject?.type === 'questionnaire' ? `${tx('interactions:audit.questionnaire')} · ${subject.requester.tool_name}`
           : tx('interactions:audit.interaction');
+  const mcp = subject?.type === 'questionnaire' && typeof subject.requester.origin === 'object' && 'mcp' in subject.requester.origin;
   const questions = subject?.type === 'questionnaire' ? subject.questionnaire.questions : undefined;
   const answers = outcome?.type === 'questionnaire_submitted' ? outcome.submission.answers : undefined;
   const summary = outcome ? tx(`interactions:audit.${outcome.type}`) : tx('interactions:audit.requested');
@@ -68,6 +69,10 @@ export function InteractionAudit({ item, settlement }: { item: Requested | Settl
     <div className={blockCss.panel}>
     {questions?.map((question, index) => {
       const answer = answers?.find(item => item.question_index === index);
+      if (mcp) {
+        const value = label(questions, answer);
+        return <div key={index}><p>{question.question}</p>{answer && <p>{Array.isArray(value) ? value.join(', ') : String(value)}</p>}</div>;
+      }
       return <div key={index}><ReviewValue value={question.question}/>{answer && <ReviewValue value={label(questions, answer)}/>}</div>;
     })}
     {!questions && answers && <ReviewValue value={answers}/>}

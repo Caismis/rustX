@@ -1,14 +1,13 @@
 use std::time::Instant;
 
-use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, ClientCapabilities, ClientRequest, ServerResult,
-};
+use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest, ServerResult};
 use rmcp::service::PeerRequestOptions;
 
 use crate::runtime::identity::McpServerId;
 use crate::tools::executor::ToolExecutionContext;
 use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
+use super::catalog_store::ManagementCatalog;
 use super::outcome::{
     McpPhysicalOutcome, McpResponseOutcome, is_transport_loss, post_dispatch_cancellation_status,
 };
@@ -17,10 +16,17 @@ use super::result::{failed_mcp, mcp_empty_terminal, translate_remote_result};
 use super::runtime::McpServerRuntime;
 #[cfg(test)]
 use super::test_sync;
-use super::{bound_error, mrtr, uses_inline_lifecycle};
+use super::{CanonicalMcpTool, McpError, bound_error, mrtr, uses_inline_lifecycle};
 
-/// Protocol operations only need cancellation, progress, and an optional interaction owner.
+/// Caller-specific contract validation, authorization and interaction for MCP operations.
 pub(crate) trait McpProtocolContext: Sync {
+    fn validate_contract(
+        &self,
+        catalog: &ManagementCatalog,
+        expected: &CanonicalMcpTool,
+    ) -> Result<bool, McpError> {
+        catalog.validates(expected)
+    }
     fn authorize_call(&self) -> bool {
         true
     }
@@ -64,6 +70,16 @@ pub(super) struct HookContext<'a> {
     pub authorized: &'a crate::runtime::hooks::DispatchAuthority,
 }
 impl McpProtocolContext for HookContext<'_> {
+    fn validate_contract(
+        &self,
+        catalog: &ManagementCatalog,
+        expected: &CanonicalMcpTool,
+    ) -> Result<bool, McpError> {
+        use crate::runtime::hooks::lifecycle::mcp_contract_digest;
+        let digest = mcp_contract_digest(expected);
+        catalog.matches_named(&expected.name, |tool| mcp_contract_digest(tool) == digest)
+    }
+
     fn authorize_call(&self) -> bool {
         (self.authorized)()
     }
@@ -145,7 +161,7 @@ impl McpServerRuntime {
             .raw_call(
                 (remote_name, identity.catalog_epoch),
                 Some(identity),
-                arguments,
+                &arguments,
                 context,
                 generation,
                 started,
@@ -153,7 +169,21 @@ impl McpServerRuntime {
             .await
         {
             McpCallOutcome::Returned(reply) => {
-                translate_remote_result(*reply, context, started, &self.credentials).await
+                let app = if let Some(uri) = identity.app_uri
+                    && context.mcp_app_resources
+                    && context.programmatic_output.is_none()
+                    && self.capabilities.resources
+                    && reply.is_error != Some(true)
+                {
+                    self.app_artifact(uri, arguments, &reply, context, generation)
+                        .await
+                } else {
+                    None
+                };
+                let mut result =
+                    translate_remote_result(*reply, context, started, &self.credentials).await;
+                result.artifacts.extend(app);
+                result
             }
             McpCallOutcome::Terminal(result) => result,
         };
@@ -211,7 +241,7 @@ impl McpServerRuntime {
         &self,
         target: (&str, Option<u64>),
         identity: Option<&McpCallIdentity<'_>>,
-        arguments: serde_json::Value,
+        arguments: &serde_json::Value,
         context: &dyn McpProtocolContext,
         generation: u64,
         started: Instant,
@@ -229,7 +259,7 @@ impl McpServerRuntime {
         for round in 1..=mrtr::MCP_MRTR_MAX_ROUNDS {
             let outcome = Box::pin(self.dispatch_one_mcp_round(
                 (remote_name, catalog_epoch),
-                &arguments,
+                arguments,
                 &continuation,
                 context,
                 generation,
@@ -420,7 +450,7 @@ impl McpServerRuntime {
     /// modern peer
     ///     -> _meta advertises extensions { io.modelcontextprotocol/tasks }
     /// modern peer + this invocation holds interaction authority
-    ///     -> _meta additionally advertises elicitation { form }
+    ///     -> _meta additionally advertises elicitation { form, url }
     /// modern peer, no interaction authority
     ///     -> Tasks stay advertised; elicitation is absent, and an
     ///        input_required answer — from a round or from a task — is refused
@@ -432,7 +462,7 @@ impl McpServerRuntime {
     /// `CreateTaskResult -> working -> completed` exactly like a foreground
     /// one, and fails honestly the moment such a task asks for a human.
     ///
-    /// The connection-level handshake keeps `ClientCapabilities::default()`
+    /// The connection-level handshake advertises the UI resource type
     /// on both the legacy `initialize` path and the inline `server/discover`
     /// probe, so rustX never claims support for the legacy server-initiated
     /// `elicitation/create` callback it does not implement, and never
@@ -447,15 +477,16 @@ impl McpServerRuntime {
         if !uses_inline_lifecycle(&self.protocol_version) {
             return PeerRequestOptions::no_options();
         }
-        let mut capabilities = ClientCapabilities::default();
-        capabilities.extensions = Some(rmcp::model::ExtensionCapabilities::from([(
+        let mut capabilities = super::apps::capabilities();
+        capabilities.extensions.get_or_insert_default().insert(
             rmcp::model::TASKS_EXTENSION_ID.to_owned(),
             rmcp::model::JsonObject::new(),
-        )]));
+        );
         if context.questionnaire_requester().is_some() {
             capabilities.elicitation = Some(
                 rmcp::model::ElicitationCapability::new()
-                    .with_form(rmcp::model::FormElicitationCapability::new()),
+                    .with_form(rmcp::model::FormElicitationCapability::new())
+                    .with_url(rmcp::model::UrlElicitationCapability::new()),
             );
         }
         let mut meta = rmcp::model::RequestMetaObject::new();
@@ -665,6 +696,7 @@ pub(crate) struct McpCallIdentity<'a> {
     pub(super) tool_id: &'a crate::runtime::identity::ToolId,
     pub(super) tool_name: &'a str,
     pub(super) catalog_epoch: Option<u64>,
+    pub(super) app_uri: Option<&'a str>,
     pub(super) origin: Option<&'a crate::tools::types::ToolOrigin>,
     pub(super) standalone: bool,
 }
@@ -679,6 +711,7 @@ impl McpCallIdentity<'_> {
             None if self.standalone => crate::tools::types::ToolOrigin::Mcp {
                 server_id: server_id.clone(),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
             None => return None,
@@ -712,6 +745,7 @@ mod identity_tests {
             ToolOrigin::Mcp {
                 server_id: McpServerId::new("authored-server"),
                 source: Some("workspace".into()),
+                annotations: None,
                 plugin: None,
             },
             ToolOrigin::ManagedPython {
@@ -723,6 +757,7 @@ mod identity_tests {
                 tool_id: &tool_id,
                 tool_name: "registered-name",
                 catalog_epoch: None,
+                app_uri: None,
                 origin: Some(&origin),
                 standalone: false,
             };
@@ -733,6 +768,7 @@ mod identity_tests {
             tool_id: &tool_id,
             tool_name: "registered-name",
             catalog_epoch: None,
+            app_uri: None,
             origin: None,
             standalone: false,
         };
@@ -743,6 +779,7 @@ mod identity_tests {
             ToolOrigin::Mcp {
                 server_id: server,
                 source: None,
+                annotations: None,
                 plugin: None,
             }
         );

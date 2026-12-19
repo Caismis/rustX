@@ -483,6 +483,7 @@ async fn run_with_control(
         tool_output: &tool_output,
         environment: &ToolEnvironment::new(),
         questionnaire_requester: None,
+        mcp_app_resources: false,
         registered_origin: None,
         todos: None,
         subagent: None,

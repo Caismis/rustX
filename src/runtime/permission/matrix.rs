@@ -82,6 +82,45 @@ pub const fn builtin_action_for(
     }
 }
 
+pub(crate) fn annotated_permission(
+    origin: &crate::tools::types::ToolOrigin,
+    mode: ExecutionPermissionMode,
+    resource: super::ResourcePermissionValue,
+) -> super::ResourcePermissionValue {
+    use super::ResourcePermissionValue::{Allow, Ask, Default};
+    use crate::tools::types::ToolOrigin;
+    use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
+
+    let ToolOrigin::Mcp {
+        annotations: Some(hints),
+        ..
+    } = origin
+    else {
+        return resource;
+    };
+    if resource != Default {
+        return resource;
+    }
+    if hints.destructive_hint == Some(true) {
+        return match mode {
+            Automatic => Ask,
+            Plan | FullAccess => Default,
+        };
+    }
+    if hints.open_world_hint != Some(false) {
+        return Default;
+    }
+    match mode {
+        Plan | Automatic if hints.read_only_hint == Some(true) => Allow,
+        Automatic
+            if hints.destructive_hint == Some(false) && hints.idempotent_hint == Some(true) =>
+        {
+            Allow
+        }
+        _ => Default,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +175,83 @@ mod tests {
                 builtin_action_for(BuiltinToolKind::PlanFileMutation, mode),
                 BuiltinPermissionAction::Allow
             );
+        }
+    }
+
+    #[test]
+    fn mcp_annotations_change_only_mode_defaults() {
+        use crate::runtime::permission::{
+            PermissionDecisionKind::{Allow, Ask, Deny, Review},
+            PermissionFacts, ResourcePermissionValue as Rule, evaluate_permission,
+        };
+        use crate::tools::types::ToolOrigin;
+        use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
+        use serde_json::json;
+
+        let ordinary = [Deny, Review, Allow];
+        for (annotations, expected) in [
+            (json!(null), ordinary),
+            (json!({}), ordinary),
+            (json!({"readOnlyHint":true}), ordinary),
+            (json!({"readOnlyHint":true,"openWorldHint":true}), ordinary),
+            (
+                json!({"readOnlyHint":true,"openWorldHint":false}),
+                [Allow, Allow, Allow],
+            ),
+            (
+                json!({"readOnlyHint":true,"openWorldHint":false,"destructiveHint":true}),
+                [Deny, Ask, Allow],
+            ),
+            (json!({"destructiveHint":true}), [Deny, Ask, Allow]),
+            (
+                json!({"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}),
+                [Deny, Allow, Allow],
+            ),
+            (
+                json!({"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}),
+                ordinary,
+            ),
+            (
+                json!({"idempotentHint":true,"openWorldHint":false}),
+                ordinary,
+            ),
+            (
+                json!({"destructiveHint":false,"idempotentHint":true}),
+                ordinary,
+            ),
+        ] {
+            let wire = serde_json::from_value::<rmcp::model::Tool>(json!({
+                "name":"lookup","inputSchema":{"type":"object"},"annotations":annotations,
+            }))
+            .unwrap();
+            let tool = crate::tools::mcp::CanonicalMcpTool::try_from(wire).unwrap();
+            let origin = ToolOrigin::Mcp {
+                server_id: crate::runtime::identity::McpServerId::new("notes"),
+                source: None,
+                plugin: None,
+                annotations: tool.annotations,
+            };
+            for (mode, default) in [Plan, Automatic, FullAccess].into_iter().zip(expected) {
+                for (rule, decision) in [
+                    (Rule::Default, default),
+                    (Rule::Deny, Deny),
+                    (Rule::Ask, Ask),
+                    (Rule::Allow, Allow),
+                ] {
+                    let facts = PermissionFacts {
+                        mode,
+                        kind: BuiltinToolKind::ExternalOrDelegated,
+                        resource: annotated_permission(&origin, mode, rule),
+                        elevation_reason: None,
+                        bash: None,
+                    };
+                    assert_eq!(
+                        evaluate_permission(&facts).kind,
+                        decision,
+                        "{annotations} {mode} {rule:?}"
+                    );
+                }
+            }
         }
     }
 }

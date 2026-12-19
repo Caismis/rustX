@@ -2,7 +2,7 @@ import { blockCss } from '../../presentation/agent/blockCss';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ModelRetryItem; see PROVENANCE.md. */
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity';
-import type { ModelRetryChain, ModelRetryEntry } from '../../../../protocol/app-server/v100';
+import type { ModelRetryChain, ModelRetryEntry } from '../../../../protocol/app-server/v101';
 import { modelStepMessageId, retryMessageId } from '../../bindings/model-retry';
 import { retryDeadline } from '../../client/model-retry-timing';
 import { useTranslation } from '../../locale/react';

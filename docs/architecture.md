@@ -4406,7 +4406,7 @@ cannot acquire one.
 **The capability is advertised per request, because that is the granularity
 of the authority.** rmcp populates `_meta` client capabilities (SEP-2575) on
 every request of a `2026-07-28` connection, so rustX declares
-`elicitation { form }` on a `tools/call` exactly when that invocation holds
+`elicitation { form, url }` on a `tools/call` exactly when that invocation holds
 the Questionnaire capability — foreground Agent Loop dispatch and Workflow
 native invocation do; a detached background execution does not. The
 connection handshake itself is untouched (`ClientCapabilities::default()` on
@@ -4449,7 +4449,7 @@ validated**, or its presence **refuses that schema instance**:
 StringSchema   title -> question header, description -> prompt,
                minLength / maxLength     -> Text { min_length, max_length }
                format date|date-time|uri -> Text { format }        validated
-               format email              -> REFUSED (no faithful validator)
+               format email              -> Text { format }
 NumberSchema   minimum / maximum (f64)  -> Number { minimum, maximum }
                                           finite binary64, the identity
                                           translation
@@ -4462,13 +4462,20 @@ enum multi     enum | anyOf,
                minItems / maxItems       -> MultiChoice { options,
                                               min_selected, max_selected,
                                               allow_custom: false }
-URL elicitation                          -> REFUSED (not a questionnaire)
+URL elicitation                          -> SingleChoice { external_url, allow_custom: false }
 ```
 
-`default` is deliberately **not** a constraint: it is an authoring hint, and
-rustX does not pre-fill an answer on a human's behalf, so ignoring it can
-never produce schema-invalid content. That decision is documented rather than
-silent. `maxLength` above rustX's own 4096-scalar answer bound is narrowed to
+Form defaults appear as hints when they fit within the prompt limit. The runtime sends only explicit answers.
+URL prompts show the requesting MCP server and full HTTPS destination.
+The user can open the system browser separately and then choose Completed,
+Decline or Cancel. Each choice resumes the same invocation with the corresponding
+`accept`, `decline` or `cancel` action and no `content`. Closing the questionnaire
+sends `cancel` for URL requests and `decline` for forms. Stopping the attempt
+remains a local cancellation. No client fetches a preview of the destination.
+The pending interaction alone carries the link. Its audit preserves the
+decision options and omits the URL, which may contain one-time state.
+
+`maxLength` above rustX's own 4096-scalar answer bound is narrowed to
 that bound, which is strictly stricter than the server's constraint and
 therefore still schema-valid; a `minLength` above it is impossible to satisfy
 and refuses the schema.
@@ -4482,8 +4489,7 @@ continuation.
 
 Question order is `(input-request key, schema property order)`, both
 deterministic, and answers map back by server-assigned key rather than by
-position. A whole-questionnaire decline, or an unanswered required property,
-becomes the protocol's own `decline` action. Provider unavailability keeps the
+position. A form with an unanswered required property returns `decline`. Provider unavailability keeps the
 existing coordinator contract and is never reported as a human decline.
 
 Two failure classes stay strictly separate, which is what makes the human
@@ -4584,7 +4590,7 @@ original call is never replayed and a second task identity cannot appear.
 connection every request of an invocation declares
 `extensions { io.modelcontextprotocol/tasks }` in its own `_meta`, because
 driving a task needs no human and rustX implements the whole client half.
-`elicitation { form }` is declared *additionally* and *only* when that
+`elicitation { form, url }` is declared *additionally* and *only* when that
 invocation holds the runtime-owned `QuestionnaireRequester`. The two are
 independent: a detached background invocation drives
 `CreateTaskResult -> working -> completed` while advertising no elicitation at
@@ -4632,7 +4638,7 @@ so `src/tools/mcp/mrtr.rs` plans them unchanged: one bounded typed
 Questionnaire through the one crate-private `QuestionnaireRequester`, one
 typed response, one `inputResponses` map. There is no task-specific
 interaction coordinator, no task-specific question vocabulary, and no public
-interaction seam. Sampling, Roots, and URL-mode elicitation stay unsupported
+interaction seam. Sampling and Roots stay unsupported
 for the same ownership reasons.
 
 **`tasks/update` is eventually consistent, and rustX answers a key once.**
@@ -4866,14 +4872,14 @@ carry optional Model-owned reasoning Profile order; selection ordinals and froze
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v100 records first-submission intent
+source state; App Server v101 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v100, the only external product control protocol, and
+console speak App Server v101, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7568,7 +7574,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v100 carries references to Workflow documents.
+App Server v101 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

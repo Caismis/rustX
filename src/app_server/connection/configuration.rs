@@ -643,7 +643,7 @@ impl AppServerConnection {
                         )
                         .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
                         Ok(MethodResult::McpOauth {
-                            result: login.handle(account, action).await,
+                            result: Box::pin(login.handle(account, action)).await,
                         })
                     },
                 )

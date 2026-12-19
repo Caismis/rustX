@@ -433,6 +433,7 @@ mod tests {
         let mcp = definition(ToolOrigin::Mcp {
             server_id: server_id.clone(),
             source: None,
+            annotations: None,
             plugin: None,
         });
         let catalog = AvailableToolCatalog::new(
@@ -550,6 +551,7 @@ mod tests {
             ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
                 server_id: id.clone(),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
             ToolSourceId::ManagedPython(package) => ToolOrigin::ManagedPython {

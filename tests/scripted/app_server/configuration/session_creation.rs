@@ -3681,7 +3681,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         let tools = runtime.runtime_resources().capability().tool_registry().definitions();
         let tool = tools.iter().find(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
+            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace")).unwrap();
         let encoded = serde_json::to_string(tool).unwrap();
         assert!(!encoded.contains(&sentinel));
@@ -3692,7 +3692,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         );
         exported.prepare();
         assert!(exported.header().tools.iter().any(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), plugin: _ }
+            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
                 if server_id.as_str() == "inventory" && source == "workspace")));
 
         std::fs::write(overlay.join(".agents/mcp.toml"), format!(

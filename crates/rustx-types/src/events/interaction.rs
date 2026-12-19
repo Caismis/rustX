@@ -218,14 +218,27 @@ pub enum TextFormat {
     DateTime,
     /// An absolute URI.
     Uri,
+    /// A JSON Schema email address.
+    Email,
 }
+
+#[jsonschema::validator(schema = r#"{"format":"date"}"#, validate_formats = true)]
+struct CalendarDate;
+#[jsonschema::validator(schema = r#"{"format":"date-time"}"#, validate_formats = true)]
+struct DateTimeFormat;
+#[jsonschema::validator(schema = r#"{"format":"uri"}"#, validate_formats = true)]
+struct AbsoluteUri;
+#[jsonschema::validator(schema = r#"{"format":"email"}"#, validate_formats = true)]
+struct EmailAddress;
 
 impl TextFormat {
     fn validate(self, value: &str) -> Result<(), String> {
+        let instance = serde_json::Value::String(value.to_owned());
         let ok = match self {
-            Self::Date => chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok(),
-            Self::DateTime => chrono::DateTime::parse_from_rfc3339(value).is_ok(),
-            Self::Uri => url::Url::parse(value).is_ok(),
+            Self::Date => CalendarDate::is_valid(&instance),
+            Self::DateTime => DateTimeFormat::is_valid(&instance),
+            Self::Uri => AbsoluteUri::is_valid(&instance),
+            Self::Email => EmailAddress::is_valid(&instance),
         };
         if ok {
             Ok(())
@@ -236,6 +249,7 @@ impl TextFormat {
                     Self::Date => "date (YYYY-MM-DD)",
                     Self::DateTime => "RFC 3339 date-time",
                     Self::Uri => "absolute URI",
+                    Self::Email => "email",
                 }
             ))
         }
@@ -726,11 +740,36 @@ pub struct IntegerAnswerSpecification {
     pub maximum: Option<ExactInteger>,
 }
 
+fn validate_external_url(value: &str) -> Result<(), String> {
+    let invalid =
+        || "external link must be an HTTPS URL without credentials or unsafe characters".to_owned();
+    if value.len() > MAX_QUESTION_TEXT_CHARS
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'\\')
+        || !value.starts_with("https://")
+        || value[8..]
+            .split(['/', '?', '#'])
+            .next()
+            .is_none_or(|host| host.is_empty() || host.contains('@'))
+    {
+        return Err(invalid());
+    }
+    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 /// A pick-exactly-one question over declared options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct SingleChoiceSpecification {
+    /// Optional external destination for explicit, user-initiated navigation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
     /// The finite declared options, addressed by index.
     pub options: Vec<OptionSpecification>,
     /// Whether a free-text answer outside the declared options is legal.
@@ -1182,7 +1221,10 @@ fn validate_answer_specification(
             Ok(())
         }
         AnswerSpecification::Boolean => Ok(()),
-        AnswerSpecification::SingleChoice(_) => {
+        AnswerSpecification::SingleChoice(single) => {
+            if let Some(url) = &single.external_url {
+                validate_external_url(url)?;
+            }
             validate_choice_options(specification, keyed, context)
         }
         AnswerSpecification::MultiChoice(multi) => {
@@ -1578,6 +1620,7 @@ mod tests {
                 question: "Which target?".to_owned(),
                 header: "Target".to_owned(),
                 answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                    external_url: None,
                     options: vec![
                         option("Staging", "A safe test environment."),
                         option("Production", "The live environment."),
@@ -1694,6 +1737,7 @@ mod tests {
                 question: "Which channel?".to_owned(),
                 header: "Channel".to_owned(),
                 answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                    external_url: None,
                     options: vec![
                         option("Other", "The other channel."),
                         option("keep", "Keep."),
@@ -2519,6 +2563,7 @@ mod tests {
                 origin: ToolOrigin::Mcp {
                     server_id: crate::runtime::identity::McpServerId::new("github"),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             },

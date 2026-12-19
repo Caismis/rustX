@@ -511,6 +511,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
                 .programmatic_schema(),
         ),
         cad_binding.policy.execution,
+        None,
     );
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
@@ -544,6 +545,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
                 .programmatic_schema(),
         ),
         cad_binding.policy.execution,
+        None,
     );
     let error = coordinator
         .prepare_selected_candidate(&forged, &CancellationSignal::new())

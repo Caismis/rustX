@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import type {CheckpointReadCut,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v100';
+import type {CheckpointReadCut,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v101';
 import {traceAttemptKey,traceStepKey} from '../../protocol/app-server/trace-identity';
 import {beginTraceDetail,refreshTrace,replaceTrace,selectTrace} from '../src/client/trace';
 import {traceRecord,traceTool} from './trace-fixture';

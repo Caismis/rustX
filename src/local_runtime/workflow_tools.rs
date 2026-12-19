@@ -645,6 +645,8 @@ mod tests {
                     description: "Quoted \"description\" and Unicode 界\n".repeat(300),
                     title: Some(format!("Tool {index}")),
                     icons: Vec::new(),
+                    annotations: None,
+                    app_uri: None,
                     input_schema: serde_json::json!({"type": "object"}),
                     output_schema: None,
                 })

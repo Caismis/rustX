@@ -1,4 +1,4 @@
-use super::{HookHandler, HookRule, decode_reply, lifecycle::fingerprint};
+use super::{HookHandler, HookRule, decode_reply, lifecycle::mcp_contract_digest};
 use crate::capabilities::HookBindings;
 use crate::local_runtime::config::CurrentRuntimeConfig;
 use crate::runtime::cancellation::{CancellationSignal, ExecutionCancellation};
@@ -31,7 +31,7 @@ impl McpHook {
         let contract = binding.hook_contract(tool).ok_or(HandlerUnavailable)?;
         let document = config.mcp_servers.get(server).ok_or(HandlerUnavailable)?;
         if rule.workspace || document.client_owned || document.workspace_source {
-            let digest = fingerprint(&contract);
+            let digest = mcp_contract_digest(&contract);
             if !config.hook_grants.iter().any(|g| {
                 Some(&g.workspace) == config.hook_workspace.as_ref()
                     && g.rule_id == rule.id
@@ -48,7 +48,7 @@ impl McpHook {
         })
     }
     pub(super) fn target(&self) -> Value {
-        json!({"transport":self.transport,"contract":fingerprint(&self.contract)})
+        json!({"transport":self.transport,"contract":mcp_contract_digest(&self.contract)})
     }
     pub(super) async fn run(
         self,
@@ -123,5 +123,31 @@ impl McpHook {
             Ok(Err(outcome)) => outcome.into(),
             Err(_) => HookOutcome::OutcomeUnknown.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_hook_grant_ignores_display_metadata_but_tracks_behavior_hints() {
+        // Persisted before behavior hints were part of the canonical tool.
+        let saved_digest = "47248021628b7c8255a02160e69352a68c3137eddb3d3afb6cde27b5e3eaf68b";
+        let digest = |annotations: Value| {
+            let wire = serde_json::from_value::<rmcp::model::Tool>(json!({
+                "name": "lookup", "inputSchema": {"type": "object"}, "annotations": annotations,
+                "_meta": {"ui": {"resourceUri": "ui://lookup/view"}}
+            }))
+            .unwrap();
+            let contract = CanonicalMcpTool::try_from(wire).unwrap();
+            assert_eq!(contract.app_uri.as_deref(), Some("ui://lookup/view"));
+            mcp_contract_digest(&contract)
+        };
+        assert_eq!(digest(json!({"title": "Lookup"})), saved_digest);
+        assert_ne!(
+            digest(json!({"title": "Lookup", "readOnlyHint": true})),
+            saved_digest
+        );
     }
 }

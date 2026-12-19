@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { renderSkills, renderTools } from "../src/commands/presentation.ts";
-import type { PluginProvenance } from "../../protocol/app-server/v100.ts";
+import type { PluginProvenance } from "../../protocol/app-server/v101.ts";
 import { reduce } from "../src/presentation/projection.ts";
 import { renderResourceBanner, displayPath } from "../src/ui/components/resources.ts";
 import { plainText } from "../src/ui/theme.ts";
@@ -44,7 +44,7 @@ describe("loaded resources", () => {
     } };
     const skill = {...state.capabilities.skills![0]!, name: 'cad:check'};
     const tool = {...state.capabilities.tools![0]!, name: 'cad__tools__measure', origin: {mcp: {
-      server_id: 'plugin:cad:tools', plugin: {provenance: plugin, raw_server: 'tools', raw_tool: 'measure'},
+      server_id: 'plugin:cad:tools', annotations: { readOnlyHint: true, openWorldHint: false }, plugin: {provenance: plugin, raw_server: 'tools', raw_tool: 'measure'},
     }}};
     const published = {...state, capabilities: {...state.capabilities, skills: [skill], tools: [tool]},
       resources: {...state.resources, inspection: {...state.resources.inspection!, skills: [
@@ -56,6 +56,7 @@ describe("loaded resources", () => {
       assert.match(body, /Plugin cad · cad 1\.2 · workspace\/cad · client-1/);
     }
     assert.ok(banner(published).includes(tool.name));
+    assert.match(renderTools(published), /Server hints — readOnlyHint=true, openWorldHint=false/);
   });
 
   it("keeps context files in the runtime's own precedence order", () => {

@@ -19,6 +19,41 @@ removes the local grant first and tries to revoke the refresh and access tokens
 when the provider advertises a revocation endpoint on the token endpoint's
 origin. If revocation could not be confirmed, remove access at the provider.
 
+## Additional permissions
+
+If an operation fails with HTTP 403 and a Bearer `insufficient_scope`
+challenge, reopen **Connection settings** in the Console. Under **Account**,
+review the combined list of existing and requested permissions. Choose
+**Account actions → Reauthorize** only if you want to grant that access.
+Leave the client ID blank to keep the same registration. You can enter a
+different public client ID or add scopes. Canceling keeps the existing grant.
+If the requested permissions change during sign-in, reopen the settings
+and review them again. The Server checks the previous issuer, authorization
+and token endpoints and rejects a partial grant. After authorizing, check the remote outcome before deciding
+whether to retry the operation. rustX never resends it automatically.
+
+Only a challenge with valid scope names for the current account token
+creates this suggestion. The Server ignores challenge descriptions and
+metadata URLs. Other HTTP 403 responses do not trigger sign-in or refresh.
+The same recovery applies to calls initiated from the terminal.
+
+## Client registration
+
+An explicit public client ID takes priority. When the authorization server
+advertises `client_id_metadata_document_supported`, rustX uses
+[its public client metadata](https://caismis.github.io/rustX/oauth/client.json)
+as the client ID. Otherwise it uses dynamic registration when advertised.
+If neither is available, supply a public client ID from the provider.
+If the provider advertises token endpoint authentication methods, it must
+include `none` for public clients.
+
+For maintainers, select **GitHub Actions** as the repository's Pages source.
+The OAuth Pages workflow publishes only `pages/` on relevant pushes to
+`main` or manual runs from that branch. Verify the public JSON URL returns
+the exact same `client_id`. The native callback uses the declared loopback
+host and path with a dynamically assigned port. Pages never receives a
+callback, authorization code or token.
+
 ## Browser on another machine
 
 Use an authenticated, encrypted connection to the Console. The Server binds a
@@ -28,8 +63,8 @@ the **entire** address into **Signing in on another device?** and finish sign-in
 Do not send that address to anyone or put it in a ticket. No inbound port,
 public callback service or desktop on the Server is needed.
 
-The Server uses rmcp for discovery, dynamic registration or a public client
-ID, PKCE, issuer validation, code exchange and refresh. The pasted callback
+The Server uses rmcp for discovery, client registration, PKCE, issuer
+validation, code exchange and refresh. The pasted callback
 must match the active connection, grant, flow, exact loopback URI and state.
 Closing the Console connection cancels the pending exchange. Reconnect and
 start again. The Console sees a login URL and status, never the OAuth tokens.

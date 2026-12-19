@@ -47,6 +47,7 @@ fn remote(server: &str, name: &str) -> ToolRegistration {
     tool.definition.origin = ToolOrigin::Mcp {
         server_id: McpServerId::new(server),
         source: None,
+        annotations: None,
         plugin: None,
     };
     tool
@@ -362,6 +363,7 @@ async fn plugin_resolution_keeps_the_raw_tool_and_qualified_server_identity() {
     plugin.definition.origin = ToolOrigin::Mcp {
         server_id: mcp::plugin_registration("cad", "tools"),
         source: None,
+        annotations: None,
         plugin: Some(Box::new(PluginToolOrigin {
             raw_server: "tools".into(),
             raw_tool: "Render-Image".into(),
@@ -526,6 +528,8 @@ async fn only_discovery_includes_output_metadata() {
     let mut prepared = remote("docs", "fetch");
     prepared.definition.output_schema = Some(crate::tools::mcp::CanonicalMcpTool {
         name:"fetch".into(), title:None, icons:vec![], description:"Fetch.".into(),
+        annotations: None,
+        app_uri: None,
         input_schema:json!({"type":"object"}),
         output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}})),
     }.programmatic_schema().into());
@@ -631,5 +635,69 @@ async fn missing_tool_points_to_admitted_tools_and_namespace_discovery() {
             panic!("unexpected match")
         };
         assert!(error.message.contains(hint), "{}", error.message);
+    }
+}
+
+#[test]
+fn mcp_annotations_apply_to_direct_calls_and_code_mode_plan_checks() {
+    use crate::runtime::permission::{
+        ExecutionPermissionMode::{Automatic, Plan},
+        ResourcePermissionSet, ResourcePermissionValue as Rule,
+    };
+    use crate::tools::executor::PreflightOutcome;
+    use crate::tools::types::{McpToolAnnotations, ToolInvocationId};
+    let prepare = |registration: &ToolRegistration, arguments| {
+        let PreflightOutcome::Ready(call) = registration
+            .prepare_fixed(
+                ToolInvocationId::Agent {
+                    call_id: crate::runtime::identity::ToolCallId::new("read-notes"),
+                },
+                &registration.definition,
+                &arguments,
+            )
+            .unwrap()
+        else {
+            panic!("expected valid arguments")
+        };
+        call
+    };
+    let script = prepare(
+        &super::super::registration(),
+        json!({"code":"return await tools.mcp__notes__lookup({})"}),
+    );
+    for (destructive, rule, automatic, admitted) in [
+        (false, Rule::Default, Rule::Allow, true),
+        (true, Rule::Default, Rule::Ask, false),
+        (false, Rule::Deny, Rule::Deny, false),
+        (false, Rule::Ask, Rule::Ask, false),
+        (true, Rule::Allow, Rule::Allow, true),
+    ] {
+        let mut entry =
+            remote("notes", "lookup").with_resource_permissions(ResourcePermissionSet {
+                plan: rule,
+                automatic: rule,
+                full_access: rule,
+            });
+        let ToolOrigin::Mcp { annotations, .. } = &mut entry.definition.origin else {
+            unreachable!()
+        };
+        *annotations = Some(McpToolAnnotations {
+            read_only_hint: Some(true),
+            open_world_hint: Some(false),
+            destructive_hint: Some(destructive),
+            idempotent_hint: None,
+        });
+        let call = prepare(&entry, json!({}));
+        assert_eq!(
+            crate::tools::invocation::resource_permission(&call, None, Automatic),
+            automatic
+        );
+        let result = super::super::inspect(
+            &script,
+            &directory([entry]),
+            Plan,
+            std::path::Path::new("/"),
+        );
+        assert_eq!(result.is_ok(), admitted, "{rule:?} {destructive}");
     }
 }

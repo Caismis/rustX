@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useEffect, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
-import type { NamedAgentProfileDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v100';
+import type { NamedAgentProfileDocument, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v101';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';

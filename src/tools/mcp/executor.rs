@@ -7,8 +7,8 @@ use crate::runtime::identity::{McpServerId, ToolId};
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutor};
 use crate::tools::types::{
-    PluginToolOrigin, ToolDefinition, ToolInvocation, ToolInvocationPolicy, ToolOrigin,
-    ToolReplayPolicy,
+    McpToolAnnotations, PluginToolOrigin, ToolDefinition, ToolInvocation, ToolInvocationPolicy,
+    ToolOrigin, ToolReplayPolicy,
 };
 
 use super::generation::McpRuntimeBinding;
@@ -31,10 +31,16 @@ pub struct CanonicalMcpTool {
     /// Bounded display metadata supplied by the peer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub icons: Vec<super::catalog::McpIcon>,
+    /// Server-declared behavior hints for the selected tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<McpToolAnnotations>,
     /// Canonical JSON schema.
     pub input_schema: serde_json::Value,
     /// The declared schema of the tool's `structuredContent`, when it has one.
     pub output_schema: Option<serde_json::Value>,
+    /// UI resource declared by this tool on its own server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_uri: Option<String>,
 }
 
 impl CanonicalMcpTool {
@@ -59,6 +65,16 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
                 .description
                 .map_or_else(String::new, std::borrow::Cow::into_owned),
             title: super::catalog::display_text(tool.title.as_deref()),
+            annotations: tool
+                .annotations
+                .map(|a| McpToolAnnotations {
+                    read_only_hint: a.read_only_hint,
+                    destructive_hint: a.destructive_hint,
+                    idempotent_hint: a.idempotent_hint,
+                    open_world_hint: a.open_world_hint,
+                })
+                .filter(|a| *a != McpToolAnnotations::default()),
+            app_uri: super::apps::resource_uri(tool.meta.as_ref()),
             icons: super::catalog::display_icons(tool.icons.as_deref()),
             input_schema,
             output_schema: tool
@@ -224,6 +240,10 @@ impl ToolExecutor for McpToolExecutor {
                             tool_id: &invocation.tool_id,
                             tool_name: &invocation.tool_name,
                             catalog_epoch,
+                            app_uri: self
+                                .expected
+                                .as_ref()
+                                .and_then(|tool| tool.app_uri.as_deref()),
                             origin: context.registered_origin,
                             standalone: self.binding.is_none(),
                         },
@@ -271,6 +291,7 @@ pub fn definitions(
                 origin: ToolOrigin::Mcp {
                     server_id: server_id.clone(),
                     source: None,
+                    annotations: tool.annotations,
                     plugin: None,
                 },
             };
@@ -315,6 +336,7 @@ pub(crate) fn definitions_owned(
                 origin: ToolOrigin::Mcp {
                     server_id: server_id.clone(),
                     source: None,
+                    annotations: tool.annotations,
                     plugin: origin.map(|origin| {
                         Box::new(PluginToolOrigin {
                             provenance: origin.provenance.clone(),
@@ -407,6 +429,10 @@ pub fn source_tool_identity(
         &definition.input_schema,
         definition.output_schema.as_deref(),
         definition.execution_policy,
+        match definition.origin {
+            ToolOrigin::Mcp { annotations, .. } => annotations,
+            _ => None,
+        },
     )
 }
 
@@ -422,24 +448,18 @@ pub(crate) fn definitions_owned_for_source(
     definitions_owned(server_id, policy, binding, tools, origin, aliases)
         .into_iter()
         .map(|(mut definition, executor)| {
-            definition.origin = match source {
+            match source {
                 crate::capabilities::ToolSourceId::Mcp(id) => {
-                    let plugin = match &definition.origin {
-                        ToolOrigin::Mcp { plugin, .. } => plugin.clone(),
-                        _ => None,
-                    };
-                    ToolOrigin::Mcp {
-                        server_id: id.clone(),
-                        source: None,
-                        plugin,
+                    if let ToolOrigin::Mcp { server_id, .. } = &mut definition.origin {
+                        server_id.clone_from(id);
                     }
                 }
                 crate::capabilities::ToolSourceId::ManagedPython(package) => {
-                    ToolOrigin::ManagedPython {
+                    definition.origin = ToolOrigin::ManagedPython {
                         package: package.clone(),
-                    }
+                    };
                 }
-            };
+            }
             (definition, executor)
         })
         .collect()

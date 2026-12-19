@@ -188,3 +188,76 @@ test('paged MCP arguments scroll locally without displacing the result', async (
   expect(await output.boundingBox()).toEqual(before);
   await expect(output).toBeInViewport();
 });
+
+test('MCP App stays isolated and can propose a draft only with user consent', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp&app`);
+  const call = page.locator('[data-tool-call-id="flow-lookup"]');
+  await call.locator('[data-disclosure-row]').press('Enter');
+  await expect(call.locator('iframe')).toHaveCount(0);
+  await call.getByRole('button', { name: 'Open app' }).click();
+  const frame = call.frameLocator('iframe').frameLocator('iframe');
+  await expect(frame.locator('output')).toHaveText('rustX 1');
+  expect(await frame.locator('body').evaluate(() => {
+    try { return parent.document.title; } catch { return 'isolated'; }
+  })).toBe('isolated');
+  await expect(call).toContainText('Review the match');
+  await expect(page.locator('textarea:visible').first()).toHaveValue('');
+  await call.getByRole('button', { name: 'Add to draft' }).click();
+  await expect(frame.locator('output')).toHaveText('Draft accepted');
+  await expect(page.locator('textarea:visible').first()).toHaveValue('Review the match');
+  const navigations: string[] = [];
+  await page.route('**/forbidden-navigation', route => {
+    navigations.push(route.request().url());
+    return route.abort();
+  });
+  await frame.locator('body').evaluate(() => { location.href = '/forbidden-navigation'; });
+  await expect(frame.locator('output')).toHaveCount(0);
+  expect(navigations).toEqual([]);
+  await call.getByRole('button', { name: 'Close app' }).click();
+  await expect(call.locator('iframe')).toHaveCount(0);
+  await expect(call).toContainText('Found one document');
+});
+
+for (const preview of ['delayed', 'paged']) {
+  test(`saved MCP App opens after source removal with ${preview} arguments`, async ({ page }) => {
+    await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp&app&removed&preview=${preview}`);
+    const call = page.locator('[data-tool-call-id="flow-lookup"]');
+    await call.locator('[data-disclosure-row]').press('Enter');
+    const input = call.locator('[data-mcp-arguments]');
+    if (preview === 'paged') await expect(input).toContainText('0–65536');
+    else await expect(input.getByRole('status')).toBeVisible();
+    await call.getByRole('button', { name: 'Open app' }).click();
+    const output = call.frameLocator('iframe').frameLocator('iframe').locator('output');
+    await expect(output).toHaveText('rustX 1');
+    if (preview === 'delayed') {
+      await page.evaluate(() => window.chatFlowFixture.releaseArguments());
+      await expect(input).toContainText('rustX');
+      await expect(output).toHaveText('rustX 1');
+    }
+  });
+}
+
+for (const blocked of [true, false]) {
+  test(`MCP App reports an approved link as ${blocked ? 'blocked' : 'opened'}`, async ({ page, context }) => {
+    if (blocked) await page.addInitScript(() => { window.open = () => null; });
+    const url = 'https://docs.example.test/help';
+    await context.route(url, route => route.fulfill({ contentType: 'text/html', body: '<p>Help</p>' }));
+    await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-flow&mcp&app&link`);
+    const call = page.locator('[data-tool-call-id="flow-lookup"]');
+    await call.locator('[data-disclosure-row]').press('Enter');
+    await call.getByRole('button', { name: 'Open app' }).click();
+    const output = call.frameLocator('iframe').frameLocator('iframe').locator('output');
+    const popup = blocked ? undefined : page.waitForEvent('popup');
+    await call.getByRole('button', { name: 'Open link' }).click();
+    if (popup) {
+      const tab = await popup;
+      await expect(tab).toHaveURL(url);
+      expect(await tab.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
+      await expect(output).toHaveText('Opened');
+    } else {
+      await expect(output).toHaveText('Browser could not open the link');
+      await expect(call.getByRole('alert').getByRole('link')).toHaveAttribute('href', url);
+    }
+  });
+}

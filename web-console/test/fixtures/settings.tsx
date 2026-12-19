@@ -8,7 +8,7 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v100';
+import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v101';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -140,6 +140,12 @@ if (variant.has('oauth')) {
     if (request.method !== 'mcp/oauth') throw new Error('Expected OAuth');
     const { id, grant, url, target, action } = request.params;
     const key = JSON.stringify([id, grant, url, target]);
+    if (action.kind === 'status' && connected.has(key)) {
+      return {type:'mcp_oauth', result:{kind:'insufficient_scope', scopes:['notes:read','notes:write']}};
+    }
+    if (action.kind === 'begin' && action.scopes?.length) {
+      return {type:'mcp_oauth',result:{kind:'login',flow:'upgrade',url:'https://signin.example.invalid/authorize?scope='+action.scopes.join('+')}};
+    }
     if (action.kind === 'begin') return {type:'mcp_oauth',result:{kind:'login',flow:'test-flow',url:'https://signin.example.invalid/authorize'}};
     if (action.kind === 'redirect') {
       if (action.redirect !== 'http://127.0.0.1:8123/callback?code=test&state=nonce') return {type:'mcp_oauth',result:{kind:'invalid_redirect'}};

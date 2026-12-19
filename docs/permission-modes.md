@@ -40,6 +40,29 @@ A resource may omit permissions or declare all three mode entries with values
 defaults. Workspace completely shadows Global for the same canonical resource.
 Effective `deny` cannot be overridden by elevation, review, or Full Access.
 
+## MCP tool annotations
+
+The Web Console’s MCP tool cards and the TUI `/tools` command show the server’s
+claims. A server can misstate its behavior. Choose `ask` or `deny` for tools
+whose claims you do not trust. The winning tool or server rule takes precedence
+in each mode. Only `default` uses this table, in order.
+
+| Server hints | Plan | Automatic | Full Access |
+| --- | --- | --- | --- |
+| `destructiveHint: true`, even alongside `readOnlyHint: true` | Elevate | Ask a human | Allow |
+| `readOnlyHint: true` and `openWorldHint: false` | Allow | Allow | Allow |
+| `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false` | Elevate | Allow | Allow |
+| All other combinations, including no hints | Elevate | Auxiliary review | Allow |
+
+Elevate means Plan refuses the call unless the model supplies a reason and a
+human approves it. An omitted `openWorldHint` leaves the tool open to external
+interaction. Hints never select a tool, grant access to a disabled route,
+change Managed Python permissions, or authorize automatic replay.
+
+Code Mode keeps its whole-script checks. Plan applies the table to resolved
+literal calls. An Automatic child requiring human approval needs that approval
+on the outer script, even when the Auxiliary reviewer allowed the script.
+
 ## Elevation
 
 An elevatable tool accepts a root `elevation_reason` alongside its business

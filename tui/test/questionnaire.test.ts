@@ -1404,3 +1404,48 @@ describe("shared numeric answer contract", () => {
     assert.equal(scalarValidationError(integer, "-6"), "Enter a whole number at least -5.");
   });
 });
+
+it("shows the MCP destination as plain text and keeps opening distinct from settlement", () => {
+  const url = "https://signin.example.test/login?state=123";
+  const opened: string[] = [];
+  let dismissals = 0;
+  const view = new QuestionnaireOverlay({
+    interactionId: "external",
+    opener: { command: "browser", launch: async (_, href) => { opened.push(href); return 0; } },
+    requester: MCP_REQUESTER,
+    questionnaire: singleQuestionnaire({
+      header: "External link", question: "Sign in",
+      answer: { type: "single_choice", external_url: url, allow_custom: false,
+        options: [{ label: "Completed", description: "Finished in my browser." }] },
+    }),
+    onSubmit: () => assert.fail("unexpected submission"),
+    onDecline: () => { dismissals++; },
+    onInterrupt: () => assert.fail("unexpected interrupt"),
+  });
+  assert.match(view.popupFooter().join(" "), /open in browser/);
+  assert.ok(view.render(120).map(plainText).join("\n").includes(url));
+  view.setBodyHeight(3);
+  view.render(24);
+  view.handleInput("o");
+  assert.deepEqual(opened, []);
+  view.setBodyHeight(4);
+  const wide = view.render(120).map(plainText).join("\n");
+  assert.ok(wide.includes("Sign in"), wide);
+  view.handleInput("\u001b[6~");
+  assert.ok(view.render(120).map(plainText).join("").includes(url));
+  view.handleInput("\u001b[5~");
+  const compact = view.render(24).map(plainText).join("\n");
+  assert.ok(compact.includes("Sign in"), compact);
+  assert.ok(compact.includes("signin.example.test"), compact);
+  view.handleInput("\u001b[6~");
+  assert.ok(view.render(24).map(plainText).join("").includes("https://signin"));
+  view.handleInput("\u001b[6~");
+  assert.ok(view.render(24).map(plainText).join("").includes("state=123"));
+  view.handleInput("o");
+  assert.deepEqual(opened, [url]);
+  assert.equal(dismissals, 0);
+  view.handleInput("\u001b");
+  assert.equal(dismissals, 1);
+  assert.match(scalarValidationError({ type: "text", format: "email" }, "bad@@example.org")!, /email/);
+  assert.equal(scalarValidationError({ type: "text", format: "email" }, "a+b@example.org"), undefined);
+});

@@ -132,6 +132,7 @@
 #[doc(hidden)]
 pub mod fixture;
 
+mod apps;
 pub mod catalog;
 pub(crate) mod catalog_store;
 mod connect;
@@ -676,7 +677,7 @@ impl McpRuntimeBinding {
             .raw_call(
                 (&expected.name, Some(epoch)),
                 None,
-                arguments,
+                &arguments,
                 &context,
                 transport.generation(),
                 started,

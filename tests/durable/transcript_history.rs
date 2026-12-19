@@ -216,6 +216,7 @@ fn requested_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope
                         question: "Which environment?".to_owned(),
                         header: "Environment".to_owned(),
                         answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                            external_url: None,
                             options: vec![
                                 OptionSpecification {
                                     label: "staging".to_owned(),

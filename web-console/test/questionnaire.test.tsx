@@ -1,6 +1,7 @@
-import { afterEach, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v100';
+import { afterEach, expect, it, vi } from 'vitest';
+import { localeController } from '../src/locale/controller';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { ForegroundToolExecution, QuestionSpecification, QuestionnaireSubmission } from '../../protocol/app-server/v101';
 import { Questionnaire } from '../src/app/agent/Questionnaire';
 import { askUserRow } from '../src/bindings/ask-user';
 import { QuestionRow } from '../src/presentation/agent/QuestionRow';
@@ -192,15 +193,78 @@ it('the question row summarizes the verdict and expands to the read-only record'
 
 it('ask_user_question interaction audits are told by the call row, while other questionnaires keep their audit', async () => {
   const s = snapshot();
-  const questionnaire = { questions: [{ header: 'Direction', question: 'Which direction?', answer: { type: 'single_choice' as const, allow_custom: true, options: [{ label: 'Keep', description: 'Keep it.' }, { label: 'Drop', description: 'Drop it.' }] } }] };
+  const questionnaire = { questions: [{ header: 'Direction', question: '[Which direction?](https://example.test/)', answer: { type: 'single_choice' as const, allow_custom: true, options: [{ label: 'Keep', description: 'Keep it.' }, { label: 'Drop', description: 'Drop it.' }] } }] };
   const requested = (interaction_id: string, tool_id: string) => ({ type: 'interaction_requested' as const, event_id: `${interaction_id}-requested`, timestamp: '2026-10-06T00:00:00Z', attempt_id: 'a', turn_id: 't', interaction_id,
-    subject: { type: 'questionnaire' as const, invocation_id: { caller: 'agent' as const, call_id: `${interaction_id}-call` }, requester: { tool_id, tool_name: tool_id, origin: 'builtin' as const }, questionnaire } });
+    subject: { type: 'questionnaire' as const, invocation_id: { caller: 'agent' as const, call_id: `${interaction_id}-call` }, requester: { tool_id, tool_name: tool_id, origin: interaction_id === 'ask' ? 'builtin' as const : { mcp: { server_id: 'calendar' } } }, questionnaire } });
   const settled = (interaction_id: string) => ({ type: 'interaction_settled' as const, event_id: `${interaction_id}-settled`, timestamp: '2026-10-06T00:00:01Z', attempt_id: 'a', turn_id: 't', interaction_id, settlement: { type: 'questionnaire_declined' as const } });
   s.transcript = { entries: [requested('ask', 'tool-ask-user'), settled('ask'), requested('elicit', 'mcp-elicitation'), settled('elicit')].map((item, index) => ({ cursor: String(index + 1), item })) } as typeof s.transcript;
   const ui = render(<AgentTranscript snapshot={s}/>);
   expect(ui.container.querySelectorAll('[data-interaction-audit]')).toHaveLength(1);
   fireEvent.click(ui.getByRole('button', { name: /Question · mcp-elicitation/ }));
-  expect(ui.getByText('Which direction?')).toBeTruthy();
+  expect(ui.getByText('[Which direction?](https://example.test/)')).toBeTruthy();
+  expect(ui.queryByRole('link')).toBeNull();
   expect(ui.container.textContent).not.toContain('interaction_requested');
   expect(ui.container.textContent).not.toContain('tool-ask-user');
+});
+
+it('opens an MCP destination only on request and waits for a separate answer', () => {
+  const url = 'https://example.test/login?state=123';
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  const onSubmit = vi.fn();
+  try {
+    render(<Questionnaire mcpServer="calendar" questions={[{ header: 'External link', question: 'Sign in', answer: {
+      type: 'single_choice', external_url: url, allow_custom: false, options: ['Completed', 'Decline', 'Cancel'].map(label => ({ label, description: '' })),
+    } }]} disabled={false} onSubmit={onSubmit} onDecline={vi.fn()}/>);
+    expect(screen.getByText(/MCP · calendar/)).toBeTruthy();
+    expect(screen.getByText(url)).toBeTruthy();
+    act(() => localeController.setLocale('zh'));
+    expect(screen.getByText(/MCP · calendar · 外部链接/)).toBeTruthy();
+    for (const name of ['已完成', '拒绝', '取消']) expect(screen.getByRole('radio', { name })).toBeTruthy();
+    expect(screen.getByText('请求服务器取消此操作。')).toBeTruthy();
+    act(() => localeController.setLocale('en'));
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(primary('Open in browser'));
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio', { name: 'Completed' }));
+    fireEvent.click(primary('Submit'));
+    expect(onSubmit).toHaveBeenCalledWith({ answers: [{ question_index: 0, answer: { type: 'option', value: { option_index: 0 } } }] });
+  } finally { open.mockRestore(); act(() => localeController.setLocale('en')); }
+});
+
+it.each([['Decline', 1], ['Cancel', 2]] as const)('selects focused %s on Enter and waits for Submit', (name, option_index) => {
+  const onSubmit = vi.fn();
+  const onDecline = vi.fn();
+  render(<Questionnaire mcpServer="calendar" questions={[{ header: 'External link', question: 'Sign in', answer: {
+    type: 'single_choice', external_url: 'https://example.test/login', allow_custom: false,
+    options: ['Completed', 'Decline', 'Cancel'].map(label => ({ label, description: '' })),
+  } }]} disabled={false} onSubmit={onSubmit} onDecline={onDecline}/>);
+  fireEvent.click(screen.getByRole('radio', { name: 'Completed' }));
+  const option = screen.getByRole('radio', { name });
+  option.focus();
+  fireEvent.keyDown(option, { key: 'Enter' });
+  expect(option.getAttribute('aria-checked')).toBe('true');
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.click(primary('Submit'));
+  expect(onSubmit).toHaveBeenCalledWith({ answers: [{ question_index: 0, answer: { type: 'option', value: { option_index } } }] });
+  fireEvent.click(primary('Dismiss all questions'));
+  expect(onDecline).toHaveBeenCalledTimes(1);
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+});
+
+it('keeps invalid email drafts editable', () => {
+  const result = flow([{ header: 'Email', question: 'Email?', answer: { type: 'text', format: 'email' } }]);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a@@example.test' } });
+  fireEvent.click(primary('Submit'));
+  expect(result.submitted).toBeUndefined();
+  expect(screen.getByRole('status').textContent).toContain('valid email');
+});
+
+it('keeps unsafe destinations inert and server suggestions unselected', () => {
+  render(<Questionnaire mcpServer="calendar" questions={[{ header: 'Sign in', question: 'Sign in?', answer: {
+    type: 'single_choice', external_url: 'javascript:alert(1)', allow_custom: false,
+    options: [{ label: 'Completed (Recommended)', description: 'Finished.' }],
+  } }]} disabled={false} onSubmit={vi.fn()} onDecline={vi.fn()}/>);
+  expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
+  expect(primary('Submit').disabled).toBe(true);
 });

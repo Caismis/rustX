@@ -285,6 +285,13 @@ for (const width of [1440,390]) test(`MCP authentication and remote sign-in at $
   await expect(account).toHaveCount(0);
   await expect(button('Connect and authorize')).toHaveCount(0);
   await url.fill('https://docs.example.org/mcp');
+  await expect(surface.getByText('notes:read notes:write')).toBeVisible();
+  await expect(button('Cancel sign-in')).toHaveCount(0);
+  await account.click();
+  await page.getByRole('menuitem',{name:'Reauthorize'}).click();
+  await expect(surface.getByRole('link',{name:'Open sign-in page'})).toHaveAttribute('href','https://signin.example.invalid/authorize?scope=notes:read+notes:write');
+  await button('Cancel sign-in').click();
+  await expect(surface.getByText('notes:read notes:write')).toBeVisible();
   await account.click();
   await page.getByRole('menuitem',{name:'Disconnect'}).click();
   await button('Connect and authorize').click();

@@ -47,6 +47,7 @@ fn declaration(schema: &Value) -> ToolDefinition {
         origin: ToolOrigin::Mcp {
             server_id: McpServerId::new("remote"),
             source: None,
+            annotations: None,
             plugin: None,
         },
     }

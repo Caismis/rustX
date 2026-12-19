@@ -51,7 +51,7 @@
 //! StringSchema   type, title(header), description(prompt),
 //!                minLength / maxLength      -> Text { min_length, max_length }
 //!                format date|date-time|uri  -> Text { format }
-//!                format email               -> REFUSED (no faithful validator)
+//!                format email               -> Text { format }
 //! NumberSchema   minimum / maximum (f64)   -> Number { minimum, maximum }
 //!                                               as finite binary64, the
 //!                                               identity translation
@@ -67,10 +67,7 @@
 //!                                                allow_custom: false }
 //! ```
 //!
-//! `default` is deliberately **not** a constraint: it is an authoring hint,
-//! and rustX does not pre-fill an answer on a human's behalf, so ignoring it
-//! can never produce schema-invalid content. That decision is documented
-//! rather than silent.
+//! Display defaults as hints. Only explicit answers enter the continuation.
 //!
 //! A `title` becomes the question's tab header and a `description` is shown
 //! with the prompt, so nothing the server wrote is thrown away unseen.
@@ -86,8 +83,7 @@
 //! - **Roots** would expose host/workspace authority through a deprecated MCP
 //!   surface that duplicates rustX's explicit Workspace ownership.
 //!
-//! URL-mode elicitation is likewise refused — it directs a human to an
-//! external site, which is not a bounded rustX Questionnaire.
+//! URL mode asks for a decision after a separate user-initiated browser visit.
 //!
 //! A round whose requests mix supported and unsupported kinds fails **before**
 //! anything is published, so a user is never shown half a prompt that is about
@@ -156,6 +152,7 @@ impl McpContinuation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PropertyValues {
+    Url,
     Text,
     Number,
     Integer,
@@ -210,9 +207,8 @@ impl ElicitationPlan {
     /// sent gets exactly one `ElicitResult`, because a server that asked N
     /// questions must be answered for all N or none of them is meaningful.
     ///
-    /// - an explicit human **decline** answers every request with the
-    ///   protocol's own `decline` action — the MCP-defined "the user refused
-    ///   to provide this, continue anyway";
+    /// - dismissal cancels URL requests and declines forms. Explicit URL
+    ///   decisions are submitted as options, including an explicit decline;
     /// - a request whose required properties were all answered is `accept`
     ///   with schema-conforming `content`;
     /// - a request with an unanswered required property is `decline`: rustX
@@ -234,6 +230,12 @@ impl ElicitationPlan {
         let mut content: Vec<serde_json::Map<String, serde_json::Value>> =
             vec![serde_json::Map::new(); self.requests.len()];
         let mut answered: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.requests.len()];
+        let mut actions = vec![None; self.requests.len()];
+        for slot in &self.slots {
+            if slot.values == PropertyValues::Url {
+                actions[slot.request_index] = Some(ElicitationAction::Cancel);
+            }
+        }
         if let Some(submission) = submission {
             for entry in &submission.answers {
                 let slot = self.slots.get(entry.question_index).ok_or_else(|| {
@@ -242,6 +244,18 @@ impl ElicitationPlan {
                         entry.question_index
                     )
                 })?;
+                if slot.values == PropertyValues::Url {
+                    let QuestionnaireAnswer::Option(option) = &entry.answer else {
+                        return Err("invalid external link response".to_owned());
+                    };
+                    actions[slot.request_index] = Some(match option.option_index {
+                        0 => ElicitationAction::Accept,
+                        1 => ElicitationAction::Decline,
+                        2 => ElicitationAction::Cancel,
+                        _ => return Err("unknown external link action".to_owned()),
+                    });
+                    continue;
+                }
                 let value = slot.value_of(credentials, &entry.answer)?;
                 content[slot.request_index].insert(slot.property.clone(), value);
                 answered[slot.request_index].insert(entry.question_index);
@@ -252,7 +266,9 @@ impl ElicitationPlan {
             let missing_required = self.slots.iter().enumerate().any(|(question, slot)| {
                 slot.request_index == index && slot.required && !answered[index].contains(&question)
             });
-            let result = if submission.is_none() || missing_required || content[index].is_empty() {
+            let result = if let Some(action) = actions[index].take() {
+                ElicitResult::new(action)
+            } else if submission.is_none() || missing_required || content[index].is_empty() {
                 ElicitResult::new(ElicitationAction::Decline)
             } else {
                 ElicitResult::new(ElicitationAction::Accept)
@@ -345,6 +361,31 @@ struct TranslatedProperty {
     description: Option<String>,
 }
 
+fn url_question(message: &str, url: &str) -> QuestionSpecification {
+    let options = [
+        ("Completed", "I finished the requested step in my browser."),
+        ("Decline", "Continue without completing this step."),
+        ("Cancel", "Ask the server to cancel the operation."),
+    ]
+    .into_iter()
+    .map(|(label, description)| OptionSpecification {
+        label: label.to_owned(),
+        description: description.to_owned(),
+        preview: None,
+    })
+    .collect();
+    QuestionSpecification {
+        id: None,
+        header: "External link".to_owned(),
+        question: message.to_owned(),
+        answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+            external_url: Some(url.to_owned()),
+            options,
+            allow_custom: false,
+        }),
+    }
+}
+
 /// Validates and translates one round's `inputRequests`.
 ///
 /// Returns `Ok(None)` when the round carries no input requests at all — a
@@ -385,54 +426,49 @@ pub(super) fn plan_round(
             encoded.len()
         )));
     }
-    let mut forms = Vec::with_capacity(requests.len());
-    for (key, request) in requests {
+    let qualify = requests.len() > 1;
+    let mut questions = Vec::new();
+    let mut slots = Vec::new();
+    let mut plans = Vec::with_capacity(requests.len());
+    for (request_index, (key, request)) in requests.iter().enumerate() {
         let diagnostic_key = credentials.redact(key);
-        match request {
+        plans.push(RequestPlan { key: key.clone() });
+        let (message, schema) = match request {
             InputRequest::Elicitation(elicit) => match &elicit.params {
                 ElicitRequestParams::FormElicitationParams {
                     message,
                     requested_schema,
                     ..
-                } => forms.push((key.clone(), message.clone(), requested_schema.clone())),
-                ElicitRequestParams::UrlElicitationParams { .. } => {
-                    return Err(McpMrtrUnsupported::new(format!(
-                        "MCP url-mode elicitation ({diagnostic_key:?}) is unsupported: rustX serves only \
-                         bounded in-band form elicitation"
-                    )));
+                } => (message, requested_schema),
+                ElicitRequestParams::UrlElicitationParams { message, url, .. } => {
+                    if credentials.redact(url) != *url {
+                        return Err(McpMrtrUnsupported::new(
+                            "MCP external link contains protected credentials",
+                        ));
+                    }
+                    questions.push(url_question(&credentials.redact(message), url));
+                    slots.push(PropertySlot {
+                        request_index,
+                        property: String::new(),
+                        required: false,
+                        values: PropertyValues::Url,
+                    });
+                    continue;
                 }
-                _ => {
-                    return Err(McpMrtrUnsupported::new(format!(
-                        "MCP elicitation request {diagnostic_key:?} uses an unsupported mode"
-                    )));
-                }
+                _ => return Err(McpMrtrUnsupported::new("unsupported MCP elicitation mode")),
             },
             InputRequest::CreateMessage(_) => {
                 return Err(McpMrtrUnsupported::new(format!(
-                    "MCP sampling (input request {diagnostic_key:?}) is unsupported: an MCP server may not \
-                     initiate rustX model execution"
+                    "MCP sampling (input request {diagnostic_key:?}) is unsupported: an MCP server may not initiate rustX model execution"
                 )));
             }
             InputRequest::ListRoots(_) => {
                 return Err(McpMrtrUnsupported::new(format!(
-                    "MCP roots (input request {diagnostic_key:?}) is unsupported: rustX exposes workspace \
-                     authority only through its own Workspace contract"
+                    "MCP roots (input request {diagnostic_key:?}) is unsupported: rustX exposes workspace authority only through its own Workspace contract"
                 )));
             }
-            _ => {
-                return Err(McpMrtrUnsupported::new(format!(
-                    "MCP input request {diagnostic_key:?} uses an unknown request kind"
-                )));
-            }
-        }
-    }
-    let qualify = forms.len() > 1;
-    let mut questions = Vec::new();
-    let mut slots = Vec::new();
-    let mut plans = Vec::with_capacity(forms.len());
-    for (request_index, (key, message, schema)) in forms.iter().enumerate() {
-        let diagnostic_key = credentials.redact(key);
-        plans.push(RequestPlan { key: key.clone() });
+            _ => return Err(McpMrtrUnsupported::new("unknown MCP input request kind")),
+        };
         let required: BTreeSet<&str> = schema
             .required
             .as_deref()
@@ -441,6 +477,14 @@ pub(super) fn plan_round(
             .map(String::as_str)
             .collect();
         let properties = ordered_properties(schema);
+        if required
+            .iter()
+            .any(|name| !schema.properties.contains_key(*name))
+        {
+            return Err(McpMrtrUnsupported::new(
+                "MCP required field is missing from properties",
+            ));
+        }
         if properties.is_empty() {
             return Err(McpMrtrUnsupported::new(format!(
                 "MCP elicitation request {diagnostic_key:?} declares no properties to ask about"
@@ -450,7 +494,7 @@ pub(super) fn plan_round(
         for (property, definition) in properties {
             let diagnostic_property = credentials.redact(property);
             let translated = translate_property(credentials, key, property, definition)?;
-            let question = question_text(
+            let mut question = question_text(
                 message,
                 key,
                 property,
@@ -458,6 +502,17 @@ pub(super) fn plan_round(
                 qualify,
                 single_property,
             );
+            if let Some(mut default) = serde_json::to_value(definition)
+                .ok()
+                .and_then(|mut schema| schema.get_mut("default").map(serde_json::Value::take))
+                .filter(|value| !value.is_null())
+            {
+                super::diagnostics::peer_json(&mut default, credentials);
+                let hint = format!("\nDefault: {default}");
+                if question.chars().count() + hint.chars().count() <= MAX_QUESTION_TEXT_CHARS {
+                    question.push_str(&hint);
+                }
+            }
             if question.chars().count() > MAX_QUESTION_TEXT_CHARS {
                 return Err(McpMrtrUnsupported::new(format!(
                     "MCP elicitation request {diagnostic_key:?} property {diagnostic_property:?} produces a prompt \
@@ -606,11 +661,7 @@ fn translate_property(
                 Some(StringFormat::Date) => Some(TextFormat::Date),
                 Some(StringFormat::DateTime) => Some(TextFormat::DateTime),
                 Some(StringFormat::Uri) => Some(TextFormat::Uri),
-                Some(StringFormat::Email) => {
-                    return Err(unsupported(
-                        "rustX cannot faithfully validate the \"email\" string format",
-                    ));
-                }
+                Some(StringFormat::Email) => Some(TextFormat::Email),
                 Some(_) => {
                     return Err(unsupported("it declares an unknown string format"));
                 }
@@ -842,6 +893,7 @@ fn translate_enum(
         })
     } else {
         AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+            external_url: None,
             options,
             allow_custom: false,
         })
@@ -999,7 +1051,7 @@ mod tests {
         };
         let input = requests(serde_json::json!({
             (secret): elicitation("Tell me", &serde_json::json!({
-                "type":"object", "properties":{(secret):{"type":"string","format":"email"}}
+                "type":"object", "properties":{(secret):{"type":"string","minLength":4097}}
             }))
         }));
         let error = plan_round(&credentials, Some(&input))
@@ -1010,7 +1062,7 @@ mod tests {
             "peer values escaped before redaction: {error}"
         );
         assert!(error.contains("<redacted>"));
-        assert!(error.contains("cannot faithfully validate the \"email\" string format"));
+        assert!(error.contains("minLength is 4097"));
         let input = requests(serde_json::json!({
             "ask": elicitation("Tell me", &serde_json::json!({
                 "type":"object", "properties":{"pick":{"type":"string","enum":[secret,secret]}}
@@ -1034,6 +1086,81 @@ mod tests {
         assert!(
             error.contains("111 input requests"),
             "native count was redacted: {error}"
+        );
+    }
+
+    #[test]
+    fn external_decisions_round_trip_without_content_alongside_forms() {
+        let credentials = crate::credentials::SourceCredentials::default();
+        let round = |url: &str| {
+            requests(serde_json::json!({
+                "a": {"method":"elicitation/create","params":{"mode":"url","url":url,"message":"Sign in"}},
+                "b": elicitation("Channel?", &enum_schema()),
+            }))
+        };
+        let plan = plan_round(
+            &credentials,
+            Some(&round("https://example.org/login?state=1")),
+        )
+        .unwrap()
+        .unwrap();
+        for (option, action) in ["accept", "decline", "cancel"].iter().enumerate() {
+            let responses =
+                accepted(&plan, &submitted(vec![single(0, option), single(1, 1)])).unwrap();
+            assert_eq!(responses["a"], serde_json::json!({"action":action}));
+            assert_eq!(
+                responses["b"],
+                serde_json::json!({"action":"accept","content":{"channel":"beta"}})
+            );
+        }
+        let declined = accepted(&plan, &QuestionnaireResponse::Declined).unwrap();
+        assert_eq!(declined["a"], serde_json::json!({"action":"cancel"}));
+        assert_eq!(declined["b"], serde_json::json!({"action":"decline"}));
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://user:secret@evil.test",
+            "https://good.test\\@evil.test",
+            "https://good.test/\n",
+        ] {
+            assert!(
+                plan_round(&credentials, Some(&round(url))).is_err(),
+                "{url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_default_leaves_the_form_unchanged() {
+        let mut schema = serde_json::json!({
+            "type":"object","properties":{"choice":{"type":"string"}}
+        });
+        let plain = plan_of(&schema);
+        schema["properties"]["choice"]["default"] =
+            serde_json::json!("\"".repeat(MAX_QUESTION_TEXT_CHARS));
+        assert_eq!(plan_of(&schema), plain);
+    }
+
+    #[test]
+    fn defaults_are_visible_but_never_satisfy_missing_required_answers() {
+        let plan = plan_of(&serde_json::json!({
+            "type":"object","properties":{"choice":{"type":"boolean","default":false}},
+            "required":["choice"]
+        }));
+        assert!(
+            plan.questionnaire().questions[0]
+                .question
+                .contains("Default: false")
+        );
+        assert_eq!(
+            accepted(&plan, &submitted(vec![])).unwrap()["ask"],
+            serde_json::json!({"action":"decline"})
+        );
+        assert!(
+            refusal(&serde_json::json!({
+                "type":"object","properties":{"choice":{"type":"boolean"}},"required":["other"]
+            }))
+            .contains("required")
         );
     }
 
@@ -1676,14 +1803,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_unvalidatable_string_format_is_refused() {
-        let error = refusal(&serde_json::json!({
-            "type": "object",
-            "properties": {"contact": {"type": "string", "format": "email"}},
-        }));
-        assert!(error.contains("email"), "{error}");
-
+    fn string_formats_are_enforced_before_continuation() {
         for (format, valid, invalid) in [
+            ("email", "a+b@example.test", "a@@example.test"),
             ("date", "2026-09-09", "09/09/2026"),
             ("date-time", "2026-09-09T10:11:12Z", "yesterday"),
             ("uri", "https://example.test/x", "not a uri"),

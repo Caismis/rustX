@@ -1,5 +1,7 @@
+import { McpApp } from './McpApp';
+import { appMime } from './mcp-app-bridge';
 import { createContext, useMemo, type ReactNode } from 'react';
-import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v100';
+import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v101';
 import { useTranslation } from '../../locale/react';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -39,7 +41,8 @@ function Arguments({ raw, label }: { raw: string; label: string }) {
   return <Value value={value} label={label}/>;
 }
 
-export function McpCall({ server, name, raw, argumentView, result, status, progress }: McpIdentity & {
+export function McpCall({ server, name, raw, argumentView, result, status, progress }: {
+  server?: string; name: string;
   raw: string; argumentView?: ReactNode; result?: ToolExecutionResult; status: string; progress?: ToolProgress | null;
 }) {
   const tx = useTranslation();
@@ -50,7 +53,7 @@ export function McpCall({ server, name, raw, argumentView, result, status, progr
   const progressText = [progress?.message, units].filter(value => value != null && value !== '').join(' · ');
   return <div data-mcp-call className={`${blockCss.result} ${blockCss.detail} rounded-lg border bg-card divide-y`}>
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 px-3 py-2">
-      <dt className="text-muted-foreground">{tx('tools:mcp.server')}</dt><dd className="m-0 font-mono wrap-anywhere">{server}</dd>
+      {server && <><dt className="text-muted-foreground">{tx('tools:mcp.server')}</dt><dd className="m-0 font-mono wrap-anywhere">{server}</dd></>}
       <dt className="text-muted-foreground">{tx('tools:mcp.tool')}</dt><dd className="m-0 font-mono wrap-anywhere">{name}</dd>
     </dl>
     <section className="p-3">
@@ -59,6 +62,8 @@ export function McpCall({ server, name, raw, argumentView, result, status, progr
         {argumentView ?? <Arguments raw={raw} label={input}/>}
       </div>
     </section>
+    {result?.artifacts?.filter(file => file.mime_type === appMime).map(file =>
+      <McpApp key={file.artifact_id} id={file.artifact_id} name={name}/>)}
     {progressText && <p className="m-0 p-3 wrap-anywhere" role="status">{progressText}</p>}
     {result && <section className="p-3">
       <h4 className="m-0 mb-1 font-medium text-muted-foreground">{output}</h4>

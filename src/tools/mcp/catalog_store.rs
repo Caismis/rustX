@@ -488,6 +488,8 @@ mod tests {
             description: "x".repeat(16 * 1024),
             title: None,
             icons: Vec::new(),
+            annotations: None,
+            app_uri: None,
             input_schema: serde_json::json!({"type":"object","properties":{"key":{"const":i}}}),
             output_schema: None,
         };
@@ -510,6 +512,12 @@ mod tests {
         let mut changed = declaration(512);
         changed.input_schema = serde_json::json!({"type":"string"});
         assert!(!catalog.validates(&changed).unwrap());
+        let mut annotated = declaration(2);
+        annotated.annotations = Some(crate::tools::types::McpToolAnnotations {
+            read_only_hint: Some(true),
+            ..Default::default()
+        });
+        assert!(!catalog.validates(&annotated).unwrap());
         assert!(!catalog.validates(&declaration(1025)).unwrap());
         let mut index = super::super::tool_index::ToolIndex::new().unwrap();
         for i in 0..8 {
@@ -539,6 +547,8 @@ mod tests {
             description: "界".repeat(9000),
             title: None,
             icons: Vec::new(),
+            annotations: None,
+            app_uri: None,
             input_schema: serde_json::json!({"type":"object", "properties": {"x": {"const": i}}}),
             output_schema: Some(serde_json::json!({"type":"object"})),
         }).collect();
@@ -625,6 +635,8 @@ mod tests {
             description: "echo fixture-token".into(),
             title: None,
             icons: Vec::new(),
+            annotations: None,
+            app_uri: None,
             input_schema: serde_json::json!({
                 "type": "object", "properties": {"fixture-token": {"const": "fixture-token"}}
             }),

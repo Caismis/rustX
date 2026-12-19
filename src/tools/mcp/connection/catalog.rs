@@ -326,7 +326,8 @@ impl McpConnection {
                 "MCP transport became unavailable after catalog discovery: {reason}"
             )));
         }
-        let validated = transport.runtime().change_epoch() == epoch && tools.validates(expected)?;
+        let validated = transport.runtime().change_epoch() == epoch
+            && context.validate_contract(&tools, expected)?;
         if !validated {
             return Err(McpError::Discovery(format!(
                 "MCP tool '{}' differs from the current live catalog; the frozen invocation cannot dispatch",

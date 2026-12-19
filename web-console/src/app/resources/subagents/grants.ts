@@ -1,5 +1,5 @@
 import { setExposure, toggleSource } from '../shared/sourcePolicy';
-import type { NamedAgentProfileDocument as Profile, SourcePolicyDocument as Policy, SourceScope } from '../../../../../protocol/app-server/v100';
+import type { NamedAgentProfileDocument as Profile, SourcePolicyDocument as Policy, SourceScope } from '../../../../../protocol/app-server/v101';
 
 export const groups = ['native', 'mcp', 'skills', 'hooks', 'plugins'] as const;
 export type Rule = Policy['exposure'] | boolean;

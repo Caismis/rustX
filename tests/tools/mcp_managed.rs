@@ -345,6 +345,7 @@ async fn one_folder_serves_multiple_tools_through_one_server_identity() {
             ToolOrigin::Mcp {
                 server_id: python_server_id("calc"),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
             "managed Python tools carry generic MCP provenance"
@@ -1240,6 +1241,7 @@ def greet(name: str) -> str:
         ToolOrigin::Mcp {
             server_id: server.server_id.clone(),
             source: None,
+            annotations: None,
             plugin: None,
         },
         "the managed tool keeps canonical generic MCP provenance"

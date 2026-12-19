@@ -63,6 +63,16 @@ pub(crate) fn fingerprint(value: &impl serde::Serialize) -> String {
     )
 }
 
+pub(crate) fn mcp_contract_digest(tool: &crate::tools::mcp::CanonicalMcpTool) -> String {
+    if tool.app_uri.is_none() {
+        return fingerprint(tool);
+    }
+    fingerprint(&crate::tools::mcp::CanonicalMcpTool {
+        app_uri: None,
+        ..tool.clone()
+    })
+}
+
 pub(crate) fn scoped_id(rule: &HookRule) -> String {
     format!(
         "{}:{}",

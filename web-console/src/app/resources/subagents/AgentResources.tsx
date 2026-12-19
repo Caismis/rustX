@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BookOpenIcon, ChevronRightIcon, PackageIcon, PlusIcon, TerminalIcon, WaypointsIcon, WebhookIcon, XIcon } from 'lucide-react';
-import type { NamedAgentProfileDocument as Profile, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v100';
+import type { NamedAgentProfileDocument as Profile, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v101';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';

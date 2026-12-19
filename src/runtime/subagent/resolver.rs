@@ -1288,8 +1288,16 @@ fn frame_tool_definition(hasher: &mut Sha256, prefix: &str, definition: &ToolDef
         crate::tools::types::ToolOrigin::Mcp {
             server_id,
             source,
+            annotations,
             plugin,
         } => {
+            if let Some(hints) = annotations {
+                field(
+                    hasher,
+                    &key("origin_annotations"),
+                    &serde_json::json!(hints).to_string(),
+                );
+            }
             field(
                 hasher,
                 &key("origin"),
@@ -1552,6 +1560,7 @@ mod tests {
                 ToolSourceId::Mcp(id) => ToolOrigin::Mcp {
                     server_id: id.clone(),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
                 ToolSourceId::ManagedPython(package) => ToolOrigin::ManagedPython {
@@ -1616,6 +1625,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: McpServerId::new("github"),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             ),
@@ -1759,6 +1769,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: github.clone(),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             )),
@@ -1898,6 +1909,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: McpServerId::new("github"),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
         );
@@ -1923,6 +1935,7 @@ mod tests {
                 ToolOrigin::Mcp {
                     server_id: McpServerId::new("github"),
                     source: None,
+                    annotations: None,
                     plugin: None,
                 },
             ),
@@ -2600,6 +2613,7 @@ mod tests {
             origin: ToolOrigin::Mcp {
                 server_id: server.clone(),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
         };
@@ -2705,6 +2719,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: server.clone(),
                 source: None,
+                annotations: None,
                 plugin: None,
             },
         ))];
@@ -2968,6 +2983,7 @@ mod tests {
             ToolOrigin::Mcp {
                 server_id: server_id.clone(),
                 source: None,
+                annotations: None,
                 plugin: Some(Box::new(PluginToolOrigin {
                     provenance: provenance.clone(),
                     raw_server: raw_server.to_owned(),

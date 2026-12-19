@@ -3,7 +3,8 @@ import { useTranslation, useNotice } from '../../locale/react';
 import { useId, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import type { ChangeEvent, KeyboardEvent } from 'react';
 import clsx from 'clsx';
-import type { QuestionSpecification, QuestionnaireSubmission } from '../../../../protocol/app-server/v100';
+import type { QuestionSpecification, QuestionnaireSubmission } from '../../../../protocol/app-server/v101';
+import { externalDestination } from '../../../../protocol/app-server/questionnaire';
 import { finiteNumberFromWire } from '../../../../protocol/app-server/number';
 import { emptyDraft, submission, QuestionnaireValidationError, type QuestionDraft } from '../../bindings/questionnaire';
 import { message } from '../../locale/translation';
@@ -42,7 +43,7 @@ function AnswerField({ variant, value, disabled, autoFocus, onChange, onKeyDown,
  * A Workflow Human Input passes its `form` heading: its question is then
  * Markdown shown above the actions, and it cannot be skipped. */
 export type QuestionnaireProps = {
-  questions: QuestionSpecification[]; form?: { eyebrow: string; title: string }; status?: string; submitting?: boolean;
+  questions: QuestionSpecification[]; mcpServer?: string; form?: { eyebrow: string; title: string }; status?: string; submitting?: boolean;
   ref?: Ref<{ reveal: () => void }>;
 } & ({ record?: undefined; disabled: boolean; onSubmit: (value: QuestionnaireSubmission) => void; onDecline: () => void }
   | { record: QuestionnaireSubmission; onClose: () => void });
@@ -75,7 +76,7 @@ export function Questionnaire(props: QuestionnaireProps) {
         const next = new Set(current); if (next.has(target)) next.delete(target); else next.add(target); return next;
       })}>{expanded ? <IconChevronUpOutline14/> : <IconChevronDownOutline14/>}</button>;
   };
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => record === undefined ? questions.map(initialDraft) : recordedDrafts(questions, record));
+  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => record === undefined ? questions.map(question => props.mcpServer ? emptyDraft() : initialDraft(question)) : recordedDrafts(questions, record));
   const [minimized, setMinimized] = useState(false);
   useImperativeHandle(props.ref, () => ({ reveal: () => { setMinimized(false); surface.current?.scrollIntoView({ block: 'nearest' }); } }), []);
   const [error, setError] = useNotice();
@@ -83,6 +84,13 @@ export function Questionnaire(props: QuestionnaireProps) {
   if (!question) return <p>{tx('interactions:questionnaire.invalid-empty-questionnaire-from-server')}</p>;
   const draft = drafts[index];
   const shape = question.answer;
+  const destination = shape.type === 'single_choice' && props.mcpServer && record === undefined ? externalDestination(shape.external_url) : undefined;
+  const header = destination ? tx('interactions:questionnaire.link-title') : question.header;
+  const linkActions = destination ? [
+    { label: tx('interactions:questionnaire.link-completed'), description: tx('interactions:questionnaire.link-completed-detail') },
+    { label: tx('interactions:questionnaire.link-decline'), description: tx('interactions:questionnaire.link-decline-detail') },
+    { label: tx('interactions:questionnaire.link-cancel'), description: tx('interactions:questionnaire.link-cancel-detail') },
+  ] : undefined;
   const hasOptions = shape.type === 'single_choice' || shape.type === 'multi_choice';
   const multi = shape.type === 'multi_choice';
   const last = index === questions.length - 1;
@@ -129,7 +137,7 @@ export function Questionnaire(props: QuestionnaireProps) {
     <section className={clsx(questionCss.card, minimized && questionCss.cardMinimized)} aria-label={tx('interactions:questionnaire.questionnaire')}>
       <header className={questionCss.header}>
         <div className={questionCss.headingBlock}>
-          <div className={questionCss.eyebrow}>{form?.eyebrow ?? question.header}</div>
+          <div className={questionCss.eyebrow}>{form?.eyebrow ?? (props.mcpServer ? tx('interactions:questionnaire.mcp-header', { server: props.mcpServer, header }) : header)}</div>
           {minimized && <h2 className={questionCss.titleCls} id={titleId}>{form?.title ?? question.question}</h2>}
         </div>
         <div className={questionCss.headerActions}>
@@ -151,22 +159,35 @@ export function Questionnaire(props: QuestionnaireProps) {
         <div className={questionCss.body} data-question-scroll>
           <div className={questionCss.questionTitle} data-expanded={expandedCopy.has(titleId) || undefined}><h2 className={clsx(questionCss.titleCls, questionCss.titlePreview)} id={titleId}>{form?.title ?? question.question}</h2>{copyToggle(titleId, questionCss.questionToggle)}</div>
           {form && <div className={questionCss.detail}><MarkdownText text={question.question}/></div>}
+          {destination && <div className={questionCss.detail}>
+            <strong>{destination.host}</strong>
+            <p className="break-all" dir="ltr">{destination.href}</p>
+            <Button variant="outline" disabled={disabled} onClick={() => window.open(destination.href, '_blank', 'noopener,noreferrer')}>
+              {tx('interactions:questionnaire.open-link')}
+            </Button>
+          </div>}
           <div className={questionCss.options} role={shape.type === 'single_choice' ? 'radiogroup' : 'group'} aria-labelledby={titleId}>
             {hasOptions && shape.options.map((option, optionIndex) => {
               const selected = draft.selected.includes(optionIndex);
-              const display = parseRecommendedLabel(option.label);
+              const copy = linkActions?.[optionIndex] ?? option;
+              const display = parseRecommendedLabel(copy.label);
               const descriptionId = `${titleId}-option-${optionIndex}`;
-              const hasDescription = !!option.description?.trim();
+              const hasDescription = !!copy.description?.trim();
               return <div key={optionIndex}><div className={clsx(questionCss.optionRow, !disabled && questionCss.optionRowInteractive, selected && !multi && questionCss.optionSelected)} data-expanded={expandedCopy.has(descriptionId) || undefined}>
                 <button type="button" className={questionCss.option} aria-describedby={hasDescription ? descriptionId : undefined}
                   role={multi ? 'checkbox' : 'radio'} aria-checked={selected}
-                  onKeyDown={event => { if (event.key === 'Enter' && !disabled) { event.preventDefault(); submitDrafts(drafts); } }}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' || disabled) return;
+                    event.preventDefault();
+                    if (destination) choose(optionIndex);
+                    else submitDrafts(drafts);
+                  }}
                   aria-label={display.label} disabled={disabled} onClick={() => choose(optionIndex)}>
                   {multi ? <span className={clsx(questionCss.checkbox, selected && questionCss.checkboxChecked)} aria-hidden>{selected && <IconCheckOutline14 size={12} />}</span>
                     : <span className={questionCss.number}>{optionIndex + 1}</span>}
                   <span className={questionCss.optionCopy}><span className={questionCss.optionLine}>
                     <span className={questionCss.optionLabel}>{display.label}</span>{display.recommended && <span className={questionCss.badge}>{tx('interactions:questionnaire.recommended')}</span>}
-                  </span>{hasDescription && <span className={questionCss.descriptionCls} id={descriptionId}>{option.description}</span>}</span>
+                  </span>{hasDescription && <span className={questionCss.descriptionCls} id={descriptionId}>{copy.description}</span>}</span>
                 </button>
                 {hasDescription && copyToggle(descriptionId, questionCss.descriptionToggle)}</div>
                 {option.preview && selected && <div className={questionCss.detail}><MarkdownText text={option.preview}/></div>}

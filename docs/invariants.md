@@ -1751,7 +1751,7 @@ uninvolved and never see `InputRequiredResult`.
   `server/discover`) keeps `ClientCapabilities::default()`, so rustX never
   claims support for the legacy server-initiated `elicitation/create`
   callback it does not implement. A `tools/call` on a `2026-07-28` connection
-  additionally declares `elicitation { form }` in its own `_meta`
+  additionally declares `elicitation { form, url }` in its own `_meta`
   (SEP-2575) **exactly when that invocation holds the runtime Questionnaire
   capability**. A detached background execution therefore advertises nothing,
   and an `input_required` answer to such an execution is refused with a
@@ -1769,9 +1769,8 @@ uninvolved and never see `InputRequiredResult`.
   support, and never claims to support a schema shape whose constraints it
   would then discard. So each supported rmcp schema field is either preserved
   and validated or refuses that schema instance: `string` becomes `Text` with
-  its `minLength`/`maxLength` and a `date`/`date-time`/`uri` `format`
-  (`format: "email"` is refused, because rustX has no faithful validator for
-  it); `number` and `integer` become `Number`/`Integer` with their
+  its `minLength`/`maxLength` and a `date`, `date-time`, `uri` or `email` format.
+  `number` and `integer` become `Number`/`Integer` with their
   `minimum`/`maximum` translated as the **identity** — rmcp's own bound types,
   `f64` and `i64`, are exactly the canonical rustX domains, so no bound is
   widened, narrowed, or unrepresentable, and no MCP integer schema can declare
@@ -1782,14 +1781,15 @@ uninvolved and never see `InputRequiredResult`.
   multi-select, titled, untitled, and the legacy `enumNames` form) becomes
   `SingleChoice`/`MultiChoice` with `allow_custom: false`, and a multi-select
   carries its `minItems`/`maxItems` into `min_selected`/`max_selected` where
-  the shared runtime validator enforces them. `default` is an authoring hint
-  rather than a constraint and is deliberately not pre-filled. URL-mode
-  elicitation is refused: it is not a questionnaire. Impossible constraints —
+  the shared runtime validator enforces them. A `default` appears as a hint
+  when it fits within the prompt limit.
+  URL-mode elicitation requires an explicit decision and sends only the action.
+  Impossible constraints —
   `minItems` above the member count, `minLength` above the rustX answer bound,
   an inverted range — refuse the schema *before* any interaction is published.
   Answers map back by **server-assigned request key**, never by position. An
-  unanswered required property, or a whole-questionnaire decline, becomes the
-  protocol's own `decline` action. Provider unavailability keeps the existing
+  unanswered required form property becomes `decline`. Dismissing the whole
+  questionnaire sends `cancel` for URL requests and `decline` for forms. Provider unavailability keeps the existing
   coordinator contract and is never reported as a human decline.
 - **An unsupported schema and an invalid human answer are different
   failures.** "The server requested a schema rustX cannot represent" is a
@@ -1884,7 +1884,7 @@ RemoteTaskActive
   orthogonal.** Every request of a `2026-07-28` invocation declares
   `extensions { io.modelcontextprotocol/tasks }` in its own `_meta`
   (SEP-2575), because rustX implements the whole client half of the extension
-  and needs no human to do it. `elicitation { form }` is declared
+  and needs no human to do it. `elicitation { form, url }` is declared
   *additionally*, and only when that invocation holds the runtime-owned
   `QuestionnaireRequester`. A detached background invocation therefore
   advertises Tasks and not Elicitation, drives `working -> completed`
@@ -1922,8 +1922,8 @@ RemoteTaskActive
   payload translation, published through the same crate-private
   `QuestionnaireRequester`, and answered with the same typed mapping. There is
   no `McpTaskInteractionCoordinator`, no task-specific Questionnaire, and no
-  `Arc<InteractionCoordinator>` on `ToolExecutionContext`. Sampling, Roots,
-  and URL-mode elicitation remain unsupported.
+  `Arc<InteractionCoordinator>` on `ToolExecutionContext`. Sampling and Roots
+  remain unsupported.
 - **An answered input-request key is answered once per task.** The
   acknowledgement of `tasks/update` is eventually consistent, so a later
   snapshot may legitimately repeat a key rustX already answered. Answered keys
@@ -3368,7 +3368,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v100).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v101).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed

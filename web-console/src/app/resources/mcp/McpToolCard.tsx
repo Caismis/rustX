@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
-import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v100';
+import type { CanonicalMcpTool, McpWrite, ResourcePermissionSet } from '../../../../../protocol/app-server/v101';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
@@ -17,12 +17,19 @@ const modeLabels = {
 type Approval = { rules: ResourcePermissionSet | null };
 
 export function McpToolCard({ tool, server, authored, revision }: {
-  tool: Pick<WorkflowToolChoice, 'name' | 'description' | 'icons'>;
+  tool: Pick<CanonicalMcpTool, 'name' | 'description' | 'icons' | 'annotations'>;
   server: string;
   authored: McpWrite;
   revision: string;
 }) {
   const tx = useTranslation();
+  const hints = tool.annotations;
+  const claims = [
+    hints?.readOnlyHint == null ? null : tx(hints.readOnlyHint ? 'resources:mcp.read-only' : 'resources:mcp.can-write'),
+    hints?.destructiveHint == null ? null : tx(hints.destructiveHint ? 'resources:mcp.destructive' : 'resources:mcp.non-destructive'),
+    hints?.idempotentHint == null ? null : tx(hints.idempotentHint ? 'resources:mcp.idempotent' : 'resources:mcp.non-idempotent'),
+    hints?.openWorldHint == null ? null : tx(hints.openWorldHint ? 'resources:mcp.open-world' : 'resources:mcp.closed-world'),
+  ].filter(Boolean);
   const overrides = authored.definition.tools;
   const rules = overrides && Object.hasOwn(overrides, tool.name) ? overrides[tool.name].permissions ?? null : null;
   return <li className={mcpCss.toolCard}>
@@ -53,6 +60,7 @@ export function McpToolCard({ tool, server, authored, revision }: {
             </Badge>
           </div>
           {tool.description && <p className={mcpCss.toolCardDesc}>{tool.description}</p>}
+          {claims.length > 0 && <p className={mcpCss.hintCls}>{tx('resources:mcp.server-hints', { hints: claims.join(' · ') })}</p>}
           <label className={mcpCss.policyChoice}>
             <span>{tx('resources:mcp.tool-approval')}</span>
             <div className={mcpCss.nativeSelectWrap}>

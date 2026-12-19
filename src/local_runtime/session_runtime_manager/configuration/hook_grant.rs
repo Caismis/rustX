@@ -134,7 +134,7 @@ async fn retained_contract_digest(key: CatalogKey, name: &str) -> Option<String>
     let mut page = catalog_store::first(key).await.ok()??;
     loop {
         if let Some(contract) = page.tools.iter().find(|tool| tool.name == name) {
-            return Some(lifecycle::fingerprint(contract));
+            return Some(lifecycle::mcp_contract_digest(contract));
         }
         let next = page.offset + page.tools.len();
         if page.tools.is_empty() || next >= page.total {
@@ -168,15 +168,18 @@ mod tests {
         let key = CatalogKey::for_source(root, &server, &binding, &workspace).unwrap();
         assert!(retained_contract_digest(key, "check").await.is_none());
         let publication = CatalogPublication::capture(key).unwrap();
-        let contract = CanonicalMcpTool {
+        let mut contract = CanonicalMcpTool {
             name: "check".into(),
             description: String::new(),
             title: None,
             icons: vec![],
+            annotations: None,
+            app_uri: None,
             input_schema: json!({"type":"object"}),
             output_schema: Some(json!({"type":"object","required":["approved"]})),
         };
         let digest = lifecycle::fingerprint(&contract);
+        contract.app_uri = Some("ui://check/view".into());
         let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
             instructions: None,
             capabilities: McpNegotiatedCapabilities {

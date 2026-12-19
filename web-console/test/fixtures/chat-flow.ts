@@ -1,4 +1,4 @@
-import type { MessageBlock, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v100';
+import type { ContentRef, MessageBlock, RuntimeClientSnapshot, TurnProcessView } from '../../../protocol/app-server/v101';
 import type { Server } from '../fixture';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
 
@@ -12,9 +12,38 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   const readText = new URLSearchParams(location.search).has('longRead')
     ? Array.from({ length: 250 }, (_, index) => `line ${index + 1}`).join('\n')
     : 'export function Conversation() { return <Chat />; }';
-  const mcp = new URLSearchParams(location.search).has('mcp');
-  const lookup = { id: 'flow-lookup', tool_id: 'mcp:sha256:fixture', name: 'lookup', arguments: { query: 'rustX', filters: { archived: false } } };
-  if (mcp) current.capabilities.configured_tools = [{
+  const params = new URLSearchParams(location.search);
+  const mcp = params.has('mcp'), app = params.has('app'), preview = params.get('preview');
+  const lookup = { id: 'flow-lookup', tool_id: 'mcp:sha256:fixture', name: 'lookup', arguments: { query: 'rustX', filters: { archived: false, ...(preview === 'paged' && { text: 'x'.repeat(140000) }) } } };
+  if (app) server.handlers.set('artifact/read', request => {
+    if (request.method !== 'artifact/read') throw Error('Expected saved App');
+    const offset = Number(request.params.continuation?.offset ?? 0);
+    const bundle = JSON.stringify({
+      arguments: lookup.arguments,
+      html: `<body><output>Starting</output><script>
+        const send = (method, params, id) => parent.postMessage({jsonrpc:'2.0', method, params, id}, '*');
+        let query;
+        onmessage = ({data}) => {
+          if (data.id === 1 && data.result?.hostCapabilities.message) send('ui/notifications/initialized');
+          if (data.method === 'ui/notifications/tool-input') query = data.params.arguments.query;
+          if (data.method === 'ui/notifications/tool-result') {
+            document.querySelector('output').textContent = query + ' ' + data.params.structuredContent.count;
+            if (${params.has('link')}) send('ui/open-link', {url:'https://docs.example.test/help'}, 4);
+            else send('tools/call', {name:'forbidden'}, 2);
+          }
+          if (data.id === 2 && data.error?.code === -32601)
+            send('ui/message', {role:'user', content:[{type:'text', text:'Review the match'}]}, 3);
+          if (data.id === 4) document.querySelector('output').textContent = data.error?.message ?? 'Opened';
+          if (data.id === 3 && data.result) document.querySelector('output').textContent = 'Draft accepted';
+        };
+        send('ui/initialize', {protocolVersion:'2026-01-26', appCapabilities:{}, appInfo:{name:'lookup',version:'1'}}, 1);
+      </script></body>`,
+      result: {content:[], structuredContent:{count:1}},
+    });
+    return { type: 'artifact_bytes', data: btoa(bundle.slice(offset, offset + 65536)),
+      page: bundle.length > 65536 ? { version: 'a'.repeat(64), offset: String(offset), bytes: String(bundle.length) } : undefined };
+  });
+  if (mcp && !params.has('removed')) current.capabilities.configured_tools = [{
     id: lookup.tool_id, name: lookup.name, origin: { mcp: { server_id: 'docs-local' } },
     execution_policy: 'foreground_only', replay_policy: 'never', description: '', input_schema: {},
   }];
@@ -32,10 +61,33 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
       committed_result_deferred: false, occurrence: { locator: { type: 'by_message_id', message_id: answer.id }, block_index: index + 1 },
       message_id: answer.id, block_index: index + 1, call_id: call.id, tool_id: call.tool_id, name: call.name,
       state: index === 1 ? { type: 'running', arguments: JSON.stringify(call.arguments) }
-        : { type: 'settled', arguments: JSON.stringify(call.arguments), result: { status: { type: 'success' }, duration_ms: '12', content: mcp ? [
+        : { type: 'settled', arguments: JSON.stringify(call.arguments), result: { status: { type: 'success' }, duration_ms: '12',
+          artifacts: app ? [{ artifact_id: 'artifact_123', name: 'mcp-app.json', mime_type: 'application/vnd.rustx.mcp-app+json' }] : [],
+          content: mcp ? [
           { type: 'text', text: 'Found one document' }, { type: 'json', value: { matches: [{ title: 'User guide', revision: 17 }] } },
         ] : [{ type: 'text', text: readText }] } },
     })) }];
+  if (preview) {
+    const tool = current.transcript.entries[1].tool_calls![0];
+    const raw = tool.state.arguments;
+    tool.state.arguments = '';
+    const content_ref: ContentRef = { conversation_id: current.conversation_id,
+      source: { type: 'canonical_message_block', component: 'payload', locator: tool.occurrence.locator, block_index: tool.block_index },
+      representation: 'utf8_text', content_revision: 1, readable_end: raw.length };
+    server.handlers.set('conversation/checkpointPage', request => {
+      if (request.method !== 'conversation/checkpointPage' || request.params.domain !== 'messages.message:flow-work.tools') throw Error('Expected lookup');
+      return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: request.params.domain,
+        total: '3', next_offset: null, collections: [], items: [{ offset: '1', identity: lookup.id, value: tool,
+          content: [{ path: ['state', 'arguments'], content_ref, deferred: true }], deferred: false }] } };
+    });
+    if (preview === 'delayed') server.held.add('conversation/contentRead');
+    server.handlers.set('conversation/contentRead', request => {
+      if (request.method !== 'conversation/contentRead') throw Error('Expected lookup arguments');
+      const { offset, max_bytes } = request.params, end = Math.min(offset + max_bytes, raw.length);
+      return { type: 'content_chunk', chunk: { content_ref, offset, end_offset: end, readable_end: raw.length,
+        data_base64: btoa(raw.slice(offset, end)), next_offset: end < raw.length ? end : null, complete: end === raw.length } };
+    });
+  }
   current.attempt = { attempt_id: owner.attempt_id, phase: { type: 'running' }, turn: 1 };
   // The outline and transcript describe the same cut, as the native owner does.
   // A zero/empty default outline would incorrectly claim this Turn is missing.
@@ -51,6 +103,12 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
     return next;
   };
   window.chatFlowFixture = {
+    releaseArguments() {
+      server.held.delete('conversation/contentRead');
+      const held = server.requests.find(row => row.request.method === 'conversation/contentRead');
+      if (!held) throw Error('No pending argument read');
+      server.reply(held.request);
+    },
     fontSize: value => conversationPreferences().update({ fontSize: value }),
     outlineReads: () => server.requests.filter(row => row.request.method === 'session/turns').length,
     reply: () => server.update('A', reply()),
@@ -70,4 +128,4 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   };
 }
 
-declare global { interface Window { chatFlowFixture: { reply(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }
+declare global { interface Window { chatFlowFixture: { releaseArguments(): void; reply(): Promise<void>; settle(): Promise<void>; fontSize(value: number): void; outlineReads(): number } } }

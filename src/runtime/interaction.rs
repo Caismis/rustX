@@ -145,10 +145,20 @@ impl QuestionnaireFacts {
         execution: InteractionExecution,
         id: InteractionId,
     ) -> (InteractionRequest, InteractionSubject) {
+        // A one-time browser URL belongs only to the pending request. The
+        // audit needs the decision vocabulary, never the navigation token.
+        let mut questionnaire = self.questionnaire.clone();
+        for question in &mut questionnaire.questions {
+            if let AnswerSpecification::SingleChoice(choice) = &mut question.answer
+                && let Some(url) = choice.external_url.take()
+            {
+                question.question = question.question.replace(&url, "[link]");
+            }
+        }
         let subject = InteractionSubject::Questionnaire {
             invocation_id: self.invocation_id.clone(),
             requester: self.requester.clone(),
-            questionnaire: self.questionnaire.clone(),
+            questionnaire,
         };
         let request = InteractionRequest {
             id,
@@ -2325,6 +2335,7 @@ mod tests {
                 question: "Choose a deployment target".to_owned(),
                 header: "Target".to_owned(),
                 answer: AnswerSpecification::SingleChoice(SingleChoiceSpecification {
+                    external_url: None,
                     options: vec![
                         option("staging", "A safe test environment."),
                         option("production", "The live environment."),
@@ -2925,6 +2936,37 @@ mod tests {
         );
         assert_eq!(third.pending_count(), 0);
         assert_eq!(open().read_events(None, 10).unwrap().events.len(), 3);
+    }
+
+    #[test]
+    fn external_destination_is_live_only() {
+        let mut facts = questionnaire_facts();
+        let AnswerSpecification::SingleChoice(choice) =
+            &mut facts.questionnaire.questions[0].answer
+        else {
+            panic!("expected a choice");
+        };
+        let url = "https://example.test/sign-in?state=only-while-pending";
+        choice.external_url = Some(url.into());
+        facts.questionnaire.questions[0].question = format!("Visit {url}");
+        let (request, subject) = facts.into_published(
+            ConversationId::new("conv_d4414864-5f68-7e4e-8937-dfb61ccc4692"),
+            InteractionExecution::Attempt {
+                attempt_id: AttemptId::new("attempt"),
+                turn: 4,
+            },
+            InteractionId::new("interaction"),
+        );
+        let InteractionKind::Questionnaire { questionnaire, .. } = request.kind else {
+            panic!("expected a questionnaire");
+        };
+        assert!(serde_json::to_string(&questionnaire).unwrap().contains(url));
+        assert!(
+            !serde_json::to_string(&subject)
+                .unwrap()
+                .contains("only-while-pending")
+        );
+        validate_interaction_subject(&subject).unwrap();
     }
 
     #[tokio::test]
