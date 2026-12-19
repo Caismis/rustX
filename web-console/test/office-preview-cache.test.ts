@@ -1,9 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { deferred } from '../host/documents/deferred';
 import { afterEach, expect, it, vi } from 'vitest';
-const { convert, warm } = vi.hoisted(() => ({ convert: vi.fn(), warm: vi.fn(async () => {}) }));
-vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { warm = warm; render = convert; dispose = async () => {}; } }));
+const convert = vi.hoisted(() => vi.fn());
+vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { render = convert; dispose = async () => {}; } }));
 import { OfficePreviewCache } from '../host/documents/cache';
 import { OfficeDocuments } from '../host/documents/operation';
 const source = (name = 'linked.docx') => Uint8Array.from(readFileSync(new URL(`./fixtures/documents/${name}`, import.meta.url)));
@@ -59,14 +58,14 @@ it('bounds retained PDF count and bytes, refreshes LRU order, and releases all e
   cache.clear(); expect(cache.get('large')).toBeUndefined();
 });
 
-it('does not submit a replaced workspace snapshot after waiting for warmup', async () => {
+it('does not submit a workspace snapshot replaced during preflight', async () => {
   const cache = create(), data = source();
-  const started = deferred<void>(), gate = deferred<void>();
-  warm.mockImplementationOnce(() => { started.resolve(); return gate.promise; });
   let version = 'original';
-  const work = cache.deriveWorkspaceOffice('docx', async () => ({ data, version }), new AbortController().signal);
-  await started.promise;
-  version = 'replacement'; gate.resolve();
+  const work = cache.deriveWorkspaceOffice('docx', async mode => {
+    const snapshot = { data, version };
+    if (mode === 'full') version = 'replacement';
+    return snapshot;
+  }, new AbortController().signal);
   await expect(work).rejects.toThrow('source_changed');
   expect(convert).not.toHaveBeenCalled();
 });

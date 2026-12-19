@@ -5,13 +5,11 @@ const conversion = vi.hoisted(() => ({ real: false }));
 vi.mock('../host/documents/converter', async original => {
   const actual = await original<typeof import('../host/documents/converter')>();
   return { ...actual, OfficeConverter: class extends actual.OfficeConverter {
-    warm() { return conversion.real ? super.warm() : Promise.resolve(); }
     render(...args: Parameters<InstanceType<typeof actual.OfficeConverter>['render']>) { return conversion.real ? super.render(...args) : Promise.resolve(Buffer.from('%PDF-fixture')); }
   } };
 });
 afterEach(() => { conversion.real = false; });
 import { OfficeDocuments } from '../host/documents/operation';
-import { OfficeConverter } from '../host/documents/converter';
 import type { DocumentRequest } from '../shared/documents.ts';
 
 function fixture(extension: DocumentRequest['extension']) {
@@ -19,20 +17,18 @@ function fixture(extension: DocumentRequest['extension']) {
   const request: DocumentRequest = { extension, source: { kind: 'artifact', artifact_id: 'fixture' }, target: { session_id: 's', conversation_id: 'c', runtime_incarnation: '1', attachment_id: 'a' } };
   return { request, source: { data: Uint8Array.from(bytes) } };
 }
-it.skipIf(!['linux', 'darwin'].includes(process.platform))('different Office files share the real converter process, without a ready-PDF cache', async () => {
+it.skipIf(!['linux', 'darwin'].includes(process.platform))('converts consecutive different files through independent on-demand jobs', async () => {
   conversion.real = true;
-  const converter = new OfficeConverter();
-  try {
-    let identity: Awaited<OfficeConverter['identity']>;
-    const results = [];
-    for (const name of ['linked.docx', 'sample.docx', 'linked.pptx', 'slides.pptx']) {
-      const pdf = await converter.render(readFileSync(new URL(`./fixtures/documents/${name}`, import.meta.url)), name.endsWith('docx') ? 'docx' : 'pptx', new AbortController().signal);
-      expect(pdf.subarray(0, 5).toString()).toBe('%PDF-'); results.push(pdf);
-      const current = await converter.identity;
-      identity ??= current; expect(current).toEqual(identity);
-    }
-    expect(new Set(results.map(pdf => pdf.toString('base64'))).size).toBe(4);
-  } finally { await converter.dispose(); }
+  const results = new Set<string>();
+  for (const name of ['linked.docx', 'sample.docx', 'linked.pptx', 'slides.pptx']) {
+    const data = readFileSync(new URL(`./fixtures/documents/${name}`, import.meta.url));
+    const result = await documents.deriveWorkspaceOffice(name.endsWith('docx') ? 'docx' : 'pptx',
+      async () => ({ data, version: name }), new AbortController().signal);
+    const pdf = Buffer.from(result.preview.data);
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    results.add(pdf.toString('base64'));
+  }
+  expect(results.size).toBe(4);
 }, 130000);
 it('Host authorizes its own source snapshot and reauthorizes before publication', async () => {
   const { request, source } = fixture('docx'); let reads = 0;

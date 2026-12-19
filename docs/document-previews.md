@@ -16,7 +16,7 @@ versioned pages/complete bytes and converted PDF results; document runtimes unmo
 | Extensions | Sources | Presentation | Runtime | Passwords | Fidelity |
 | --- | --- | --- | --- | --- | --- |
 | `.pdf` | Artifact, Session file | PDF.js canvases and selectable text, pages rendered near the viewport | Browser module Worker | Rejected, original download retained | No scripting, XFA, interactive forms, annotations or embedded attachments; no OCR |
-| `.docx`, `.pptx` | Artifact, Session file | Product Host converts a private authorized snapshot to PDF, then the same PDF viewer | Linux with Bubblewrap/systemd and system LibreOffice; macOS with Seatbelt and the bundled LibreOffice kit | Encrypted ZIP/OOXML rejected | Fonts, layout and pagination can differ from native Office |
+| `.docx`, `.pptx` | Artifact, Session file | Product Host converts a private authorized snapshot to PDF, then the same PDF viewer | Linux x64/arm64 glibc with Bubblewrap, systemd, Fontconfig and bundled dsoffice; macOS with Seatbelt and the bundled LibreOffice kit | Encrypted ZIP/OOXML rejected | Fonts, layout and pagination can differ from native Office |
 | `.xlsx`, `.csv`, `.tsv` | Artifact, Session file, Workbench | Shared browser spreadsheet viewer and disposable parser Worker; XLSX uses admitted ExcelJS input | Browser | Encrypted packages rejected | Stored values, formulas, formatting and worksheet layout; no recalculation or editing; unsupported drawings produce a notice |
 | `.html`, `.htm` | Artifact, Session file | Opaque-origin sandbox plus inert UTF-8 source inspection | Browser | Not applicable | External resources, active content, links and forms removed/blocked |
 | `.glb`, `.stl`, `.step`, `.stp`, `.iges`, `.igs`, `.brep` | Artifact, Session file, Workbench | Shared read-only 3D viewer with fixed-copy semantics | Browser WebGL 2; disposable STL/CAD Workers, local OCCT WASM | Unsupported variants rejected | Static geometry, parts/colors and explicit units; see [geometry previews](geometry-previews.md) for format and resource limits |
@@ -27,7 +27,7 @@ Spreadsheet parsing uses ExcelJS for XLSX and Papa Parse for CSV/TSV. The
 unsupported legacy XLS adapter and its SheetJS/CDN install dependency are removed.
 macOS uses the bundled LibreOffice kit inside the existing clean-environment Seatbelt process group. Neither platform has an unsandboxed conversion fallback.
 Missing Linux sandbox/converter prerequisites fail closed. No runtime binary
-download is performed. The operator installs and maintains LibreOffice, `python3-uno` and fonts. Python UNO runs from `/usr/bin/python3` inside the private sandbox.
+download is performed. Linux requires Fontconfig and system fonts for the scripts used by the documents. The release includes the platform engine.
 
 Every Download remains the original authorized source bytes and original name,
 including Unicode/spaces. A generated PDF or browser workbook model never replaces
@@ -70,8 +70,8 @@ retires every incompatible active occurrence lease, including its original URL.
 | Browser spreadsheet source / rectangular cell area / parser deadline | 16 MiB / 250,000 cells across worksheets / 15 seconds |
 | Browser XLSX ZIP entries / path bytes | 10,000 / 240 |
 | Browser XLSX ZIP individual / total expansion / declared ratio | 32 MiB / 64 MiB / 200:1 |
-| Each active Office job / aggregate CPU rate | 60 seconds (renewed external systemd timer); one CPU quota, 100 ms per 100 ms period across the complete cgroup |
-| Converter writable filesystem | One 256 MiB private tmpfs at `/tmp`, including `/dev/shm`; root and input read-only. Private Host snapshot ≤50 MiB plus fixed profile seed |
+| Each active Office job / aggregate CPU rate | 60 seconds (systemd RuntimeMaxSec); one CPU quota, 100 ms per 100 ms period across the complete cgroup |
+| Converter writable filesystem | One 256 MiB private tmpfs at `/tmp`, including `/dev/shm`; root and input read-only. Private Host snapshot ≤50 MiB streamed to the converter |
 | Converter aggregate memory / swap / tasks | 512 MiB cgroup memory, zero swap, 64 tasks including threads and descendants; whole-cgroup OOM kill |
 | Converter per-file / per-process FD limits | 100 MiB / 128 (supplementary; not aggregate limits) |
 | Converter stdout accepted as PDF | 100 MiB, overflow kills the sandbox |
@@ -188,13 +188,9 @@ loading completion.
 Host retirement aborts parser/converter work. Its slot is held until the worker
 terminates and the process pipes close and temporary directory cleanup completes.
 There are no automatic retries or unknown-outcome conversion joins.
-After initial workspace registration the Host starts its single converter in
-the background. Startup can overlap browser loading and request-owned OOXML
-preflight. A failed warmup leaves the console available. After its parser has terminated, a cancelled request stops waiting
-for startup and releases document admission immediately. The same warming slot
-remains available to the next request; Host close still retires and awaits it.
-Once a request starts rendering, cancellation retains admission until the
-converter's physical retirement and private-file cleanup finish.
+No engine starts at Host registration. Only a cache miss that passes preflight
+and reauthorization launches a conversion. Cancellation retains admission until
+the process tree retires and private-file cleanup finishes.
 
 Physical settlement failures preserve the owner whose obligation is unknown:
 
@@ -258,7 +254,7 @@ schema, authority or filesystem policy changes.
 ## Office boundary
 
 The Host preflights OOXML in a Node worker before submitting document bytes to
-LibreOffice; its Host-owned converter may warm concurrently. VBA,
+the engine. VBA,
 ActiveX, other embeddings, external resources and DTDs are rejected. Ordinary HTTP, HTTPS and mailto hyperlinks are allowed. Only
 DOCX and PPTX are submitted to the converter. A fresh private profile sets macro
 security to level 3. This setting alone is not the sandbox boundary.
@@ -312,12 +308,11 @@ depend on whether an upstream release has fixed that behavior.
 
 The Host never changes global cgroup policy or starts a privileged conversion service.
 CI provisions the runner's user manager with loginctl enable-linger and verifies
-the actual production admission path before tests. macOS uses the bundled LibreOffice kit in a clean-environment Seatbelt process group; the Host retains one converter instance until retirement.
+the actual production admission path before tests. macOS uses the bundled LibreOffice kit in a clean-environment Seatbelt process group; each job owns its private directory.
 
 Bubblewrap unshares user, network, PID, IPC and UTS namespaces, disables further
 user namespaces, drops capabilities, creates a new session and uses die-with-parent.
-The root filesystem and procfs are remounted read-only. `/usr` and the private
-input/profile seed are read-only. The only writable filesystem is the size-limited
+The root filesystem and procfs are remounted read-only. `/usr` and the engine package are read-only. The only writable filesystem is the size-limited
 `/tmp`; `/dev/shm` is a symlink into it. `/dev` itself is on the read-only root;
 only null, zero, random and urandom devices are individually bound, with no extra
 dev tmpfs or devpts mount. Tmpfs data is bounded to 256 MiB and its memory/metadata
@@ -327,12 +322,11 @@ supplied, with no proxy/token/desktop variables. The network namespace has no Ho
 connection. prlimit supplies only supplementary file-size/FD/core-dump limits.
 The exact fixed boundary lives in `web-console/host/documents/office-sandbox.ts`.
 
-The sandbox mounts the system LibreOffice registry (`/etc/libreoffice/registry`),
-font configuration (`/etc/fonts`) and font cache (`/var/cache/fontconfig`) read-only
-when present. Debian/Ubuntu's `/usr` package symlinks require
-this registry; distributions storing it under `/usr` need no extra mount.
-No other Host `/etc` configuration is exposed. This does not relax namespace,
-macro, temporary-disk, process or network restrictions.
+The sandbox mounts the system font configuration and cache read-only when
+present. The parser collects requested font families and script hints in the
+existing XML pass. On Linux a bounded Fontconfig query selects up to 16 regular
+faces under system font roots. No document strings become shell expressions.
+Font substitutions can differ with installed fonts and document themes.
 
 On Ubuntu 26.04, the
 [`apparmor` package](https://packages.ubuntu.com/resolute/all/apparmor/filelist)
@@ -352,7 +346,8 @@ Before permitting payload execution, the Host opens the actual cgroup.kill and
 watches cgroup.events outside the sandbox. Cancellation/oversize uses cgroup.kill
 to SIGKILL the complete tree. No process can migrate out because the sandbox has
 no cgroup mount or inherited control descriptor.
-The reusable service has no idle runtime expiry. A separate transient systemd timer is armed before startup admission and renewed before each active document, enforcing 60 seconds even if the Node event loop is blocked. It is disarmed after a settled document; the Node timer is an additional cooperative watchdog.
+Each service has a 60-second RuntimeMaxSec enforced by systemd even if the
+Node event loop is blocked. The Node timer provides a second watchdog.
 KillMode=control-group, KillSignal=SIGKILL and ExitType=cgroup prevent a main-process
 exit from hiding surviving descendants. A late-starting service cannot receive
 its stdin permit after cancellation. The systemd-run wait client is never killed
@@ -362,9 +357,11 @@ cgroup) before closing its control handles. Thus even an unexpectedly failed wai
 client cannot hide surviving descendants. If retirement cannot be established, the
 Host retains its admission slot and reports converter_unavailable; it does not
 admit another operation on an unknown outcome.
-A healthy job closes its UNO document and removes the private output before sending a settlement trailer. The Host then removes the staged source and disarms its deadline before releasing the derivation seat. The private UNO Desktop, process tree, profile and converter slot remain for the next document. Cancellation after rendering admission, timeout, malformed output or an idle crash retires the whole tree and removes the private directory before replacement. Unknown retirement poisons the slot. Host close retires the converter and clears the bounded PDF cache. Failed/oversized output never publishes; stderr is discarded.
-
-The Linux worker uses a private UNO named pipe with no Host socket mount or network listener. Hidden, read-only loading disables macro execution and linked-content updates. macOS retains one kit `createConverter` in its worker, matching Harness's converter-instance ownership. The kit's internal helper lifecycle is library-owned. Linux process reuse is covered by a real four-document test, independently of the successful-PDF cache. The first engine bootstrap remains a one-time cost.
+The pinned Linux dsoffice helper consumes the authorized snapshot on stdin.
+Its profile and PDF live in the job's private tmpfs. Only a successful helper
+exit permits streaming that PDF. The Host waits for sandbox retirement before
+publishing. macOS stages the input under Seatbelt and disposes the kit after
+one conversion. Host close cancels active work and clears the bounded PDF cache.
 
 ## Document contract ownership
 
@@ -403,7 +400,7 @@ not performed: inspection shows the stored representation.
 | `dompurify` | 3.4.16 / Apache-2.0 OR MPL-2.0 | Browser HTML defense in depth; does not grant iframe authority |
 | `saxes` | 6.0.0 / ISC | Node worker, strict XML events; no DTD/entity/network loader or execution engine |
 | Node `zlib` | Node 24 runtime | Host-only bounded raw inflate and CRC; no archive-path extraction |
-| LibreOffice | Tested 26.2.6.3; MPL-2.0/LGPL-3.0 with bundled-component licenses | Operator-installed Linux converter; expands admitted OOXML inside the sandbox; macros disabled/rejected; network namespace isolated |
+| DeepSeek LibreOffice Kit | Linux native 0.2.4, macOS SDK 0.1.5, MPL-2.0 plus bundled notices | Local conversion with a private profile and no network |
 | systemd | Tested 259.9 locally; requires ExitType=cgroup support and cgroup v2 delegation; LGPL-2.1-or-later core | Transient service cgroup ownership, aggregate controls, external runtime deadline and settlement; no document parsing |
 | Bubblewrap | Tested 0.12.0; LGPL-2.1-or-later | Operator-installed Linux namespace/process/filesystem boundary; no document parsing |
 | util-linux `prlimit` | Tested 2.41.5; GPL-2.0 family (system package includes BSD/public-domain components) | Operator-installed process resource limiter; no document parsing |
@@ -426,10 +423,7 @@ existing sandboxed conversion, and the remaining authority/fidelity boundaries.
 The exact `pdfjs-dist@6.4.299` release-age exception is intentional: the
 [upstream release](https://github.com/mozilla/pdf.js/releases/tag/v6.4.299) includes
 a CPU-denial-of-service fix in text-field sizing. The exception admits only this
-locked version, not a package wildcard. Reviewed local Linux prerequisites were
-LibreOffice 26.2.6.3, Bubblewrap 0.12.0 and util-linux 2.41.5. Real DOCX/PPTX
-conversion is also exercised with Ubuntu 24.04's LibreOffice 24.2.7 and
-Bubblewrap 0.9.0 package layout, including its external system registry.
+locked version, not a package wildcard. Linux CI exercises real conversion using the pinned architecture-specific native package.
 
 ## Contract regressions
 

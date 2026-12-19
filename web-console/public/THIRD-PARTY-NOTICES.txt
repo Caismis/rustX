@@ -2598,6 +2598,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+===== @deepseek-ai/libreoffice-kit-linux-arm64-glibc 0.2.4 =====
+MPL-2.0. The installed Linux engine includes licenses/ for LibreOffice and third-party notices and sources/ for source and build information.
+
+===== @deepseek-ai/libreoffice-kit-linux-x64-glibc 0.2.4 =====
+MPL-2.0. The installed Linux engine includes licenses/ for LibreOffice and third-party notices and sources/ for source and build information.
+
 ===== @fast-csv/format 4.3.5 =====
 The MIT License
 

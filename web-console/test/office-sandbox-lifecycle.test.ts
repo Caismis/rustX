@@ -13,7 +13,6 @@ it('retires descendants on launcher exit before inherited pipes close, and await
   const child = Object.assign(new EventEmitter(), { pid: 987654, stdin: new PassThrough(), stdout: new PassThrough() });
   const retiring = deferred<void>(), retired = deferred<void>();
   const owner = {
-    deadline: vi.fn(async () => {}),
     kill: vi.fn(async () => {}),
     retire: vi.fn(async () => { retiring.resolve(); await retired.promise; }),
   };

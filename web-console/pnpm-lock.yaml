@@ -342,6 +342,13 @@ importers:
       vitest:
         specifier: 5.0.0
         version: 5.0.0(@types/node@24.10.1)(jsdom@30.0.1(@noble/hashes@2.5.0))(vite@8.3.0(@types/node@24.10.1)(jiti@2.7.0)(yaml@2.9.0))
+    optionalDependencies:
+      '@deepseek-ai/libreoffice-kit-linux-arm64-glibc':
+        specifier: 0.2.4
+        version: 0.2.4
+      '@deepseek-ai/libreoffice-kit-linux-x64-glibc':
+        specifier: 0.2.4
+        version: 0.2.4
 
 packages:
 
@@ -685,6 +692,20 @@ packages:
     engines: {node: '>=22.19.0'}
     cpu: [x64]
     os: [darwin]
+
+  '@deepseek-ai/libreoffice-kit-linux-arm64-glibc@0.2.4':
+    resolution: {integrity: sha512-EWZOhsJxuM9HP25VGQrdeXBhJqL0o9Bxgimc0dtMxtiE2FeZZmNB0hsN8KYj7XFb2lt37GZpRlxtHCkfnoLmuQ==}
+    engines: {node: '>=22.19.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@deepseek-ai/libreoffice-kit-linux-x64-glibc@0.2.4':
+    resolution: {integrity: sha512-2OYMgjmWevHh1YcMVAVRkJ2wYfhI0w3raBuUUTWZvNzFcdfTOTVUwzhsaGeUfKh+VRKzvTrsDeBm1yuL0vQGBA==}
+    engines: {node: '>=22.19.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
 
   '@deepseek-ai/libreoffice-kit-wasm@0.1.5':
     resolution: {integrity: sha512-V+pu5xJsKhVD4AU1xbFlMWY91svK9ZIC2JsNOph9kWp/arF/KQcuytt76bcbozJqPbE8o0n04lyh0m3QW5RYSA==}
@@ -5471,6 +5492,12 @@ snapshots:
     optional: true
 
   '@deepseek-ai/libreoffice-kit-darwin-x64@0.1.5':
+    optional: true
+
+  '@deepseek-ai/libreoffice-kit-linux-arm64-glibc@0.2.4':
+    optional: true
+
+  '@deepseek-ai/libreoffice-kit-linux-x64-glibc@0.2.4':
     optional: true
 
   '@deepseek-ai/libreoffice-kit-wasm@0.1.5':
