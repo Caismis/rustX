@@ -1,0 +1,1107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet · rustX mock-up v2</title>
+<!-- Static mock-up v2 of the Fleet destination described in docs/fleet/README.md (task concurrency, member navigation, observation).
+     Tokens copy web-console/src/components/ui/coss.css and DESIGN.md. No external origins. -->
+<style>
+@font-face { font-family: 'MiSans'; src: url('../../web-console/src/presentation/theme/fonts/MiSansVF.ttf') format('truetype'); font-weight: 150 700; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url('../../web-console/src/presentation/theme/fonts/JetBrainsMono[wght].ttf') format('truetype'); font-weight: 100 800; font-display: swap; }
+
+:root {
+  --radius: 10px;
+  --background: #fff; --foreground: #262626;
+  --card: #fff; --popover: #fff;
+  --primary: #386ce0; --primary-foreground: #fff; --primary-hover: color-mix(in srgb, #386ce0 90%, #262626);
+  --link: #2353be; --selection: rgb(65 118 230 / 10%);
+  --muted: rgb(0 0 0 / 4%); --accent: rgb(0 0 0 / 4%);
+  --muted-foreground: color-mix(in srgb, #737373 90%, #000);
+  --destructive: #dc2626; --destructive-foreground: #b91c1c;
+  --info-foreground: #1d4ed8;
+  --success: #10b981; --success-foreground: #047857;
+  --warning: #f59e0b; --warning-foreground: #b45309;
+  --border: rgb(0 0 0 / 8%); --input: rgb(0 0 0 / 10%);
+  --ring: var(--primary);
+  --sidebar: #fafafa;
+  --scrim: rgb(0 0 0 / 40%);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 10%), 0 4px 6px -4px rgb(0 0 0 / 10%);
+  --sans: 'MiSans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'MiSans', monospace;
+}
+body[data-ds-dark-theme] {
+  --background: color-mix(in srgb, #0a0a0a 96%, #fff); --foreground: #f5f5f5;
+  --card: color-mix(in srgb, var(--background) 98%, #fff);
+  --popover: color-mix(in srgb, var(--background) 96%, #fff);
+  --primary: #679efe; --primary-foreground: #0f1115; --primary-hover: color-mix(in srgb, #679efe 90%, #f5f5f5);
+  --link: #93beff; --selection: rgb(103 158 254 / 18%);
+  --muted: rgb(255 255 255 / 4%); --accent: rgb(255 255 255 / 4%);
+  --muted-foreground: #a3a3a3;
+  --destructive-foreground: #f87171; --info-foreground: #60a5fa;
+  --success-foreground: #34d399; --warning-foreground: #fbbf24;
+  --border: rgb(255 255 255 / 6%); --input: rgb(255 255 255 / 8%);
+  --sidebar: color-mix(in srgb, #0a0a0a 97%, #fff);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 40%), 0 4px 6px -4px rgb(0 0 0 / 40%);
+}
+* { box-sizing: border-box; }
+*, ::before, ::after { border-color: var(--border); }
+html, body { height: 100%; margin: 0; }
+body { font: 400 14px/20px var(--sans); color: var(--foreground); background: var(--background); -webkit-font-smoothing: antialiased; }
+::selection { background: var(--selection); }
+button { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; cursor: pointer; }
+input, textarea, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.mono { font-family: var(--mono); font-size: 13px; }
+.muted { color: var(--muted-foreground); }
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.sm { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition-duration: 0s !important; animation: none !important; } }
+
+/* Frame: primary rail · sidebar · main · right panel (AppFrame) */
+.frame { display: grid; grid-template-columns: 56px 280px minmax(0, 1fr) auto; height: 100%; }
+.rail { display: flex; flex-direction: column; padding: 18px 8px 12px; background: var(--sidebar); border-right: 1px solid var(--input); }
+.rail .group { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.rail .group.end { margin-top: auto; }
+.rail button { width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); position: relative; }
+.rail button:hover { background: var(--accent); color: var(--foreground); }
+.rail button[aria-current="page"] { background: var(--muted); color: var(--foreground); }
+.rail .dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--sidebar); }
+
+.sidebar { display: flex; flex-direction: column; padding: 6px 12px; background: var(--sidebar); border-right: 1px solid var(--input); min-width: 0; overflow: hidden; }
+.sidebar .brand { display: flex; align-items: center; height: 60px; padding: 8px 0 8px 4px; margin-bottom: 4px; }
+.sidebar .brand img { height: 100%; width: auto; margin-right: auto; }
+body[data-ds-dark-theme] .sidebar .brand img { content: url('../../web-console/public/rustx-logo-dark.png'); }
+.icon-btn { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted-foreground); flex: none; }
+.icon-btn:hover { background: var(--accent); color: var(--foreground); }
+.new-btn { display: flex; align-items: center; justify-content: center; gap: 6px; height: 38px; margin: 0 2px 12px; border: 1px solid var(--input); border-radius: 8px; background: var(--card); font-weight: 500; }
+.new-btn:hover { background: var(--accent); }
+.side-head { display: flex; align-items: center; gap: 4px; padding: 0 0 0 4px; height: 32px; color: var(--muted-foreground); }
+.side-head span { margin-right: auto; }
+.side-label { font-size: 12px; line-height: 16px; color: var(--muted-foreground); padding: 12px 6px 4px; }
+.fleet-row { display: grid; grid-template-columns: 8px 1fr auto; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: left; }
+.fleet-row:hover { background: var(--accent); }
+.fleet-row[aria-current="page"] { background: var(--muted); }
+.fleet-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-row .count { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); opacity: .5; }
+.state-dot.on { background: var(--success); opacity: 1; }
+
+/* Main */
+main { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.topbar { flex: none; display: flex; align-items: center; gap: 12px; height: 51px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--border); }
+.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted-foreground); }
+.crumbs b { font-weight: 500; color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar .spacer { flex: 1; }
+.page { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(20px, 4vw, 40px) 40px; }
+.page > * { max-width: 960px; margin-left: auto; margin-right: auto; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; margin-bottom: 16px; }
+h1 { margin: 0 0 4px; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -0.015em; }
+h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted-foreground); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid transparent; font-weight: 500; white-space: nowrap; transition: background .15s, box-shadow .15s; }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+.btn.primary { background: var(--primary); color: var(--primary-foreground); box-shadow: var(--shadow-xs); }
+.btn.primary:hover { background: var(--primary-hover); }
+.btn.outline { border-color: var(--input); background: var(--card); box-shadow: var(--shadow-xs); }
+.btn.outline:hover { background: var(--accent); }
+.btn.ghost:hover { background: var(--accent); }
+.btn.danger { background: var(--destructive); color: #fff; }
+.btn.danger:hover { background: #b91c1c; }
+.btn.outline.danger-text { color: var(--destructive-foreground); }
+.btn[disabled] { opacity: .5; pointer-events: none; }
+
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 5px; border-radius: 4px; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; border: 1px solid transparent; }
+.badge.secondary { background: var(--muted); }
+.badge.outline { border-color: var(--input); }
+.badge.success { background: rgb(16 185 129 / 8%); color: var(--success-foreground); }
+.badge.warning { background: rgb(245 158 11 / 10%); color: var(--warning-foreground); }
+.badge.error { background: rgb(220 38 38 / 8%); color: var(--destructive-foreground); }
+.badge.info { background: rgb(59 130 246 / 8%); color: var(--info-foreground); }
+body[data-ds-dark-theme] .badge.success { background: rgb(16 185 129 / 16%); }
+body[data-ds-dark-theme] .badge.warning { background: rgb(245 158 11 / 16%); }
+body[data-ds-dark-theme] .badge.error { background: rgb(220 38 38 / 16%); }
+body[data-ds-dark-theme] .badge.info { background: rgb(59 130 246 / 16%); }
+
+.tabs { display: inline-flex; padding: 2px; gap: 2px; border-radius: 10px; background: var(--muted); }
+.tabs button { min-width: 60px; height: 28px; padding: 0 12px; border-radius: 6px; color: var(--muted-foreground); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.tabs button:hover { color: var(--foreground); }
+.tabs button[aria-selected="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-xs); }
+.tabs .n { font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; min-height: 40px; margin: 4px auto 16px; }
+
+.alert { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 14px; border: 1px solid; border-radius: 14px; font-size: 13px; margin-bottom: 16px; }
+.alert.warning { border-color: rgb(245 158 11 / 35%); background: rgb(245 158 11 / 8%); color: var(--warning-foreground); }
+.alert.neutral { border-color: var(--border); background: var(--muted); color: var(--foreground); }
+.alert .text { flex: 1; min-width: 240px; }
+.alert .text b { font-weight: 500; }
+
+.card { border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.panel { display: none; }
+.panel.on { display: block; }
+
+/* Board */
+.board { display: flex; flex-direction: column; gap: 4px; max-width: 820px; }
+.run-sep { display: flex; align-items: center; gap: 12px; margin: 16px 0 8px; font-size: 12px; color: var(--muted-foreground); }
+.run-sep::before, .run-sep::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+.post { display: grid; grid-template-columns: 32px 1fr; gap: 10px; padding: 10px 12px; border-radius: 10px; }
+.post:hover { background: var(--accent); }
+.avatar { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: #fff; flex: none; }
+.avatar.sm { width: 20px; height: 20px; border-radius: 5px; font-size: 10px; }
+.post .who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.post .who b { font-weight: 500; }
+.post .who time { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.post .body { margin-top: 2px; line-height: 21px; }
+.mention { color: var(--link); font-weight: 500; }
+.task-ref { font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--muted); }
+.files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.file { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; }
+.file .path { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .desc { color: var(--muted-foreground); white-space: nowrap; }
+.delivery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted-foreground); }
+.delivery .target { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px 1px 2px; border-radius: 999px; background: var(--muted); }
+.delivery .target svg { width: 12px; height: 12px; }
+.ok { color: var(--success-foreground); }
+.pend { color: var(--warning-foreground); }
+.gone { color: var(--muted-foreground); }
+
+.composer { position: sticky; bottom: -40px; margin-top: 16px; padding: 12px 0 40px; background: linear-gradient(transparent, var(--background) 12px) top / 100% 12px no-repeat, linear-gradient(var(--background), var(--background)) 0 12px / 100% 100% no-repeat; max-width: 820px; }
+.composer .box { border: 1px solid var(--input); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-xs); padding: 10px 12px 8px; }
+.composer textarea { width: 100%; border: 0; background: transparent; resize: none; min-height: 44px; line-height: 21px; outline: none; }
+.composer .row { display: flex; align-items: center; gap: 8px; }
+.composer .row .grow { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 1px solid var(--input); border-radius: 8px; font-size: 13px; }
+.chip:hover { background: var(--accent); }
+.send { width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); display: inline-flex; align-items: center; justify-content: center; }
+.send[disabled] { opacity: .45; }
+.hint { font-size: 12px; color: var(--muted-foreground); padding: 6px 4px 0; }
+
+/* Members */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 10px; list-style: none; margin: 0; padding: 0; }
+.mcard { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); position: relative; text-align: left; width: 100%; }
+.mcard:hover { background: var(--accent); }
+.mcard .top { display: flex; align-items: center; gap: 12px; }
+.mcard .title { flex: 1; min-width: 0; }
+.mcard .title b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcard .title span { display: block; font: 12px/16px var(--mono); color: var(--muted-foreground); }
+.mcard .duty { font-size: 13px; color: var(--muted-foreground); margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mcard .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcard .foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-foreground); }
+.mcard .foot span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.status.working { color: var(--info-foreground); }
+.status.waiting { color: var(--warning-foreground); }
+.status.idle, .status.unloaded { color: var(--muted-foreground); }
+.status.unloaded i { background: transparent; border: 1px solid currentColor; }
+.status.failed { color: var(--destructive-foreground); }
+.capacity { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted-foreground); }
+.meter { display: flex; gap: 3px; }
+.meter i { width: 14px; height: 6px; border-radius: 2px; background: var(--input); }
+.meter i.used { background: var(--primary); }
+.meter i.res { background: color-mix(in srgb, var(--primary) 40%, transparent); }
+
+/* Tasks */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-weight: 500; color: var(--muted-foreground); padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td .sub { color: var(--muted-foreground); font-size: 12px; margin-top: 2px; }
+.who-inline { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+/* Topology */
+.topo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.topo .canvas { padding: 8px; overflow: auto; }
+.topo svg.graph { width: 100%; max-width: 720px; margin: 0 auto; height: auto; display: block; }
+.graph .edge { stroke: var(--muted-foreground); stroke-width: 1.5; fill: none; opacity: .7; }
+.graph .edge.proposed { stroke: var(--primary); stroke-dasharray: 5 4; opacity: 1; }
+.graph .board-link { stroke: var(--muted-foreground); stroke-dasharray: 2 4; fill: none; opacity: .5; }
+.graph .node rect { fill: var(--card); stroke: var(--input); stroke-width: 1; }
+.graph .node.sel rect { stroke: var(--primary); stroke-width: 2; }
+.graph .node text { fill: var(--foreground); font: 500 13px var(--sans); }
+.graph .node text.s { fill: var(--muted-foreground); font: 400 11px var(--sans); }
+.graph .boardnode rect { fill: var(--muted); stroke: var(--border); stroke-dasharray: 3 3; }
+.graph .boardnode text { fill: var(--muted-foreground); font: 500 12px var(--sans); }
+.side-card { padding: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 24px; align-items: start; }
+.side-card h2, .side-card .hint { grid-column: 1 / -1; }
+.legend { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
+.legend div { display: flex; align-items: center; gap: 8px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; }
+.kv dt { color: var(--muted-foreground); }
+.kv dd { margin: 0; min-width: 0; }
+
+.msg-user { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 14px; background: var(--muted); line-height: 21px; }
+.msg-fleet { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--card); font-size: 13px; line-height: 20px; }
+.msg-fleet .src { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); margin-bottom: 4px; }
+.msg-ai { line-height: 22px; }
+.msg-ai p { margin: 0 0 8px; }
+.process { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
+.tool { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.tool .th { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--muted); font-size: 13px; }
+.tool pre { margin: 0; padding: 8px 12px; font: 12px/18px var(--mono); white-space: pre-wrap; color: var(--muted-foreground); }
+.approve { border: 1px solid rgb(245 158 11 / 35%); border-radius: 14px; padding: 12px; background: rgb(245 158 11 / 6%); display: flex; flex-direction: column; gap: 10px; }
+.approve .q { font-weight: 500; }
+/* Dialog */
+.scrim { position: fixed; inset: 0; background: var(--scrim); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.scrim.on { display: flex; }
+.dialog { width: min(560px, 100%); max-height: calc(100% - 32px); overflow: auto; background: var(--popover); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); }
+.dialog header { display: flex; align-items: flex-start; gap: 12px; padding: 20px 20px 8px; }
+.dialog header h2 { flex: 1; }
+.dialog .content { padding: 4px 20px 16px; display: flex; flex-direction: column; gap: 14px; font-size: 14px; }
+.dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--border); }
+.list { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.list > div { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.list > div:last-child { border-bottom: 0; }
+.list > div > .grow { flex: 1; min-width: 0; }
+.field label { display: block; font-weight: 500; font-size: 13px; margin-bottom: 6px; }
+.field .input { display: flex; align-items: center; height: 36px; padding: 0 10px; border: 1px solid var(--input); border-radius: 8px; background: var(--card); }
+.field .help { font-size: 12px; color: var(--muted-foreground); margin-top: 4px; }
+
+.toast { position: fixed; right: 16px; bottom: 16px; z-index: 60; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--popover); box-shadow: var(--shadow-lg); font-size: 13px; display: none; align-items: center; gap: 8px; }
+.toast.on { display: flex; }
+
+/* Mock controls (not product UI) */
+.mockbar { position: fixed; left: 64px; bottom: 12px; z-index: 40; display: flex; gap: 6px; padding: 4px; border-radius: 999px; background: #171717; color: #e5e5e5; font-size: 12px; box-shadow: var(--shadow-lg); }
+.mockbar button { padding: 4px 10px; border-radius: 999px; }
+.mockbar button:hover { background: #333; }
+.mockbar span { padding: 4px 8px; color: #a3a3a3; }
+
+/* v2: full-area member Session, attention list, drawers, task concurrency */
+.frame { grid-template-columns: 56px 280px minmax(0, 1fr); }
+.fleet-row .chev { width: 14px; height: 14px; color: var(--muted-foreground); }
+.member-row { display: grid; grid-template-columns: 20px 1fr auto; align-items: center; gap: 8px; width: 100%; padding: 5px 8px 5px 26px; border-radius: 8px; text-align: left; font-size: 13px; }
+.member-row:hover { background: var(--accent); }
+.member-row[aria-current="page"] { background: var(--muted); font-weight: 500; }
+.member-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sdot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.sdot.unloaded { background: transparent; border: 1px solid currentColor; }
+.crumbs button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; color: var(--muted-foreground); border-radius: 6px; padding: 2px 4px; margin: 0 -4px; }
+.crumbs button:hover { color: var(--foreground); background: var(--accent); }
+.view { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.view.on { display: flex; }
+
+.section-title { display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
+.attention { margin-bottom: 20px; }
+.attention .list > div { min-height: 44px; }
+.attention .kind { display: inline-flex; align-items: center; gap: 6px; width: 172px; flex: none; font-size: 12px; font-weight: 500; }
+.attention .owner { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--muted-foreground); font-size: 12px; }
+.attention .expired { color: var(--muted-foreground); }
+.attention .expired .grow { text-decoration: line-through; text-decoration-color: var(--muted-foreground); }
+
+.mcard .open { position: absolute; inset: 0; border-radius: inherit; }
+.mcard .open:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.mcard .menu { position: relative; z-index: 1; }
+.mcard .reach { display: inline-flex; align-items: center; gap: 4px; }
+.mcard.retired { opacity: .5; }
+
+tbody tr.row { cursor: pointer; }
+tbody tr.row:hover td { background: var(--accent); }
+tbody tr.row[aria-selected="true"] td { background: var(--selection); }
+.rev { font-family: var(--mono); font-size: 11px; color: var(--muted-foreground); }
+
+/* Drawer */
+.drawer-scrim { position: fixed; inset: 0; z-index: 45; background: transparent; display: none; }
+.drawer-scrim.on { display: block; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 46; width: min(420px, 100vw); background: var(--popover); border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; transform: translateX(100%); transition: transform .2s ease-out; visibility: hidden; }
+.drawer.on { transform: none; visibility: visible; }
+.drawer header { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 16px 12px 12px 20px; border-bottom: 1px solid var(--border); }
+.drawer header .t { flex: 1; min-width: 0; }
+.drawer .body { flex: 1; overflow: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+.drawer .group-label { font-size: 12px; font-weight: 500; color: var(--muted-foreground); margin-bottom: 6px; }
+.drawer .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.select { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; min-width: 180px; padding: 0 10px; border: 1px solid var(--input); border-radius: 8px; background: var(--card); box-shadow: var(--shadow-xs); font-size: 13px; }
+select.select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%), linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%); background-position: calc(100% - 14px) 14px, calc(100% - 10px) 14px; background-size: 4px 4px; background-repeat: no-repeat; padding-right: 26px; }
+.alert.error { border-color: rgb(220 38 38 / 30%); background: rgb(220 38 38 / 6%); color: var(--destructive-foreground); }
+.alert.info { border-color: rgb(59 130 246 / 30%); background: rgb(59 130 246 / 6%); color: var(--info-foreground); }
+.alert .text .act { display: flex; gap: 8px; margin-top: 8px; }
+details.rules summary { cursor: pointer; font-size: 13px; font-weight: 500; list-style: none; display: flex; align-items: center; gap: 6px; }
+details.rules summary::-webkit-details-marker { display: none; }
+details.rules[open] summary svg { transform: rotate(90deg); }
+details.rules .list { margin-top: 8px; }
+details.rules .list > div { align-items: flex-start; }
+details.rules .list .op { width: 132px; flex: none; font-weight: 500; }
+.report { border-left: 2px solid var(--border); padding: 2px 0 2px 10px; font-size: 13px; }
+.report .m { font-size: 12px; color: var(--muted-foreground); }
+
+/* Member Session: native conversation in the full main area */
+.member-strip { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 24px; border-bottom: 1px solid var(--border); background: var(--muted); font-size: 13px; }
+.member-strip .grow { flex: 1; }
+.session-scroll { flex: 1; min-height: 0; overflow: auto; }
+.session-col { max-width: 760px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 32px) 24px; display: flex; flex-direction: column; gap: 16px; }
+.session-foot { flex: none; padding: 0 clamp(16px, 4vw, 32px) 16px; }
+.session-foot > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+.session-foot .box { border: 1px solid var(--input); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-xs); padding: 10px 12px 8px; }
+.session-foot textarea { width: 100%; border: 0; background: transparent; resize: none; min-height: 44px; line-height: 21px; outline: none; }
+.session-foot .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.session-foot .row .grow { flex: 1; }
+.takeover { border: 1px solid var(--input); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-lg); padding: 14px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 10px; }
+.takeover .q { font-weight: 500; }
+.takeover pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--muted); font: 12px/18px var(--mono); white-space: pre-wrap; }
+.takeover .opts { display: flex; flex-direction: column; gap: 6px; }
+.takeover .opt { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--input); border-radius: 8px; text-align: left; }
+.takeover .opt:hover { background: var(--accent); }
+.takeover .opt kbd { font: 11px var(--mono); color: var(--muted-foreground); border: 1px solid var(--input); border-radius: 4px; padding: 0 4px; }
+.working-line { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.working-line .spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.draft-kept { font-size: 12px; color: var(--muted-foreground); }
+
+.version { font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+@media (max-width: 1024px) { .frame { grid-template-columns: 56px minmax(0, 1fr); } .sidebar { display: none; } .attention .kind { width: auto; } .attention .list > div { flex-wrap: wrap; } }
+@media (max-width: 640px) { .btn { height: 36px; } .page { padding: 20px 16px; } .member-strip { padding: 8px 16px; } .crumbs > :nth-child(-n+2), .crumbs > :nth-child(n+4) { display: none; } .select { min-width: 0; max-width: 50vw; } .mockbar { display: none; } }
+</style>
+</head>
+<body>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- Lucide icons (ISC) -->
+  <symbol id="house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></symbol>
+  <symbol id="bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/></symbol>
+  <symbol id="webhook" viewBox="0 0 24 24"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></symbol>
+  <symbol id="braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="panel-left" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></symbol>
+  <symbol id="panel-right" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="square" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+  <symbol id="octagon" viewBox="0 0 24 24"><path d="M2.586 16.726A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2h6.624a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586z"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
+  <symbol id="user-plus" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></symbol>
+  <symbol id="sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+  <symbol id="arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+  <symbol id="ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+  <symbol id="message" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="list-todo" viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
+  <symbol id="external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="git-fork" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></symbol>
+  <symbol id="chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
+  <symbol id="clock-alert" viewBox="0 0 24 24"><path d="M12 6v6l4 2"/><path d="M16 21.16a10 10 0 1 1 5-13.516"/><path d="M20 11.5v6"/><path d="M20 21.5h.01"/></symbol>
+  <symbol id="user-minus" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 11h-6"/></symbol>
+  <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="id-card" viewBox="0 0 24 24"><path d="M16 10h2"/><path d="M16 14h2"/><path d="M6.17 15a3 3 0 0 1 5.66 0"/><circle cx="9" cy="11" r="2"/><rect x="2" y="5" width="20" height="14" rx="2"/></symbol>
+  <symbol id="cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></symbol>
+</svg>
+
+<div class="frame">
+  <nav class="rail" aria-label="Primary">
+    <div class="group">
+      <button aria-label="Home" title="Home"><svg class="i"><use href="#house"/></svg></button>
+      <button aria-label="Fleets" title="Fleets" aria-current="page"><svg class="i"><use href="#users"/></svg><span class="dot" aria-hidden="true"></span></button>
+      <button aria-label="Workflows" title="Workflows"><svg class="i"><use href="#workflow"/></svg></button>
+      <button aria-label="Agents" title="Agents"><svg class="i"><use href="#bot"/></svg></button>
+      <button aria-label="Hooks" title="Hooks"><svg class="i"><use href="#webhook"/></svg></button>
+      <button aria-label="MCP" title="MCP"><svg class="i"><use href="#braces"/></svg></button>
+      <button aria-label="Schedules" title="Schedules"><svg class="i"><use href="#clock"/></svg></button>
+    </div>
+    <div class="group end">
+      <button aria-label="Settings" title="Settings"><svg class="i"><use href="#settings"/></svg></button>
+    </div>
+  </nav>
+
+  <aside class="sidebar" aria-label="Fleets">
+    <div class="brand"><img src="../../web-console/public/rustx-logo.png" width="414" height="240" alt="rustX"><button class="icon-btn" aria-label="Collapse sidebar"><svg class="i"><use href="#panel-left"/></svg></button></div>
+    <button class="new-btn" data-open="dlg-create"><svg class="i sm"><use href="#plus"/></svg>New Fleet</button>
+    <div class="side-head"><span>Fleets</span><button class="icon-btn" aria-label="Search Fleets"><svg class="i"><use href="#search"/></svg></button></div>
+    <div class="side-label">Running</div>
+    <button class="fleet-row" id="side-current" aria-current="page"><i class="state-dot on" id="side-dot"></i><span class="name">Turboshaft rear assembly</span><span class="count" id="side-count">5/6</span></button>
+    <div id="side-members" role="list" aria-label="Members of Turboshaft rear assembly"></div>
+    <button class="fleet-row"><i class="state-dot on"></i><span class="name">Combustor rework</span><span class="count">3/4</span></button>
+    <div class="side-label">Stopped</div>
+    <button class="fleet-row"><i class="state-dot"></i><span class="name">Blisk vibration study</span><span class="count">2/4</span></button>
+    <button class="fleet-row"><i class="state-dot"></i><span class="name">Fuel control proposal</span><span class="count">4/8</span></button>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <nav class="crumbs" aria-label="Breadcrumb" id="crumbs"></nav>
+      <div class="spacer"></div>
+      <label class="sr" for="member-switch">Switch member</label>
+      <select class="select" id="member-switch" hidden></select>
+    </div>
+
+    <!-- Fleet destination -->
+    <div class="view on" id="view-fleet">
+      <div class="page">
+        <header class="head">
+          <div>
+            <h1>Turboshaft rear assembly</h1>
+            <div class="meta">
+              <span class="badge success" id="run-badge"><i style="width:6px;height:6px;border-radius:50%;background:currentColor"></i><span id="run-label">Running · Run 3</span></span>
+              <span class="capacity"><span class="meter" aria-hidden="true" id="meter"></span><span id="capacity-text"></span></span>
+            </div>
+          </div>
+          <div class="actions" id="run-actions"></div>
+        </header>
+
+        <section class="attention" aria-labelledby="att-title">
+          <div class="section-title" id="att-title"><svg class="i sm"><use href="#alert"/></svg>Needs your decision <span class="badge secondary" id="att-count"></span></div>
+          <div class="list card" id="attention"></div>
+        </section>
+
+        <div class="controls">
+          <div class="tabs" role="tablist" aria-label="Fleet views">
+            <button role="tab" aria-selected="true" data-tab="board"><svg class="i sm"><use href="#message"/></svg>Board</button>
+            <button role="tab" aria-selected="false" data-tab="members"><svg class="i sm"><use href="#users"/></svg>Members <span class="n" id="n-members"></span></button>
+            <button role="tab" aria-selected="false" data-tab="tasks"><svg class="i sm"><use href="#list-todo"/></svg>Tasks <span class="n" id="n-tasks"></span></button>
+            <button role="tab" aria-selected="false" data-tab="topology"><svg class="i sm"><use href="#network"/></svg>Topology</button>
+          </div>
+          <div class="actions" id="tab-actions"></div>
+        </div>
+
+        <section class="panel on" id="panel-board" aria-label="Board">
+          <div class="board">
+            <div class="run-sep">Run 2 · stopped by you · Dec 17, 18:40</div>
+            <article class="post">
+              <span class="avatar" style="background:#7c3aed">TL</span>
+              <div>
+                <div class="who"><b>Turbine lead</b><time>Dec 17, 18:31</time><span class="badge secondary">to @all</span></div>
+                <div class="body">Pausing for today. Open questions are tracked in <span class="task-ref">T-4</span> and <span class="task-ref">T-5</span>.</div>
+              </div>
+            </article>
+            <div class="run-sep">Run 3 · started by you · Today, 09:02</div>
+            <article class="post">
+              <span class="avatar" style="background:#7c3aed">TL</span>
+              <div>
+                <div class="who"><b>Turbine lead</b><time>09:04</time></div>
+                <div class="body"><span class="mention">@Shaft designer</span> please size the rear journal for the 6205 bearing and leave thread length for the retaining nut. <span class="mention">@Strength analyst</span> run the static check once the STEP is ready. See <span class="task-ref">T-6</span>.</div>
+                <div class="files">
+                  <span class="file"><svg class="i sm"><use href="#braces"/></svg><span class="path">~/work/turbo/assembly/stations.json</span><span class="desc">Axial stations v4 · JSON</span></span>
+                </div>
+                <div class="delivery" aria-label="Delivery">
+                  <span class="target"><span class="avatar sm" style="background:#0891b2">SD</span>Shaft designer<svg class="i ok"><use href="#check"/></svg></span>
+                  <span class="target"><span class="avatar sm" style="background:#ea580c">SA</span>Strength analyst<svg class="i ok"><use href="#check"/></svg></span>
+                </div>
+              </div>
+            </article>
+            <article class="post">
+              <span class="avatar" style="background:#0891b2">SD</span>
+              <div>
+                <div class="who"><b>Shaft designer</b><time>09:37</time></div>
+                <div class="body">Journal is Ø25 k5, 15 mm long. Thread M24×1.5, 18 mm. I'd like a dedicated Root for the nut so it can iterate on the 12-point form while I finish the shaft. Requested a Spawn.</div>
+                <div class="files">
+                  <span class="file"><svg class="i sm"><use href="#file"/></svg><span class="path">~/work/turbo/shaft/out/shaft_v3.step</span><span class="desc">Shaft STEP</span></span>
+                  <span class="file"><svg class="i sm"><use href="#file"/></svg><span class="path">~/work/turbo/shaft/out/report.md</span></span>
+                </div>
+                <div class="delivery" aria-label="Delivery">
+                  <span class="target"><span class="avatar sm" style="background:#7c3aed">TL</span>Turbine lead<svg class="i ok"><use href="#check"/></svg></span>
+                </div>
+              </div>
+            </article>
+            <article class="post">
+              <span class="avatar" style="background:#7c3aed">TL</span>
+              <div>
+                <div class="who"><b>Turbine lead</b><time>09:41</time><span class="badge secondary">to @all</span></div>
+                <div class="body">Shaft v3 is on the Board. Everyone with an edge from me: please check your interface against it.</div>
+                <div class="delivery" aria-label="Delivery">
+                  <span class="target"><span class="avatar sm" style="background:#0891b2">SD</span>Shaft designer<svg class="i ok"><use href="#check"/></svg></span>
+                  <span class="target"><span class="avatar sm" style="background:#db2777">GD</span>Gasket designer<svg class="i ok"><use href="#check"/></svg></span>
+                  <span class="target" title="Inbox not yet confirmed. Retrying in order."><span class="avatar sm" style="background:#ea580c">SA</span>Strength analyst<svg class="i pend"><use href="#loader"/></svg><span class="pend">Pending</span></span>
+                </div>
+              </div>
+            </article>
+            <article class="post">
+              <span class="avatar" style="background:#525252">You</span>
+              <div>
+                <div class="who"><b>You</b><time>09:45</time><span class="badge outline">User</span></div>
+                <div class="body"><span class="mention">@Report writer</span> start the design note skeleton for <span class="task-ref">T-9</span>. Read the Board for inputs when you need them.</div>
+                <div class="delivery" aria-label="Delivery">
+                  <span class="target"><span class="avatar sm" style="background:#16a34a">RW</span>Report writer<svg class="i ok"><use href="#check"/></svg></span>
+                </div>
+              </div>
+            </article>
+          </div>
+          <div class="composer">
+            <div class="box">
+              <textarea aria-label="Post to Board" placeholder="Post to the Board…" id="post-input"></textarea>
+              <div class="row">
+                <button class="chip" aria-label="Recipients"><svg class="i sm"><use href="#at"/></svg><span id="recip">No recipients · Board only</span><svg class="i sm"><use href="#chevron-down"/></svg></button>
+                <button class="icon-btn" aria-label="Attach file reference"><svg class="i"><use href="#paperclip"/></svg></button>
+                <span class="grow"></span>
+                <button class="send" aria-label="Post" id="post-send" disabled><svg class="i"><use href="#arrow-up"/></svg></button>
+              </div>
+            </div>
+            <div class="hint" id="post-hint"></div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-members" aria-label="Members">
+          <ul class="cards" id="member-cards"></ul>
+          <p class="hint">Open a card to work in that member's Session. Capabilities are shown even for members you cannot reach through an edge.</p>
+        </section>
+
+        <section class="panel" id="panel-tasks" aria-label="Tasks">
+          <div class="card" style="overflow:auto">
+            <table>
+              <thead><tr><th>Task</th><th>Status</th><th>Assignee</th><th>Creator</th><th>Updated</th></tr></thead>
+              <tbody id="task-rows"></tbody>
+            </table>
+          </div>
+          <p class="hint">Task changes never wake anyone. Mention a task in a Board post to ask for action.</p>
+        </section>
+
+        <section class="panel" id="panel-topology" aria-label="Topology">
+          <div class="topo">
+            <div class="card canvas">
+              <svg class="graph" viewBox="0 0 640 380" role="img" aria-label="Directed communication graph">
+                <defs>
+                  <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted-foreground)"/></marker>
+                  <marker id="arrp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--primary)"/></marker>
+                </defs>
+                <path class="edge" d="M248 108 L170 166" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                <path class="edge" d="M352 108 L430 166" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                <path class="edge" d="M300 108 L300 270" marker-end="url(#arr)" marker-start="url(#arr)"/>
+                <path class="edge proposed" d="M130 214 L130 268" marker-end="url(#arrp)" marker-start="url(#arrp)"/>
+                <path class="edge proposed" d="M190 294 L238 294" marker-end="url(#arrp)" marker-start="url(#arrp)"/>
+                <path class="board-link" d="M540 110 L540 268"/>
+                <g class="node"><rect x="230" y="56" width="140" height="52" rx="10"/><text x="300" y="79" text-anchor="middle">Turbine lead</text><text class="s" x="300" y="96" text-anchor="middle">Coordinator · automatic</text></g>
+                <g class="node sel"><rect x="60" y="166" width="150" height="48" rx="10"/><text x="135" y="187" text-anchor="middle">Shaft designer</text><text class="s" x="135" y="203" text-anchor="middle">automatic</text></g>
+                <g class="node"><rect x="400" y="166" width="140" height="48" rx="10"/><text x="470" y="187" text-anchor="middle">Strength analyst</text><text class="s" x="470" y="203" text-anchor="middle">plan</text></g>
+                <g class="node"><rect x="240" y="270" width="140" height="48" rx="10"/><text x="310" y="291" text-anchor="middle">Gasket designer</text><text class="s" x="310" y="307" text-anchor="middle">automatic · spawned</text></g>
+                <g class="node" style="opacity:.8"><rect x="70" y="270" width="120" height="48" rx="10" style="stroke-dasharray:4 3;stroke:var(--primary)"/><text x="130" y="291" text-anchor="middle">Nut designer</text><text class="s" x="130" y="307" text-anchor="middle">Proposed · full_access</text></g>
+                <g class="boardnode"><rect x="490" y="60" width="100" height="48" rx="10"/><text x="540" y="89" text-anchor="middle">Public Board</text></g>
+                <g class="node"><rect x="470" y="270" width="140" height="48" rx="10"/><text x="540" y="291" text-anchor="middle">Report writer</text><text class="s" x="540" y="307" text-anchor="middle">Isolated · plan</text></g>
+              </svg>
+            </div>
+            <div class="card side-card">
+              <h2>Shaft designer</h2>
+              <dl class="kv"><dt>Can wake</dt><dd>Turbine lead</dd><dt>Woken by</dt><dd>Turbine lead</dd><dt>Proposed</dt><dd>Nut designer ⇄</dd></dl>
+              <div class="legend">
+                <div><svg width="28" height="8"><path d="M0 4h28" style="stroke:var(--muted-foreground);stroke-width:1.5"/></svg>Directed edge. Sender can wake receiver.</div>
+                <div><svg width="28" height="8"><path d="M0 4h28" style="stroke:var(--primary);stroke-width:1.5;stroke-dasharray:5 4"/></svg>Awaiting your approval</div>
+                <div><svg width="28" height="8"><path d="M0 4h28" style="stroke:var(--muted-foreground);stroke-dasharray:2 4"/></svg>Board read only. Cannot wake.</div>
+              </div>
+              <p class="hint" style="padding:0">Removing a member removes only its own edges. Recruits stay, and no edges are added.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Member: the complete native Session in the full main area -->
+    <div class="view" id="view-member" aria-label="Member Session">
+      <div class="member-strip" id="member-strip"></div>
+      <div class="session-scroll"><div class="session-col" id="session-body"></div></div>
+      <div class="session-foot" id="session-foot"></div>
+    </div>
+  </main>
+</div>
+
+<!-- Drawer for secondary information: member card or task detail -->
+<div class="drawer-scrim" id="drawer-scrim"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title">
+  <header><div class="t" id="drawer-head"></div><button class="icon-btn" aria-label="Close" id="drawer-close"><svg class="i"><use href="#x"/></svg></button></header>
+  <div class="body" id="drawer-body"></div>
+</aside>
+
+<div class="scrim" id="dlg-spawn" role="dialog" aria-modal="true" aria-labelledby="t-spawn">
+  <div class="dialog">
+    <header><h2 id="t-spawn">Approve Spawn of Nut designer?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p class="muted" style="margin:0">Requested by Shaft designer in Run 3. Approving creates a new Root Session and binds it to this Fleet.</p>
+      <div class="list">
+        <div><span class="grow">Workspace</span><span><span class="mono" style="font-size:12px">inherit · turbo</span></span></div>
+        <div><span class="grow">Context</span><span>Fresh · brief only</span></div>
+        <div><span class="grow">Model</span><span>claude-opus-5.5 · medium reasoning</span></div>
+        <div><span class="grow">Profile</span><span class="mono" style="font-size:12px">ai-turbonut-design</span></div>
+        <div><span class="grow">Permission mode</span><span class="badge warning">automatic → full_access</span></div>
+        <div><span class="grow">Edges</span><span>Shaft designer ⇄ · <b style="font-weight:500">+ Gasket designer ⇄</b></span></div>
+        <div><span class="grow">Capacity</span><span>Uses the reserved slot · 6 of 6</span></div>
+      </div>
+      <div class="alert warning" style="margin:0"><svg class="i"><use href="#shield"/></svg><div class="text">Approval is needed because the target mode is higher than the creator's and the request adds an edge beyond the default pair. Approve or reject the whole proposal.</div></div>
+      <p class="muted" style="margin:0;font-size:13px">The new Session reuses the turbo directory and its configuration baseline. Shaft designer's Session overrides, approvals and trust are not copied.</p>
+      <div class="field"><label>Brief</label><div class="msg-fleet" style="font-size:13px">Design the 12-point self-locking retaining nut for M24×1.5. Check thread shear and tightening torque against shaft_v3.step.</div></div>
+    </div>
+    <footer><button class="btn outline" data-close data-act="spawn-reject">Reject</button><button class="btn primary" data-close data-act="spawn-approve">Approve</button></footer>
+  </div>
+</div>
+
+<div class="scrim" id="dlg-stop" role="dialog" aria-modal="true" aria-labelledby="t-stop">
+  <div class="dialog">
+    <header><h2 id="t-stop">Stop collaboration?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p style="margin:0">Run 3 closes. Members stop receiving Fleet messages.</p>
+      <div class="list">
+        <div><svg class="i sm ok"><use href="#check"/></svg><span class="grow">Work already running in each Session continues</span></div>
+        <div><svg class="i sm ok"><use href="#check"/></svg><span class="grow">Members, edges, tasks, assignments and Board stay</span></div>
+        <div><svg class="i sm ok"><use href="#check"/></svg><span class="grow">Approvals and questions inside member Sessions stay</span></div>
+        <div id="stop-spawn-line"><svg class="i sm pend"><use href="#ban"/></svg><span class="grow">The Spawn request expires and its reserved slot is released</span></div>
+        <div><svg class="i sm pend"><use href="#ban"/></svg><span class="grow">1 unaccepted delivery is cancelled</span></div>
+      </div>
+      <p class="muted" style="margin:0;font-size:13px">Starting again opens Run 4. Nothing is replayed.</p>
+    </div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn primary" data-close data-act="stop">Stop</button></footer>
+  </div>
+</div>
+
+<div class="scrim" id="dlg-stopall" role="dialog" aria-modal="true" aria-labelledby="t-stopall">
+  <div class="dialog">
+    <header><h2 id="t-stopall">Stop collaboration and interrupt members</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p style="margin:0">Run 3 has closed. Interruption is requested for each member Session as it was at this moment.</p>
+      <div class="list" aria-live="polite" id="stopall-list"></div>
+      <p class="muted" style="margin:0;font-size:13px">Queues, schedules and Goals are unchanged. Open a Session to check an unknown outcome.</p>
+    </div>
+    <footer><button class="btn primary" data-close data-act="stop">Done</button></footer>
+  </div>
+</div>
+
+<div class="scrim" id="dlg-retire" role="dialog" aria-modal="true" aria-labelledby="t-retire">
+  <div class="dialog">
+    <header><h2 id="t-retire">Retire member?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content" id="retire-content"></div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn primary" data-close data-act="retire">Retire</button></footer>
+  </div>
+</div>
+
+<div class="scrim" id="dlg-invite" role="dialog" aria-modal="true" aria-labelledby="t-invite">
+  <div class="dialog">
+    <header><h2 id="t-invite">Invite an existing Session</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content" id="invite-content"></div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn primary" data-close data-act="invite" id="invite-go">Invite</button></footer>
+  </div>
+</div>
+
+<div class="scrim" id="dlg-delete" role="dialog" aria-modal="true" aria-labelledby="t-del">
+  <div class="dialog">
+    <header><h2 id="t-del">Delete “Turboshaft rear assembly”?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p style="margin:0">Deletes the Board, tasks and Run history. Member Sessions, their Workspaces and files stay and leave the Fleet.</p>
+      <p class="muted" style="margin:0;font-size:13px">To clean up spawned Sessions later, filter the Session list by origin.</p>
+    </div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn danger" data-close data-toast="Fleet deleted. Member Sessions kept.">Delete Fleet</button></footer>
+  </div>
+</div>
+
+<div class="scrim" id="dlg-create" role="dialog" aria-modal="true" aria-labelledby="t-create">
+  <div class="dialog">
+    <header><h2 id="t-create">New Fleet</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <div class="field"><label>Name</label><div class="input">Combustor rework</div></div>
+      <div class="field"><label>Member limit</label><div class="input" style="width:120px">4</div><div class="help">Idle and unloaded members count toward the limit.</div></div>
+      <div class="field"><label>Members</label>
+        <div class="list">
+          <div><span class="avatar sm" style="background:#7c3aed">CL</span><span class="grow">Combustor lead <span class="muted">· combustor</span></span><span class="badge secondary">automatic</span></div>
+          <div><span class="avatar sm" style="background:#0891b2">FT</span><span class="grow">Flame tube <span class="muted">· combustor</span></span><span class="badge secondary">full_access</span></div>
+          <div><button class="btn sm ghost"><svg class="i sm"><use href="#user-plus"/></svg>Add existing Session</button></div>
+        </div>
+        <div class="help">Members keep their own configuration, history and working directory. Sessions already in another Fleet cannot be added.</div>
+      </div>
+      <div class="field"><label>Edges</label><div class="list"><div><span class="grow">All members ⇄ each other</span><button class="btn sm ghost">Edit</button></div></div></div>
+    </div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn outline" data-close data-toast="Fleet created. Stopped.">Create</button><button class="btn primary" data-close data-toast="Fleet created. Run 1 started.">Create and start</button></footer>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"><svg class="i ok"><use href="#check"/></svg><span></span></div>
+
+<div class="mockbar" aria-label="Mock-up controls">
+  <span class="version">Mock-up v2</span>
+  <button id="mock-theme">Toggle theme</button>
+  <button id="mock-run">Toggle Running / Stopped</button>
+</div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const icon = (id, cls = 'i sm') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---------- State ----------
+const LIMIT = 6;
+let running = true, run = 3, reserved = 1, spawnState = 'pending'; // pending | approved | rejected | expired
+const members = {
+  lead: { name: 'Turbine lead', ini: 'TL', color: '#7c3aed', model: 'claude-opus-5.5', reasoning: 'high', mode: 'automatic', ws: 'turbo', status: 'working', origin: 'Joined by you',
+    desc: 'Turbine design lead for rotor and rear assembly.', duty: 'Coordinator. Owns axial stations, the interface table and hand-offs between parts.',
+    skills: ['turbine-design-orchestrator', 'ai-turboaxis-design', 'ai-turbonut-design', 'ai-turbogasket-design'], workflows: ['assembly-check'] },
+  shaft: { name: 'Shaft designer', ini: 'SD', color: '#0891b2', model: 'claude-opus-5.5', reasoning: 'medium', mode: 'automatic', ws: 'turbo', status: 'approval', origin: 'Invited by Turbine lead',
+    desc: 'Power turbine shaft design and STEP export.', duty: 'Shaft geometry, journals, threads and STEP export.',
+    skills: ['ai-turboaxis-design', 'turboaxis'], workflows: [] },
+  strength: { name: 'Strength analyst', ini: 'SA', color: '#ea580c', model: 'gpt-5.5', reasoning: 'high', mode: 'plan', ws: 'turbo-strength', status: 'unloaded', origin: 'Joined by you',
+    desc: 'Static strength and fatigue screening.', duty: 'Static strength and LCF screening of shaft and nut. Read-only reviewer.',
+    skills: ['turbine-shaft-strength-agent'], workflows: ['strength-report'] },
+  writer: { name: 'Report writer', ini: 'RW', color: '#16a34a', model: 'deepseek-v4', reasoning: 'medium', mode: 'plan', ws: 'reports', status: 'answer', origin: 'Joined by you',
+    desc: 'Engineering documents in Word.', duty: 'Design note in Word. Reads the Board on demand.',
+    skills: ['docx'], workflows: [] },
+  gasket: { name: 'Gasket designer', ini: 'GD', color: '#db2777', model: 'claude-opus-5.5', reasoning: 'low', mode: 'automatic', ws: 'managed/gasket-7f3c', status: 'failed', origin: 'Spawned by Turbine lead', template: true,
+    desc: 'Rear bearing gasket from the 16.40.021 configuration.', duty: 'Rear bearing gasket from 16.40.021 template.',
+    skills: ['ai-turbogasket-design'], workflows: [] },
+};
+let order = ['lead', 'shaft', 'strength', 'writer', 'gasket'];
+let edges = [['lead', 'shaft'], ['lead', 'strength'], ['lead', 'gasket']]; // bidirectional pairs for the mock
+const statusInfo = {
+  working: ['working', 'Working'], approval: ['waiting', 'Waiting for approval'], answer: ['waiting', 'Waiting for answer'],
+  idle: ['idle', 'Idle'], unloaded: ['unloaded', 'Unloaded'], failed: ['failed', 'Failed'],
+};
+const tasks = [
+  { id: 'T-9', title: 'Design note skeleton', status: 'InProgress', assignee: 'writer', creator: 'user', rev: 2, updated: '09:46', desc: 'Sections, figure list and interface table for the rear assembly design note.', reports: [] },
+  { id: 'T-8', title: '12-point retaining nut', status: 'Pending', assignee: null, creator: 'lead', rev: 2, updated: '09:38', desc: 'M24×1.5 self-locking nut. Check thread shear, bearing and tightening torque.', reports: [], race: { by: 'shaft' } },
+  { id: 'T-7', title: 'Static check of shaft v3', status: 'InProgress', assignee: 'strength', creator: 'lead', rev: 4, updated: '09:42', desc: 'Yield and ultimate reserve at max speed and torque.', reports: [{ by: 'strength', at: '09:42', text: 'Claimed. Waiting for shaft_v3.step to settle.' }] },
+  { id: 'T-6', title: 'Rear journal and thread for 6205', status: 'Completed', assignee: 'shaft', creator: 'lead', rev: 5, updated: '09:37', desc: 'Journal fit and thread length for the rear bearing and nut.', reports: [{ by: 'shaft', at: '09:37', text: 'Journal Ø25 k5, thread M24×1.5 × 18.' }] },
+  { id: 'T-5', title: 'Gasket thickness vs. bearing preload', status: 'Pending', assignee: null, creator: 'lead', rev: 6, updated: 'Dec 17', desc: 'Pick the gasket thickness that gives the target preload.', reports: [], note: 'Returned to Pending when its assignee left in Run 2.' },
+  { id: 'T-4', title: 'Axial stations v4', status: 'Completed', assignee: 'lead', creator: 'user', rev: 3, updated: 'Dec 17', desc: '', reports: [] },
+  { id: 'T-2', title: 'Titanium shaft variant', status: 'Cancelled', assignee: null, creator: 'user', rev: 2, updated: 'Dec 16', desc: '', reports: [] },
+];
+const statusBadge = { Pending: 'secondary', InProgress: 'info', Completed: 'success', Cancelled: 'outline' };
+const statusText = { Pending: 'Pending', InProgress: 'In progress', Completed: 'Completed', Cancelled: 'Cancelled' };
+const drafts = {};
+let view = { kind: 'fleet' }, tab = 'board';
+
+const who = id => id === 'user' ? '<span class="who-inline"><span class="avatar sm" style="background:#525252">Y</span>You</span>'
+  : members[id] ? `<span class="who-inline"><span class="avatar sm" style="background:${members[id].color}">${members[id].ini}</span>${esc(members[id].name)}</span>` : '<span class="muted">Unassigned</span>';
+const peersOf = id => edges.filter(e => e.includes(id)).map(e => e[0] === id ? e[1] : e[0]);
+const statusHtml = id => { const [c, t] = statusInfo[members[id].status]; return `<span class="status ${c}"><i></i>${t}</span>`; };
+
+// ---------- Fleet header, capacity, attention ----------
+function renderHeader() {
+  const used = order.length;
+  $('#meter').innerHTML = Array.from({ length: LIMIT }, (_, i) => `<i class="${i < used ? 'used' : i < used + reserved ? 'res' : ''}"></i>`).join('');
+  $('#capacity-text').textContent = `${used} members${reserved ? ` · ${reserved} reserved` : ''} · limit ${LIMIT}`;
+  $('#side-count').textContent = `${used}/${LIMIT}`;
+  $('#run-badge').className = 'badge ' + (running ? 'success' : 'secondary');
+  $('#run-label').textContent = running ? `Running · Run ${run}` : `Stopped · last Run ${run}`;
+  $('#side-dot').classList.toggle('on', running);
+  const more = '<button class="icon-btn" aria-label="More Fleet actions" data-open="dlg-delete" style="width:32px;height:32px">' + icon('ellipsis', 'i') + '</button>';
+  $('#run-actions').innerHTML = running
+    ? `<button class="btn outline" data-open="dlg-stop">${icon('square', 'i')}Stop</button><button class="btn outline danger-text" data-open="dlg-stopall">${icon('octagon', 'i')}Stop All</button>${more}`
+    : `<button class="btn primary" data-act="start">${icon('play', 'i')}Start Run ${run + 1}</button>${more}`;
+  $('#post-hint').textContent = running ? 'Every member can read the Board. Only mentioned recipients with an edge from you are woken.' : 'Collaboration is stopped. Your post is kept on the Board and wakes no one.';
+  $('#n-members').textContent = order.length; $('#n-tasks').textContent = tasks.length;
+  $('#stop-spawn-line').hidden = spawnState !== 'pending';
+}
+
+function attentionItems() {
+  const items = [];
+  if (spawnState === 'pending') items.push({ kind: ['shield', 'Fleet approval', 'warning'], text: 'Spawn “Nut designer” with full_access and one extra edge', owner: 'This Fleet', act: `<button class="btn sm outline" data-open="dlg-spawn">Review</button>` });
+  if (spawnState === 'expired') items.push({ expired: true, kind: ['ban', 'Fleet approval', ''], text: 'Spawn “Nut designer”', owner: `Expired when Run ${run} stopped`, act: '' });
+  const native = { approval: ['shield', 'Tool approval', 'Allow bash: python scripts/export_step.py'], answer: ['help', 'Question', 'Which template should the design note use?'], failed: ['alert', 'Turn failed', 'Provider returned 529 Overloaded'] };
+  for (const id of order) {
+    const n = native[members[id].status]; if (!n) continue;
+    items.push({ kind: [n[0], n[1], members[id].status === 'failed' ? 'error' : 'warning'], text: n[2], owner: who(id), act: `<button class="btn sm outline" data-member="${id}">Open Session</button>` });
+  }
+  return items;
+}
+function renderAttention() {
+  const items = attentionItems();
+  $('#att-count').textContent = items.filter(i => !i.expired).length;
+  $('#attention').innerHTML = items.length ? items.map(i => `<div class="${i.expired ? 'expired' : ''}">
+      <span class="kind" style="color:var(--${i.kind[2] === 'error' ? 'destructive' : i.kind[2] === 'warning' ? 'warning' : 'muted'}-foreground)">${icon(i.kind[0])}${i.kind[1]}</span>
+      <span class="grow">${esc(i.text)}</span><span class="owner">${i.owner}</span>${i.act}</div>`).join('')
+    : '<div><span class="grow muted">Nothing needs your decision.</span></div>';
+}
+
+// ---------- Sidebar members ----------
+function renderSide() {
+  const cur = view.kind === 'member' ? view.id : null;
+  $('#side-current').setAttribute('aria-current', cur ? 'false' : 'page');
+  $('#side-members').innerHTML = order.map(id => { const [c] = statusInfo[members[id].status];
+    return `<button class="member-row" role="listitem" data-member="${id}" ${cur === id ? 'aria-current="page"' : ''}><span class="avatar sm" style="background:${members[id].color}">${members[id].ini}</span><span class="name">${esc(members[id].name)}</span><span class="status ${c}" title="${statusInfo[members[id].status][1]}"><i class="sdot ${c === 'unloaded' ? 'unloaded' : ''}"></i></span></button>`; }).join('');
+}
+
+// ---------- Members ----------
+function renderMembers() {
+  $('#member-cards').innerHTML = order.map(id => { const m = members[id]; const p = peersOf(id);
+    return `<li><div class="mcard">
+      <button class="open" data-member="${id}" aria-label="Open ${esc(m.name)} Session"></button>
+      <div class="top"><span class="avatar" style="background:${m.color}">${m.ini}</span><div class="title"><b>${esc(m.name)}</b><span>${m.model} · ${m.reasoning}</span></div>${statusHtml(id)}</div>
+      <p class="duty">${esc(m.duty)}</p>
+      <div class="tags"><span class="badge secondary">${m.mode}</span>${m.skills.slice(0, 2).map(s => `<span class="badge outline">${s}</span>`).join('')}${m.skills.length > 2 ? `<span class="badge outline">+${m.skills.length - 2}</span>` : ''}${m.template ? `<span class="badge info">${icon('sparkles')}Template workspace</span>` : ''}</div>
+      <div class="foot"><span class="reach">${p.length ? icon('network') + '⇄ ' + p.map(x => esc(members[x].name)).join(', ') : '<span class="badge warning">Isolated</span>'}</span>
+        <span class="menu"><button class="icon-btn" aria-label="Member card for ${esc(m.name)}" data-card="${id}">${icon('id-card')}</button><button class="icon-btn" aria-label="Retire ${esc(m.name)}" data-retire="${id}">${icon('user-minus')}</button></span></div>
+    </div></li>`; }).join('');
+}
+
+// ---------- Tasks ----------
+function renderTasks() {
+  $('#task-rows').innerHTML = tasks.map(t => `<tr class="row" data-task="${t.id}" tabindex="0" aria-selected="${drawerTask === t.id}">
+    <td><span class="task-ref">${t.id}</span> ${esc(t.title)}${t.reports.at(-1) ? `<div class="sub">${esc(t.reports.at(-1).text)}</div>` : t.note ? `<div class="sub">${esc(t.note)}</div>` : ''}</td>
+    <td><span class="badge ${statusBadge[t.status]}">${statusText[t.status]}</span></td>
+    <td>${who(t.assignee)}</td><td>${who(t.creator)}</td>
+    <td class="muted">${t.updated} <span class="rev">r${t.rev}</span></td></tr>`).join('');
+}
+
+// ---------- Drawer ----------
+let drawerTask = null, lastDrawerFocus = null;
+function openDrawer(head, body) {
+  lastDrawerFocus = document.activeElement;
+  $('#drawer-head').innerHTML = head; $('#drawer-body').innerHTML = body;
+  $('#drawer').classList.add('on'); $('#drawer-scrim').classList.add('on'); $('#drawer-close').focus();
+}
+function closeDrawer() { $('#drawer').classList.remove('on'); $('#drawer-scrim').classList.remove('on'); drawerTask = null; renderTasks(); lastDrawerFocus?.focus(); }
+
+function memberCard(id) {
+  const m = members[id], p = peersOf(id);
+  openDrawer(`<h2 id="drawer-title">${esc(m.name)}</h2><div class="meta">${statusHtml(id)}<span>${m.origin}</span></div>`, `
+    <div><div class="group-label">Description</div><div>${esc(m.desc)}</div></div>
+    <div><div class="group-label">Team duties</div><div>${esc(m.duty)}</div></div>
+    <dl class="kv"><dt>Model</dt><dd>${m.model} · ${m.reasoning} reasoning</dd><dt>Permission mode</dt><dd>${m.mode}</dd><dt>Workspace</dt><dd class="mono" style="font-size:12px">${m.ws}</dd></dl>
+    <div><div class="group-label">Effective Skills</div><div class="tags">${m.skills.map(s => `<span class="badge outline">${s}</span>`).join('')}</div></div>
+    <div><div class="group-label">Workflows</div>${m.workflows.length ? `<div class="tags">${m.workflows.map(s => `<span class="badge outline">${s}</span>`).join('')}</div>` : '<span class="muted">None</span>'}</div>
+    <div><div class="group-label">Edges</div>${p.length ? p.map(x => `<div>⇄ ${esc(members[x].name)}</div>`).join('') : '<div class="muted">No edges. Other members can read its Board posts but cannot wake it.</div>'}</div>
+    <div class="actions-row"><button class="btn sm primary" data-member="${id}">Open Session</button><button class="btn sm outline">Edit duties</button></div>`);
+}
+
+function taskDrawer(id, conflict) {
+  drawerTask = id; renderTasks();
+  const t = tasks.find(x => x.id === id), open = t.status === 'Pending' || t.status === 'InProgress';
+  const opts = order.map(m => `<option value="${m}" ${t.assignee === m ? 'disabled' : ''}>${esc(members[m].name)}</option>`).join('');
+  const actions = !open ? `<div class="alert neutral" style="margin:0">${icon('info', 'i')}<div class="text">${statusText[t.status]} is final. Create a new task for follow-up work.</div><button class="btn sm outline" data-act="followup">Create follow-up</button></div>`
+    : `<div><div class="group-label">${t.assignee ? 'Reassign' : 'Assign'}</div><div class="actions-row"><select class="select" id="assign-to" aria-label="Assign to">${opts}</select><button class="btn sm outline" data-act="assign">${t.assignee ? 'Reassign' : 'Assign'}</button></div></div>
+       <div class="actions-row">${t.assignee ? `<button class="btn sm outline" data-act="release">Release</button>` : ''}<button class="btn sm outline" data-act="complete">Complete</button><button class="btn sm ghost" data-act="cancel">Cancel task</button></div>`;
+  openDrawer(`<div class="meta"><span class="task-ref">${t.id}</span><span class="badge ${statusBadge[t.status]}">${statusText[t.status]}</span><span class="rev">revision ${t.rev}</span></div><h2 id="drawer-title" style="margin-top:6px">${esc(t.title)}</h2>`, `
+    ${conflict ? `<div class="alert error" style="margin:0" role="alert">${icon('alert', 'i')}<div class="text"><b>Assign failed.</b> ${esc(members[conflict].name)} claimed ${t.id} first at revision ${t.rev}. Nothing was overwritten. Review the latest version.</div></div>` : ''}
+    <dl class="kv"><dt>Assignee</dt><dd>${who(t.assignee)}</dd><dt>Creator</dt><dd>${who(t.creator)}</dd><dt>Updated</dt><dd>${t.updated}</dd></dl>
+    ${t.desc ? `<div><div class="group-label">Description</div><div>${esc(t.desc)}</div></div>` : ''}
+    <div><div class="group-label">Progress reports</div>${t.reports.length ? t.reports.map(r => `<div class="report"><div class="m">${esc(members[r.by]?.name ?? 'You')} · ${r.at}</div>${esc(r.text)}</div>`).join('') : '<span class="muted">None yet</span>'}</div>
+    ${actions}
+    <button class="btn sm ghost" data-act="mention" style="align-self:flex-start">${icon('at')}Mention ${t.id} on the Board</button>
+    <details class="rules"><summary>${icon('chevron-right')}What members can do</summary><div class="list">
+      <div><span class="op">Claim</span><span class="grow">Only an unassigned Pending task</span></div>
+      <div><span class="op">Assign</span><span class="grow">Only an unassigned Pending task, to a member with a direct edge from the caller</span></div>
+      <div><span class="op">Edit</span><span class="grow">Only the creator, while unassigned</span></div>
+      <div><span class="op">Report, release, complete</span><span class="grow">Only the current assignee</span></div>
+      <div><span class="op">Cancel</span><span class="grow">The creator while unassigned, or the assignee</span></div>
+      <div><span class="op">Take over, reassign</span><span class="grow">You only</span></div>
+    </div></details>`);
+}
+
+function taskAct(act) {
+  const t = tasks.find(x => x.id === drawerTask); if (!t) return;
+  const bump = () => { t.rev++; t.updated = 'Now'; };
+  if (act === 'assign') {
+    const to = $('#assign-to').value;
+    if (t.race) { const by = t.race.by; delete t.race; t.status = 'InProgress'; t.assignee = by; t.rev++; t.updated = 'Now'; t.reports.push({ by, at: 'Now', text: 'Claimed.' }); return taskDrawer(t.id, by); }
+    t.assignee = to; t.status = 'InProgress'; bump();
+  } else if (act === 'release') { t.assignee = null; t.status = 'Pending'; bump(); }
+  else if (act === 'complete') { t.status = 'Completed'; bump(); }
+  else if (act === 'cancel') { t.status = 'Cancelled'; bump(); }
+  else if (act === 'followup') { const n = 'T-' + (Math.max(...tasks.map(x => +x.id.slice(2))) + 1); tasks.unshift({ id: n, title: 'Follow-up: ' + t.title, status: 'Pending', assignee: null, creator: 'user', rev: 1, updated: 'Now', desc: '', reports: [] }); renderHeader(); renderTasks(); toast(`${n} created.`); return taskDrawer(n); }
+  else if (act === 'mention') { const id = t.id; closeDrawer(); selectTab('board'); $('#post-input').value = `Please pick up ${id}. `; $('#post-input').focus(); $('#post-input').dispatchEvent(new Event('input')); return; }
+  renderTasks(); taskDrawer(t.id); toast(`${t.id} saved at revision ${t.rev}. No one was woken.`);
+}
+
+// ---------- Member Session view ----------
+function sessionHtml(id) {
+  const m = members[id], src = (from, text) => `<div class="msg-fleet"><div class="src">${icon('users')}From ${from} · Turboshaft rear assembly · Run 3</div>${text}</div>`;
+  const conv = {
+    lead: `<div class="msg-user">Coordinate the rear assembly. Keep the interface table current and hand work to the part owners.</div>
+      <div class="process">${icon('chevron-right')}Worked for 6m 40s · 11 tool calls</div>
+      <div class="msg-ai"><p>Stations v4 are posted. I asked Shaft designer for the journal and thread, and Strength analyst for the static check.</p></div>
+      ${src('Shaft designer', 'Journal is Ø25 k5, 15 mm long. Thread M24×1.5, 18 mm…')}
+      <div class="tool"><div class="th">${icon('users')}<span class="mono" style="font-size:12px">fleet_post</span><span class="muted" style="margin-left:auto">to @all · 3 recipients</span></div></div>
+      <div class="working-line">${icon('loader', 'i sm spin')}Working · 1m 03s</div>`,
+    shaft: `${src('Turbine lead', '@Shaft designer please size the rear journal for the 6205 bearing and leave thread length for the retaining nut…')}
+      <div class="process">${icon('chevron-right')}Worked for 4m 12s · 7 tool calls</div>
+      <div class="msg-ai"><p>Journal Ø25 k5 (15 mm) and M24×1.5 thread (18 mm) are in <span class="mono">shaft_v3.step</span>. Posted to the Board for Turbine lead.</p><p>The nut has its own iteration loop, so I requested a dedicated Root.</p></div>
+      <div class="tool"><div class="th">${icon('users')}<span class="mono" style="font-size:12px">fleet_spawn</span><span class="muted" style="margin-left:auto">${spawnState === 'pending' ? 'Waiting for Fleet approval' : spawnState === 'approved' ? 'Approved · Nut designer created' : spawnState === 'expired' ? 'Expired at Stop' : 'Rejected by you'}</span></div>
+        <pre>name: Nut designer
+workspace: inherit
+model: claude-opus-5.5 · medium
+profile: ai-turbonut-design
+approval_mode: full_access
+edges: + Gasket designer ⇄</pre>${spawnState === 'pending' ? `<div style="padding:0 12px 10px"><button class="btn sm outline" data-open="dlg-spawn">Review in Fleet</button></div>` : ''}</div>
+      <div class="msg-ai"><p>Meanwhile I'll export a nut preview so the interface can be checked.</p></div>`,
+    strength: `${src('Turbine lead', '@Strength analyst run the static check once the STEP is ready. See T-6.')}
+      <div class="process">${icon('chevron-right')}Worked for 1m 50s · 3 tool calls</div>
+      <div class="msg-ai"><p>Claimed T-7. I'll run the check when shaft_v3.step settles.</p></div>
+      <div class="alert neutral" style="margin:0">${icon('info', 'i')}<div class="text"><b>Session unloaded.</b> It loads when a Fleet message is accepted or when you send a message. One Fleet delivery is pending.</div></div>`,
+    writer: `${src('You on the Board', '@Report writer start the design note skeleton for T-9. Read the Board for inputs when you need them.')}
+      <div class="process">${icon('chevron-right')}Worked for 52s · 4 tool calls</div>
+      <div class="msg-ai"><p>I read the Board and the stations file. Before drafting I need the report template.</p></div>`,
+    gasket: `${src('Turbine lead', 'Shaft v3 is on the Board. Everyone with an edge from me: please check your interface against it.')}
+      <div class="process">${icon('chevron-right')}Worked for 18s · 1 tool call</div>
+      <div class="alert error" style="margin:0" role="alert">${icon('alert', 'i')}<div class="text"><b>Turn failed.</b> Provider returned 529 Overloaded.<div class="act"><button class="btn sm outline" data-act="retry">${icon('refresh')}Retry</button></div></div></div>`,
+  }[id] ?? `<div class="msg-ai"><p>${esc(m.duty)}</p></div>`;
+  return conv;
+}
+function takeoverHtml(id) {
+  if (members[id].status === 'approval') return `<div class="takeover" role="group" aria-label="Approval">
+    <div class="q">Allow <span class="mono">bash</span> to run in turbo?</div><pre>python scripts/export_step.py --part nut-preview</pre>
+    <div class="actions-row"><button class="btn sm primary" data-act="native-ok">Allow once</button><button class="btn sm outline" data-act="native-ok">Always allow</button><button class="btn sm ghost" data-act="native-ok">Deny</button></div></div>`;
+  if (members[id].status === 'answer') return `<div class="takeover" role="group" aria-label="Question">
+    <div class="q">Which template should the design note use?</div>
+    <div class="opts"><button class="opt" data-act="native-ok"><kbd>1</kbd>Company design note (docx)</button><button class="opt" data-act="native-ok"><kbd>2</kbd>608word report template</button><button class="opt" data-act="native-ok"><kbd>3</kbd>Plain Markdown</button></div></div>`;
+  return '';
+}
+function renderSession() {
+  const id = view.id, m = members[id], p = peersOf(id);
+  $('#member-strip').innerHTML = `<span class="who-inline"><span class="avatar sm" style="background:#525252">${icon('users')}</span>Member of <b style="font-weight:500">Turboshaft rear assembly</b></span>
+    <span class="muted">${running ? 'Run ' + run : 'Stopped'} · ${p.length ? '⇄ ' + p.map(x => esc(members[x].name)).join(', ') : 'No edges'}</span><span class="grow"></span>
+    <button class="btn sm ghost" data-card="${id}">${icon('id-card')}Member card</button><button class="btn sm ghost" data-act="to-fleet">${icon('message')}Board</button>`;
+  $('#session-body').innerHTML = sessionHtml(id);
+  const busy = m.status === 'working';
+  $('#session-foot').innerHTML = `<div>${takeoverHtml(id)}<div class="box">
+      <textarea aria-label="Message ${esc(m.name)}" placeholder="${busy ? 'Steer ' + esc(m.name) + '…' : 'Message ' + esc(m.name) + '…'}" id="session-input">${esc(drafts[id] ?? '')}</textarea>
+      <div class="row"><button class="chip">${icon('cpu')}${m.model} · ${m.reasoning}</button><button class="chip">${icon('shield')}${m.mode}</button><button class="icon-btn" aria-label="Attach">${icon('paperclip', 'i')}</button><span class="grow"></span>
+      ${drafts[id] ? '<span class="draft-kept">Draft kept</span>' : ''}${busy ? `<button class="btn sm outline" data-act="interrupt">${icon('square')}Stop</button>` : ''}<button class="send" aria-label="Send" ${drafts[id] ? '' : 'disabled'}>${icon('arrow-up', 'i')}</button></div></div>
+    <div class="hint">Sent as you to this Session. Not posted to the Board.</div></div>`;
+  $('#session-input').addEventListener('input', e => { drafts[id] = e.target.value; e.target.closest('.box').querySelector('.send').disabled = !e.target.value.trim(); });
+  const sw = $('#member-switch'); sw.hidden = false;
+  sw.innerHTML = order.map(x => `<option value="${x}" ${x === id ? 'selected' : ''}>${esc(members[x].name)}</option>`).join('');
+}
+
+// ---------- Navigation ----------
+function renderCrumbs() {
+  $('#crumbs').innerHTML = view.kind === 'fleet'
+    ? `<span>Fleets</span>${icon('chevron-right')}<b>Turboshaft rear assembly</b>`
+    : `<span>Fleets</span>${icon('chevron-right')}<button data-act="to-fleet">Turboshaft rear assembly</button>${icon('chevron-right')}<b>${esc(members[view.id].name)}</b>${statusHtml(view.id)}`;
+}
+function showFleet() { view = { kind: 'fleet' }; $('#view-fleet').classList.add('on'); $('#view-member').classList.remove('on'); $('#member-switch').hidden = true; renderAll(); }
+function showMember(id) { if (!members[id] || !order.includes(id)) return; closeDrawerSilently(); view = { kind: 'member', id }; $('#view-member').classList.add('on'); $('#view-fleet').classList.remove('on'); renderAll(); }
+function closeDrawerSilently() { $('#drawer').classList.remove('on'); $('#drawer-scrim').classList.remove('on'); drawerTask = null; }
+function renderAll() { renderHeader(); renderAttention(); renderSide(); renderMembers(); renderTasks(); renderCrumbs(); if (view.kind === 'member') renderSession(); }
+
+const tabActions = {
+  board: '',
+  members: () => `<button class="btn outline sm" data-act="invite-open">${icon('user-plus')}Invite Session</button>`,
+  tasks: `<button class="btn primary sm" data-act="add-task">${icon('plus')}Add task</button>`,
+  topology: '<button class="btn outline sm">Edit edges</button>',
+};
+function selectTab(name) {
+  tab = name;
+  $$('[data-tab]').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === name));
+  $$('.panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + name));
+  const a = tabActions[name]; $('#tab-actions').innerHTML = typeof a === 'function' ? a() : a;
+}
+$$('[data-tab]').forEach(t => t.addEventListener('click', () => selectTab(t.dataset.tab)));
+$('#member-switch').addEventListener('change', e => showMember(e.target.value));
+
+// ---------- Dialog content ----------
+let retireId = null;
+function openRetire(id) {
+  retireId = id; const m = members[id], p = peersOf(id);
+  const isolated = p.filter(x => peersOf(x).length === 1);
+  const held = tasks.filter(t => t.assignee === id && (t.status === 'InProgress'));
+  $('#t-retire').textContent = `Retire ${m.name}?`;
+  $('#retire-content').innerHTML = `<p style="margin:0">${esc(m.name)} leaves the Fleet. Its Session, files and current work continue. Nothing is interrupted or deleted.</p>
+    <div class="list">
+      <div>${icon('network')}<span class="grow">${p.length ? 'Removes edges: ' + p.map(x => esc(m.name) + ' ⇄ ' + esc(members[x].name)).join(', ') : 'No edges to remove'}</span></div>
+      ${isolated.length ? `<div>${icon('alert')}<span class="grow pend">${isolated.map(x => esc(members[x].name)).join(', ')} will have no edges. No replacement edges are added.</span></div>` : ''}
+      <div>${icon('list-todo')}<span class="grow">${held.length ? held.map(t => t.id).join(', ') + ' returns to Pending and becomes unassigned' : 'Holds no open tasks'}</span></div>
+      <div>${icon('users')}<span class="grow">Members it recruited stay in the Fleet</span></div>
+      <div>${icon('ban')}<span class="grow">Unaccepted Fleet deliveries to it are cancelled</span></div>
+    </div>
+    <p class="muted" style="margin:0;font-size:13px">It can join another Fleet once the release is saved.</p>`;
+  openDialog('dlg-retire');
+}
+function doRetire() {
+  const id = retireId, m = members[id];
+  order = order.filter(x => x !== id); edges = edges.filter(e => !e.includes(id));
+  const released = tasks.filter(t => t.assignee === id && t.status === 'InProgress');
+  released.forEach(t => { t.assignee = null; t.status = 'Pending'; t.rev++; t.updated = 'Now'; t.note = `Returned to Pending when ${m.name} was retired.`; });
+  if (view.kind === 'member' && view.id === id) showFleet(); else renderAll();
+  if (tab === 'members') selectTab('members');
+  toast(`${m.name} retired.${released.length ? ' ' + released.map(t => t.id).join(', ') + ' returned to Pending.' : ''} Session kept.`);
+}
+function openInvite() {
+  const free = LIMIT - order.length - reserved;
+  const sessions = [['Blade profile', 'turbo', 'Idle', true], ['Nozzle vane', 'turbo-ngv', 'Unloaded', true], ['Combustor lead', 'combustor', 'Member of Combustor rework', false]];
+  $('#invite-content').innerHTML = `${free <= 0 ? `<div class="alert warning" style="margin:0">${icon('alert', 'i')}<div class="text"><b>No free slot.</b> ${order.length} members${reserved ? ` and ${reserved} reserved Spawn` : ''} fill the limit of ${LIMIT}. Retire a member${reserved ? ', reject the Spawn' : ''} or raise the limit.</div></div>` : ''}
+    <p class="muted" style="margin:0;font-size:13px">The Session joins as it is, with its configuration, history and working directory.</p>
+    <div class="list" role="radiogroup" aria-label="Session">${sessions.map(([n, ws, st, ok], i) => `<div style="${ok ? '' : 'opacity:.55'}"><input type="radio" name="inv" ${i === 0 && ok ? 'checked' : ''} ${ok ? '' : 'disabled'} aria-label="${n}"><span class="grow">${n} <span class="muted">· ${ws}</span></span><span class="muted" style="font-size:12px">${st}</span></div>`).join('')}</div>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" checked> Connect with Turbine lead ⇄</label>`;
+  $('#invite-go').disabled = free <= 0;
+  openDialog('dlg-invite');
+}
+function renderStopAll() {
+  const out = { working: ['ok', 'check', 'Interrupted'], approval: ['pend', 'loader', 'Stopping'], answer: ['ok', 'check', 'Interrupted'], failed: ['muted', '', 'Not running'], unloaded: ['muted', '', 'Not running'], idle: ['muted', '', 'Not running'] };
+  $('#stopall-list').innerHTML = order.map((id, i) => { const o = id === 'gasket' ? ['pend', 'clock-alert', 'Outcome unknown'] : out[members[id].status];
+    return `<div><span class="avatar sm" style="background:${members[id].color}">${members[id].ini}</span><span class="grow">${esc(members[id].name)}</span><span class="${o[0]}" style="display:inline-flex;gap:4px;align-items:center">${o[1] ? icon(o[1]) : ''}${o[2]}</span>${o[2] === 'Outcome unknown' ? `<button class="btn sm ghost" data-member="${id}" data-close>Open</button>` : ''}</div>`; }).join('');
+}
+
+// ---------- Dialog plumbing ----------
+let lastFocus = null;
+function openDialog(id) { lastFocus = document.activeElement; if (id === 'dlg-stopall') renderStopAll(); const d = $('#' + id); d.classList.add('on'); $('button', d).focus(); }
+function closeDialog(d) { d.classList.remove('on'); lastFocus?.isConnected && lastFocus.focus(); }
+function setRunning(on) {
+  if (on && !running) { run++; if (spawnState === 'expired') spawnState = 'gone'; }
+  if (!on && running && spawnState === 'pending') { spawnState = 'expired'; reserved = 0; }
+  running = on; renderAll();
+}
+function act(name) {
+  switch (name) {
+    case 'start': setRunning(true); toast(`Run ${run} started. Nothing was replayed.`); break;
+    case 'stop': setRunning(false); break;
+    case 'spawn-approve':
+      spawnState = 'approved'; reserved = 0;
+      members.nut = { name: 'Nut designer', ini: 'ND', color: '#ca8a04', model: 'claude-opus-5.5', reasoning: 'medium', mode: 'full_access', ws: 'turbo', status: 'working', origin: 'Spawned by Shaft designer',
+        desc: 'Turbine rear nut design and STEP export.', duty: 'Design the 12-point self-locking retaining nut for M24×1.5.', skills: ['ai-turbonut-design'], workflows: [] };
+      order.push('nut'); edges.push(['shaft', 'nut'], ['gasket', 'nut']); renderAll(); if (tab === 'members') selectTab('members');
+      toast('Spawn approved. Nut designer joined with 2 edges.'); break;
+    case 'spawn-reject': spawnState = 'rejected'; reserved = 0; renderAll(); toast('Spawn rejected. Reserved slot released.'); break;
+    case 'retire': doRetire(); break;
+    case 'invite-open': openInvite(); break;
+    case 'invite':
+      members.blade = { name: 'Blade profile', ini: 'BP', color: '#0d9488', model: 'claude-opus-5.5', reasoning: 'medium', mode: 'automatic', ws: 'turbo', status: 'idle', origin: 'Invited by you',
+        desc: 'Axial turbine blade sections and stacking.', duty: 'No team duties yet.', skills: ['blade-profile-design', 'turbine-1d-design'], workflows: [] };
+      order.push('blade'); edges.push(['lead', 'blade']); renderAll(); selectTab('members'); toast('Blade profile joined. Nothing was sent to it.'); break;
+    case 'to-fleet': showFleet(); selectTab('board'); break;
+    case 'native-ok': members[view.id].status = view.id === 'shaft' ? 'working' : 'working'; renderAll(); toast('Answer sent to ' + members[view.id].name + '.'); break;
+    case 'retry': members.gasket.status = 'working'; renderAll(); break;
+    case 'interrupt': members[view.id].status = 'idle'; renderAll(); toast('Interrupted ' + members[view.id].name + '.'); break;
+    case 'add-task': tasks.unshift({ id: 'T-' + (Math.max(...tasks.map(x => +x.id.slice(2))) + 1), title: 'New task', status: 'Pending', assignee: null, creator: 'user', rev: 1, updated: 'Now', desc: '', reports: [] }); renderAll(); taskDrawer(tasks[0].id); break;
+    default: taskAct(name);
+  }
+}
+document.addEventListener('click', e => {
+  const t = e.target;
+  const o = t.closest('[data-open]'); if (o) { openDialog(o.dataset.open); return; }
+  const c = t.closest('[data-close]');
+  if (c) { closeDialog(c.closest('.scrim')); if (c.dataset.toast) toast(c.dataset.toast); }
+  const mem = t.closest('[data-member]'); if (mem) { showMember(mem.dataset.member); return; }
+  const card = t.closest('[data-card]'); if (card) { memberCard(card.dataset.card); return; }
+  const ret = t.closest('[data-retire]'); if (ret) { openRetire(ret.dataset.retire); return; }
+  const row = t.closest('[data-task]'); if (row) { taskDrawer(row.dataset.task); return; }
+  const a = t.closest('[data-act]'); if (a) { act(a.dataset.act); return; }
+  if (t.closest('#side-current')) showFleet();
+  if (t.classList.contains('scrim')) closeDialog(t);
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { const d = $('.scrim.on'); if (d) return closeDialog(d); if ($('#drawer').classList.contains('on')) closeDrawer(); }
+  if (e.key === 'Enter' && e.target.matches('tr[data-task]')) taskDrawer(e.target.dataset.task);
+});
+$('#drawer-close').addEventListener('click', closeDrawer);
+$('#drawer-scrim').addEventListener('click', closeDrawer);
+
+function toast(text) { const t = $('#toast'); $('span', t).textContent = text; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 3600); }
+
+$('#mock-run').addEventListener('click', () => setRunning(!running));
+$('#mock-theme').addEventListener('click', () => document.body.toggleAttribute('data-ds-dark-theme'));
+if (matchMedia('(prefers-color-scheme: dark)').matches) document.body.setAttribute('data-ds-dark-theme', '');
+
+const input = $('#post-input');
+input.addEventListener('input', () => {
+  $('#post-send').disabled = !input.value.trim();
+  const names = [...input.value.matchAll(/@(all|Turbine lead|Shaft designer|Strength analyst|Report writer|Gasket designer)/g)].map(m => m[1]);
+  $('#recip').textContent = names.length ? 'Wakes ' + [...new Set(names)].join(', ') : 'No recipients · Board only';
+});
+
+renderAll(); selectTab('board');
+</script>
+</body>
+</html>
