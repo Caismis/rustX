@@ -362,9 +362,9 @@ it('keeps the session usable during slow Office conversion and after its local t
   s.held.add('fs/readToolFile');
   vi.useFakeTimers();
   const target = s.client.target('A');
-  const request = () => s.client.request({ method: 'fs/readToolFile', params: {
+  const request = (officePdf = true) => s.client.request({ method: 'fs/readToolFile', params: {
     target, occurrence: nativeTool('tool-read', 'read', {}, []).occurrence,
-    path: '/outside.docx', officePdf: true, offset: '0', maxBytes: 720896,
+    path: '/outside.docx', officePdf, offset: '0', maxBytes: officePdf ? 720896 : 65536,
   } }, 'file_chunk');
   const checkSession = async () => {
     await expect(s.client.request({ method: 'session/read', params: { session_id: 'A' } }, 'session')).resolves.toMatchObject({ type: 'session' });
@@ -374,14 +374,25 @@ it('keeps the session usable during slow Office conversion and after its local t
   s.handlers.set('fs/readToolFile', () => reply);
   const slow = request();
   const first = await s.waitFor('fs/readToolFile', 1);
-  await vi.advanceTimersByTimeAsync(55_000);
-  await checkSession();
+  const ordinary = request(false);
+  const queued = await s.waitFor('fs/readToolFile', 2);
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(s.client.getSnapshot().connection).toBe('connected');
   s.reply(first);
   await expect(slow).resolves.toMatchObject(reply);
+  const raw = { ...reply, chunk: { ...reply.chunk, dataBase64: btoa('bytes') } };
+  s.socket.success(queued, raw);
+  await expect(ordinary).resolves.toEqual(raw);
   const timeout = expect(request()).rejects.toThrow('converter_timeout');
-  const late = await s.waitFor('fs/readToolFile', 2);
+  const late = await s.waitFor('fs/readToolFile', 3);
+  s.held.add('fs/readFile');
+  const busy = expect(s.client.request({ method: 'fs/readFile', params: {
+    sessionId: 'A', path: 'file.txt', offset: '0', maxBytes: 65536,
+  } }, 'file_chunk')).rejects.toThrow('capacity');
+  const lateBytes = await s.waitFor('fs/readFile', 1);
   await vi.advanceTimersByTimeAsync(65_000);
-  await timeout;
+  await Promise.all([timeout, busy]);
   s.reply(late);
+  s.socket.success(lateBytes, raw);
   await checkSession();
 });
