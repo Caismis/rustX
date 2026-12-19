@@ -1,6 +1,7 @@
-import { Container, Box, Text, Markdown } from "@earendil-works/pi-tui";
+import { type Component, Box, Text } from "@earendil-works/pi-tui";
+import { messageMarkdown } from "./message-markdown.ts";
 import type { TranscriptBlock } from "./transcript.ts";
-import { background, markdownTheme } from "../theme.ts";
+import { background } from "../theme.ts";
 import { CompactionSummary } from './compaction-summary.ts';
 
 /**
@@ -16,18 +17,12 @@ import { CompactionSummary } from './compaction-summary.ts';
  * band would sit one column further in than the content it frames.
  */
 
-export function banded(block: TranscriptBlock): Container | Box | Text | Markdown {
+export function banded(block: TranscriptBlock): Component {
   if (block.kind === 'compaction') return new CompactionSummary(block.head, block.expanded, block.receipt ?? undefined);
   const pad = block.background === undefined ? 1 : 0;
   const content =
     block.kind === "markdown"
-      ? new Markdown(
-          block.markdown,
-          pad,
-          0,
-          markdownTheme,
-          block.defaultTextStyle,
-        )
+      ? messageMarkdown(block.markdown, pad, block.diagrams, block.defaultTextStyle)
       : new Text(block.text, pad, 0);
   if (block.background === undefined) {
     return content;

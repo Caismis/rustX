@@ -338,6 +338,12 @@ terminal inference, or activation generation is performed.
 
 ## Presentation surfaces
 
+Top-level `mermaid` fences in user messages, assistant answers and expanded
+compaction summaries render as Unicode diagrams. Partial diagrams can appear
+while the answer streams. If a finished diagram would lose content or exceed
+the available columns, the TUI shows its source and a warning. Widening the
+terminal redraws it. Unsupported diagrams remain ordinary code blocks.
+
 The dispatcher classifies client information by presentation intent before it
 reaches Pi. The app owns the rendering mechanics; none of these client-side
 surfaces are App Server facts or canonical conversation history.
