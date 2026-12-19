@@ -8,11 +8,10 @@
 //! generation, socket bind, bootstrap write — happens exactly once on a
 //! spawned blocking task after the slot is claimed. A published endpoint is
 //! never replaced, a closed claim is never recovered, and endpoint teardown
-//! never runs under a registry or residency mutex. Each published endpoint
-//! can admit exactly one Client connection — stored once, never replaced —
-//! and dispatch bounded range reads over it; at most one synchronous
-//! exchange runs at a time and a concurrent dispatch is refused as busy,
-//! never queued.
+//! never runs under a registry or residency mutex. After the same Client
+//! authenticates a fresh pair, the next dispatch resumes its retained
+//! context under the original generation. The failed exchange is never
+//! replayed here. The machine serializes exchanges across all contexts.
 
 mod delivery;
 pub(super) mod local_sessions;
@@ -280,7 +279,7 @@ enum EndpointAuthority {
     Context {
         machine: Arc<LocalExecutionEndpoint>,
         id: rustx_execution_protocol::machine::ContextId,
-        lane: rustx_execution_server::ControlHandle,
+        lane: Mutex<rustx_execution_server::ControlHandle>,
         workspace_id: uuid::Uuid,
         workspace_identity: rustx_execution_protocol::machine::DirectoryIdentity,
         endpoint: std::sync::Weak<LocalExecutionEndpoint>,
@@ -689,6 +688,9 @@ impl LocalExecutionEndpoint {
     /// The live pair's cloneable control handle — health, mutation
     /// cancellation, process cancellation, and revocation independent
     /// of the data lane's dispatch lock. `None` while no pair is live.
+    ///
+    /// # Panics
+    /// Panics if the context control lane mutex is poisoned.
     #[must_use]
     pub fn control(&self) -> Option<rustx_execution_server::ControlHandle> {
         match &self.authority {
@@ -697,7 +699,10 @@ impl LocalExecutionEndpoint {
                 machine, id, lane, ..
             } => machine
                 .control()
-                .filter(|live| !self.lifetime.is_cancelled() && live.same_pair(lane))
+                .filter(|live| {
+                    !self.lifetime.is_cancelled()
+                        && live.same_pair(&lane.lock().expect("context lane"))
+                })
                 .map(|live| live.for_context(id.clone())),
             EndpointAuthority::Delegated { control, .. } => Some(control.clone()),
         }
@@ -1286,14 +1291,17 @@ impl LocalExecutionEndpoint {
             let dispatch = dispatch.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let exchange_cut = deadline.min(Instant::now() + PAGE_REQUEST_TIMEOUT);
-                endpoint.with_retained_connection(|connection| dispatch(connection, exchange_cut))
+                endpoint
+                    .with_connection_slot(false, |connection| dispatch(connection, exchange_cut))
             })
             .await;
             match result {
                 Ok(Ok(true)) => return RetainedRelease::Released,
                 Ok(Err(error))
-                    if error.kind() == io::ErrorKind::WouldBlock
-                        || recoverable_lane_loss(&error) =>
+                    if self.dispatch_open()
+                        && !self.lifetime.is_cancelled()
+                        && (error.kind() == io::ErrorKind::WouldBlock
+                            || recoverable_lane_loss(&error)) =>
                 {
                     pending = if error.kind() == io::ErrorKind::WouldBlock {
                         RetainedRelease::Busy
@@ -1311,24 +1319,6 @@ impl LocalExecutionEndpoint {
             }
         }
         pending
-    }
-
-    fn with_retained_connection<T>(
-        &self,
-        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let EndpointAuthority::Context { machine, id, .. } = &self.authority else {
-            return self.with_connection_slot(false, dispatch);
-        };
-        machine.with_pair_slot(false, |connection| {
-            if self.lifetime.is_cancelled() || !self.dispatch_open() {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            if connection.select_context(id).is_err() {
-                connection.resume_context(id.clone(), self.workspace.clone())?;
-            }
-            dispatch(connection)
-        })
     }
 
     pub(crate) fn prepare_managed_python_source(
@@ -1739,10 +1729,12 @@ impl LocalExecutionEndpoint {
                 machine,
                 lane: admitted,
                 ..
-            } => admitted
-                .same_pair(lane)
-                .then(|| machine.with_control_lane(lane, publish))
-                .flatten(),
+            } => {
+                if !admitted.lock().expect("context lane").same_pair(lane) {
+                    return None;
+                }
+                machine.with_control_lane(lane, publish)
+            }
             EndpointAuthority::Delegated { control, .. } => control.same_pair(lane).then(publish),
         }
     }
@@ -1761,7 +1753,7 @@ impl LocalExecutionEndpoint {
                 lane: admitted,
                 ..
             } => {
-                if !admitted.same_pair(lane) {
+                if !admitted.lock().expect("context lane").same_pair(lane) {
                     return None;
                 }
                 self.with_open_dispatch(|| machine.with_live_control_lane(lane, publish))
@@ -2007,18 +1999,19 @@ impl LocalExecutionEndpoint {
                 ));
             }
             return machine.with_pair_slot(wait, |connection| {
-                if self.lifetime.is_cancelled()
-                    || !self.dispatch_open()
-                    || !connection
-                        .control()
-                        .is_some_and(|current| current.same_pair(lane))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "Session execution unavailable: execution context is closed",
-                    ));
+                if self.lifetime.is_cancelled() || !self.dispatch_open() {
+                    return Err(io::ErrorKind::NotConnected.into());
                 }
-                connection.select_context(id)?;
+                let current = connection.control().ok_or(io::ErrorKind::NotConnected)?;
+                if current.same_pair(&lane.lock().expect("context lane")) {
+                    connection.select_context(id)?;
+                } else {
+                    connection.resume_context(id.clone(), self.workspace.clone())?;
+                    self.with_open_dispatch(|| {
+                        *lane.lock().expect("context lane") = current;
+                    })
+                    .ok_or(io::ErrorKind::NotConnected)?;
+                }
                 dispatch(connection)
             });
         }
@@ -4619,6 +4612,62 @@ mod tests {
         manager.shutdown_workspace_machine().await.unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_machine_startup_waits_for_the_previous_supervisors_proof() {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let (_root, manager, _) = fixture(0).await;
+        let previous = manager.reserve_unix_workspace_machine().await.unwrap();
+        let grant = previous.arm_local_domain().unwrap();
+        drop(previous);
+        let startup = manager.workspace_machine();
+        tokio::pin!(startup);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut startup)
+                .await
+                .is_err()
+        );
+        let mut proof = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(grant.receipt())
+            .unwrap();
+        proof.write_all(grant.token()).unwrap();
+        proof.sync_all().unwrap();
+        let replacement = startup.await.unwrap();
+        assert!(replacement.control().is_some());
+        assert!(!grant.receipt().exists());
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn detached_local_machine_reconnects_under_its_existing_fence() {
+        let (_root, manager, _) = fixture(0).await;
+        let machine = manager.workspace_machine().await.unwrap();
+        let original = machine.control().unwrap();
+        machine.detach_live_pair_for_test();
+        assert!(machine.control().is_none());
+        let recovered = manager.workspace_machine().await.unwrap();
+        assert!(Arc::ptr_eq(&machine, &recovered));
+        assert!(!original.same_pair(&recovered.control().unwrap()));
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_machine_replacement_joins_terminal_client_settlement() {
+        let (_root, manager, _) = fixture(0).await;
+        let machine = manager.workspace_machine().await.unwrap();
+        machine.retire_connection();
+        let replacement = manager.workspace_machine().await.unwrap();
+        assert!(!Arc::ptr_eq(&machine, &replacement));
+        assert!(replacement.control().is_some());
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_dropped_caller_never_strands_the_claim() {
         let (_root, manager, sessions) = fixture(1).await;
@@ -5230,10 +5279,30 @@ mod tests {
         capabilities: BTreeSet<Capability>,
         control_loop: impl FnOnce(UnixStream) + Send + 'static,
     ) -> (Arc<LocalExecutionEndpoint>, UnixStream) {
+        let (endpoint, peer, _) =
+            scripted_context_with_recovery(session, workspace, capabilities, control_loop);
+        (endpoint, peer)
+    }
+
+    fn scripted_context_with_recovery(
+        session: &SessionId,
+        workspace: &Path,
+        capabilities: BTreeSet<Capability>,
+        control_loop: impl FnOnce(UnixStream) + Send + 'static,
+    ) -> (
+        Arc<LocalExecutionEndpoint>,
+        UnixStream,
+        rustx_execution_protocol::BindingCredential,
+    ) {
         use rustx_execution_protocol::machine::{ContextId, DirectoryIdentity, MachineRequest};
         use std::os::unix::fs::MetadataExt as _;
         let machine = Arc::new(reserve_test_machine(&SessionId::generate()));
-        let mut peer = admit_scripted_peer(&machine, capabilities, control_loop);
+        let (mut peer, recovery) = pair_scripted_peer(
+            &machine,
+            capabilities,
+            control_loop,
+            bundle(&machine).credential,
+        );
         let metadata = std::fs::metadata(workspace).unwrap();
         let registration = crate::local_runtime::environment::workspaces::WorkspaceRegistration {
             id: uuid::Uuid::new_v4(),
@@ -5284,7 +5353,7 @@ mod tests {
             reply.join().unwrap();
             endpoint.join().unwrap()
         });
-        (endpoint, peer)
+        (endpoint, peer, recovery)
     }
 
     fn admit_scripted_peer(
@@ -5292,6 +5361,21 @@ mod tests {
         capabilities: BTreeSet<Capability>,
         control_loop: impl FnOnce(UnixStream) + Send + 'static,
     ) -> UnixStream {
+        pair_scripted_peer(
+            endpoint,
+            capabilities,
+            control_loop,
+            bundle(endpoint).credential,
+        )
+        .0
+    }
+
+    fn pair_scripted_peer(
+        endpoint: &LocalExecutionEndpoint,
+        capabilities: BTreeSet<Capability>,
+        control_loop: impl FnOnce(UnixStream) + Send + 'static,
+        credential: rustx_execution_protocol::BindingCredential,
+    ) -> (UnixStream, rustx_execution_protocol::BindingCredential) {
         let published = bundle(endpoint);
         let mut client = UnixStream::connect(socket_path(&published)).unwrap();
         let hello = Hello {
@@ -5303,7 +5387,7 @@ mod tests {
 
             paths: scripted_machine_paths(),
             capabilities,
-            credential: published.credential.clone(),
+            credential,
         };
         let (accepted, _) = match endpoint.listener() {
             ExecutionListener::Unix(listener) => listener.accept().unwrap(),
@@ -5323,6 +5407,7 @@ mod tests {
             ExecutionListener::Unix(listener) => listener.accept().unwrap(),
             ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
         };
+        let recovery = hello.credential.recovery_credential(&data.challenge);
         write_record(&mut control, &control_peer_hello(&hello, data.challenge)).unwrap();
         assert_eq!(
             endpoint.admit_local_stream(accepted).unwrap(),
@@ -5331,7 +5416,7 @@ mod tests {
         let reply: ControlHelloReply = read_record(&mut control).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
         std::thread::spawn(move || control_loop(control));
-        client
+        (client, recovery)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -7086,9 +7171,18 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
     }
 
     #[test]
-    fn an_expired_page_deadline_times_out_and_retires_the_connection() {
-        let (_registry, _session, endpoint, mut client, _workspace, _dir) =
-            admitted_lines_endpoint();
+    fn expired_page_retires_the_pair_and_next_read_resumes_the_same_context() {
+        use rustx_execution_protocol::machine::MachineRequest;
+        let (_dir, workspace) = workspace();
+        let session = SessionId::generate();
+        let capabilities = BTreeSet::from([Capability::Connection, Capability::ReadLines]);
+        let (endpoint, mut client, recovery) = scripted_context_with_recovery(
+            &session,
+            &workspace,
+            capabilities.clone(),
+            control_peer_loop,
+        );
+        let old = endpoint.control().unwrap();
         let data = endpoint.data_slots.clone().try_acquire_owned().unwrap();
         let writer = endpoint.agent_writer.clone().try_acquire_owned().unwrap();
         let error = endpoint
@@ -7112,6 +7206,38 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             BindingPhase::Detached
         ));
         wire_is_closed(&mut client);
+        let (mut peer, _) = pair_scripted_peer(
+            machine_owner(&endpoint),
+            capabilities,
+            control_peer_loop,
+            recovery,
+        );
+        assert!(endpoint.control().is_none());
+        let answer = std::thread::spawn(move || {
+            assert_eq!(
+                read_record::<MachineRequest>(&mut peer).unwrap(),
+                MachineRequest::ResumeContext {
+                    context: rustx_execution_protocol::machine::ContextId {
+                        session: rustx_execution_protocol::SessionId::new(session.as_str()),
+                        generation: Generation::new(NonZeroU64::MIN),
+                    },
+                    workspace,
+                }
+            );
+            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+            answer_lines(peer, Path::new("next"))
+        });
+        assert_eq!(
+            endpoint
+                .read_lines(Path::new("next"), 1, None, None)
+                .unwrap()
+                .1
+                .text,
+            "next\n"
+        );
+        assert!(!endpoint.control().unwrap().same_pair(&old));
+        assert!(endpoint.with_live_control_lane(&old, || ()).is_none());
+        drop(answer.join().unwrap());
     }
 
     fn detached_cancellation() -> ExecutionCancellation {

@@ -21,8 +21,14 @@ use std::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
+struct LocalMachine {
+    endpoint: Arc<LocalExecutionEndpoint>,
+    supervisor: tokio::task::JoinHandle<()>,
+}
+
 pub(super) struct MachineEnvironment {
-    local: tokio::sync::Mutex<Option<Arc<LocalExecutionEndpoint>>>,
+    local: tokio::sync::Mutex<Option<LocalMachine>>,
+    recovery_deadline: OnceLock<Instant>,
     remote: OnceLock<Arc<LocalExecutionEndpoint>>,
     workspaces: Mutex<Option<Workspaces>>,
     observations: Mutex<std::collections::HashMap<Uuid, Arc<LocalExecutionEndpoint>>>,
@@ -36,6 +42,7 @@ impl Default for MachineEnvironment {
     fn default() -> Self {
         Self {
             local: tokio::sync::Mutex::default(),
+            recovery_deadline: OnceLock::new(),
             remote: OnceLock::new(),
             workspaces: Mutex::default(),
             observations: Mutex::default(),
@@ -125,7 +132,7 @@ impl LocalExecutionEndpoint {
                     EndpointAuthority::Context {
                         machine: Arc::clone(self),
                         id: id.clone(),
-                        lane,
+                        lane: std::sync::Mutex::new(lane),
                         workspace_id: registration.id,
                         workspace_identity: identity,
                         endpoint: endpoint.clone(),
@@ -178,14 +185,31 @@ impl SessionRuntimeManager {
     /// # Errors
     /// Returns an error if settlement or binding reservation fails.
     pub async fn reserve_unix_workspace_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
+        self.reserve_unix_machine_by(Instant::now()).await
+    }
+
+    async fn reserve_unix_machine_by(
+        &self,
+        recovery_deadline: Instant,
+    ) -> io::Result<Arc<LocalExecutionEndpoint>> {
         let runtime = self.configuration.runtime_root().to_path_buf();
         let generation = self.execution.machine.generation()?;
+        let stop = self.execution.machine.stop.clone();
         tokio::task::spawn_blocking(move || {
             let marker = SessionId::parse(LOCAL_RECOVERY_KEY).map_err(io::Error::other)?;
-            RecoveryFence::require_session_settled(
-                &runtime,
-                &rustx_execution_protocol::SessionId::new(marker.as_str()),
-            )?;
+            let owner = rustx_execution_protocol::SessionId::new(marker.as_str());
+            loop {
+                check_cancelled(&stop)?;
+                match RecoveryFence::require_session_settled(&runtime, &owner) {
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < recovery_deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    result => break result?,
+                }
+            }
             LocalExecutionEndpoint::reserve_local_machine(
                 &marker,
                 EnvironmentId::new("local"),
@@ -204,20 +228,42 @@ impl SessionRuntimeManager {
         if environment.stop.is_cancelled() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        if let Some(machine) = local.as_ref().filter(|machine| machine.control().is_some()) {
-            return Ok(machine.clone());
+        if let Some(machine) = local.as_mut() {
+            let deadline = tokio::time::sleep(LOCAL_HANDSHAKE_TIMEOUT);
+            tokio::pin!(deadline);
+            let exited = loop {
+                let changed = machine.endpoint.connection_released.notified();
+                if machine.endpoint.control().is_some() {
+                    return Ok(machine.endpoint.clone());
+                }
+                tokio::select! {
+                    biased;
+                    () = environment.stop.cancelled() => return Err(io::ErrorKind::NotConnected.into()),
+                    result = &mut machine.supervisor => break result,
+                    () = &mut deadline => return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "local execution Client has not reconnected or settled",
+                    )),
+                    () = changed => {}
+                }
+            };
+            *local = None;
+            exited.map_err(io::Error::other)?;
+            check_cancelled(&environment.stop)?;
         }
-        let endpoint = self.reserve_unix_workspace_machine().await?;
+        let recovery_deadline = *environment
+            .recovery_deadline
+            .get_or_init(|| Instant::now() + LOCAL_HANDSHAKE_TIMEOUT);
+        let endpoint = self.reserve_unix_machine_by(recovery_deadline).await?;
         #[cfg(test)]
         endpoint.install_startup_hooks(self.configuration.test_hooks.clone());
         let home = &self.configuration.source_bindings().home_directory;
         let mut child = sibling::launch_sibling(endpoint.clone(), Some(home))
             .await
             .map_err(io::Error::other)?;
-        *local = Some(endpoint.clone());
         let machine = endpoint.clone();
         let manager = self.clone();
-        environment.tasks.spawn(async move {
+        let supervisor = environment.tasks.spawn(async move {
             let environment = &manager.execution.machine;
             let exiting = tokio::select! {
                 result = child.wait() => Some(result),
@@ -257,13 +303,17 @@ impl SessionRuntimeManager {
                 *environment.shutdown_error.lock().expect("machine shutdown") = failure;
             }
         });
+        *local = Some(LocalMachine {
+            endpoint: endpoint.clone(),
+            supervisor,
+        });
         Ok(endpoint)
     }
 
     #[cfg(test)]
     pub(crate) async fn settle_fixture_local_machine(&self) -> io::Result<()> {
         if let Some(machine) = self.execution.machine.local.lock().await.take() {
-            machine.settle().await?;
+            machine.endpoint.settle().await?;
         }
         let tasks = &self.execution.machine.tasks;
         tasks.close();
@@ -552,7 +602,7 @@ impl SessionRuntimeManager {
                 .lock()
                 .await
                 .as_ref()
-                .is_some_and(|endpoint| endpoint.control().is_some());
+                .is_some_and(|machine| machine.endpoint.control().is_some());
         let current = owns_machine.then(|| environment.id());
         let runtime = self.configuration.runtime_root();
         environment.with_workspaces(runtime, |records| {

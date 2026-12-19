@@ -26,10 +26,11 @@ The Server opens a Session context on the pair using a Session ID, generation,
 and physical Workspace path. Every production `OpenContext` supplies
 `Some(identity)` from Workspace registration, and the Client verifies it.
 `ResumeContext` carries no expected identity because it verifies the
-identity retained by that original `OpenContext`. Data-lane recovery can
-reselect a retained context on the same Client instance under the original
-machine admission. A replacement machine pair requires a new Session
-execution generation. Unknown and closed contexts are rejected. Scoped
+identity retained by that original `OpenContext`. After the same Client instance
+reconnects, the next dispatch resumes the retained context under its
+original generation. Only a successful resume enables the new control
+lane for that context. The Server never replays the failed exchange.
+A replacement Client instance requires a new Session execution generation. Unknown and closed contexts are rejected. Scoped
 requests carry the context ID. The context owns processes, stdin and output, mutation tickets, watches,
 and MCP and Python state.
 The same pair can host multiple contexts. Closing a context cancels and settles
@@ -411,6 +412,11 @@ channel. Linux finishes teardown, including descendants in other process
 groups or sessions, before the pidfd reports exit. The watcher has no
 receipt authority. The per-operation supervisor and START and cancellation
 gates still run inside the namespace.
+
+While the local Client reconnects, Workspace requests wait up to the local
+handshake deadline for that Client or its supervisor to finish. At startup
+the Server shares one handshake window across callers waiting for the
+previous supervisor's receipt. Expiry leaves the fence in place.
 
 The independent helper retains the original private scratch directory
 descriptor. After namespace exit it removes that exact directory and
