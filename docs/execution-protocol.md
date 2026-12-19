@@ -29,9 +29,11 @@ and physical Workspace path. Every production `OpenContext` supplies
 identity retained by that original `OpenContext`. After the same Client instance
 reconnects, the next dispatch resumes the retained context under its
 original generation. Only a successful resume enables the new control
-lane for that context. The Server never replays the failed exchange.
-A replacement Client instance requires a new Session execution generation. Unknown and closed contexts are rejected. Scoped
-requests carry the context ID. The context owns processes, stdin and output, mutation tickets, watches,
+lane for that context. Resume uses the waiting request's remaining time.
+The Server rechecks cancellation before dispatch and never replays the
+failed exchange. A replacement Client instance requires a new Session
+execution generation. Unknown and closed contexts are rejected.
+Scoped requests carry the context ID. The context owns processes, stdin and output, mutation tickets, watches,
 and MCP and Python state.
 The same pair can host multiple contexts. Closing a context cancels and settles
 its resources. The control lane continues to carry process, mutation, and
@@ -414,7 +416,7 @@ receipt authority. The per-operation supervisor and START and cancellation
 gates still run inside the namespace.
 
 While the local Client reconnects, Workspace requests wait up to the local
-handshake deadline for that Client or its supervisor to finish. At startup
+handshake deadline, including time spent waiting for other callers. At startup
 the Server shares one handshake window across callers waiting for the
 previous supervisor's receipt. Expiry leaves the fence in place.
 

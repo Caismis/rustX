@@ -173,9 +173,10 @@ impl SessionRuntimeManager {
             return Ok(remote.clone());
         }
         let manager = self.clone();
+        let cutoff = tokio::time::Instant::now() + LOCAL_HANDSHAKE_TIMEOUT;
         environment
             .tasks
-            .spawn(async move { manager.start_local_machine().await })
+            .spawn(async move { manager.start_local_machine(cutoff).await })
             .await
             .map_err(io::Error::other)?
     }
@@ -222,15 +223,26 @@ impl SessionRuntimeManager {
         .map_err(io::Error::other)?
     }
 
-    async fn start_local_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
+    async fn start_local_machine(
+        &self,
+        cutoff: tokio::time::Instant,
+    ) -> io::Result<Arc<LocalExecutionEndpoint>> {
         let environment = &self.execution.machine;
-        let mut local = environment.local.lock().await;
-        if environment.stop.is_cancelled() {
-            return Err(io::ErrorKind::NotConnected.into());
-        }
+        let deadline = tokio::time::sleep_until(cutoff);
+        tokio::pin!(deadline);
+        let timeout = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "local execution Client has not reconnected or settled",
+            )
+        };
+        let mut local = tokio::select! {
+            biased;
+            () = environment.stop.cancelled() => return Err(io::ErrorKind::NotConnected.into()),
+            () = &mut deadline => return Err(timeout()),
+            local = environment.local.lock() => local,
+        };
         if let Some(machine) = local.as_mut() {
-            let deadline = tokio::time::sleep(LOCAL_HANDSHAKE_TIMEOUT);
-            tokio::pin!(deadline);
             let exited = loop {
                 let changed = machine.endpoint.connection_released.notified();
                 if machine.endpoint.control().is_some() {
@@ -240,10 +252,7 @@ impl SessionRuntimeManager {
                     biased;
                     () = environment.stop.cancelled() => return Err(io::ErrorKind::NotConnected.into()),
                     result = &mut machine.supervisor => break result,
-                    () = &mut deadline => return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "local execution Client has not reconnected or settled",
-                    )),
+                    () = &mut deadline => return Err(timeout()),
                     () = changed => {}
                 }
             };
@@ -308,6 +317,17 @@ impl SessionRuntimeManager {
             supervisor,
         });
         Ok(endpoint)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) async fn install_pending_local_machine(
+        &self,
+        endpoint: Arc<LocalExecutionEndpoint>,
+    ) {
+        *self.execution.machine.local.lock().await = Some(LocalMachine {
+            endpoint,
+            supervisor: tokio::spawn(std::future::pending()),
+        });
     }
 
     #[cfg(test)]

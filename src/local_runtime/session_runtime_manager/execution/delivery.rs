@@ -19,7 +19,7 @@ impl LocalExecutionEndpoint {
             DataCapacity::WaitForSlot,
             Instant::now() + PAGE_REQUEST_TIMEOUT,
             |endpoint, data, _writer, deadline, signal| {
-                endpoint.with_connection(Some(data), true, |connection| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     signal
                         .with_active(|| ())
                         .ok_or_else(cancelled_before_dispatch)?;
@@ -76,13 +76,24 @@ impl SessionExecutionScope {
                         .map_or((0, None), |(_, _, stamp, offset)| {
                             (*offset, Some(stamp.revision.as_str()))
                         });
-                    let page = endpoint.with_connection(Some(data), true, |connection| {
-                        connection.read_delivery_range(source, offset, revision, deadline, || {
-                            signal
-                                .with_active(|| ())
-                                .ok_or_else(cancelled_before_dispatch)
-                        })
-                    })?;
+                    let page = endpoint.with_connection_until(
+                        Some(data),
+                        true,
+                        deadline,
+                        |connection| {
+                            connection.read_delivery_range(
+                                source,
+                                offset,
+                                revision,
+                                deadline,
+                                || {
+                                    signal
+                                        .with_active(|| ())
+                                        .ok_or_else(cancelled_before_dispatch)
+                                },
+                            )
+                        },
+                    )?;
                     if signal.is_cancelled() {
                         return Err(cancelled_before_dispatch());
                     }

@@ -119,7 +119,7 @@ impl SessionExecutionScope {
             DataCapacity::Immediate,
             move |endpoint, data, writer, deadline, cancellation| {
                 let _writer = writer;
-                endpoint.with_connection(Some(data), true, |connection| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     connection.inspect_output(&request, deadline, || {
                         cancellation
                             .with_active(|| ())
@@ -207,7 +207,7 @@ impl OutputBinding {
             deadline,
             move |endpoint, data, writer, deadline, cancellation| {
                 let _writer = writer;
-                endpoint.with_connection(Some(data), true, |connection| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     connection.save_by(&request, deadline, || {
                         cancellation
                             .with_active(|| ())

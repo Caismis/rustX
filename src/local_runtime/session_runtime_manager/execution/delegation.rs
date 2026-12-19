@@ -202,7 +202,7 @@ impl ChildExecutionRelay {
         }
         let (parent_data, child_data) = UnixStream::pair()?;
         let (parent_control, child_control) = UnixStream::pair()?;
-        let grant = owner.with_connection(None, true, |connection| {
+        let grant = owner.with_connection(true, |connection| {
             Ok(ChildExecutionGrant {
                 mcp_workspace: owner.mcp_workspace_identity(),
                 admission: connection
