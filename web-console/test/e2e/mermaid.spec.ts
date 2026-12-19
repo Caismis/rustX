@@ -32,3 +32,27 @@ for (const [locale, theme, width] of [['en', 'light', 1280], ['zh', 'dark', 390]
     expect(errors).toEqual([]);
   });
 }
+
+test('Mermaid stays source while a following A2UI draft streams', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=mermaid-a2ui`);
+  const source = 'flowchart LR\n  Start --> Done';
+  const code = page.locator('pre').filter({ hasText: 'Start --> Done' });
+  const diagram = page.getByRole('img', { name: 'Mermaid diagram' });
+  const copy = page.getByRole('button', { name: 'Copy code', exact: true });
+  await expect(code).toHaveText(source);
+  await page.evaluate(() => window.mermaidFixture.startDraft());
+  await expect(page.getByText('Preparing inline view', { exact: false })).toBeVisible();
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(source);
+  await expect(copy).toBeVisible();
+  await expect(code).toHaveText(source);
+  await expect(diagram).toHaveCount(0);
+  await page.evaluate(() => window.mermaidFixture.settle());
+  await expect(page.getByText('Delivery ready')).toBeVisible();
+  await expect(diagram).toBeVisible();
+  await expect(code).toHaveCount(0);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(source);
+});

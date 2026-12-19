@@ -70,6 +70,29 @@ if (mode === 'mermaid') {
    { type: 'text', block_index: 0, text: '```mermaid\nflowchart TD\n  X --> Y' },
  ] };
 }
+if (mode === 'mermaid-a2ui') {
+ s.messages.pop();
+ s.transcript.entries.pop();
+ const fence = '```mermaid\nflowchart LR\n  Start --> Done\n```';
+ const draft = fence + '\n\n<a2ui>\nroot = Text("Delivery ready")';
+ const id = 'mermaid-answer';
+ s.attempt!.in_flight = { message_id: id, blocks: [{ type: 'text', block_index: 0, text: fence }] };
+ window.mermaidFixture = {
+  async startDraft() {
+   const next = structuredClone(s);
+   next.attempt!.in_flight = { message_id: id, blocks: [{ type: 'text', block_index: 0, text: draft }] };
+   await server.update('A', next);
+  },
+  async settle() {
+   const next = structuredClone(s);
+   next.attempt = null;
+   const message = { role: 'assistant' as const, id, content: [{ type: 'text' as const, text: draft + '\n</a2ui>' }] };
+   next.messages.push(message);
+   next.transcript.entries!.push({ cursor: '2', item: { type: 'message', message } });
+   await server.update('A', next);
+  },
+ };
+}
 if (mode === 'streaming') {
  s.messages.pop(); s.transcript.entries.pop();
  s.attempt!.in_flight = { message_id: 'streaming-1', blocks: [{ type: 'reasoning', block_index: 0, text: 'Checking the native Tool lifecycle…\nThe canonical ledger owns committed output.' }, { type: 'text', block_index: 1, text: 'The browser renders a replaceable projection. It does not reconstruct execution from events.' }] };
@@ -213,6 +236,7 @@ if (mode === 'composer') {
   };
 }
 declare global {
+ interface Window { mermaidFixture: { startDraft(): Promise<void>; settle(): Promise<void> } }
  interface Window { compactionFixture: { reply(): Promise<void>; compact(): Promise<void> } }
   interface Window { composerFixture: { holdUploads(): void; settleUploads(state: 'ready' | 'failed' | 'unresolved'): void; uploads(): number; running(value: boolean): Promise<void>; docks(value: boolean): Promise<void>; holdCancellation(): void; holdSubmission(): void; acknowledgeSubmission(): void; busyEnter(value: 'queue' | 'steer'): void; cancellations(): import('../../../protocol/app-server/v101').AttachmentTarget[]; acknowledgeCancellation(): Promise<void>; submissions(): string[] } }
 }

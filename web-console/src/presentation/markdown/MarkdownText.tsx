@@ -66,7 +66,7 @@ export function useSettledMarkdownParts(parts: readonly (string | null)[] | unde
     }
     const targets = createReferenceTargets()
     for (const root of roots) if (root) collectReferenceTargets(root.children, targets)
-    const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
+    const context: MarkdownRenderContext = { streaming: false, messageStreaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
     const wrap = (children: ReactNode) => <div className={markdownTextCss.markdown} data-markdown-variant="normal">{children}</div>
     const rendered = roots.map(root => root === null ? null : wrap(renderSettledBlocks(root, context)))
     const footnotes = renderFootnoteSection(context)
@@ -115,6 +115,7 @@ class StreamingRenderer {
     if (newlyFrozen.length > 0) {
       const frozenContext: MarkdownRenderContext = {
         streaming: true,
+        messageStreaming: true,
         labels: this.labels,
         targets: frameTargets,
         footnoteOrder: this.frozenFootnoteOrder,
@@ -130,6 +131,7 @@ class StreamingRenderer {
     }
     const tailContext: MarkdownRenderContext = {
       streaming: true,
+      messageStreaming: true,
       labels: this.labels,
       targets: frameTargets,
       footnoteOrder: [...this.frozenFootnoteOrder],
@@ -160,10 +162,11 @@ class StreamingRenderer {
  * Raw HTML stays literal, links are protocol-allowlisted, and only explicit
  * remote HTTPS image URLs load directly.
  */
-export const MarkdownText = memo(function MarkdownText({ text, streaming = false, labels: suppliedLabels, fileMentions: suppliedFileMentions, variant = 'normal' }: {
+export const MarkdownText = memo(function MarkdownText({ text, streaming = false, messageStreaming = streaming, labels: suppliedLabels, fileMentions: suppliedFileMentions, variant = 'normal' }: {
   text: string
   variant?: 'normal' | 'compact'
   streaming?: boolean
+  messageStreaming?: boolean
   labels?: MarkdownLabels
   fileMentions?: MarkdownFileMentions
 }) {
@@ -179,7 +182,7 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       const root = parseGfmWithMath(text)
       const targets = createReferenceTargets()
       collectReferenceTargets(root.children, targets)
-      const context: MarkdownRenderContext = { streaming: false, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
+      const context: MarkdownRenderContext = { streaming: false, messageStreaming, labels, fileMentions, targets, footnoteOrder: [], footnoteCounts: new Map() }
       const blocks = renderSettledBlocks(root, context)
       const footnotes = renderFootnoteSection(context)
       return footnotes === null ? blocks : [...blocks, '\n', footnotes]
@@ -189,6 +192,6 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       streamLabelsRef.current = labels
     }
     return streamRef.current.render(text)
-  }, [text, streaming, labels, fileMentions])
+  }, [text, streaming, messageStreaming, labels, fileMentions])
   return <div className={`${markdownTextCss.markdown} ${variant === 'compact' ? markdownTextCss.compact : ''}`} data-markdown-variant={variant}>{children}</div>
 })

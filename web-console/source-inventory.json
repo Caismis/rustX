@@ -4646,7 +4646,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "7928e3a096a9d5b21a2bd0177b768bc6b4fa11963ddce62d5044de9de6d694bc"
+      "local_sha256": "1d8745d2e4b2bdf3e504497a4866faf5c8053067d845775b702439f30ee115b3"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/cjkFriendlyStrong.ts",
@@ -4829,7 +4829,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "7b01cd4e17c1cb2fa517f670e822ff34003a3f62d8d3e6a6f472f08a2a139ddc"
+      "local_sha256": "d931a0eb7949f4be8fdeba907010aa44b03aefa81e3565653ecbcc7758621312"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/useViewportHighlighting.ts",
