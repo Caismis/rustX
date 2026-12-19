@@ -250,7 +250,7 @@ manual choices or navigation supersede it. Native Send admission and the
 existing draft/MCP preparation lifecycle remain the owners; no eager upstream
 Session creation or default-directory initialization is introduced.
 
-## Shared sidebar preview and reusable Office converter (2026-11-06)
+## Shared sidebar preview and Office conversion (2026-11-06)
 
 Read-only reference: Harness `ce7073d51254c26cd63b22a60835b8f948deb447`.
 `PreviewFrame`, `LoadingIndicator`, plain source lines, image layout/panning and
@@ -263,13 +263,10 @@ wide/overlay/fill layouts, resize, Escape, selection and file replacement follow
 the inspected implementation. Markdown, HTML, code, Excel and zoom retain their
 existing source ports. Supported-format admission remains native.
 
-Office conversion follows `document/office-to-pdf/src/index.ts` converter-slot
-ownership: initialize once and render multiple private files. Linux retains a
-sandboxed UNO Desktop through a private named pipe; macOS retains the existing
-kit's createConverter instance in a Seatbelt worker. A framed PDF response ends
-with an explicit document-close/output-cleanup trailer. Per-job manager timers,
-physical cancellation, Host disposal and bounded ready-PDF reuse retain native
-resource and authorization boundaries. No per-file CLI converter path remains.
+Office preview retains Host admission, physical cancellation and bounded PDF
+reuse. The Linux path uses the native dsoffice engine shipped with the Harness
+Kit 0.2.5 dependency set. Each uncached request owns a new sandbox and profile.
+macOS uses the Kit SDK in a one-shot Seatbelt worker.
 
 ## Office preview latency and Harness alignment (2026-11-06)
 
@@ -2808,13 +2805,15 @@ The copied dockkit behavior tests remain alongside the port. Changes at seams:
   General settings can select the upstream inert/static mode. Module graphs,
   CSS dependency traversal and dynamic relative fetch are not supported by DSH's
   packer either. PDF display retains rustX's bounded PDF worker owner.
-- DOCX/PPTX retain OOXML admission and native source reauthorization. Linux keeps
-  its existing cgroup/Bubblewrap converter. macOS uses DSH's pinned
+- DOCX/PPTX retain OOXML admission and native source reauthorization. Linux runs
+  native `bin/dsoffice` from `@deepseek-ai/libreoffice-kit-linux-x64-glibc` or
+  `@deepseek-ai/libreoffice-kit-linux-arm64-glibc` 0.2.4 under cgroup/Bubblewrap
+  isolation. Each release includes the matching engine's `licenses/` and
+  `sources/` directories. macOS uses DSH's pinned
   `@deepseek-ai/libreoffice-kit@0.1.5` native engine in a clean-environment
   Seatbelt process group: private input/output, dependency and system-font reads,
   no network or user-home access, CPU/file/descriptor and output/deadline limits.
-  The native engine keeps DSH's 60-second conversion budget. Its bounded 256 MiB
-  font staging is separate from the unchanged 4 MiB published PDF limit.
+  The native engine keeps DSH's 60-second conversion budget.
   macOS does not claim Linux's cgroup memory/task limits. Missing sandbox or
   engine fails closed. Legacy DOC/PPT remain outside the OOXML admission format.
   The package includes native engine licenses and source/build information under

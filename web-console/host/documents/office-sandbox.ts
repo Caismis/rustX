@@ -11,11 +11,8 @@ export interface OfficeSandbox {
   readonly output: Readable;
   readonly pid: number | undefined;
   readonly closed: Promise<void>;
-  deadline(active: boolean): Promise<void>;
   dispose(): Promise<void>;
 }
-/** One admitted, reusable process tree. Each active document owns a renewed
- * manager deadline; idle engines retain their process and memory boundaries. */
 export async function startOfficeSandbox(directory: string, command: string[], signal: AbortSignal): Promise<OfficeSandbox> {
   signal.throwIfAborted();
   const unit = `rustx-document-${randomUUID()}.service`;
@@ -28,7 +25,7 @@ export async function startOfficeSandbox(directory: string, command: string[], s
     '--property=Type=exec', '--property=ExitType=cgroup', '--property=Restart=no',
     `--property=MemoryMax=${limits.memory}`, '--property=MemorySwapMax=0', '--property=OOMPolicy=kill',
     `--property=TasksMax=${limits.tasks}`, '--property=CPUQuota=100%', '--property=CPUQuotaPeriodSec=100ms',
-    '--property=RuntimeMaxSec=infinity', '--property=TimeoutStopSec=1',
+    `--property=RuntimeMaxSec=${limits.runtimeSeconds}s`, '--property=TimeoutStopSec=1',
     '--property=KillMode=control-group', '--property=KillSignal=SIGKILL',
     // The user manager can supply secrets independently of the client's env.
     // exec env -i gives bwrap an EMPTY initial environment, including the bytes
@@ -42,7 +39,6 @@ export async function startOfficeSandbox(directory: string, command: string[], s
     '--dev-bind', '/dev/null', '/dev/null', '--dev-bind', '/dev/zero', '/dev/zero',
     '--dev-bind', '/dev/random', '/dev/random', '--dev-bind', '/dev/urandom', '/dev/urandom',
     '--symlink', '/proc/self/fd', '/dev/fd', '--symlink', '/tmp/shm', '/dev/shm', '--dir', '/etc',
-    '--ro-bind-try', '/etc/libreoffice/registry', '/etc/libreoffice/registry',
     '--ro-bind-try', '/etc/fonts', '/etc/fonts', '--ro-bind-try', '/var/cache/fontconfig', '/var/cache/fontconfig',
     '--ro-bind', directory, '/input', '--size', String(limits.writableBytes), '--tmpfs', '/tmp',
     '--dir', '/tmp/shm', '--remount-ro', '/', '--chdir', '/tmp',
@@ -64,7 +60,6 @@ export async function startOfficeSandbox(directory: string, command: string[], s
   const timer = setTimeout(() => stop(new Error('converter_timeout')), limits.runtimeSeconds * 1000);
   const sandbox: OfficeSandbox = {
     input: child.stdin, output, pid: child.pid, closed: closed.promise,
-    deadline: async active => { if (stopping || !owner) throw new Error('converter_unavailable'); await owner.deadline(active); },
     dispose: async () => {
       stop();
       try { await closed.promise; } catch (error) { if (error instanceof OfficeSettlementError) throw error; }
@@ -79,8 +74,6 @@ export async function startOfficeSandbox(directory: string, command: string[], s
       try {
         owner = await observeOfficeCgroup(prefix.slice(13).trim(), unit);
         child.stdout.off('data', header);
-        if (stopping || signal.aborted) { stop(failure ?? new Error('obsolete')); return; }
-        await owner.deadline(true);
         if (stopping || signal.aborted) { stop(failure ?? new Error('obsolete')); return; }
         child.stdout.pipe(output);
         child.stdin.write('run\n');
@@ -108,9 +101,7 @@ export async function startOfficeSandbox(directory: string, command: string[], s
   return admitted.promise;
 }
 
-/** Bounded one-shot execution for the CI/operator admission probe. Document
- * previews use startOfficeSandbox and retain the same process across jobs. */
-export async function runOfficeSandbox(directory: string, command: string[], signal: AbortSignal): Promise<Buffer> {
+export async function runOfficeSandbox(directory: string, command: string[], signal: AbortSignal, input?: Buffer): Promise<Buffer> {
   const sandbox = await startOfficeSandbox(directory, command, signal);
   const chunks: Buffer[] = []; let size = 0, failure: Error | undefined;
   const timer = setTimeout(() => { failure ??= new Error('converter_timeout'); void sandbox.dispose().catch(() => {}); }, limits.runtimeSeconds * 1000);
@@ -119,6 +110,7 @@ export async function runOfficeSandbox(directory: string, command: string[], sig
     if (size > DERIVED_PDF_MAX_BYTES) { failure ??= new Error('too_large'); void sandbox.dispose().catch(() => {}); }
     else if (!failure) chunks.push(chunk);
   });
+  if (input) sandbox.input.write(input);
   try { await sandbox.closed; if (failure) throw failure; return Buffer.concat(chunks); }
   finally { clearTimeout(timer); }
 }

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const converter = vi.hoisted(() => vi.fn());
-vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { warm = async () => {}; render = converter; dispose = async () => {}; } }));
+vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { render = converter; dispose = async () => {}; } }));
 import { OfficeDocuments } from '../host/documents/operation';
 import { admitOoxml } from '../host/documents/archive';
 import { zip } from './document-fixtures';

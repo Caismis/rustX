@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 const boundary = vi.hoisted(() => ({ read: vi.fn(), sandbox: vi.fn() }));
 vi.mock('../host/file-read.ts', async original => ({ ...await original<typeof import('../host/file-read.ts')>(), readNativeSource: boundary.read }));
-vi.mock('../host/documents/converter.ts', () => ({ OfficeConverter: class { warm = async () => {}; render = boundary.sandbox; dispose = async () => {}; } }));
+vi.mock('../host/documents/converter.ts', () => ({ OfficeConverter: class { render = boundary.sandbox; dispose = async () => {}; } }));
 import { OfficeSettlementError } from '../host/documents/office-cgroup.ts';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 function gate() { let release!: () => void; const promise = new Promise<void>(r => { release = r; }); return { promise, release }; }

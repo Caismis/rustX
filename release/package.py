@@ -172,7 +172,11 @@ def install_ui(source: Path, target: Path, revision: str) -> None:
         copy(source / "web-console" / path, web / path)
     runtime_modules(source, "dev", ["open"], target / "dev/node_modules")
     runtime_modules(source, "tui", ["@earendil-works/pi-tui", "ajv", "ajv-formats"], target / "tui/node_modules")
-    runtime_modules(source, "web-console", ["node-pty", "saxes", "@deepseek-ai/libreoffice-kit"], web / "node_modules")
+    office = "@deepseek-ai/libreoffice-kit"
+    if platform.system() == "Linux":
+        arch = {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
+        office = f"@deepseek-ai/libreoffice-kit-linux-{arch}-glibc"
+    runtime_modules(source, "web-console", ["node-pty", "saxes", office], web / "node_modules")
     runtime_modules(source, "web-console", ["@noble/hashes"], target / "node_modules")
     copy(source / "tui/THIRD_PARTY_NOTICES.md", target / "tui/THIRD_PARTY_NOTICES.md")
 

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const boundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('node:worker_threads', () => ({ Worker: class { constructor(...args: unknown[]) { return boundary.create(...args); } } }));
-vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { warm = async () => {}; render = vi.fn(); dispose = async () => {}; } }));
+vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { render = vi.fn(); dispose = async () => {}; } }));
 import { OfficeDocuments } from '../host/documents/operation';
 import { FILE_PREVIEW_LIMITS } from '../shared/file-preview.ts';
 import type { DocumentRequest } from '../shared/documents.ts';

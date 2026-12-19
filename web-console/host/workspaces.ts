@@ -49,7 +49,6 @@ export interface LocalHostConfig {
 export async function startLocalWorkspaceHost(config: LocalHostConfig, desktop?: DesktopAdapter): Promise<LocalWorkspaceHost> {
   const host = new LocalWorkspaceHost(config, desktop);
   await host.registerInitialWorkspaces();
-  host.warmOffice();
   return host;
 }
 type WorkspacePreference = { id: string; displayName?: string; selected?: true };
@@ -63,7 +62,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private closing?: Promise<void>;
   private documentReads = new Set<AbortController>();
   private readonly documents = new OfficeDocuments();
-  warmOffice() { void this.documents.warm().catch(() => {}); }
   private readonly stepPreview?: NativeStepPreview;
   private fileReads = new Set<AbortController>();
   private previewOwners = new Map<AbortController, string | undefined>();

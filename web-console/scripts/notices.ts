@@ -63,6 +63,11 @@ function visit(file: string) {
 }
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 for (const name of Object.keys(manifest.dependencies)) visit(locate(root, name));
+for (const [name, version] of Object.entries(manifest.optionalDependencies)) {
+  if (name.startsWith('@deepseek-ai/libreoffice-kit-linux-')) {
+    packages.set(`${name} ${version}`, 'MPL-2.0. The installed Linux engine includes licenses/ for LibreOffice and third-party notices and sources/ for source and build information.');
+  }
+}
 // PDF.js ships separately licensed font/CMap data, now included in the lazy reader.
 const pdfPackage = locate(root, 'pdfjs-dist'), pdfVersion = JSON.parse(readFileSync(pdfPackage, 'utf8')).version;
 for (const asset of ['cmaps/LICENSE', 'standard_fonts/LICENSE_FOXIT', 'standard_fonts/LICENSE_LIBERATION']) {

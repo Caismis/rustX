@@ -118,6 +118,10 @@
     "yaml": "2.9.0",
     "zod": "3.25.76"
   },
+  "optionalDependencies": {
+    "@deepseek-ai/libreoffice-kit-linux-arm64-glibc": "0.2.4",
+    "@deepseek-ai/libreoffice-kit-linux-x64-glibc": "0.2.4"
+  },
   "devDependencies": {
     "@axe-core/playwright": "4.13.0",
     "@biomejs/biome": "2.6.10",

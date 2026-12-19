@@ -24,7 +24,7 @@ export function macOfficeProfile(directory: string, runtimeRoots: string[]): str
 `;
 }
 
-/** The reusable kit worker and every descendant inherit the same Seatbelt
+/** The kit worker and every descendant inherit the same Seatbelt
  * profile. The Host's per-document watchdog owns cancellation of the group. */
 export async function startMacOfficeSandbox(directory: string, command: string[], runtimeRoots: string[], signal: AbortSignal): Promise<OfficeSandbox> {
   signal.throwIfAborted();
@@ -54,7 +54,6 @@ export async function startMacOfficeSandbox(directory: string, command: string[]
   });
   if (signal.aborted) abort();
   return { input: child.stdin, output: child.stdout, pid: child.pid, closed: closed.promise,
-    deadline: async () => {},
     dispose: async () => {
       stopping = true; killGroup();
       try { await closed.promise; } catch (cause) { if (cause instanceof OfficeSettlementError) throw cause; }
@@ -62,14 +61,13 @@ export async function startMacOfficeSandbox(directory: string, command: string[]
   };
 }
 
-/** One-shot operator probes use the identical Seatbelt process boundary. */
 export async function runMacOfficeSandbox(directory: string, command: string[], runtimeRoots: string[], signal: AbortSignal): Promise<Buffer> {
   const sandbox = await startMacOfficeSandbox(directory, command, runtimeRoots, signal);
   const chunks: Buffer[] = []; let size = 0, failure: Error | undefined;
-  const timer = setTimeout(() => { failure = new Error('converter_timeout'); void sandbox.dispose(); }, 60000);
+  const timer = setTimeout(() => { failure = new Error('converter_timeout'); void sandbox.dispose().catch(() => {}); }, 60000);
   sandbox.output.on('data', (chunk: Buffer) => {
     size += chunk.length;
-    if (size > maximumOutput) { failure ??= new Error('too_large'); void sandbox.dispose(); }
+    if (size > maximumOutput) { failure ??= new Error('too_large'); void sandbox.dispose().catch(() => {}); }
     else if (!failure) chunks.push(chunk);
   });
   try { await sandbox.closed; if (failure) throw failure; return Buffer.concat(chunks); }

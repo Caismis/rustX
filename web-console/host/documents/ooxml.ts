@@ -1,4 +1,5 @@
 import { SaxesParser, type SaxesTagNS } from 'saxes';
+import type { OfficeFonts } from './office-fonts.ts';
 import { posix } from 'node:path';
 import { admitOoxml, embeddedWorkbook } from './archive.ts';
 
@@ -8,10 +9,14 @@ const attribute = (tag: SaxesTagNS, local: string) => {
   if (values.length > 1) fail('archive_rejected');
   return values[0]?.value;
 };
-function xml(bytes: Buffer | undefined, open: (tag: SaxesTagNS) => void) {
+function xml(bytes: Buffer | undefined, open: (tag: SaxesTagNS) => void, fonts?: OfficeFonts) {
   if (!bytes) return fail();
   const parser = new SaxesParser({ xmlns: true });
   let depth = 0, nodes = 0;
+  if (fonts) {
+    parser.on('text', value => fonts.text(value));
+    parser.on('cdata', value => fonts.text(value));
+  }
   parser.on('doctype', () => fail('archive_rejected'));
   parser.on('error', () => fail());
   parser.on('opentag', tag => { if (++depth > 64 || ++nodes > 1000000) fail('parser_limit'); open(tag); });
@@ -44,11 +49,11 @@ function relationships(files: Map<string, Buffer>, owner: string) {
 
 /** Parser-only worker entry: rejects active/external resource relationships for
  * Office document formats. No formula engine, scripts, filesystem or network IO. */
-export function inspectOoxml(bytes: Uint8Array, extension: 'docx' | 'pptx'): void {
-  inspectPackage(bytes, extension, { entries: 0, expanded: 0 });
+export function inspectOoxml(bytes: Uint8Array, extension: 'docx' | 'pptx', fonts?: OfficeFonts): void {
+  inspectPackage(bytes, extension, { entries: 0, expanded: 0 }, fonts);
 }
 
-function inspectPackage(bytes: Uint8Array, extension: 'docx' | 'pptx' | 'xlsx', budget: { entries: number; expanded: number }) {
+function inspectPackage(bytes: Uint8Array, extension: 'docx' | 'pptx' | 'xlsx', budget: { entries: number; expanded: number }, fonts?: OfficeFonts) {
   const files = admitOoxml(bytes, budget);
   const main = [...relationships(files, '').values()].filter(link => link.type.endsWith('/officeDocument'));
   if (main.length !== 1) fail();
@@ -60,12 +65,18 @@ function inspectPackage(bytes: Uint8Array, extension: 'docx' | 'pptx' | 'xlsx', 
     }
     if (/vba|activex|embeddings|externallinks/i.test(path)) fail('archive_rejected');
     if (path === main[0].path || /\.(?:xml|rels)$/i.test(path)) xml(data, tag => {
+      if (fonts && tag.local === 'rFonts') {
+        for (const attr of Object.values(tag.attributes)) {
+          if (['ascii', 'hAnsi', 'eastAsia', 'cs'].includes(attr.local)) fonts.add(attr.value);
+        }
+      }
+      if (fonts && ['latin', 'ea', 'cs'].includes(tag.local) && !path.includes('/theme/')) fonts.add(tag.attributes.typeface?.value);
       if (!root && path === main[0].path) root = tag.local;
       if (tag.local === 'Relationship' && ((attribute(tag, 'TargetMode') !== undefined && attribute(tag, 'TargetMode') !== 'Internal')
         || /[\\:%?#]/.test(attribute(tag, 'Target') ?? '') || /(?:vba|oleObject|activeX|externalLink|attachedTemplate)/i.test(attribute(tag, 'Type') ?? ''))
         && !externalHyperlink(tag)) fail('archive_rejected');
       if (['Default', 'Override'].includes(tag.local) && /macroEnabled|vbaProject|activeX/i.test(attribute(tag, 'ContentType') ?? '')) fail('archive_rejected');
-    });
+    }, fonts);
   }
   if (root !== ({ docx: 'document', pptx: 'presentation', xlsx: 'workbook' } as const)[extension]) fail();
 }

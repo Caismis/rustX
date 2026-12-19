@@ -11,25 +11,13 @@ import { OfficePreviewCache } from './cache.ts';
 type SourceBytes = { data: Uint8Array; file?: DocumentResult['file']; version?: string };
 type OfficeSource = { read: () => Promise<SourceBytes>; probe?: () => Promise<string> };
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-async function waitForWarmup(warming: Promise<void>, signal: AbortSignal): Promise<void> {
-  let abort!: () => void;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      abort = () => reject(new Error('obsolete'));
-      signal.addEventListener('abort', abort, { once: true });
-      void warming.then(resolve, reject);
-      if (signal.aborted) abort();
-    });
-  } finally { signal.removeEventListener('abort', abort); }
-}
-/** One Host lifetime owns conversion reuse and its bounded successful PDFs. */
+/** One Host lifetime owns the bounded cache of successful PDFs. */
 export class OfficeDocuments {
   private readonly cache = new OfficePreviewCache();
   private readonly converter = new OfficeConverter();
   private readonly lifetime = new AbortController();
   private readonly tasks = new Set<Promise<DocumentResult>>();
   private disposal?: Promise<void>;
-  warm() { return this.converter.warm(); }
   dispose(): Promise<void> {
     this.lifetime.abort(); this.cache.clear();
     return this.disposal ??= (async () => {
@@ -72,15 +60,15 @@ export class OfficeDocuments {
       return { digest: sourceDigest, file: source.file, preview: { kind: 'pdf', data: Uint8Array.from(cached) } };
     }
     const bytes = Buffer.from(source.data);
-    const warming = this.converter.warm(); void warming.catch(() => {});
     const worker = new Worker(new URL('./worker.ts', import.meta.url), {
       execArgv: [], env: {},
       workerData: { bytes, extension },
       resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16, stackSizeMb: 2 },
     });
+    let fonts: string[];
     let cleanup = () => {};
     try {
-      await new Promise<void>((resolve, reject) => {
+      fonts = await new Promise<string[]>((resolve, reject) => {
         const abort = () => reject(new Error('obsolete'));
         const timer = setTimeout(() => reject(new Error('parser_timeout')), PARSER_TIMEOUT_MS);
         const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); };
@@ -92,7 +80,6 @@ export class OfficeDocuments {
         if (signal.aborted) abort();
       });
     } finally { cleanup(); await worker.terminate(); worker.removeAllListeners(); }
-    await waitForWarmup(warming, signal);
     signal.throwIfAborted();
     const revalidate = async () => {
       if (input.probe) {
@@ -109,7 +96,7 @@ export class OfficeDocuments {
     };
     await revalidate();
     signal.throwIfAborted();
-    const pdf = await this.converter.render(bytes, extension, signal);
+    const pdf = await this.converter.render(bytes, extension, signal, fonts);
     signal.throwIfAborted();
     await revalidate();
     signal.throwIfAborted();
