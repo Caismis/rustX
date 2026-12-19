@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet · rustX mock-up</title>
+<!-- Static mock-up of the Fleet destination described in docs/fleet/README.md.
+     Tokens copy web-console/src/components/ui/coss.css and DESIGN.md. No external origins. -->
+<style>
+@font-face { font-family: 'MiSans'; src: url('../../web-console/src/presentation/theme/fonts/MiSansVF.ttf') format('truetype'); font-weight: 150 700; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url('../../web-console/src/presentation/theme/fonts/JetBrainsMono[wght].ttf') format('truetype'); font-weight: 100 800; font-display: swap; }
+
+:root {
+  --radius: 10px;
+  --background: #fff; --foreground: #262626;
+  --card: #fff; --popover: #fff;
+  --primary: #386ce0; --primary-foreground: #fff; --primary-hover: color-mix(in srgb, #386ce0 90%, #262626);
+  --link: #2353be; --selection: rgb(65 118 230 / 10%);
+  --muted: rgb(0 0 0 / 4%); --accent: rgb(0 0 0 / 4%);
+  --muted-foreground: color-mix(in srgb, #737373 90%, #000);
+  --destructive: #dc2626; --destructive-foreground: #b91c1c;
+  --info-foreground: #1d4ed8;
+  --success: #10b981; --success-foreground: #047857;
+  --warning: #f59e0b; --warning-foreground: #b45309;
+  --border: rgb(0 0 0 / 8%); --input: rgb(0 0 0 / 10%);
+  --ring: var(--primary);
+  --sidebar: #fafafa;
+  --scrim: rgb(0 0 0 / 40%);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 10%), 0 4px 6px -4px rgb(0 0 0 / 10%);
+  --sans: 'MiSans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'MiSans', monospace;
+}
+body[data-ds-dark-theme] {
+  --background: color-mix(in srgb, #0a0a0a 96%, #fff); --foreground: #f5f5f5;
+  --card: color-mix(in srgb, var(--background) 98%, #fff);
+  --popover: color-mix(in srgb, var(--background) 96%, #fff);
+  --primary: #679efe; --primary-foreground: #0f1115; --primary-hover: color-mix(in srgb, #679efe 90%, #f5f5f5);
+  --link: #93beff; --selection: rgb(103 158 254 / 18%);
+  --muted: rgb(255 255 255 / 4%); --accent: rgb(255 255 255 / 4%);
+  --muted-foreground: #a3a3a3;
+  --destructive-foreground: #f87171; --info-foreground: #60a5fa;
+  --success-foreground: #34d399; --warning-foreground: #fbbf24;
+  --border: rgb(255 255 255 / 6%); --input: rgb(255 255 255 / 8%);
+  --sidebar: color-mix(in srgb, #0a0a0a 97%, #fff);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 40%), 0 4px 6px -4px rgb(0 0 0 / 40%);
+}
+* { box-sizing: border-box; }
+*, ::before, ::after { border-color: var(--border); }
+html, body { height: 100%; margin: 0; }
+body { font: 400 14px/20px var(--sans); color: var(--foreground); background: var(--background); -webkit-font-smoothing: antialiased; }
+::selection { background: var(--selection); }
+button { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; cursor: pointer; }
+input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.mono { font-family: var(--mono); font-size: 13px; }
+.muted { color: var(--muted-foreground); }
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.sm { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition-duration: 0s !important; animation: none !important; } }
+
+/* Frame: primary rail · sidebar · main · right panel (AppFrame) */
+.frame { display: grid; grid-template-columns: 56px 280px minmax(0, 1fr) auto; height: 100%; }
+.rail { display: flex; flex-direction: column; padding: 18px 8px 12px; background: var(--sidebar); border-right: 1px solid var(--input); }
+.rail .group { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.rail .group.end { margin-top: auto; }
+.rail button { width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); position: relative; }
+.rail button:hover { background: var(--accent); color: var(--foreground); }
+.rail button[aria-current="page"] { background: var(--muted); color: var(--foreground); }
+.rail .dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--sidebar); }
+
+.sidebar { display: flex; flex-direction: column; padding: 6px 12px; background: var(--sidebar); border-right: 1px solid var(--input); min-width: 0; overflow: hidden; }
+.sidebar .brand { display: flex; align-items: center; height: 60px; padding: 8px 0 8px 4px; margin-bottom: 4px; }
+.sidebar .brand img { height: 100%; width: auto; margin-right: auto; }
+body[data-ds-dark-theme] .sidebar .brand img { content: url('../../web-console/public/rustx-logo-dark.png'); }
+.icon-btn { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted-foreground); flex: none; }
+.icon-btn:hover { background: var(--accent); color: var(--foreground); }
+.new-btn { display: flex; align-items: center; justify-content: center; gap: 6px; height: 38px; margin: 0 2px 12px; border: 1px solid var(--input); border-radius: 8px; background: var(--card); font-weight: 500; }
+.new-btn:hover { background: var(--accent); }
+.side-head { display: flex; align-items: center; gap: 4px; padding: 0 0 0 4px; height: 32px; color: var(--muted-foreground); }
+.side-head span { margin-right: auto; }
+.side-label { font-size: 12px; line-height: 16px; color: var(--muted-foreground); padding: 12px 6px 4px; }
+.fleet-row { display: grid; grid-template-columns: 8px 1fr auto; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: left; }
+.fleet-row:hover { background: var(--accent); }
+.fleet-row[aria-current="page"] { background: var(--muted); }
+.fleet-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-row .count { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.state-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); opacity: .5; }
+.state-dot.on { background: var(--success); opacity: 1; }
+
+/* Main */
+main { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.topbar { flex: none; display: flex; align-items: center; gap: 12px; height: 51px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--border); }
+.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted-foreground); }
+.crumbs b { font-weight: 500; color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar .spacer { flex: 1; }
+.page { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(20px, 4vw, 40px) 40px; }
+.page > * { max-width: 960px; margin-left: auto; margin-right: auto; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; margin-bottom: 16px; }
+h1 { margin: 0 0 4px; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -0.015em; }
+h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted-foreground); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid transparent; font-weight: 500; white-space: nowrap; transition: background .15s, box-shadow .15s; }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+.btn.primary { background: var(--primary); color: var(--primary-foreground); box-shadow: var(--shadow-xs); }
+.btn.primary:hover { background: var(--primary-hover); }
+.btn.outline { border-color: var(--input); background: var(--card); box-shadow: var(--shadow-xs); }
+.btn.outline:hover { background: var(--accent); }
+.btn.ghost:hover { background: var(--accent); }
+.btn.danger { background: var(--destructive); color: #fff; }
+.btn.danger:hover { background: #b91c1c; }
+.btn.outline.danger-text { color: var(--destructive-foreground); }
+.btn[disabled] { opacity: .5; pointer-events: none; }
+
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 5px; border-radius: 4px; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; border: 1px solid transparent; }
+.badge.secondary { background: var(--muted); }
+.badge.outline { border-color: var(--input); }
+.badge.success { background: rgb(16 185 129 / 8%); color: var(--success-foreground); }
+.badge.warning { background: rgb(245 158 11 / 10%); color: var(--warning-foreground); }
+.badge.error { background: rgb(220 38 38 / 8%); color: var(--destructive-foreground); }
+.badge.info { background: rgb(59 130 246 / 8%); color: var(--info-foreground); }
+body[data-ds-dark-theme] .badge.success { background: rgb(16 185 129 / 16%); }
+body[data-ds-dark-theme] .badge.warning { background: rgb(245 158 11 / 16%); }
+body[data-ds-dark-theme] .badge.error { background: rgb(220 38 38 / 16%); }
+body[data-ds-dark-theme] .badge.info { background: rgb(59 130 246 / 16%); }
+
+.tabs { display: inline-flex; padding: 2px; gap: 2px; border-radius: 10px; background: var(--muted); }
+.tabs button { min-width: 60px; height: 28px; padding: 0 12px; border-radius: 6px; color: var(--muted-foreground); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.tabs button:hover { color: var(--foreground); }
+.tabs button[aria-selected="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-xs); }
+.tabs .n { font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; min-height: 40px; margin: 4px auto 16px; }
+
+.alert { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 14px; border: 1px solid; border-radius: 14px; font-size: 13px; margin-bottom: 16px; }
+.alert.warning { border-color: rgb(245 158 11 / 35%); background: rgb(245 158 11 / 8%); color: var(--warning-foreground); }
+.alert.neutral { border-color: var(--border); background: var(--muted); color: var(--foreground); }
+.alert .text { flex: 1; min-width: 240px; }
+.alert .text b { font-weight: 500; }
+
+.card { border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.panel { display: none; }
+.panel.on { display: block; }
+
+/* Board */
+.board { display: flex; flex-direction: column; gap: 4px; max-width: 820px; }
+.run-sep { display: flex; align-items: center; gap: 12px; margin: 16px 0 8px; font-size: 12px; color: var(--muted-foreground); }
+.run-sep::before, .run-sep::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+.post { display: grid; grid-template-columns: 32px 1fr; gap: 10px; padding: 10px 12px; border-radius: 10px; }
+.post:hover { background: var(--accent); }
+.avatar { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: #fff; flex: none; }
+.avatar.sm { width: 20px; height: 20px; border-radius: 5px; font-size: 10px; }
+.post .who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.post .who b { font-weight: 500; }
+.post .who time { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.post .body { margin-top: 2px; line-height: 21px; }
+.mention { color: var(--link); font-weight: 500; }
+.task-ref { font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--muted); }
+.files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.file { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; }
+.file .path { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .desc { color: var(--muted-foreground); white-space: nowrap; }
+.delivery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted-foreground); }
+.delivery .target { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px 1px 2px; border-radius: 999px; background: var(--muted); }
+.delivery .target svg { width: 12px; height: 12px; }
+.ok { color: var(--success-foreground); }
+.pend { color: var(--warning-foreground); }
+.gone { color: var(--muted-foreground); }
+
+.composer { position: sticky; bottom: -40px; margin-top: 16px; padding: 12px 0 40px; background: linear-gradient(transparent, var(--background) 12px) top / 100% 12px no-repeat, linear-gradient(var(--background), var(--background)) 0 12px / 100% 100% no-repeat; max-width: 820px; }
+.composer .box { border: 1px solid var(--input); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-xs); padding: 10px 12px 8px; }
+.composer textarea { width: 100%; border: 0; background: transparent; resize: none; min-height: 44px; line-height: 21px; outline: none; }
+.composer .row { display: flex; align-items: center; gap: 8px; }
+.composer .row .grow { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 1px solid var(--input); border-radius: 8px; font-size: 13px; }
+.chip:hover { background: var(--accent); }
+.send { width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); display: inline-flex; align-items: center; justify-content: center; }
+.send[disabled] { opacity: .45; }
+.hint { font-size: 12px; color: var(--muted-foreground); padding: 6px 4px 0; }
+
+/* Members */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 10px; list-style: none; margin: 0; padding: 0; }
+.mcard { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); position: relative; text-align: left; width: 100%; }
+.mcard:hover { background: var(--accent); }
+.mcard .top { display: flex; align-items: center; gap: 12px; }
+.mcard .title { flex: 1; min-width: 0; }
+.mcard .title b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcard .title span { display: block; font: 12px/16px var(--mono); color: var(--muted-foreground); }
+.mcard .duty { font-size: 13px; color: var(--muted-foreground); margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mcard .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcard .foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-foreground); }
+.mcard .foot span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.status.working { color: var(--info-foreground); }
+.status.waiting { color: var(--warning-foreground); }
+.status.idle, .status.unloaded { color: var(--muted-foreground); }
+.status.unloaded i { background: transparent; border: 1px solid currentColor; }
+.status.failed { color: var(--destructive-foreground); }
+.capacity { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted-foreground); }
+.meter { display: flex; gap: 3px; }
+.meter i { width: 14px; height: 6px; border-radius: 2px; background: var(--input); }
+.meter i.used { background: var(--primary); }
+.meter i.res { background: color-mix(in srgb, var(--primary) 40%, transparent); }
+
+/* Tasks */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-weight: 500; color: var(--muted-foreground); padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td .sub { color: var(--muted-foreground); font-size: 12px; margin-top: 2px; }
+.who-inline { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+/* Topology */
+.topo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.topo .canvas { padding: 8px; overflow: auto; }
+.topo svg.graph { width: 100%; max-width: 720px; margin: 0 auto; height: auto; display: block; }
+.graph .edge { stroke: var(--muted-foreground); stroke-width: 1.5; fill: none; opacity: .7; }
+.graph .edge.proposed { stroke: var(--primary); stroke-dasharray: 5 4; opacity: 1; }
+.graph .board-link { stroke: var(--muted-foreground); stroke-dasharray: 2 4; fill: none; opacity: .5; }
+.graph .node rect { fill: var(--card); stroke: var(--input); stroke-width: 1; }
+.graph .node.sel rect { stroke: var(--primary); stroke-width: 2; }
+.graph .node text { fill: var(--foreground); font: 500 13px var(--sans); }
+.graph .node text.s { fill: var(--muted-foreground); font: 400 11px var(--sans); }
+.graph .boardnode rect { fill: var(--muted); stroke: var(--border); stroke-dasharray: 3 3; }
+.graph .boardnode text { fill: var(--muted-foreground); font: 500 12px var(--sans); }
+.side-card { padding: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 24px; align-items: start; }
+.side-card h2, .side-card .hint { grid-column: 1 / -1; }
+.legend { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
+.legend div { display: flex; align-items: center; gap: 8px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; }
+.kv dt { color: var(--muted-foreground); }
+.kv dd { margin: 0; min-width: 0; }
+
+/* Right panel: member Session */
+.right { width: 0; overflow: hidden; border-left: 0 solid var(--input); background: var(--background); transition: width .2s; }
+.right.open { width: 440px; border-left-width: 1px; }
+.rp { width: 440px; height: 100%; display: flex; flex-direction: column; }
+.rp-head { flex: none; display: flex; align-items: center; gap: 10px; height: 51px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); }
+.rp-head .t { flex: 1; min-width: 0; }
+.rp-head .t b { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 18px; }
+.rp-head .t span { font-size: 12px; color: var(--muted-foreground); line-height: 16px; }
+.rp-body { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.msg-user { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 14px; background: var(--muted); line-height: 21px; }
+.msg-fleet { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--card); font-size: 13px; line-height: 20px; }
+.msg-fleet .src { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); margin-bottom: 4px; }
+.msg-ai { line-height: 22px; }
+.msg-ai p { margin: 0 0 8px; }
+.process { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
+.tool { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.tool .th { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--muted); font-size: 13px; }
+.tool pre { margin: 0; padding: 8px 12px; font: 12px/18px var(--mono); white-space: pre-wrap; color: var(--muted-foreground); }
+.approve { border: 1px solid rgb(245 158 11 / 35%); border-radius: 14px; padding: 12px; background: rgb(245 158 11 / 6%); display: flex; flex-direction: column; gap: 10px; }
+.approve .q { font-weight: 500; }
+.rp-foot { flex: none; padding: 8px 12px 12px; }
+
+/* Dialog */
+.scrim { position: fixed; inset: 0; background: var(--scrim); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.scrim.on { display: flex; }
+.dialog { width: min(560px, 100%); max-height: calc(100% - 32px); overflow: auto; background: var(--popover); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-lg); }
+.dialog header { display: flex; align-items: flex-start; gap: 12px; padding: 20px 20px 8px; }
+.dialog header h2 { flex: 1; }
+.dialog .content { padding: 4px 20px 16px; display: flex; flex-direction: column; gap: 14px; font-size: 14px; }
+.dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--border); }
+.list { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.list > div { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.list > div:last-child { border-bottom: 0; }
+.list > div > .grow { flex: 1; min-width: 0; }
+.field label { display: block; font-weight: 500; font-size: 13px; margin-bottom: 6px; }
+.field .input { display: flex; align-items: center; height: 36px; padding: 0 10px; border: 1px solid var(--input); border-radius: 8px; background: var(--card); }
+.field .help { font-size: 12px; color: var(--muted-foreground); margin-top: 4px; }
+
+.toast { position: fixed; right: 16px; bottom: 16px; z-index: 60; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--popover); box-shadow: var(--shadow-lg); font-size: 13px; display: none; align-items: center; gap: 8px; }
+.toast.on { display: flex; }
+
+/* Mock controls (not product UI) */
+.mockbar { position: fixed; left: 50%; transform: translateX(-50%); top: 10px; z-index: 40; display: flex; gap: 6px; padding: 4px; border-radius: 999px; background: #171717; color: #e5e5e5; font-size: 12px; box-shadow: var(--shadow-lg); }
+.mockbar button { padding: 4px 10px; border-radius: 999px; }
+.mockbar button:hover { background: #333; }
+.mockbar span { padding: 4px 8px; color: #a3a3a3; }
+
+@media (max-width: 1280px) { .right.open { position: fixed; right: 0; top: 0; bottom: 0; z-index: 30; box-shadow: var(--shadow-lg); } }
+@media (max-width: 1024px) { .frame { grid-template-columns: 56px minmax(0, 1fr) auto; } .sidebar { display: none; } .topo { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .right.open, .rp { width: 100vw; } .btn { height: 36px; } .page { padding: 20px 16px; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- Lucide icons (ISC) -->
+  <symbol id="house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></symbol>
+  <symbol id="bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/></symbol>
+  <symbol id="webhook" viewBox="0 0 24 24"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></symbol>
+  <symbol id="braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="panel-left" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></symbol>
+  <symbol id="panel-right" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="square" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+  <symbol id="octagon" viewBox="0 0 24 24"><path d="M2.586 16.726A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2h6.624a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586z"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
+  <symbol id="user-plus" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></symbol>
+  <symbol id="sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+  <symbol id="arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+  <symbol id="ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+  <symbol id="message" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="list-todo" viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
+  <symbol id="external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="git-fork" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></symbol>
+  <symbol id="chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
+  <symbol id="clock-alert" viewBox="0 0 24 24"><path d="M12 6v6l4 2"/><path d="M16 21.16a10 10 0 1 1 5-13.516"/><path d="M20 11.5v6"/><path d="M20 21.5h.01"/></symbol>
+</svg>
+
+<div class="frame">
+  <!-- Primary rail: existing destinations plus Fleet -->
+  <nav class="rail" aria-label="Primary">
+    <div class="group">
+      <button aria-label="Home" title="Home"><svg class="i"><use href="#house"/></svg></button>
+      <button aria-label="Fleets" title="Fleets" aria-current="page"><svg class="i"><use href="#users"/></svg><span class="dot" aria-hidden="true"></span></button>
+      <button aria-label="Workflows" title="Workflows"><svg class="i"><use href="#workflow"/></svg></button>
+      <button aria-label="Agents" title="Agents"><svg class="i"><use href="#bot"/></svg></button>
+      <button aria-label="Hooks" title="Hooks"><svg class="i"><use href="#webhook"/></svg></button>
+      <button aria-label="MCP" title="MCP"><svg class="i"><use href="#braces"/></svg></button>
+      <button aria-label="Schedules" title="Schedules"><svg class="i"><use href="#clock"/></svg></button>
+    </div>
+    <div class="group end">
+      <button aria-label="Settings" title="Settings"><svg class="i"><use href="#settings"/></svg></button>
+    </div>
+  </nav>
+
+  <!-- Fleet sidebar -->
+  <aside class="sidebar" aria-label="Fleets">
+    <div class="brand"><img src="../../web-console/public/rustx-logo.png" width="414" height="240" alt="rustX"><button class="icon-btn" aria-label="Collapse sidebar"><svg class="i"><use href="#panel-left"/></svg></button></div>
+    <button class="new-btn" data-open="dlg-create"><svg class="i sm"><use href="#plus"/></svg>New Fleet</button>
+    <div class="side-head"><span>Fleets</span><button class="icon-btn" aria-label="Search Fleets"><svg class="i"><use href="#search"/></svg></button></div>
+    <div class="side-label">Running</div>
+    <button class="fleet-row" aria-current="page" id="side-current"><i class="state-dot on" id="side-dot"></i><span class="name">Turboshaft rear assembly</span><span class="count">5/6</span></button>
+    <button class="fleet-row"><i class="state-dot on"></i><span class="name">Combustor rework</span><span class="count">3/4</span></button>
+    <div class="side-label">Stopped</div>
+    <button class="fleet-row"><i class="state-dot"></i><span class="name">Blisk vibration study</span><span class="count">2/4</span></button>
+    <button class="fleet-row"><i class="state-dot"></i><span class="name">Fuel control proposal</span><span class="count">4/8</span></button>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <div class="crumbs"><span>Fleets</span><svg class="i sm"><use href="#chevron-right"/></svg><b>Turboshaft rear assembly</b></div>
+      <div class="spacer"></div>
+      <button class="icon-btn" aria-label="Toggle member panel" id="toggle-right"><svg class="i"><use href="#panel-right"/></svg></button>
+    </div>
+
+    <div class="page">
+      <header class="head">
+        <div>
+          <h1>Turboshaft rear assembly</h1>
+          <div class="meta">
+            <span class="badge success" id="run-badge"><i style="width:6px;height:6px;border-radius:50%;background:currentColor"></i><span id="run-label">Running · Run 3</span></span>
+            <span class="capacity"><span class="meter" aria-hidden="true"><i class="used"></i><i class="used"></i><i class="used"></i><i class="used"></i><i class="used"></i><i class="res"></i></span><span>5 members · 1 reserved · limit 6</span></span>
+          </div>
+        </div>
+        <div class="actions" id="run-actions">
+          <button class="btn outline" data-open="dlg-stop"><svg class="i"><use href="#square"/></svg>Stop</button>
+          <button class="btn outline danger-text" data-open="dlg-stopall"><svg class="i"><use href="#octagon"/></svg>Stop All</button>
+          <button class="icon-btn" aria-label="More Fleet actions" data-open="dlg-delete" style="width:32px;height:32px"><svg class="i"><use href="#ellipsis"/></svg></button>
+        </div>
+      </header>
+
+      <div class="alert warning" id="approval-alert" role="status">
+        <svg class="i"><use href="#shield"/></svg>
+        <div class="text"><b>Shaft designer requests a Spawn.</b> New Root “Nut designer” with <span class="mono">full_access</span> and one extra edge. Approval covers the whole proposal.</div>
+        <button class="btn sm outline" data-open="dlg-spawn">Review</button>
+      </div>
+
+      <div class="controls">
+        <div class="tabs" role="tablist" aria-label="Fleet views">
+          <button role="tab" aria-selected="true" data-tab="board"><svg class="i sm"><use href="#message"/></svg>Board</button>
+          <button role="tab" aria-selected="false" data-tab="members"><svg class="i sm"><use href="#users"/></svg>Members <span class="n">5</span></button>
+          <button role="tab" aria-selected="false" data-tab="tasks"><svg class="i sm"><use href="#list-todo"/></svg>Tasks <span class="n">6</span></button>
+          <button role="tab" aria-selected="false" data-tab="topology"><svg class="i sm"><use href="#network"/></svg>Topology</button>
+        </div>
+        <div class="actions" id="tab-actions"></div>
+      </div>
+
+      <!-- Board -->
+      <section class="panel on" id="panel-board" aria-label="Board">
+        <div class="board">
+          <div class="run-sep">Run 2 · stopped by you · Dec 17, 18:40</div>
+          <article class="post">
+            <span class="avatar" style="background:#7c3aed">TL</span>
+            <div>
+              <div class="who"><b>Turbine lead</b><time>Dec 17, 18:31</time><span class="badge secondary">to @all</span></div>
+              <div class="body">Pausing for today. Open questions are tracked in <span class="task-ref">T-4</span> and <span class="task-ref">T-5</span>.</div>
+            </div>
+          </article>
+
+          <div class="run-sep">Run 3 · started by you · Today, 09:02</div>
+
+          <article class="post">
+            <span class="avatar" style="background:#7c3aed">TL</span>
+            <div>
+              <div class="who"><b>Turbine lead</b><time>09:04</time></div>
+              <div class="body"><span class="mention">@Shaft designer</span> please size the rear journal for the 6205 bearing and leave thread length for the retaining nut. <span class="mention">@Strength analyst</span> run the static check once the STEP is ready. See <span class="task-ref">T-6</span>.</div>
+              <div class="files">
+                <span class="file"><svg class="i sm"><use href="#file"/></svg><span class="path">~/work/turbo/assembly/stations.json</span><span class="desc">Axial stations v4</span></span>
+              </div>
+              <div class="delivery" aria-label="Delivery">
+                <span class="target"><span class="avatar sm" style="background:#0891b2">SD</span>Shaft designer<svg class="i ok"><use href="#check"/></svg></span>
+                <span class="target"><span class="avatar sm" style="background:#ea580c">SA</span>Strength analyst<svg class="i ok"><use href="#check"/></svg></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="post">
+            <span class="avatar" style="background:#0891b2">SD</span>
+            <div>
+              <div class="who"><b>Shaft designer</b><time>09:37</time></div>
+              <div class="body">Journal is Ø25 k5, 15 mm long. Thread M24×1.5, 18 mm. I'd like a dedicated Root for the nut so it can iterate on the 12-point form while I finish the shaft. Requested a Spawn.</div>
+              <div class="files">
+                <span class="file"><svg class="i sm"><use href="#file"/></svg><span class="path">~/work/turbo/shaft/out/shaft_v3.step</span><span class="desc">Shaft STEP</span></span>
+                <span class="file"><svg class="i sm"><use href="#file"/></svg><span class="path">~/work/turbo/shaft/out/report.md</span></span>
+              </div>
+              <div class="delivery" aria-label="Delivery">
+                <span class="target"><span class="avatar sm" style="background:#7c3aed">TL</span>Turbine lead<svg class="i ok"><use href="#check"/></svg></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="post">
+            <span class="avatar" style="background:#7c3aed">TL</span>
+            <div>
+              <div class="who"><b>Turbine lead</b><time>09:41</time><span class="badge secondary">to @all</span></div>
+              <div class="body">Shaft v3 is on the Board. Everyone with an edge from me: please check your interface against it.</div>
+              <div class="delivery" aria-label="Delivery">
+                <span class="target"><span class="avatar sm" style="background:#0891b2">SD</span>Shaft designer<svg class="i ok"><use href="#check"/></svg></span>
+                <span class="target"><span class="avatar sm" style="background:#db2777">GD</span>Gasket designer<svg class="i ok"><use href="#check"/></svg></span>
+                <span class="target" title="Inbox not yet confirmed. Retrying in order."><span class="avatar sm" style="background:#ea580c">SA</span>Strength analyst<svg class="i pend"><use href="#loader"/></svg><span class="pend">Pending</span></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="post">
+            <span class="avatar" style="background:#525252">You</span>
+            <div>
+              <div class="who"><b>You</b><time>09:45</time><span class="badge outline">User</span></div>
+              <div class="body"><span class="mention">@Report writer</span> start the design note skeleton. Read the Board for inputs when you need them.</div>
+              <div class="delivery" aria-label="Delivery">
+                <span class="target"><span class="avatar sm" style="background:#16a34a">RW</span>Report writer<svg class="i ok"><use href="#check"/></svg></span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div class="composer">
+          <div class="box">
+            <textarea aria-label="Post to Board" placeholder="Post to the Board…" id="post-input"></textarea>
+            <div class="row">
+              <button class="chip" aria-label="Recipients"><svg class="i sm"><use href="#at"/></svg><span id="recip">No recipients · Board only</span><svg class="i sm"><use href="#chevron-down"/></svg></button>
+              <button class="icon-btn" aria-label="Attach file reference"><svg class="i"><use href="#paperclip"/></svg></button>
+              <span class="grow"></span>
+              <button class="send" aria-label="Post" id="post-send" disabled><svg class="i"><use href="#arrow-up"/></svg></button>
+            </div>
+          </div>
+          <div class="hint" id="post-hint">Every member can read the Board. Only mentioned recipients are woken.</div>
+        </div>
+      </section>
+
+      <!-- Members -->
+      <section class="panel" id="panel-members" aria-label="Members">
+        <ul class="cards">
+          <li><button class="mcard" data-member="lead">
+            <div class="top"><span class="avatar" style="background:#7c3aed">TL</span><div class="title"><b>Turbine lead</b><span>claude-opus-5.5 · high</span></div><span class="status working"><i></i>Working</span></div>
+            <p class="duty">Coordinator. Owns axial stations, interface table and hand-offs between parts.</p>
+            <div class="tags"><span class="badge secondary">automatic</span><span class="badge outline">turbine-design-orchestrator</span><span class="badge outline">+4 skills</span></div>
+            <div class="foot"><span><svg class="i sm"><use href="#folder"/></svg><span class="mono" style="font-size:11.5px">turbo</span></span><span>Joined by you</span></div>
+          </button></li>
+          <li><button class="mcard" data-member="shaft">
+            <div class="top"><span class="avatar" style="background:#0891b2">SD</span><div class="title"><b>Shaft designer</b><span>claude-opus-5.5 · medium</span></div><span class="status waiting"><i></i>Waiting for approval</span></div>
+            <p class="duty">Power turbine shaft geometry, journals, threads and STEP export.</p>
+            <div class="tags"><span class="badge secondary">automatic</span><span class="badge outline">ai-turboaxis-design</span><span class="badge outline">turboaxis</span></div>
+            <div class="foot"><span><svg class="i sm"><use href="#folder"/></svg><span class="mono" style="font-size:11.5px">turbo</span></span><span>Invited by Turbine lead</span></div>
+          </button></li>
+          <li><button class="mcard" data-member="strength">
+            <div class="top"><span class="avatar" style="background:#ea580c">SA</span><div class="title"><b>Strength analyst</b><span>gpt-5.5 · high</span></div><span class="status unloaded"><i></i>Unloaded</span></div>
+            <p class="duty">Static strength and LCF screening of shaft and nut. Read-only reviewer.</p>
+            <div class="tags"><span class="badge secondary">plan</span><span class="badge outline">turbine-shaft-strength-agent</span></div>
+            <div class="foot"><span><svg class="i sm"><use href="#folder"/></svg><span class="mono" style="font-size:11.5px">turbo-strength</span></span><span>Joined by you</span></div>
+          </button></li>
+          <li><button class="mcard" data-member="writer">
+            <div class="top"><span class="avatar" style="background:#16a34a">RW</span><div class="title"><b>Report writer</b><span>deepseek-v4 · medium</span></div><span class="status idle"><i></i>Idle</span></div>
+            <p class="duty">Design note in Word. No outgoing or incoming edges. Reads the Board on demand.</p>
+            <div class="tags"><span class="badge secondary">plan</span><span class="badge warning">Isolated</span></div>
+            <div class="foot"><span><svg class="i sm"><use href="#folder"/></svg><span class="mono" style="font-size:11.5px">reports</span></span><span>Joined by you</span></div>
+          </button></li>
+          <li><button class="mcard" data-member="gasket">
+            <div class="top"><span class="avatar" style="background:#db2777">GD</span><div class="title"><b>Gasket designer</b><span>claude-opus-5.5 · low</span></div><span class="status failed"><i></i>Failed</span></div>
+            <p class="duty">Rear bearing gasket from 16.40.021 template.</p>
+            <div class="tags"><span class="badge secondary">automatic</span><span class="badge info"><svg class="i sm"><use href="#sparkles"/></svg>Template workspace</span></div>
+            <div class="foot"><span><svg class="i sm"><use href="#folder"/></svg><span class="mono" style="font-size:11.5px">managed/gasket-7f3c</span></span><span>Spawned by Turbine lead</span></div>
+          </button></li>
+        </ul>
+        <div class="alert neutral" style="margin-top:16px">
+          <svg class="i"><use href="#clock"/></svg>
+          <div class="text">1 slot reserved for a pending Spawn by Shaft designer. It is released if the request is rejected.</div>
+        </div>
+      </section>
+
+      <!-- Tasks -->
+      <section class="panel" id="panel-tasks" aria-label="Tasks">
+        <div class="card" style="overflow:auto">
+          <table>
+            <thead><tr><th>Task</th><th>Status</th><th>Assignee</th><th>Updated</th></tr></thead>
+            <tbody>
+              <tr><td><span class="task-ref">T-6</span> Rear journal and thread for 6205<div class="sub">Report: journal Ø25 k5, thread M24×1.5 × 18</div></td><td><span class="badge success">Completed</span></td><td><span class="who-inline"><span class="avatar sm" style="background:#0891b2">SD</span>Shaft designer</span></td><td class="muted">09:37</td></tr>
+              <tr><td><span class="task-ref">T-7</span> Static check of shaft v3</td><td><span class="badge info">In progress</span></td><td><span class="who-inline"><span class="avatar sm" style="background:#ea580c">SA</span>Strength analyst</span></td><td class="muted">09:42</td></tr>
+              <tr><td><span class="task-ref">T-8</span> 12-point retaining nut</td><td><span class="badge secondary">Pending</span></td><td class="muted">Unassigned</td><td class="muted">09:38</td></tr>
+              <tr><td><span class="task-ref">T-5</span> Gasket thickness vs. bearing preload<div class="sub">Released when the assignee left in Run 2</div></td><td><span class="badge secondary">Pending</span></td><td class="muted">Unassigned</td><td class="muted">Dec 17</td></tr>
+              <tr><td><span class="task-ref">T-4</span> Axial stations v4</td><td><span class="badge success">Completed</span></td><td><span class="who-inline"><span class="avatar sm" style="background:#7c3aed">TL</span>Turbine lead</span></td><td class="muted">Dec 17</td></tr>
+              <tr><td><span class="task-ref">T-2</span> Titanium shaft variant</td><td><span class="badge outline">Cancelled</span></td><td class="muted">Unassigned</td><td class="muted">Dec 16</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="hint">Task edits do not wake anyone. Mention a task in a Board post to ask for action.</p>
+      </section>
+
+      <!-- Topology -->
+      <section class="panel" id="panel-topology" aria-label="Topology">
+        <div class="topo">
+          <div class="card canvas">
+            <svg class="graph" viewBox="0 0 640 380" role="img" aria-label="Directed communication graph">
+              <defs>
+                <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="currentColor" style="color:var(--muted-foreground)"/></marker>
+                <marker id="arrp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--primary)"/></marker>
+              </defs>
+              <!-- edges -->
+              <path class="edge" d="M248 92 L170 166" marker-end="url(#arr)" marker-start="url(#arr)"/>
+              <path class="edge" d="M352 92 L430 166" marker-end="url(#arr)" marker-start="url(#arr)"/>
+              <path class="edge" d="M300 108 L300 270" marker-end="url(#arr)" marker-start="url(#arr)"/>
+              <path class="edge" d="M140 214 L140 268" marker-end="url(#arr)" marker-start="url(#arr)"/>
+              <path class="edge proposed" d="M190 296 L238 296" marker-end="url(#arrp)" marker-start="url(#arrp)"/>
+              <path class="board-link" d="M540 110 L540 268"/>
+              <!-- nodes -->
+              <g class="node"><rect x="230" y="56" width="140" height="52" rx="10"/><text x="300" y="79" text-anchor="middle">Turbine lead</text><text class="s" x="300" y="96" text-anchor="middle">Coordinator · automatic</text></g>
+              <g class="node sel"><rect x="70" y="166" width="140" height="48" rx="10"/><text x="140" y="187" text-anchor="middle">Shaft designer</text><text class="s" x="140" y="203" text-anchor="middle">automatic</text></g>
+              <g class="node"><rect x="400" y="166" width="140" height="48" rx="10"/><text x="470" y="187" text-anchor="middle">Strength analyst</text><text class="s" x="470" y="203" text-anchor="middle">plan</text></g>
+              <g class="node"><rect x="240" y="270" width="140" height="48" rx="10"/><text x="310" y="291" text-anchor="middle">Gasket designer</text><text class="s" x="310" y="307" text-anchor="middle">automatic · spawned</text></g>
+              <g class="node" style="opacity:.75"><rect x="70" y="270" width="120" height="48" rx="10" style="stroke-dasharray:4 3;stroke:var(--primary)"/><text x="130" y="291" text-anchor="middle">Nut designer</text><text class="s" x="130" y="307" text-anchor="middle">Proposed · full_access</text></g>
+              <g class="boardnode"><rect x="490" y="60" width="100" height="48" rx="10"/><text x="540" y="89" text-anchor="middle">Public Board</text></g>
+              <g class="node"><rect x="470" y="270" width="140" height="48" rx="10"/><text x="540" y="291" text-anchor="middle">Report writer</text><text class="s" x="540" y="307" text-anchor="middle">Isolated · plan</text></g>
+            </svg>
+          </div>
+          <div class="card side-card">
+            <h2>Shaft designer</h2>
+            <dl class="kv">
+              <dt>Can wake</dt><dd>Turbine lead</dd>
+              <dt>Woken by</dt><dd>Turbine lead</dd>
+              <dt>Proposed</dt><dd>Nut designer ⇄</dd>
+            </dl>
+            <div class="legend">
+              <div><svg width="28" height="8"><path d="M0 4h28" style="stroke:var(--muted-foreground);stroke-width:1.5"/></svg>Directed edge. Sender can wake receiver.</div>
+              <div><svg width="28" height="8"><path d="M0 4h28" style="stroke:var(--primary);stroke-width:1.5;stroke-dasharray:5 4"/></svg>Awaiting your approval</div>
+              <div><svg width="28" height="8"><path d="M0 4h28" style="stroke:var(--muted-foreground);stroke-dasharray:2 4"/></svg>Board read only. Cannot wake.</div>
+            </div>
+            <p class="hint" style="padding:0">Removing a member removes only its own edges. Recruits stay, and no edges are added.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Member Session panel -->
+  <aside class="right" id="right" aria-label="Member Session">
+    <div class="rp">
+      <div class="rp-head">
+        <span class="avatar" style="background:#0891b2">SD</span>
+        <div class="t"><b>Shaft designer</b><span>Session · turbo · <span class="status waiting" style="font-size:12px"><i></i>Waiting for approval</span></span></div>
+        <button class="icon-btn" aria-label="Open Session"><svg class="i"><use href="#external"/></svg></button>
+        <button class="icon-btn" aria-label="Close panel" id="close-right"><svg class="i"><use href="#x"/></svg></button>
+      </div>
+      <div class="rp-body">
+        <div class="msg-fleet">
+          <div class="src"><svg class="i sm"><use href="#users"/></svg>From Turbine lead · Turboshaft rear assembly · Run 3</div>
+          @Shaft designer please size the rear journal for the 6205 bearing and leave thread length for the retaining nut…
+        </div>
+        <div class="process"><svg class="i sm"><use href="#chevron-right"/></svg>Worked for 4m 12s · 7 tool calls</div>
+        <div class="msg-ai"><p>Journal Ø25 k5 (15 mm) and M24×1.5 thread (18 mm) are in <span class="mono">shaft_v3.step</span>. Posted to the Board for Turbine lead.</p><p>The nut is a separate part with its own iteration loop, so I'm requesting a dedicated Root.</p></div>
+        <div class="tool">
+          <div class="th"><svg class="i sm"><use href="#users"/></svg><span class="mono" style="font-size:12px">fleet_spawn</span><span class="muted" style="margin-left:auto">Needs approval in Fleet</span></div>
+          <pre>name: Nut designer
+workspace: inherit
+profile: ai-turbonut-design
+approval_mode: full_access
+edges: + Gasket designer ⇄</pre>
+        </div>
+        <div class="approve">
+          <div class="q">Allow <span class="mono">bash</span> to run in turbo?</div>
+          <pre class="mono" style="margin:0;font-size:12px;white-space:pre-wrap">python scripts/export_step.py --part nut-preview</pre>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm primary">Allow once</button><button class="btn sm outline">Always allow</button><button class="btn sm ghost">Deny</button></div>
+        </div>
+      </div>
+      <div class="rp-foot">
+        <div class="composer" style="margin:0;padding:0;background:none">
+          <div class="box">
+            <textarea aria-label="Message Shaft designer" placeholder="Message Shaft designer directly…"></textarea>
+            <div class="row"><button class="btn sm ghost"><svg class="i sm"><use href="#square"/></svg>Interrupt</button><span class="grow"></span><button class="send" aria-label="Send" disabled><svg class="i"><use href="#arrow-up"/></svg></button></div>
+          </div>
+          <div class="hint">Sent as you. Not posted to the Board.</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- Spawn approval: one all-or-nothing decision -->
+<div class="scrim" id="dlg-spawn" role="dialog" aria-modal="true" aria-labelledby="t-spawn">
+  <div class="dialog">
+    <header><h2 id="t-spawn">Approve Spawn of Nut designer?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p class="muted" style="margin:0">Requested by Shaft designer in Run 3. Approving creates a new Root Session and binds it to this Fleet.</p>
+      <div class="list">
+        <div><span class="grow">Workspace</span><span class="mono" style="font-size:12px">inherit · turbo</span></div>
+        <div><span class="grow">Model</span><span>claude-opus-5.5 · medium</span></div>
+        <div><span class="grow">Profile</span><span class="mono" style="font-size:12px">ai-turbonut-design</span></div>
+        <div><span class="grow">Permission mode</span><span class="badge warning">automatic → full_access</span></div>
+        <div><span class="grow">Edges</span><span>Shaft designer ⇄ · <b style="font-weight:500">+ Gasket designer ⇄</b></span></div>
+        <div><span class="grow">Capacity</span><span>6 of 6 after binding</span></div>
+      </div>
+      <div class="alert warning" style="margin:0"><svg class="i"><use href="#shield"/></svg><div class="text">This needs approval because the target mode is higher than the creator's and the request adds an edge beyond the default pair.</div></div>
+      <div class="field"><label>Brief</label><div class="msg-fleet" style="font-size:13px">Design the 12-point self-locking retaining nut for M24×1.5. Check thread shear and tightening torque against shaft_v3.step.</div></div>
+    </div>
+    <footer><button class="btn outline" data-close data-toast="Spawn rejected. Reserved slot released.">Reject</button><button class="btn primary" data-close data-toast="Spawn approved. Creating Nut designer…" data-approve>Approve</button></footer>
+  </div>
+</div>
+
+<!-- Stop -->
+<div class="scrim" id="dlg-stop" role="dialog" aria-modal="true" aria-labelledby="t-stop">
+  <div class="dialog">
+    <header><h2 id="t-stop">Stop collaboration?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p style="margin:0">Run 3 closes. Members stop receiving Fleet messages, and pending Fleet approvals expire.</p>
+      <div class="list">
+        <div><svg class="i sm ok"><use href="#check"/></svg><span class="grow">Work already running in each Session continues</span></div>
+        <div><svg class="i sm ok"><use href="#check"/></svg><span class="grow">Members, edges, tasks and Board stay</span></div>
+        <div><svg class="i sm pend"><use href="#loader"/></svg><span class="grow">1 unaccepted delivery is cancelled</span></div>
+      </div>
+      <p class="muted" style="margin:0;font-size:13px">Starting again opens Run 4. Nothing is replayed.</p>
+    </div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn primary" data-close data-stop>Stop</button></footer>
+  </div>
+</div>
+
+<!-- Stop All: per-target outcomes -->
+<div class="scrim" id="dlg-stopall" role="dialog" aria-modal="true" aria-labelledby="t-stopall">
+  <div class="dialog">
+    <header><h2 id="t-stopall">Stop collaboration and interrupt members</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p style="margin:0">Run 3 has closed. Interruption is requested for each member Session as it was at this moment.</p>
+      <div class="list" aria-live="polite">
+        <div><span class="avatar sm" style="background:#7c3aed">TL</span><span class="grow">Turbine lead</span><span class="ok" style="display:inline-flex;gap:4px;align-items:center"><svg class="i sm"><use href="#check"/></svg>Interrupted</span></div>
+        <div><span class="avatar sm" style="background:#0891b2">SD</span><span class="grow">Shaft designer</span><span class="pend" style="display:inline-flex;gap:4px;align-items:center"><svg class="i sm"><use href="#loader"/></svg>Stopping</span></div>
+        <div><span class="avatar sm" style="background:#ea580c">SA</span><span class="grow">Strength analyst</span><span class="muted">Not running</span></div>
+        <div><span class="avatar sm" style="background:#16a34a">RW</span><span class="grow">Report writer</span><span class="muted">Not running</span></div>
+        <div><span class="avatar sm" style="background:#db2777">GD</span><span class="grow">Gasket designer</span><span style="color:var(--warning-foreground);display:inline-flex;gap:4px;align-items:center"><svg class="i sm"><use href="#clock-alert"/></svg>Outcome unknown</span><button class="btn sm ghost">Open</button></div>
+      </div>
+      <p class="muted" style="margin:0;font-size:13px">Queues, schedules and Goals are unchanged. Open a Session to check an unknown outcome.</p>
+    </div>
+    <footer><button class="btn primary" data-close data-stop>Done</button></footer>
+  </div>
+</div>
+
+<!-- Delete -->
+<div class="scrim" id="dlg-delete" role="dialog" aria-modal="true" aria-labelledby="t-del">
+  <div class="dialog">
+    <header><h2 id="t-del">Delete “Turboshaft rear assembly”?</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <p style="margin:0">Deletes the Board, tasks and Run history. The 5 member Sessions, their Workspaces and files stay and leave the Fleet.</p>
+      <p class="muted" style="margin:0;font-size:13px">To clean up spawned Sessions later, filter the Session list by origin.</p>
+    </div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn danger" data-close data-toast="Fleet deleted. 5 Sessions kept.">Delete Fleet</button></footer>
+  </div>
+</div>
+
+<!-- Create -->
+<div class="scrim" id="dlg-create" role="dialog" aria-modal="true" aria-labelledby="t-create">
+  <div class="dialog">
+    <header><h2 id="t-create">New Fleet</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#x"/></svg></button></header>
+    <div class="content">
+      <div class="field"><label>Name</label><div class="input">Combustor rework</div></div>
+      <div class="field"><label>Member limit</label><div class="input" style="width:120px">4</div><div class="help">Idle and unloaded members count toward the limit.</div></div>
+      <div class="field"><label>Members</label>
+        <div class="list">
+          <div><span class="avatar sm" style="background:#7c3aed">CL</span><span class="grow">Combustor lead <span class="muted">· combustor</span></span><span class="badge secondary">automatic</span></div>
+          <div><span class="avatar sm" style="background:#0891b2">FT</span><span class="grow">Flame tube <span class="muted">· combustor</span></span><span class="badge secondary">full_access</span></div>
+          <div><button class="btn sm ghost"><svg class="i sm"><use href="#user-plus"/></svg>Add existing Session</button></div>
+        </div>
+        <div class="help">Sessions already in another Fleet cannot be added.</div>
+      </div>
+      <div class="field"><label>Edges</label>
+        <div class="list"><div><span class="grow">All members ⇄ each other</span><button class="btn sm ghost">Edit</button></div></div>
+      </div>
+    </div>
+    <footer><button class="btn outline" data-close>Cancel</button><button class="btn outline" data-close data-toast="Fleet created. Stopped.">Create</button><button class="btn primary" data-close data-toast="Fleet created. Run 1 started.">Create and start</button></footer>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"><svg class="i ok"><use href="#check"/></svg><span></span></div>
+
+<div class="mockbar" aria-label="Mock-up controls">
+  <span>Mock-up</span>
+  <button id="mock-theme">Toggle theme</button>
+  <button id="mock-run">Toggle Running / Stopped</button>
+</div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+let lastFocus = null;
+
+// Tabs
+const tabActions = {
+  board: '',
+  members: '<button class="btn outline sm"><svg class="i sm"><use href="#user-plus"/></svg>Invite Session</button><button class="btn primary sm"><svg class="i sm"><use href="#plus"/></svg>Spawn</button>',
+  tasks: '<button class="btn primary sm"><svg class="i sm"><use href="#plus"/></svg>Add task</button>',
+  topology: '<button class="btn outline sm">Edit edges</button>',
+};
+$$('[data-tab]').forEach(t => t.addEventListener('click', () => {
+  $$('[data-tab]').forEach(x => x.setAttribute('aria-selected', x === t));
+  $$('.panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + t.dataset.tab));
+  $('#tab-actions').innerHTML = tabActions[t.dataset.tab];
+}));
+
+// Dialogs
+function openDialog(id) { lastFocus = document.activeElement; const d = $('#' + id); d.classList.add('on'); $('button', d).focus(); }
+function closeDialog(d) { d.classList.remove('on'); lastFocus?.focus(); }
+document.addEventListener('click', e => {
+  const o = e.target.closest('[data-open]'); if (o) openDialog(o.dataset.open);
+  const c = e.target.closest('[data-close]');
+  if (c) {
+    const d = c.closest('.scrim'); closeDialog(d);
+    if (c.dataset.toast) toast(c.dataset.toast);
+    if ('approve' in c.dataset || c.dataset.toast?.startsWith('Spawn')) $('#approval-alert').hidden = true;
+    if ('stop' in c.dataset) setRunning(false);
+  }
+  if (e.target.classList.contains('scrim')) closeDialog(e.target);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { const d = $('.scrim.on'); if (d) closeDialog(d); } });
+
+function toast(text) { const t = $('#toast'); $('span', t).textContent = text; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 3200); }
+
+// Run state
+let running = true, run = 3;
+function setRunning(on) {
+  if (on && !running) run++;
+  running = on;
+  const b = $('#run-badge');
+  b.className = 'badge ' + (on ? 'success' : 'secondary');
+  $('#run-label').textContent = on ? `Running · Run ${run}` : `Stopped · last Run ${run}`;
+  $('#side-dot').classList.toggle('on', on);
+  $('#run-actions').innerHTML = on
+    ? '<button class="btn outline" data-open="dlg-stop"><svg class="i"><use href="#square"/></svg>Stop</button><button class="btn outline danger-text" data-open="dlg-stopall"><svg class="i"><use href="#octagon"/></svg>Stop All</button><button class="icon-btn" aria-label="More Fleet actions" data-open="dlg-delete" style="width:32px;height:32px"><svg class="i"><use href="#ellipsis"/></svg></button>'
+    : `<button class="btn primary" id="start"><svg class="i"><use href="#play"/></svg>Start Run ${run + 1}</button><button class="icon-btn" aria-label="More Fleet actions" data-open="dlg-delete" style="width:32px;height:32px"><svg class="i"><use href="#ellipsis"/></svg></button>`;
+  $('#approval-alert').hidden = !on || $('#approval-alert').hidden;
+  $('#post-hint').textContent = on ? 'Every member can read the Board. Only mentioned recipients are woken.' : 'Collaboration is stopped. Your post is kept on the Board and wakes no one.';
+  $('#start')?.addEventListener('click', () => { setRunning(true); toast(`Run ${run} started. Nothing was replayed.`); });
+}
+$('#mock-run').addEventListener('click', () => setRunning(!running));
+$('#mock-theme').addEventListener('click', () => document.body.toggleAttribute('data-ds-dark-theme'));
+if (innerWidth >= 1280) $('#right').classList.add('open');
+if (matchMedia('(prefers-color-scheme: dark)').matches) document.body.setAttribute('data-ds-dark-theme', '');
+
+// Right panel
+$('#close-right').addEventListener('click', () => $('#right').classList.remove('open'));
+$('#toggle-right').addEventListener('click', () => $('#right').classList.toggle('open'));
+$$('[data-member]').forEach(m => m.addEventListener('click', () => $('#right').classList.add('open')));
+
+// Composer
+const input = $('#post-input');
+input.addEventListener('input', () => {
+  $('#post-send').disabled = !input.value.trim();
+  const names = [...input.value.matchAll(/@(all|Turbine lead|Shaft designer|Strength analyst|Report writer|Gasket designer)/g)].map(m => m[1]);
+  $('#recip').textContent = names.length ? 'Wakes ' + [...new Set(names)].join(', ') : 'No recipients · Board only';
+});
+</script>
+</body>
+</html>
