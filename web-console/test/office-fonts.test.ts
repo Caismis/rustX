@@ -50,7 +50,7 @@ vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
 it.runIf(process.platform === 'linux')('fails closed when fontconfig is missing or has no system fonts', () => {
   vi.mocked(execFileSync).mockImplementationOnce(() => { throw new Error('ENOENT'); });
   expect(() => systemFonts(new OfficeFonts())).toThrow('converter_unavailable');
-  vi.mocked(execFileSync).mockReturnValueOnce('');
+  vi.mocked(execFileSync).mockReturnValueOnce('').mockReturnValueOnce('');
   expect(() => systemFonts(new OfficeFonts())).toThrow('converter_unavailable');
 });
 
@@ -58,4 +58,18 @@ it('adds a face covering missing glyphs even without an explicit run family', ()
   const fonts = inspect('<t>Hello नमस्ते दुनिया</t>');
   const listing = ['Arial\t/usr/share/fonts/Arial.ttf\t20-7e', 'Noto Sans Devanagari\t/usr/share/fonts/NotoSansDevanagari-Regular.ttf\t900-97f'].join('\n');
   expect(selectFonts(fonts, listing)).toEqual(['/usr/share/fonts/Arial.ttf', '/usr/share/fonts/NotoSansDevanagari-Regular.ttf']);
+});
+
+it('uses the first installed system match for generic sans when the requested families are absent', () => {
+  const fonts = inspect('<rFonts ascii="Calibri"/><t>English</t>');
+  const file = '/usr/share/fonts/NotoSans.ttf';
+  const listing = `Noto Sans\t${file}\nUser Font\t/home/me/font.ttf`;
+  expect(selectFonts(fonts, listing, () => ['/home/me/font.ttf', file])).toEqual([file]);
+});
+
+it('recognizes singleton code points and ranges in the same Fontconfig charset', () => {
+  const fonts = inspect('<t>★☂</t>');
+  const file = '/usr/share/fonts/Symbols.ttf';
+  const listing = `Symbols\t${file}\t2600-2603 2605\nOther\t/usr/share/fonts/other.ttf\t2602 2605`;
+  expect(selectFonts(fonts, listing)).toEqual([file]);
 });

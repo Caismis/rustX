@@ -28,7 +28,13 @@ const sans = ['arial', 'liberation sans', 'dejavu sans'];
 const cjk = ['microsoft yahei', 'microsoft yahei ui', 'noto sans cjk sc', 'noto sans sc', 'source han sans sc', 'simhei'];
 const systemFont = /^\/usr\/(?:local\/)?share\/fonts\/.*\.(?:ttf|otf|ttc|otc)$/i;
 
-export function selectFonts(request: OfficeFonts, listing: string): string[] {
+function fontconfig(command: string, args: string[]) {
+  return execFileSync(command, args, {
+    encoding: 'utf8', timeout: 1000, maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+export function selectFonts(request: OfficeFonts, listing: string, genericSans?: () => string[]): string[] {
   const available = new Map<string, string>();
   const coverage = new Map<string, string>();
   for (const line of listing.split('\n')) {
@@ -56,6 +62,11 @@ export function selectFonts(request: OfficeFonts, listing: string): string[] {
     else include([name]);
   }
   include(sans);
+  if (!sans.some(name => available.has(name)) && genericSans) {
+    const installed = new Set(available.values());
+    const fallback = genericSans().find(file => installed.has(file));
+    if (fallback) files.add(fallback);
+  }
   if (request.cjk && !cjk.some(name => files.has(available.get(name) ?? ''))) include(cjk);
   const missing = new Set(request.glyphs);
   function cover(file: string) {
@@ -84,11 +95,10 @@ export function selectFonts(request: OfficeFonts, listing: string): string[] {
 export function systemFonts(request: OfficeFonts): string[] {
   if (process.platform !== 'linux') return [];
   try {
-    // A single system inventory keeps document strings out of fontconfig patterns.
-    const listing = execFileSync('/usr/bin/fc-list', [':weight=80:slant=0:width=100', '-f', request.glyphs.size ? '%{family}\\t%{file}\\t%{charset}\\n' : '%{family}\\t%{file}\\n'], {
-      encoding: 'utf8', timeout: 1000, maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const paths = selectFonts(request, listing).flatMap(file => {
+    const format = request.glyphs.size ? '%{family}\\t%{file}\\t%{charset}\\n' : '%{family}\\t%{file}\\n';
+    const listing = fontconfig('/usr/bin/fc-list', [':weight=80:slant=0:width=100', '-f', format]);
+    const genericSans = () => fontconfig('/usr/bin/fc-match', ['-s', '-f', '%{file}\\n', 'sans-serif']).split('\n');
+    const paths = selectFonts(request, listing, genericSans).flatMap(file => {
       try {
         const path = realpathSync(file);
         return systemFont.test(path) ? [path] : [];
