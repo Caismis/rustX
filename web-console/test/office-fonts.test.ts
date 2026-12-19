@@ -67,9 +67,10 @@ it('uses the first installed system match for generic sans when the requested fa
   expect(selectFonts(fonts, listing, () => ['/home/me/font.ttf', file])).toEqual([file]);
 });
 
-it('recognizes singleton code points and ranges in the same Fontconfig charset', () => {
+it('recognizes singleton code points and ranges across distinct Fontconfig faces', () => {
   const fonts = inspect('<t>★☂</t>');
   const file = '/usr/share/fonts/Symbols.ttf';
-  const listing = `Symbols\t${file}\t2600-2603 2605\nOther\t/usr/share/fonts/other.ttf\t2602 2605`;
-  expect(selectFonts(fonts, listing)).toEqual([file]);
+  const other = '/usr/share/fonts/other.ttf';
+  const listing = `Symbols\t${file}\t2600-2603\nOther\t${other}\t2605`;
+  expect(selectFonts(fonts, listing)).toEqual([file, other]);
 });
