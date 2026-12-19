@@ -239,6 +239,7 @@ type SkillTransferAckHook =
 #[cfg(test)]
 #[derive(Default)]
 struct ExecutionTestHooks {
+    page_timeout: Option<Duration>,
     expire_bash_capture_query: bool,
     after_user_skill_capture: Option<Box<dyn FnOnce() + Send>>,
     after_user_skill_transfer: Option<(u64, Box<dyn FnOnce() + Send>)>,
@@ -1403,9 +1404,11 @@ impl LocalExecutionEndpoint {
     /// Returns the same gating kinds as [`read_range`](Self::read_range)
     /// and the typed exchange's own errors.
     pub fn entry_metadata(&self, path: &Path) -> io::Result<rustx_confined_fs::FileMetadata> {
-        self.with_connection(false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             let relative = workspace_entry(self.workspace(), path)?;
-            connection.entry_metadata(&relative).map(project_metadata)
+            connection
+                .entry_metadata_until(&relative, deadline)
+                .map(project_metadata)
         })
     }
 
@@ -1425,9 +1428,9 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<rustx_confined_fs::DirectoryPage> {
         let relative = workspace_entry(self.workspace(), path)?;
-        self.with_connection(false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             connection
-                .directory_page(&relative, offset, limit, expected_revision)
+                .directory_page_until(&relative, offset, limit, expected_revision, deadline)
                 .map(project_page)
         })
     }
@@ -1457,10 +1460,18 @@ impl LocalExecutionEndpoint {
         limit: Option<u64>,
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
-        self.with_connection(false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             let relative = workspace_relative(self.workspace(), path)?;
             connection
-                .read_lines(&relative, offset, limit, expected_revision)
+                .read_lines_admitted(
+                    &relative,
+                    offset,
+                    limit,
+                    expected_revision,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
                 .map(project_lines)
         })
     }
@@ -1568,11 +1579,12 @@ impl LocalExecutionEndpoint {
         &self,
         path: &Path,
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
-        self.read_workspace_source(
-            path,
-            Instant::now() + PAGE_REQUEST_TIMEOUT,
-            |connection, path| connection.entry_metadata(path).map(project_metadata),
-        )
+        let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+        self.read_workspace_source(path, deadline, |connection, path| {
+            connection
+                .entry_metadata_until(path, deadline)
+                .map(project_metadata)
+        })
     }
 
     pub(crate) fn register_watch(
@@ -1797,10 +1809,18 @@ impl LocalExecutionEndpoint {
         limit: Option<u64>,
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
-        self.with_connection(false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             let relative = workspace_relative(self.workspace(), path)?;
             connection
-                .read_document(&relative, offset, limit, expected_revision)
+                .read_document_admitted(
+                    &relative,
+                    offset,
+                    limit,
+                    expected_revision,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
                 .map(project_document)
         })
     }
@@ -1955,6 +1975,24 @@ impl LocalExecutionEndpoint {
     ) -> io::Result<()> {
         self.with_connection_until(Some(data), true, deadline, |connection| {
             connection.abort_prepared(prepared, Some(deadline), &admit, &sent)
+        })
+    }
+
+    fn with_page_connection<T>(
+        &self,
+        dispatch: impl FnOnce(&mut LocalConnection, Instant) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let timeout = PAGE_REQUEST_TIMEOUT;
+        #[cfg(test)]
+        let timeout = self
+            .test_hooks
+            .lock()
+            .unwrap()
+            .page_timeout
+            .unwrap_or(timeout);
+        let deadline = Instant::now() + timeout;
+        self.with_connection_until(None, false, deadline, |connection| {
+            dispatch(connection, deadline)
         })
     }
 
@@ -7231,7 +7269,11 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
 
     fn recovering_context() -> (Arc<LocalExecutionEndpoint>, UnixStream, tempfile::TempDir) {
         let (dir, workspace) = workspace();
-        let capabilities = BTreeSet::from([Capability::Connection, Capability::ReadRange]);
+        let capabilities = BTreeSet::from([
+            Capability::Connection,
+            Capability::ReadRange,
+            Capability::DirectoryMetadata,
+        ]);
         let (endpoint, _old, recovery) = scripted_context_with_recovery(
             &SessionId::generate(),
             &workspace,
@@ -7246,6 +7288,34 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             recovery,
         );
         (endpoint, peer, dir)
+    }
+
+    #[test]
+    fn metadata_page_uses_only_the_time_remaining_after_resume() {
+        use rustx_execution_protocol::machine::MachineRequest;
+        let (endpoint, mut peer, _dir) = recovering_context();
+        endpoint.test_hooks.lock().unwrap().page_timeout = Some(Duration::from_millis(500));
+        let answer = std::thread::spawn(move || {
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            assert!(matches!(
+                read_record::<MachineRequest>(&mut peer).unwrap(),
+                MachineRequest::ResumeContext { .. }
+            ));
+            std::thread::sleep(Duration::from_millis(250));
+            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+            assert!(matches!(
+                read_session_request(&mut peer).unwrap(),
+                ClientRequest::GetMetadata { .. }
+            ));
+            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        });
+        let started = Instant::now();
+        let error = endpoint
+            .entry_metadata(Path::new("report.pdf"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_millis(700));
+        answer.join().unwrap();
     }
 
     #[tokio::test]
