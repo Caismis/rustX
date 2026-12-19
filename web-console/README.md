@@ -510,6 +510,24 @@ from the production entry tree, to exercise native focus and layout at 390/900/1
 See [PROVENANCE.md](PROVENANCE.md) for the source/closure audit and
 [CONFORMANCE.md](CONFORMANCE.md) for the test coverage map.
 
+### Mermaid acceptance
+
+A `mermaid` fence shows source until the entire assistant message settles.
+Closing the fence or starting a following A2UI view can finish parsing the
+preceding Markdown section. Neither event allows a diagram to appear.
+The same rule applies after the A2UI view closes if the reply is still streaming.
+
+Once the message settles, Pele loads the diagram type on demand and renders
+an isolated SVG image with links and embedded images disabled. Use **Show code** to inspect the source.
+**Copy code** copies the source in either view. Unsupported diagrams and
+rendering errors leave the code visible.
+
+[The browser regression](test/e2e/mermaid.spec.ts) starts with a closed fence,
+appends an A2UI draft without trailing prose and checks that only the source
+is visible for that fence. It then settles the same reply and checks the inline
+view, the diagram and the exact clipboard text. [Issue #712](https://github.com/Caismis/rustX/issues/712)
+defines the acceptance criteria for both clients.
+
 ## CFG3 Settings
 
 Global Settings edits User sources without a Session. Workspace Settings resolves

@@ -9,6 +9,7 @@ import clsx from 'clsx'
 import type * as Md from 'mdast'
 import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
+import { MermaidBlock } from './MermaidBlock.tsx'
 import { CodeBlock } from './CodeBlock.tsx'
 import { renderTexToReact } from './katex.tsx'
 import type { PositionedBlock } from './incremental.ts'
@@ -89,6 +90,7 @@ export function collectReferenceTargets(
 export interface MarkdownRenderContext {
   /** Streaming arm: fences highlight incrementally as they grow; TeX (including ```math fences) stays literal until the settled pass. */
   readonly streaming: boolean
+  readonly messageStreaming: boolean
   /** Localized fence copy-button labels. */
   readonly labels: MarkdownLabels
   /** Inside a blockquote's children: tables there always fill the quote's width. */
@@ -265,6 +267,9 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   const lang = language === undefined ? undefined : /^[\w-]+/.exec(language)?.[0]
   if (!context.streaming && lang === 'math') {
     return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>
+  }
+  if (!context.messageStreaming && language?.toLowerCase() === 'mermaid' && node.value.trim()) {
+    return <MermaidBlock key={key} code={`${node.value}\n`} {...context.labels.code} />
   }
   return (
     <CodeBlock

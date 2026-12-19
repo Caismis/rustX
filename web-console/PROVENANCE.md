@@ -1,3 +1,11 @@
+## Mermaid diagrams
+
+The Markdown renderer follows the source toggle and streaming behavior of
+[T3 Code's MarkdownMermaidCodeBlock](https://github.com/pingdotgg/t3code/blob/de40ef175a4ade9c4519923acfe582bc77a1dc17/apps/web/src/components/chat/MarkdownMermaidCodeBlock.tsx)
+and its [lazy diagram renderer](https://github.com/pingdotgg/t3code/blob/de40ef175a4ade9c4519923acfe582bc77a1dc17/apps/web/src/components/chat/MermaidDiagram.tsx)
+at the same MIT-licensed revision. The Web Console renders diagrams locally
+with [Pele 1.13.0](https://www.npmjs.com/package/pele/v/1.13.0) under the MIT license.
+
 ## Shared controls and typography (#660)
 
 The general palette, radius scale and controls follow [coss UI at

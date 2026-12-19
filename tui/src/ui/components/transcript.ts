@@ -124,6 +124,7 @@ export type TranscriptBlock =
       kind: "markdown";
       key: string;
       markdown: string;
+      diagrams?: "streaming" | "final";
       defaultTextStyle?: DefaultTextStyle;
       /** The background band this block is drawn on, when it has one. */
       background?: BackgroundRole;
@@ -518,6 +519,7 @@ function renderCommitted(
         kind: "markdown",
         key: entry.key,
         markdown: body,
+        diagrams: "final",
         defaultTextStyle: { color: role.user },
         background: "user",
       });
@@ -555,7 +557,7 @@ function renderCommitted(
         flushReasoning();
         switch (block.type) {
           case "text":
-            blocks.push({ kind: "markdown", key, markdown: block.text });
+            blocks.push({ kind: "markdown", key, markdown: block.text, diagrams: "final" });
             break;
           case "refusal":
             blocks.push(refusalBlock(key, block.text));
@@ -621,7 +623,7 @@ function renderStreaming(
     flushReasoning();
     switch (block.kind) {
       case "text":
-        blocks.push({ kind: "markdown", key, markdown: block.text });
+        blocks.push({ kind: "markdown", key, markdown: block.text, diagrams: "streaming" });
         break;
       case "refusal":
         blocks.push(refusalBlock(key, block.text));

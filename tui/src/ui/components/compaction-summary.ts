@@ -4,11 +4,12 @@
  * packages/coding-agent/src/modes/interactive/components/compaction-summary-message.ts.
  * Copyright (c) 2025 Mario Zechner. MIT; see THIRD_PARTY_NOTICES.md.
  */
-import { Box, Markdown, Text } from '@earendil-works/pi-tui';
+import { Box, Text } from '@earendil-works/pi-tui';
 import type { RuntimeClientCompactionView, RuntimeClientProjectionHeadView } from '../../protocol/app-server.ts';
+import { messageMarkdown } from './message-markdown.ts';
 import { groupedQuantity } from '../../protocol/quantities.ts';
 import { sanitizeField } from '../../sanitize.ts';
-import { background, markdownTheme, role } from '../theme.ts';
+import { background, role } from '../theme.ts';
 
 /** Expansion is a view preference; only a committed native head supplies content. */
 export class CompactionSummary extends Box {
@@ -24,7 +25,7 @@ export class CompactionSummary extends Box {
     if (!preview) {
       this.addChild(new Text(role.compactionText(`${label} · Summary unavailable`), 0, 0));
     } else {
-      this.addChild(new Markdown(`**${label}**\n\n${sanitizeField(preview.text, true)}`, 0, 0, markdownTheme));
+      this.addChild(messageMarkdown(`**${label}**\n\n${sanitizeField(preview.text, true)}`, 0, "final"));
       if (preview.truncated) this.addChild(new Text(role.meta('Summary preview'), 0, 0));
     }
   }

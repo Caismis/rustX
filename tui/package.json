@@ -20,7 +20,9 @@
   "dependencies": {
     "@earendil-works/pi-tui": "0.82.1",
     "ajv": "8.20.0",
-    "ajv-formats": "3.0.1"
+    "ajv-formats": "3.0.1",
+    "lovely-mermaid": "0.3.3",
+    "marked": "18.0.5"
   },
   "devDependencies": {
     "@types/node": "22.19.2",

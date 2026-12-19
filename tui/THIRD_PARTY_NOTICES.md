@@ -103,7 +103,16 @@ SOFTWARE.
 ```
 
 The notice covers the published dependency and the identified Coding Agent
-summary adaptation.
+summary adaptation. The diagram handling in `src/ui/components/message-markdown.ts`
+also adapts [Pi Coding Agent's Mermaid transformer](https://github.com/earendil-works/pi/blob/b09d978d6a514af9bce7c1d85fa382035920bfc7/packages/coding-agent/src/modes/interactive/components/mermaid.ts)
+under the same MIT notice.
+
+## Diagram rendering
+
+| Package | Version | License |
+| --- | --- | --- |
+| [lovely-mermaid](https://github.com/xl0/lovely-mermaid) | 0.3.3 | Apache-2.0 |
+| [marked](https://github.com/markedjs/marked) | 18.0.5 | MIT |
 
 ## Development dependencies
 

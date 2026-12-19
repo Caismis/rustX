@@ -60,6 +60,39 @@ if (mode === 'settled') {
  s.context = { compaction_count: 0, compaction_in_progress: false, occupancy: { estimated: false, model_deferred:false, model_source:null, input_tokens: "15000", context_window_tokens: "128000", model: 'native/coder', breakdown: { system_tokens: "1900", tool_tokens: "6000", message_tokens: "7100" } } };
 }
 if (mode !== 'settled' && mode !== 'composer') s.attempt = { attempt_id: 'attempt-1', phase: { type: 'running' }, turn: 1, execution_settings: { resource_revision: '1', approval_mode: 'plan' } };
+if (mode === 'mermaid') {
+ const answer = s.messages[1];
+ if (answer.role === 'assistant') answer.content = [{ type: 'text', text: [
+   '```Mermaid', 'flowchart LR', '  A[开始] --> B[Finish]', '```', '',
+   '```mermaid', 'unknownDiagram', '  A --> B', '```',
+ ].join('\n') }];
+ s.attempt!.in_flight = { message_id: 'streaming-1', blocks: [
+   { type: 'text', block_index: 0, text: '```mermaid\nflowchart TD\n  X --> Y' },
+ ] };
+}
+if (mode === 'mermaid-a2ui') {
+ s.messages.pop();
+ s.transcript.entries.pop();
+ const fence = '```mermaid\nflowchart LR\n  Start --> Done\n```';
+ const draft = fence + '\n\n<a2ui>\nroot = Text("Delivery ready")';
+ const id = 'mermaid-answer';
+ s.attempt!.in_flight = { message_id: id, blocks: [{ type: 'text', block_index: 0, text: fence }] };
+ window.mermaidFixture = {
+  async startDraft() {
+   const next = structuredClone(s);
+   next.attempt!.in_flight = { message_id: id, blocks: [{ type: 'text', block_index: 0, text: draft }] };
+   await server.update('A', next);
+  },
+  async settle() {
+   const next = structuredClone(s);
+   next.attempt = null;
+   const message = { role: 'assistant' as const, id, content: [{ type: 'text' as const, text: draft + '\n</a2ui>' }] };
+   next.messages.push(message);
+   next.transcript.entries!.push({ cursor: '2', item: { type: 'message', message } });
+   await server.update('A', next);
+  },
+ };
+}
 if (mode === 'streaming') {
  s.messages.pop(); s.transcript.entries.pop();
  s.attempt!.in_flight = { message_id: 'streaming-1', blocks: [{ type: 'reasoning', block_index: 0, text: 'Checking the native Tool lifecycle…\nThe canonical ledger owns committed output.' }, { type: 'text', block_index: 1, text: 'The browser renders a replaceable projection. It does not reconstruct execution from events.' }] };
@@ -203,6 +236,7 @@ if (mode === 'composer') {
   };
 }
 declare global {
+ interface Window { mermaidFixture: { startDraft(): Promise<void>; settle(): Promise<void> } }
  interface Window { compactionFixture: { reply(): Promise<void>; compact(): Promise<void> } }
   interface Window { composerFixture: { holdUploads(): void; settleUploads(state: 'ready' | 'failed' | 'unresolved'): void; uploads(): number; running(value: boolean): Promise<void>; docks(value: boolean): Promise<void>; holdCancellation(): void; holdSubmission(): void; acknowledgeSubmission(): void; busyEnter(value: 'queue' | 'steer'): void; cancellations(): import('../../../protocol/app-server/v101').AttachmentTarget[]; acknowledgeCancellation(): Promise<void>; submissions(): string[] } }
 }

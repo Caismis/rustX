@@ -161,7 +161,7 @@ export function AssistantMarkdown({ text, streaming = false, fileMentions }: { t
             ? <ExpressCard key={part.text} surface={part.tree} streaming={streaming}/>
             : <ExpressInvalid source={part.invalid ?? ''} error={tx('interactions:express.unclosed')}/>}
       </ExpressGeneration>
-      : document ? document.parts[index] : <MarkdownText text={part.text} streaming={streaming && index === parts.length - 1} fileMentions={fileMentions}/>}
+      : document ? document.parts[index] : <MarkdownText text={part.text} streaming={streaming && index === parts.length - 1} messageStreaming={streaming} fileMentions={fileMentions}/>}
   </Fragment>)}
     {document?.footnotes}
   </>;
