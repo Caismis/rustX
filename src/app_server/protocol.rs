@@ -256,9 +256,11 @@ pub enum Method {
         #[schemars(range(min = 1))]
         child_sequence: Option<u32>,
         path: String,
+        #[serde(default, rename = "officePdf")]
+        office_pdf: bool,
         offset: u64,
         #[serde(rename = "maxBytes")]
-        #[schemars(range(min = 1, max = 65536))]
+        #[schemars(range(min = 1, max = 720_896))]
         max_bytes: usize,
         #[serde(rename = "expectedRevision")]
         expected_revision: Option<String>,

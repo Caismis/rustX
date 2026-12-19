@@ -191,6 +191,9 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     if (!id) return false;
     const previous = references.current.get(reference);
     if (previous?.call) {
+      const owner = views.get(id)?.preview?.owner;
+      const snapshot = owner?.getSnapshot();
+      if (!snapshot?.loading && (snapshot?.mode === 'docx' || snapshot?.mode === 'pptx')) owner?.refresh();
       focusFile(id, path, line);
       return true;
     }
@@ -226,10 +229,10 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
       if (tool && retained.toolFileReader && scope && (kind === 'outside_workspace' || kind === 'mapping_unavailable')) {
         const read = retained.toolFileReader(tool, path);
         const external: WorkbenchCall = async (request, active) => {
-          if (request.kind === 'office') throw new Error('converter_unavailable');
-          if (request.kind !== 'preview' || request.path !== path || !active) throw new Error('preview_unavailable');
-          const preview = await previewDemands(host, scope).privateReads.run(active, () => read(request.read, active));
-          return { preview };
+          if ((request.kind !== 'preview' && request.kind !== 'office') || request.path !== path || !active) throw new Error('preview_unavailable');
+          const demand = previewDemands(host, scope);
+          const work = () => demand.privateReads.run(active, () => read(request.kind === 'office' ? { kind: 'office' } : request.read, active));
+          return { preview: await (request.kind === 'office' ? demand.documents.run(active, work) : work()) };
         };
         external.external = true;
         references.current.set(reference, { ...pending, call: external });

@@ -693,6 +693,7 @@ pub(super) fn reserved_log_target(
     let path = match request {
         ClientRequest::ReadLines { relative_path, .. }
         | ClientRequest::ReadRange { relative_path, .. }
+        | ClientRequest::ReadOfficePreviewRange { relative_path, .. }
         | ClientRequest::ReadDocument { relative_path, .. }
         | ClientRequest::PrepareWrite { relative_path, .. }
         | ClientRequest::BeginWrite { relative_path, .. }

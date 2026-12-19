@@ -78,8 +78,10 @@ def build_server(target: Path) -> None:
 
 
 def build_client(target: Path) -> None:
+    # Process identities and save receipts use private temporary SQLite databases.
+    # Keep the Server's Session store and model providers out of the Client.
     audit("rustx-execution-client",
-          {"rustx", "rustx-execution-server", "async-openai", "rusqlite", "libsqlite3-sys", "reqwest",
+          {"rustx", "rustx-execution-server", "async-openai", "rustx-durable", "rustx-conversation", "reqwest",
            CODE_MODE_WORKER, "rquickjs", "rquickjs-sys"},
           target / "dependency-audit")
     run("cargo", "build", "--locked", "--release", "--target-dir", str(target),
@@ -135,48 +137,65 @@ def runtime_modules(source: Path, project: str, names: list[str], target: Path) 
         install(modules / name)
 
 
-def pnpm_command(source: Path) -> tuple[str, str]:
+def pnpm_command(source: Path, projects: tuple[str, ...] = UI_PROJECTS) -> tuple[str, str]:
     managers = {json.loads((source / project / "package.json").read_text())["packageManager"]
-                for project in UI_PROJECTS}
+                for project in projects}
     if len(managers) != 1 or not next(iter(managers)).startswith("pnpm@"):
         raise ValueError("UI packages must agree on their pinned pnpm release")
     return "corepack", managers.pop()
 
 
-def install_ui(source: Path, target: Path, revision: str) -> None:
+def install_runtime(source: Path, target: Path, revision: str, *, standalone: bool) -> None:
+    projects = ("web-console",) if standalone else UI_PROJECTS
     # An install rebuilds the native modules, and Vite replaces dist. Build
     # from this release's tracked inputs away from any running browser carrier.
     source.mkdir()
     with tempfile.TemporaryFile() as stream:
-        subprocess.run(("git", "archive", revision, "--", *UI_PROJECTS), cwd=ROOT,
+        subprocess.run(("git", "archive", revision, "--", *projects), cwd=ROOT,
                        stdout=stream, check=True)
         stream.seek(0)
         with tarfile.open(fileobj=stream) as tracked:
             tracked.extractall(source, filter="data")
 
-    pnpm = pnpm_command(source)
-    for project in UI_PROJECTS:
-        run(*pnpm, "--dir", project, "install", "--frozen-lockfile", cwd=source)
-    run(*pnpm, "--dir", "web-console", "build", cwd=source)
+    pnpm = pnpm_command(source, projects)
+    flags = ("--prod", "--ignore-scripts") if standalone else ()
+    for project in projects:
+        run(*pnpm, "--dir", project, "install", "--frozen-lockfile", *flags, cwd=source)
+
+    arch = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+    node = Path(output("node", "-p", "process.execPath"))
+    if output(str(node), "-p", "process.versions.node.split('.')[0] + '/' + process.arch") != f"24/{arch}":
+        raise ValueError("Client packaging requires the native Node.js 24 x64 or arm64 binary distribution")
+    copy(node, target / "node/bin/node")
+    copy(node.parent.parent / "LICENSE", target / "node/LICENSE")
+    web = target / "web-console"
+    console = source / "web-console"
+    run(str(node), str(ROOT / "release/client-office.mjs"), str(console), str(web))
+    office = "@deepseek-ai/libreoffice-kit"
+    if platform.system() == "Linux":
+        office = f"@deepseek-ai/libreoffice-kit-linux-{arch}-glibc"
+    modules = ["saxes", office]
+    if not standalone:
+        run(*pnpm, "--dir", "web-console", "build", cwd=source)
+        modules.append("node-pty")
+    runtime_modules(source, "web-console", modules, web / "node_modules")
+    if standalone:
+        copy(console / "public/THIRD-PARTY-NOTICES.txt", web / "public/THIRD-PARTY-NOTICES.txt")
+        return
+
     for location in ("dev", "tui", "web-console"):
         copy(source / location / "package.json", target / location / "package.json")
     for location in ("dev/src", "tui/src", "protocol/app-server", "web-console/shared", "web-console/dist"):
-        shutil.copytree(source / location, target / location, symlinks=True,
+        shutil.copytree(source / location, target / location, symlinks=True, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("node_modules", "test", "fixtures")
                         if location == "protocol/app-server" else None)
-    web = target / "web-console"
-    shutil.copytree(source / "web-console/host", web / "host",
+    shutil.copytree(source / "web-console/host", web / "host", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("workspace-fs"))
     native = "host/workspace-fs/build/Release/workspace_fs.node"
     for path in ("scripts/installed-carrier.ts", native):
         copy(source / "web-console" / path, web / path)
     runtime_modules(source, "dev", ["open"], target / "dev/node_modules")
     runtime_modules(source, "tui", ["@earendil-works/pi-tui", "ajv", "ajv-formats"], target / "tui/node_modules")
-    office = "@deepseek-ai/libreoffice-kit"
-    if platform.system() == "Linux":
-        arch = {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
-        office = f"@deepseek-ai/libreoffice-kit-linux-{arch}-glibc"
-    runtime_modules(source, "web-console", ["node-pty", "saxes", office], web / "node_modules")
     runtime_modules(source, "web-console", ["@noble/hashes"], target / "node_modules")
     copy(source / "tui/THIRD_PARTY_NOTICES.md", target / "tui/THIRD_PARTY_NOTICES.md")
 
@@ -220,8 +239,8 @@ def package(product: str, target: Path, server: Path, client: Path, revision: st
                 copy(ROOT / "crates/execution-client/assets/python-guard" / script,
                      directory / "bin/python-guard" / script)
             copy(client / "dependency-audit/rustx-execution-client.txt", directory / "share/rustx-client-dependencies.txt")
-        if product == "rustx":
-            install_ui(Path(scratch) / "ui-source", directory / "share/rustx", revision)
+            install_runtime(Path(scratch) / "ui-source", directory / "share/rustx", revision,
+                            standalone=product == "rustx-client")
         copy(ROOT / "LICENSE", directory / "share/LICENSE")
         for document in ("installation.md", "execution-protocol.md", "execution-client-machine-model.md"):
             copy(ROOT / "docs" / document, directory / "share" / document)

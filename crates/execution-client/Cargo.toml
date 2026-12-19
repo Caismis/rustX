@@ -41,7 +41,7 @@ rustx-text-edit = { path = "../text-edit" }
 rustx-document-reader = { path = "../document-reader" }
 base64 = "0.22"
 getrandom = { version = "0.3.4", features = ["std"] }
-nix = { version = "0.31.3", default-features = false, features = ["fs", "user", "socket", "term", "event"] }
+nix = { version = "0.31.3", default-features = false, features = ["fs", "user", "socket", "term", "event", "signal"] }
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 globset = "0.4.19"
 ignore = "0.4.33"

@@ -529,6 +529,19 @@ def run_case(harness: Path, name: str, environment: dict) -> None:
     require(run.returncode == 0 and "1 passed; 0 failed;" in run.stdout, f"Installed conformance case did not pass: {name}")
 
 
+def office_runtime(product: Path, cwd: Path, environment: dict[str, str]) -> None:
+    runtime = product / "share/rustx"
+    session = {key: os.environ[key] for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if key in os.environ}
+    for extension in ("docx", "pptx"):
+        fixture = ROOT / f"web-console/test/fixtures/documents/sample.{extension}"
+        conversion = subprocess.run(
+            [runtime / "node/bin/node", runtime / "web-console/scripts/client-office.mjs", extension],
+            input=fixture.read_bytes(), stdout=subprocess.PIPE, check=True,
+            cwd=cwd, env=environment | session, timeout=60,
+        )
+        require(conversion.stdout.startswith(b"%PDF-"), f"{product.name} failed to convert {fixture.name}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, nargs=3)
@@ -568,6 +581,8 @@ def main() -> None:
                 "Server release version disagrees with manifest")
         python_guard(client, cwd, environment)
         python_guard(bundle, cwd, environment)
+        office_runtime(products / "rustx-client", cwd, environment)
+        office_runtime(products / "rustx", cwd, environment)
         require(shutil.which("node") is not None, "Node.js 24 is required for installed Web and TUI proofs")
         environment["PATH"] = os.environ["PATH"]
         environment["TEST_KEY"] = "fake-provider-unused"

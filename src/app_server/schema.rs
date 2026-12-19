@@ -429,9 +429,10 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 block_index: crate::message::types::ContentBlockIndex::new(2),
             },
             child_sequence: Some(3),
-            path: "/tmp/preview.txt".into(),
+            path: "/tmp/preview.docx".into(),
+            office_pdf: true,
             offset: 0,
-            max_bytes: 65536,
+            max_bytes: rustx_execution_protocol::MAX_OFFICE_PREVIEW_CHUNK_BYTES,
             expected_revision: None,
         },
         Method::TraceLocateTool {

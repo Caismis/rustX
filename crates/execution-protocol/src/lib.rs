@@ -35,7 +35,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 22;
+pub const PROTOCOL_VERSION: u16 = 23;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -49,6 +49,9 @@ pub const MAX_ENCODED_FRAME_BYTES: usize = 1024 * 1024;
 /// User Skill transfer uses [`skills::MAX_SKILL_CHUNK_BYTES`] instead. Encoding
 /// expansion still counts against [`MAX_ENCODED_FRAME_BYTES`].
 pub const MAX_RAW_CHUNK_BYTES: usize = 64 * 1024;
+
+/// A PDF chunk leaves room for base64 expansion and the frame envelope.
+pub const MAX_OFFICE_PREVIEW_CHUNK_BYTES: usize = 704 * 1024;
 
 /// Maximum raw names consumed by one directory page, including skipped names.
 pub const MAX_DIRECTORY_PAGE_ENTRIES: usize = 128;
@@ -421,9 +424,10 @@ pub enum Capability {
     /// Workspace file I/O: read, write, conditional replace, metadata,
     /// directory paging, copy/delete, change notifications.
     Files,
-    /// The one implemented byte operation: bounded revision-checked
-    /// range reads under the binding workspace.
+    /// Bounded revision-checked file reads.
     ReadRange,
+    /// Render DOCX and PPTX files on the Client and serve PDF ranges.
+    ReadOfficePreviewRange,
     /// The implemented query operations: entry metadata stat'ed without
     /// following the leaf, and bounded directory paging, under the
     /// binding workspace.
@@ -1220,6 +1224,16 @@ pub enum ClientRequest {
         /// At most [`MAX_RAW_CHUNK_BYTES`] bytes.
         max_bytes: u32,
         /// The revision the file must still hold, when checked.
+        expected_revision: Option<String>,
+    },
+    /// Read up to [`MAX_OFFICE_PREVIEW_CHUNK_BYTES`] of a Client-rendered PDF.
+    /// The stamp carries the PDF size and identity with the source revision and timestamp.
+    ReadOfficePreviewRange {
+        /// Workspace-relative or absolute Client path of the original document.
+        relative_path: PathBuf,
+        /// First PDF byte to read, starting at zero.
+        offset: DecimalU64,
+        /// Revision of the original document, required after the first chunk.
         expected_revision: Option<String>,
     },
     /// One revision-pinned chunk of a Present source on the bound Client.

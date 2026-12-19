@@ -43,6 +43,7 @@ mod managed_python;
 mod mcp;
 mod mcp_environment;
 mod mutation;
+mod office_preview;
 mod plugin_packages;
 mod plugin_sources;
 mod process;
@@ -275,6 +276,7 @@ fn run(
             Capability::Connection,
             Capability::BrowseDirectories,
             Capability::ReadRange,
+            Capability::ReadOfficePreviewRange,
             Capability::DirectoryMetadata,
             Capability::TreeMutations,
             Capability::FileWatches,
@@ -1187,6 +1189,38 @@ fn dispatch_session(
             expected_revision,
         } => with_file_target(root, &relative_path, |root, path| {
             read_range(root, path, offset, max_bytes, expected_revision.as_deref())
+        }),
+        ClientRequest::ReadOfficePreviewRange {
+            relative_path,
+            offset,
+            expected_revision,
+        } => with_file_target(root, &relative_path, |root, path| {
+            if path.as_os_str().is_empty()
+                || relative_entry(path).is_err()
+                || (offset.get() != 0 && expected_revision.is_none())
+            {
+                return ClientReply::Error {
+                    kind: ReadError::Invalid,
+                };
+            }
+            match office_preview::read_range(
+                root,
+                path,
+                offset.get(),
+                expected_revision.as_deref(),
+                arbitration,
+            ) {
+                Ok(chunk) => range_reply(Ok(chunk), offset),
+                Err(error) => ClientReply::Error {
+                    kind: match error.kind() {
+                        io::ErrorKind::Unsupported => ReadError::UnsupportedDocument,
+                        io::ErrorKind::FileTooLarge => ReadError::DocumentTooLarge,
+                        io::ErrorKind::InvalidData => ReadError::DocumentDecodeFailed,
+                        io::ErrorKind::ResourceBusy => ReadError::Busy,
+                        _ => read_error(&error),
+                    },
+                },
+            }
         }),
         ClientRequest::ReadDeliveryRange {
             source,

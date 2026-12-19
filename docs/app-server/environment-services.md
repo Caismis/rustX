@@ -124,7 +124,7 @@ not merely at enqueue. Commands are not durable jobs and are never replayed.
 | Method | Contract |
 | --- | --- |
 | `fs/readFile` | Revision-checked base64 chunk with offset and continuation, served by the Session's admitted Execution Client. |
-| `fs/readToolFile` | Revision-checked chunks from the attached Session’s Execution Client. The target, optional agent ID, tool occurrence, optional Code Mode child sequence and exact path must identify a successful native Read, Write or Edit. This grants no directory access. |
+| `fs/readToolFile` | Revision-checked chunks from the attached Session’s Execution Client. The target, optional agent ID, tool occurrence, optional Code Mode child sequence and exact path must identify a successful native Read, Write or Edit. This grants no directory access. Raw reads accept 1–65,536 bytes. With `officePdf: true`, the Client derives a PDF from DOCX or PPTX and returns up to 720,896 bytes per request. Set `maxBytes` to 720896 and supply the first response’s revision on every continuation. Offsets, size and identity refer to the PDF. |
 | `fs/writeFile` | Two-phase atomic replace/create with an expected revision, committed by the Session's admitted Execution Client. |
 | `fs/readDirectory` | Bounded, sorted direct-entry page and revision, served by the Session's admitted Execution Client. |
 | `fs/getMetadata` | Native type, size, identity, revision and optional modification time, served by the Session's admitted Execution Client. |

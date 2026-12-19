@@ -2,8 +2,10 @@
 
 Build natively on Linux or macOS. Use the Linux build under WSL. The
 archives target the OS and architecture named in their filenames. Builds
-use the locked Rust toolchain and dependencies. The single-machine bundle
-also needs Corepack, Node.js 24, and the native build tools for its Web
+use the locked Rust toolchain and dependencies. Building either Client layout
+also requires Corepack and the official native Node.js 24 binary distribution
+(x64 or arm64) with its top-level `LICENSE`.
+The single-machine bundle additionally needs native build tools for its Web
 carrier dependencies. The packager invokes the pinned pnpm release. See [DEVELOPMENT.md](../DEVELOPMENT.md).
 
 ```sh
@@ -40,6 +42,13 @@ and the canonical Session store live on the Server. Code Mode starts
 beside the installed Server executable, including when you launch it through
 a symlink. If a Code Mode call reports a missing worker, restore the companion
 from the same Server or single-machine archive.
+
+Both Client layouts include a private Node.js runtime and the pinned
+LibreOffice kit under `share/rustx` for DOCX and PPTX previews. Conversion runs
+on the Client machine without downloading packages. Linux requires glibc,
+a systemd user manager with cgroup v2, bubblewrap with user namespaces,
+`prlimit`, fontconfig and system fonts. macOS uses `sandbox-exec`. Keep these
+sandbox facilities available for previews and the installed conformance tests.
 
 ## Standalone Server and Client
 
@@ -136,7 +145,8 @@ any subsequent execution admission.
 
 Run `release/conformance.py` with Python 3.12 or later and one archive of
 each layout. It checks the archive checksums, file inventory, version agreement,
-standalone help with a restricted `PATH`, and installed Web and TUI entry points.
+standalone help and Office conversion in both Client layouts with a restricted
+`PATH`, and installed Web and TUI entry points.
 The verifier checks the built Web assets and loopback browser authentication
 from a temporary directory outside the checkout. It runs the packaged
 third-party example and exercises both the connected TUI and the self-hosted

@@ -111,6 +111,7 @@ export type Request1 =
         occurrence: RuntimeClientToolOccurrence;
         child_sequence?: number | null;
         path: string;
+        officePdf?: boolean;
         offset: string;
         maxBytes: number;
         expectedRevision?: string | null;
