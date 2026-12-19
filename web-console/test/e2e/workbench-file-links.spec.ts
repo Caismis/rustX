@@ -13,10 +13,10 @@ test('conversation file references reveal rendered documents, reuse tabs and nav
   await expect(panel.getByRole('heading', { name: 'モルガン 解説' })).toBeVisible();
   await page.getByRole('button', { name: 'Source line', exact: true }).click();
   await expect(panel.locator('[data-workbench-file="lines.py"]')).toBeVisible();
-  await expect.poll(() => panel.locator('[data-code-block-content]').evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
+  await expect.poll(() => panel.locator('.cm-scroller').evaluate(el => el.scrollTop)).toBeGreaterThan(1000);
   await page.getByRole('button', { name: 'Missing', exact: true }).click();
   await expect(panel.getByRole('alert')).toBeVisible();
-  await expect(panel.getByRole('tab')).toHaveCount(2);
+  await expect(panel.getByRole('tab')).toHaveCount(3);
 });
 
 test('a held file reference cannot supersede a newer selection or survive leaving the Session', async ({ page }) => {
@@ -54,4 +54,33 @@ test('trajectory preview uses the same file reference delegate', async ({ page }
   await inspector.getByRole('tab', { name: 'Summary', exact: true }).click();
   await inspector.getByRole('button', { name: 'モルガン 解説', exact: true }).click();
   await expect(page.locator('[data-workbench]').getByRole('heading', { name: 'モルガン 解説' })).toBeVisible();
+});
+
+test('an external Read reveals the recorded source line without exposing desktop actions', async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/workbench.html?external-tool`);
+  const path = '/external/preview.py';
+  await page.getByTitle(path, { exact: true }).click({ timeout: 10000 });
+  const panel = page.locator('[data-workbench]');
+  await expect(panel.locator('.cm-reveal')).toHaveText('# From execution client 80');
+  await expect(panel.getByRole('button', { name: 'Open file location' })).toHaveCount(0);
+  await expect(panel.getByRole('tab')).toHaveCount(1);
+});
+
+test('the read-only source viewer appends pages without replacing its scrollport', async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/workbench.html?file-links`);
+  await page.getByRole('button', { name: 'Source line', exact: true }).click();
+  const file = page.locator('[data-workbench-file="lines.py"]');
+  const source = file.locator('.cm-content');
+  await expect(source).toHaveAttribute('aria-readonly', 'true');
+  await expect(file.locator('.cm-reveal')).toContainText('# line 80');
+  await expect(file.locator('.cm-reveal')).toHaveCount(0);
+  const scroller = file.locator('.cm-scroller');
+  await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(file.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+  await expect(source).toContainText('# line 5000');
+  await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await expect(source).toContainText('# line 6200');
+  await scroller.evaluate(node => { node.scrollTop = 0; });
+  await expect(source).toContainText('# line 1');
+  expect(await source.locator('.cm-line').count()).toBeLessThan(500);
 });

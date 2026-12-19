@@ -1,10 +1,15 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness guide and DockLayout port; see PROVENANCE.md. */
+import { LoadingIndicator } from '../../presentation/primitives/LoadingIndicator';
+import { PreviewFrame } from '../../presentation/right-panel/PreviewFrame';
+import { Button } from '../../components/ui/button';
+import { WorkspaceHostError } from '../../../shared/workspaces/host';
+import { documentFailure } from './documents/errors';
 import { randomUuid } from '../../../../protocol/app-server/random';
 import { lazy, Suspense, useMemo, useEffect, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref, useRef, useState, useSyncExternalStore } from 'react';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog } from '../../../shared/workspaces/host';
 import type { WorkbenchRequest, WorkbenchTerminal, WorkbenchTarget } from '../../../shared/workspaces/workbench';
 import { useTranslation } from '../../locale/react';
-import { WorkspaceFiles, OpenFileApp, fileTabView } from './WorkbenchFiles';
+import { WorkspaceFile, WorkspaceFiles, OpenFileApp, fileTabView } from './WorkbenchFiles';
 import { WorkbenchFileNavigator } from './WorkbenchNavigator';
 import { viewersForPath } from './workbench-documents/definitions';
 import { FileTypeIcon } from '../../presentation/primitives/FileTypeIcon';
@@ -25,12 +30,12 @@ import sidebarRightFlashCss from '../../presentation/right-panel/sidebarRightFla
 import { previewDemands } from '../../client/session-files';
 import type { WorkbenchCall } from './WorkbenchFiles';
 import { PREVIEW_POLICY } from '../../client/preview-policy';
-import type { WorkbenchPreviewRetention } from '../workbench-previews';
+import type { WorkbenchPreviewRetention, ToolFileSource } from '../workbench-previews';
 import { ChangesReview } from './ChangesReview';
 import type { ChangesReviewRequest } from '../changes-review';
 const TerminalView = lazy(() => import('./WorkbenchTerminal'));
 const guideTab = (id: TabId): TabRecord => ({id,kind:'start',contentId:`start:${id}`,title:''});
-export interface WorkbenchHandle { openSideQuestion(): void; openFile(path: string, line?: number): Promise<boolean>; openAgent(id: string, title: string): void; openChanges(request:ChangesReviewRequest):void; openTask(id: string, title: string): void }
+export interface WorkbenchHandle { openSideQuestion(): void; openFile(path: string, line?: number, tool?: ToolFileSource): Promise<boolean>; openAgent(id: string, title: string): void; openChanges(request:ChangesReviewRequest):void; openTask(id: string, title: string): void }
 export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderTaskTitle, fileRef, host, previews, scope, target, active = true, visible, floatingVisible, fullscreen, toggleFullscreen, closePanel }: {
   renderSideQuestion?: (visible: boolean) => ReactNode; renderAgent?: (id: string, visible: boolean) => ReactNode; renderTask?: (id: string) => ReactNode; renderTaskTitle?: (id: string, fallback: string) => ReactNode; fileRef?: Ref<WorkbenchHandle>; host: ProductHostWorkspaces; previews: WorkbenchPreviewRetention; scope?: WorkspaceAuthorityScope & Pick<WorkspaceCatalog, 'nativeStepPreview'>; target?: WorkbenchTarget; active?: boolean; visible: boolean; floatingVisible: boolean; fullscreen: boolean; toggleFullscreen: () => void; closePanel: (resetPresentation?: boolean) => void;
 }) {
@@ -87,9 +92,11 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
   const views = retained.views, cache = previews.cache;
   useEffect(() => () => { if (retained.current()) for (const view of retained.views.values()) if (view.preview) { view.preview.owner.deactivate(); cache.retain(view.preview.owner); } }, [retained, cache]);
   useEffect(() => { for (const [id, view] of views) if (!state.tabs[id]) { view.preview?.dispose(); views.delete(id); } }, [state.tabs, views]);
+  const references = useRef(new Map<string, { tool?: ToolFileSource; line?: number; failure?: ReturnType<typeof documentFailure> | 'outside_workspace'; call?: WorkbenchCall }>());
   const reviews = useRef(new Map<string,ChangesReviewRequest>());
   useEffect(() => {
     const contentIds = new Set(Object.values(state.tabs).map(tab => tab.contentId));
+    for (const id of references.current.keys()) if (!contentIds.has(id)) references.current.delete(id);
     for (const id of reviews.current.keys()) if (!contentIds.has(id)) reviews.current.delete(id);
   }, [state.tabs]);
   const navigation = useRef(0);
@@ -131,12 +138,12 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     const pane=getPane(before,paneId), active=pane.activeTabId && before.tabs[pane.activeTabId];
     const replacing = !!active && (pane.host === 'float' || replace && active.kind === 'file');
     const files = Object.values(before.tabs).filter(existing => existing.kind === 'file');
-    const reusesFile = !replacing && files.some(existing => existing.contentId === `file:${tab.path}`);
-    if (tab.kind === 'file' && !(replacing && active.kind === 'file') && !reusesFile && files.length >= PREVIEW_POLICY.tabsPerSession) { setError(tx('artifacts:workspace.tabs')); return; }
+    const contentId=tab.kind==='file' ? tab.id ?? `file:${tab.path}` : tab.kind==='files' ? `files:${paneId}` : tab.id ?? randomUuid();
+    const reusesFile = !replacing && files.some(existing => existing.contentId === contentId);
+    if (tab.kind === 'file' && !(replacing && active.kind === 'file') && !reusesFile && files.length >= PREVIEW_POLICY.tabsPerSession) { setError(tx('artifacts:workspace.limit-tabs')); return; }
     navigation.current++;
     if (!replace || !navigatorFor(paneId).open) focusRequest.current = { paneId, origin: document.activeElement };
-    const contentId=tab.kind==='file' ? `file:${tab.path}` : tab.kind==='files' ? `files:${paneId}` : tab.id ?? randomUuid();
-    if (replacing) dock.replaceContent(active.id, { kind: tab.kind, contentId, title: tab.title ?? tab.path ?? '' });
+    if (replacing) return dock.replaceContent(active.id, { kind: tab.kind, contentId, title: tab.title ?? tab.path ?? '' });
     else {
       const existing = Object.values(before.tabs).find(candidate => candidate.kind === tab.kind && candidate.contentId === contentId);
       const existingPane = existing ? findTabPane(before, existing.id) : undefined;
@@ -144,26 +151,96 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
       const opened = dock.openContent({paneId,kind:tab.kind,contentId,title:tab.title ?? tab.path ?? ''});
       if(active && active.id !== opened && active.kind==='start') dock.closeTab(active.id);
       if (alreadyShown && existingPane) flashPane(existingPane.id);
+      return opened;
     }
   };
   const openSideQuestion = (paneId = dock.activeDockPaneId()) => { if (renderSideQuestion) open(paneId, { kind: 'btw', id: 'btw', title: tx('agent:btw.title') }); };
-  const openWorkspaceFile = async (path: string, line?: number) => {
-    const ticket = ++navigation.current, signal = lifetime.current?.signal;
+  const focusFile = (id: TabId, path: string, line?: number) => {
+    if (line === undefined) return;
+    const view = viewFor(id), viewers = viewersForPath(path);
+    view.mode = viewers.includes('code') ? 'code' : viewers.includes('text') ? 'text' : viewers[0];
+    view.document = { ...view.document, textLoadedLines: undefined, textFirstLine: undefined };
+    view.line = line; view.focusRevision = (view.focusRevision ?? 0) + 1;
+    setFileFocus(n => n + 1);
+  };
+  const openWorkspaceFile = async (path: string, line?: number, tool?: ToolFileSource) => {
     setError('');
+    const paneId = dock.activeDockPaneId();
+    const reference = `reference:${JSON.stringify([path, tool])}`;
+    const existing = Object.values(dock.getSnapshot().state.tabs).find(tab => tab.kind === 'file' && tab.contentId === `file:${path}`);
+    if (existing) {
+      open(paneId, { kind: 'file', path });
+      focusFile(existing.id, path, line);
+      return true;
+    }
+    const files = Object.values(dock.getSnapshot().state.tabs).filter(tab => tab.kind === 'file');
+    if (files.length >= PREVIEW_POLICY.tabsPerSession && !files.some(tab => tab.contentId === reference)) {
+      const ticket = ++navigation.current;
+      const resolved = await call({ kind: 'resolve', path }, lifetime.current?.signal).catch(() => undefined);
+      if (ticket !== navigation.current || !retained.current() || lifetime.current?.signal.aborted) return false;
+      const match = resolved?.path && files.find(tab => tab.contentId === `file:${resolved.path}`);
+      if (match && dock.getSnapshot().state.tabs[match.id]) {
+        dock.focusTab(match.id);
+        focusFile(match.id, match.title, line);
+        return true;
+      }
+      setError(tx('artifacts:workspace.limit-tabs'));
+      return false;
+    }
+    const id = open(paneId, { kind: 'file', path, id: reference });
+    if (!id) return false;
+    const previous = references.current.get(reference);
+    if (previous?.call) {
+      focusFile(id, path, line);
+      return true;
+    }
+    const pending = { line, tool };
+    references.current.set(reference, pending);
+    setFileFocus(n => n + 1);
+    const ticket = navigation.current, signal = lifetime.current?.signal;
+    const admitted = () => {
+      if (signal?.aborted || references.current.get(reference) !== pending || !dock.getSnapshot().state.tabs[id]) return false;
+      const current = dock.getSnapshot().state;
+      const selected = getPane(current, current.activePaneId).activeTabId === id;
+      if ((ticket === navigation.current || selected) && retained.current()) return true;
+      dock.closeTab(id);
+      return false;
+    };
     try {
-      const result = await call({ kind: 'resolve', path });
-      if (signal?.aborted || ticket !== navigation.current || !result.path) return false;
-      open(dock.activeDockPaneId(), { kind: 'file', path: result.path });
-      if (line !== undefined) {
-        const tab = Object.values(dock.getSnapshot().state.tabs).find(t => t.contentId === `file:${result.path}`)!;
-        const view = viewFor(tab.id), viewers = viewersForPath(result.path);
-        view.mode = viewers.includes('code') ? 'code' : viewers.includes('text') ? 'text' : viewers[0];
-        view.document = { ...view.document, textLoadedLines: undefined };
-        view.line = line; view.focusRevision = (view.focusRevision ?? 0) + 1;
-        setFileFocus(n => n + 1);
+      const result = await call({ kind: 'resolve', path }, signal);
+      if (!result.path) throw new Error('source_unavailable');
+      if (!admitted()) return false;
+      const contentId = `file:${result.path}`;
+      const canonical = Object.values(dock.getSnapshot().state.tabs).find(tab => tab.kind === 'file' && tab.contentId === contentId);
+      if (canonical) {
+        dock.closeTab(id);
+        dock.focusTab(canonical.id);
+        focusFile(canonical.id, result.path, line);
+      } else {
+        focusFile(dock.replaceContent(id, { kind: 'file', contentId, title: result.path }), result.path, line);
       }
       return true;
-    } catch (cause) { if (!signal?.aborted && ticket === navigation.current) setError(String(cause)); return false; }
+    } catch (cause) {
+      if (!admitted()) return false;
+      const kind = cause instanceof WorkspaceHostError ? cause.kind : undefined;
+      if (tool && retained.readToolFile && scope && (kind === 'outside_workspace' || kind === 'mapping_unavailable')) {
+        const read = retained.readToolFile;
+        const external: WorkbenchCall = async (request, active) => {
+          if (request.kind === 'office') throw new Error('converter_unavailable');
+          if (request.kind !== 'preview' || request.path !== path || !active) throw new Error('preview_unavailable');
+          const preview = await previewDemands(host, scope).privateReads.run(active, () => read(tool, path, request.read, active));
+          return { preview };
+        };
+        external.external = true;
+        references.current.set(reference, { ...pending, call: external });
+        focusFile(id, path, line);
+        setFileFocus(n => n + 1);
+        return true;
+      }
+      references.current.set(reference, { ...pending, failure: kind === 'outside_workspace' ? kind : documentFailure(cause) });
+      setFileFocus(n => n + 1);
+      return false;
+    }
   };
   useImperativeHandle(fileRef, () => ({ openSideQuestion, openTask: (id, title) => open(dock.activeDockPaneId(), { kind: 'schedule', id, title }), openChanges: request => {
     const id = `changes:${request.target.attachment_id}:${request.attemptId}`;
@@ -323,6 +400,18 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
   };
   const body=(tab:TabRecord)=>{
     const pane=findTabPane(state,tab.id);
+    const reference = references.current.get(tab.contentId);
+    if (tab.kind === 'file' && tab.contentId.startsWith('reference:')) {
+      if (!mountedFileIds.has(tab.id)) return <p role="status">{tx('artifacts:document.capacity')}</p>;
+      if (reference?.call) return <WorkspaceFile key={viewFor(tab.id).focusRevision} path={tab.title} call={reference.call}
+        view={viewFor(tab.id)} visible={visibleFileIds.has(tab.id)} onOpen={path => { void openWorkspaceFile(path); }}/>;
+      return <PreviewFrame path={tab.title} data-workbench-file={tab.title}>
+        {reference?.failure ? <div className={workbenchCss.notice} role="alert">
+          <p>{tx(`artifacts:document.${reference.failure}`)}</p>
+          <Button variant="ghost" onClick={() => { void openWorkspaceFile(tab.title, reference.line, reference.tool); }}>{tx('artifacts:artifact-preview.retry-preview')}</Button>
+        </div> : <LoadingIndicator label={tx('artifacts:workbench.loading')}/>}
+      </PreviewFrame>;
+    }
     return <div className={workbenchCss.body}>
     {tab.kind==='btw' ? renderSideQuestion?.(active && pane.activeTabId === tab.id && state.activePaneId === pane.id && (pane.host === 'float' ? floatingVisible : visible && state.expanded)) : tab.kind==='schedule' ? renderTask?.(tab.contentId) : tab.kind==='changes' ? (reviews.current.has(tab.contentId) && <ChangesReview request={reviews.current.get(tab.contentId)!} visible={active && pane.activeTabId===tab.id && (pane.host==='float'?floatingVisible:visible)} onOpenFile={available ? path => { void openWorkspaceFile(path); } : undefined} fileActions={available ? path => <OpenFileApp call={call} path={path} directory={false}/> : undefined}/>) : tab.kind==='subagent'?renderAgent?.(tab.contentId, active && pane.activeTabId === tab.id && (pane.host === 'float' ? floatingVisible : visible)):tab.kind==='start'? <div className={workbenchCss.guide}>
         <span className={workbenchCss.hero}><CompassGlyph size={56}/></span>

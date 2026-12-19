@@ -5,7 +5,7 @@ const definitions: DocumentPreviewDefinition[] = [
   { id: 'geometry', extensions: ['glb','stl','step','stp','iges','igs','brep'], binaryExtensions: ['glb','stl','step','stp','iges','igs','brep'], loading: 'bytes-complete', wrap: false },
   { id: 'markdown', extensions: ['md', 'markdown'], loading: 'text-pages', wrap: false },
   { id: 'html', extensions: ['html', 'htm'], loading: 'bytes-complete', wrap: false },
-  { id: 'image', extensions: ['png','jpg','jpeg','gif','webp','bmp','avif'], binaryExtensions: ['png','jpg','jpeg','gif','webp','bmp','avif'], loading: 'bytes-complete', wrap: false },
+  { id: 'image', extensions: ['png','jpg','jpeg','gif','webp','bmp','avif','svg'], binaryExtensions: ['png','jpg','jpeg','gif','webp','bmp','avif'], loading: 'bytes-complete', wrap: false },
   { id: 'pdf', extensions: ['pdf'], binaryExtensions: ['pdf'], loading: 'bytes-complete', wrap: false },
   { id: 'office', extensions: ['docx','pptx'], binaryExtensions: ['docx','pptx'], loading: 'renderer', wrap: false },
   { id: 'excel', extensions: ['xlsx','csv','tsv'], binaryExtensions: ['xlsx'], loading: 'bytes-complete', wrap: false },
@@ -16,11 +16,14 @@ export function viewersForPath(path: string): Viewer[] {
   if (!specialized.length && unsupported.has(path.split('.').at(-1)?.toLowerCase() ?? '')) return [];
   return binaryDocumentPath(definitions,path) ? specialized : [...specialized, ...(languageForPath(path) ? ['code' as const] : []), 'text'];
 }
+export function isSvgImage(name: string, mime?: string) {
+  return mime?.startsWith('image/') ? mime === 'image/svg+xml' : name.toLowerCase().endsWith('.svg');
+}
 /** Managed media types override display-name suffixes; delivered files use paths. */
 export function viewersForArtifact(artifact: { source: { kind: string }; name: string; image: boolean; mimeType?: string }): Viewer[] {
   const managed = artifact.source.kind === 'artifact';
   const mime = managed ? artifact.mimeType?.split(';')[0].trim().toLowerCase() : undefined;
-  if (managed && (artifact.image || mime?.startsWith('image/'))) return ['image'];
+  if (managed && (artifact.image || mime?.startsWith('image/'))) return isSvgImage(artifact.name, mime) ? ['image', 'code', 'text'] : ['image'];
   if (mime === 'text/markdown') return ['markdown', 'code', 'text'];
   if (mime === 'text/html') return ['html', 'code', 'text'];
   return viewersForPath(artifact.name);

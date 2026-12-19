@@ -1,3 +1,4 @@
+import { nativeTool } from '../native-tool-cases';
 import { nativeTraceFixture } from '../native-trace-fixture';
 import { checkpoint, domainReceipt, settingsReceipt } from '../fixture';
 import { createRoot } from 'react-dom/client';
@@ -28,6 +29,23 @@ server.summaries.set('A', { cwd: catalog.workspaces[0]!.displayPath });
 server.workspaceHost.openWorkspacePreview = (_scope, call, signal) => http.openWorkspacePreview(catalog, call, signal);
 server.workspaceHost.workbench = (_scope, call, signal) => http.workbench(catalog, call, signal);
 server.workspaceHost.observeWorkspaceFile = (_scope, call, changed, signal) => http.observeWorkspaceFile(catalog, call, changed, signal);
+if (new URL(location.href).searchParams.has('external-tool')) {
+  const path = '/external/preview.py', args = { path, offset: 80 };
+  const tool = nativeTool('tool-read', 'read', args, [{ type: 'text', text: 'result excerpt' }]);
+  const message = { role: 'assistant' as const, id: tool.message_id!, content: [
+    { type: 'tool_call' as const, name: tool.name, id: tool.call_id!, tool_id: tool.tool_id!, arguments: args },
+  ] };
+  const snapshot = server.snapshots.get('A')!;
+  snapshot.messages = [message];
+  snapshot.transcript = { entries: [{ cursor: '1', tool_calls: [tool], item: { type: 'message', message } }] };
+  server.handlers.set('fs/readToolFile', request => {
+    if (request.method !== 'fs/readToolFile' || request.params.path !== path || request.params.target.session_id !== 'A'
+      || request.params.occurrence.locator.type !== 'by_message_id' || request.params.occurrence.locator.message_id !== message.id) throw Error('Unexpected tool file');
+    const text = Array.from({ length: 180 }, (_, i) => '# From execution client ' + (i + 1)).join('\n');
+    return { type: 'file_chunk', chunk: { offset: '0', dataBase64: btoa(text),
+      metadata: { size: String(text.length), revision: 'v1', identity: 'preview', isFile: true, isDirectory: false, isSymlink: false } } };
+  });
+}
 if (new URL(location.href).searchParams.has('file-links')) {
   const message = { role: 'assistant' as const, id: 'files', content: [{ type: 'text' as const, text: '[モルガン 解説](docs/モルガン_解説.md) · [Same file](./docs/モルガン_解説.md) · [Source line](lines.py#L80) · [Missing](missing.md)' }] };
   server.snapshots.get('A')!.messages = [message];

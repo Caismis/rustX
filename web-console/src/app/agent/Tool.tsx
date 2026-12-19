@@ -35,7 +35,7 @@ function OtherTool({ original, open, disclosure, disclosureKey: key }: {
 }) {
   const input = useToolInput(original, { initiallyExpanded: open }), tool = input.tool;
   const tx = useTranslation(), inspect = useToolInspection(tool);
-  return <ToolPresentation tool={tool} panelId={key} inspect={inspect} onExpand={input.expand}
+  return <ToolPresentation occurrence={original.occurrence} tool={tool} panelId={key} inspect={inspect} onExpand={input.expand}
     disclosure={disclosure ? { open, toggle: () => { if (!open) input.expand(); disclosure.toggle(key); } } : undefined}
     placeholder={input.original ? <OriginalViewer source={input.original} owned={input.owned}/> : input.pending ? <p role="status">{tx('common:activity.loading')}</p> : input.error ? <p role="alert">{input.error} <button type="button" onClick={input.retry}>{tx('agent:message.retry-tool')}</button></p> : undefined}/>;
 }

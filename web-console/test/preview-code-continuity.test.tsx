@@ -24,15 +24,15 @@ it('keeps highlighted code DOM and keyboard focus during a no-op file-watch vali
   const lease = new FilePreviewLease(coordinator, 1, source, owner);
   try {
     const ui = render(<ArtifactPreview artifact={{ source, name: 'example.ts', image: false }} resources={lease} viewState={{ viewer: 'code' }} onViewStateChange={() => {}} onDownload={() => {}}/>);
-    await waitFor(() => expect(ui.container.querySelector('pre.shiki')).not.toBeNull());
+    await waitFor(() => expect(ui.container.querySelector('.cm-content')).not.toBeNull());
     await waitFor(() => expect(hint).toBeDefined());
-    const code = ui.container.querySelector<HTMLElement>('pre.shiki')!; code.tabIndex = 0; code.focus();
+    const code = ui.container.querySelector<HTMLElement>('.cm-content')!; code.tabIndex = 0; code.focus();
     expect(document.activeElement).toBe(code);
     await act(async () => hint!()); await waitFor(() => expect(finishProbe).toBeDefined());
     expect(owner.getSnapshot().loading).toBe(true); expect(pages).toBe(1);
-    expect(ui.container.querySelector('pre.shiki')).toBe(code); expect(document.activeElement).toBe(code);
+    expect(ui.container.querySelector('.cm-content')).toBe(code); expect(document.activeElement).toBe(code);
     await act(async () => finishProbe!('v1'));
     await waitFor(() => expect(owner.getSnapshot().loading).toBe(false));
-    expect(ui.container.querySelector('pre.shiki')).toBe(code); expect(document.activeElement).toBe(code); expect(pages).toBe(1);
+    expect(ui.container.querySelector('.cm-content')).toBe(code); expect(document.activeElement).toBe(code); expect(pages).toBe(1);
   } finally { owner.dispose(); coordinator.dispose(); server.client.dispose(); finishWatch(); }
 });

@@ -268,7 +268,9 @@ it('resolves file references within the admitted native workspace without follow
     const scope = await host.listWorkspaces(), target = { session_id: 'A', active_node: 'node-A' };
     for (const path of ['docs/モルガン 解説.md', './docs/モルガン 解説.md', join(root, 'docs/モルガン 解説.md')])
       expect(await host.workbench(scope, { target, request: { kind: 'resolve', path } })).toEqual({ path: 'docs/モルガン 解説.md' });
-    for (const path of [join(outside, 'secret'), '../secret', 'escape/secret', 'missing.md', 'docs', 'a\0b'])
+    await expect(host.workbench(scope, { target, request: { kind: 'resolve', path: join(outside, 'secret') } })).rejects.toMatchObject({ kind: 'outside_workspace' });
+    await expect(host.workbench(scope, { target, request: { kind: 'resolve', path: 'missing.md' } })).rejects.toMatchObject({ kind: 'source_missing' });
+    for (const path of ['../secret', 'escape/secret', 'docs', 'a\0b'])
       await expect(host.workbench(scope, { target, request: { kind: 'resolve', path } })).rejects.toThrow();
     await expect(host.workbench({ ...scope, authorityId: 'retired' }, { target, request: { kind: 'resolve', path: 'docs/モルガン 解説.md' } })).rejects.toThrow();
   } finally { await host.close(); }

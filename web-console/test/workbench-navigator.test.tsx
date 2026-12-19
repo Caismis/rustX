@@ -1,8 +1,11 @@
+import { WorkspaceHostError } from '../shared/workspaces/host';
+import { nativeTool } from './native-tool-cases';
+import { Tool } from '../src/app/agent/Tool';
 import { createRef } from 'react';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Workbench, type WorkbenchHandle } from '../src/app/components/Workbench';
-import { WorkbenchPreviewRetention } from '../src/app/workbench-previews';
+import { WorkbenchPreviewRetention, ToolFileLinks } from '../src/app/workbench-previews';
 import { PreviewContentCache } from '../src/client/preview-content';
 import { DockController } from '../src/presentation/dockkit/engine/controller';
 import { getPane } from '../src/presentation/dockkit/engine/tree';
@@ -92,4 +95,111 @@ it('enforces the file-tab budget for a floated Files page while allowing file re
   expect(state.tabs[first.id]).toBeUndefined();
   expect(state.tabs[files.id]).toBe(files);
   expect(Object.values(state.tabs).filter(tab => tab.kind === 'file')).toHaveLength(PREVIEW_POLICY.tabsPerSession);
+});
+
+it('opens unresolved references immediately and isolates a failed retry from a later selection', async () => {
+  const { ui, ref } = await fixture();
+  const ordinary = server.workspaceHost.workbench!;
+  let release!: () => void, attempts = 0;
+  server.workspaceHost.workbench = async (scope, call, signal) => {
+    if (call.request.kind === 'resolve' && call.request.path === 'missing.txt') {
+      if (++attempts === 1) throw new WorkspaceHostError('private path diagnostic', 'source_missing');
+      await new Promise<void>(resolve => { release = resolve; });
+    }
+    return ordinary(scope, call, signal);
+  };
+  await act(async () => { await ref.current!.openFile('missing.txt'); });
+  const failed = ui.container.querySelector<HTMLElement>('[data-workbench-file="missing.txt"]')!;
+  expect(within(failed).getByRole('alert').textContent).toContain('The authorized source file is missing.');
+  fireEvent.click(within(failed).getByRole('button', { name: 'Retry preview' }));
+  expect(ui.getAllByRole('tab')).toHaveLength(1);
+  expect(ui.queryByRole('alert')).toBeNull();
+  await act(async () => { await ref.current!.openFile('later.txt'); release(); });
+  await ui.findByText('Contents of later.txt');
+  expect(ui.getAllByRole('tab')).toHaveLength(1);
+  expect(ui.queryByText('Contents of missing.txt')).toBeNull();
+});
+
+it.each(['read', 'write', 'edit'])('keeps external %s clicks bound to the recorded occurrence and excludes ordinary links', async name => {
+  const { ui, ref } = await fixture();
+  const path = '/external/report.txt';
+  const tool = nativeTool('tool-' + name, name, { path, offset: 2 }, []);
+  const ordinary = server.workspaceHost.workbench!;
+  server.workspaceHost.workbench = async (scope, call, signal) => {
+    if (call.request.kind === 'resolve' && call.request.path === path) throw new WorkspaceHostError('outside', 'outside_workspace');
+    return ordinary(scope, call, signal);
+  };
+  const reads: unknown[] = [];
+  server.handlers.set('fs/readToolFile', request => {
+    if (request.method !== 'fs/readToolFile') throw Error('unexpected request');
+    reads.push(request.params);
+    const text = 'first\nExternal content';
+    const start = Number(request.params.offset), end = start === 0 ? 6 : text.length;
+    return { type: 'file_chunk', chunk: { offset: String(start), nextOffset: start === 0 ? '6' : null,
+      dataBase64: btoa(text.slice(start, end)), metadata: { size: String(text.length), revision: 'v1', identity: 'recorded', isFile: true, isDirectory: false, isSymlink: false } } };
+  });
+  await act(async () => { await ref.current!.openFile(path); });
+  expect(ui.getByRole('alert')).toBeTruthy();
+  expect(reads).toHaveLength(0);
+  const card = render(<ToolFileLinks.Provider value={(file, tool) => { void ref.current!.openFile(file.path, file.line, tool); }}><Tool tool={tool}/></ToolFileLinks.Provider>);
+  fireEvent.click(within(card.container).getByTitle(path));
+  await ui.findByText('External content');
+  expect(reads).toEqual([
+    { target: server.client.getSnapshot().views.A.target, occurrence: tool.occurrence, path, offset: '0', maxBytes: 65536 },
+    { target: server.client.getSnapshot().views.A.target, occurrence: tool.occurrence, path, offset: '6', maxBytes: 65536, expectedRevision: 'v1' },
+  ]);
+  expect(ui.queryByRole('button', { name: 'Open file location' })).toBeNull();
+  expect(JSON.stringify(localStorage)).not.toContain(path);
+});
+
+it('stops at the requested external text window and rejects a version change between chunks', async () => {
+  const { retained } = await fixture();
+  const source = { occurrence: nativeTool('tool-read', 'read', {}, []).occurrence, agent_id: 'child' };
+  const offsets: string[] = [];
+  server.handlers.set('fs/readToolFile', request => {
+    if (request.method !== 'fs/readToolFile') throw Error('unexpected request');
+    const { offset, agent_id } = request.params;
+    expect(agent_id).toBe('child');
+    offsets.push(offset);
+    return { type: 'file_chunk', chunk: { offset, nextOffset: offset === '0' ? '6' : null,
+      dataBase64: btoa(offset === '0' ? 'one\n2\n' : 'three'),
+      metadata: { size: '11', revision: offset === '0' ? 'v1' : 'v2', identity: 'same', isFile: true, isDirectory: false, isSymlink: false } } };
+  });
+  const read = retained.readToolFile!, signal = new AbortController().signal;
+  const page = await read(source, '/external/file.txt', { kind: 'text', offset: 2, limit: 1 }, signal);
+  expect(new TextDecoder().decode(page.data)).toBe('2');
+  expect(page).toMatchObject({ lines: 1, offset: 2, eof: false, version: 'v1' });
+  expect(offsets).toEqual(['0']);
+  await expect(read(source, '/external/file.txt', { kind: 'bytes' }, signal)).rejects.toThrow('source_changed');
+  expect(offsets).toEqual(['0', '0', '6']);
+});
+
+it('resolves absolute links to an existing workspace tab at capacity', async () => {
+  const { ui, ref } = await fixture();
+  const ordinary = server.workspaceHost.workbench!;
+  server.workspaceHost.workbench = async (scope, call, signal) => call.request.kind === 'resolve'
+    ? { path: call.request.path.replace(/^\/project\//, '') } : ordinary(scope, call, signal);
+  for (let i = 0; i < PREVIEW_POLICY.tabsPerSession; i++) await act(async () => { await ref.current!.openFile(i + '.txt'); });
+  await act(async () => { await ref.current!.openFile('/project/0.txt'); });
+  expect(ui.queryByRole('alert')).toBeNull();
+  expect(ui.getByRole('tab', { selected: true }).textContent).toContain('0.txt');
+  expect(ui.getAllByRole('tab')).toHaveLength(PREVIEW_POLICY.tabsPerSession);
+});
+
+it('keeps a pending tab selected again before its path resolves', async () => {
+  const { ui, ref } = await fixture();
+  const ordinary = server.workspaceHost.workbench!;
+  await act(async () => { await ref.current!.openFile('a.txt'); });
+  let release!: () => void;
+  server.workspaceHost.workbench = async (scope, call, signal) => {
+    if (call.request.kind === 'resolve') await new Promise<void>(resolve => { release = resolve; });
+    return ordinary(scope, call, signal);
+  };
+  let pending!: Promise<boolean>;
+  await act(async () => { pending = ref.current!.openFile('b.txt'); });
+  for (const index of [0, 1]) { const tab = ui.getAllByRole('tab')[index]; fireEvent.pointerDown(tab, { button: 0 }); fireEvent.click(tab); }
+  expect(ui.getByRole('tab', { selected: true }).textContent).toContain('b.txt');
+  await act(async () => { release(); await pending; });
+  expect(ui.getByRole('tab', { selected: true }).textContent).toContain('b.txt');
+  expect(ui.getByText('Contents of b.txt')).toBeTruthy();
 });

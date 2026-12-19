@@ -253,3 +253,23 @@ it('eviction closes the observation once and a return waits for its actual retir
   retired.resolve(); await successor.promise; owner.dispose();
   expect(observations).toBe(2); expect(pages).toBe(1);
 });
+
+it('automatic paging never evicts the text still being read', async () => {
+  const f = fixture(); f.owner.activate(); f.owner.ensure('pages');
+  for (let index = 0; index < 3; index++) {
+    if (index) f.owner.more(true);
+    await f.waitCall(() => f.pages.length === index + 1);
+    f.pages[index].result.resolve({ offset: 5000 * index + 1, text: Array(5000).fill('line').join('\n'), lines: 5000, version: 'v1', eof: false });
+    await until(f.owner, () => !f.owner.getSnapshot().loading);
+  }
+  f.owner.more(true);
+  expect(f.owner.getSnapshot().page).toMatchObject({ offset: 1, lines: 15000 });
+  expect(f.owner.getSnapshot().loading).toBe(false);
+  f.owner.more();
+  await f.waitCall(() => f.pages.length === 4);
+  expect(f.pages[3].offset).toBe(15001);
+  f.page(3, 'last');
+  await until(f.owner, () => !f.owner.getSnapshot().loading);
+  expect(f.owner.getSnapshot().page?.offset).toBe(15001);
+  f.owner.dispose();
+});

@@ -4,7 +4,7 @@ import { OfficeDocuments } from './documents/operation.ts';
 import { observeTerminalOwnership } from './terminal-ownership.ts';
 import { WorkspaceTerminals, WorkspaceDirectories, withWorkspacePath, type WorkspaceRoot } from './workbench.ts';
 import { OfficeSettlementError } from './documents/office-cgroup.ts';
-import { readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSync } from 'node:fs';
+import { closeSync, readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { writeWorkspaceSettings, type SettingsUpload } from '../shared/workspaces/settings-upload.ts';
@@ -23,7 +23,7 @@ import type { DocumentRequest, DocumentResult } from '../shared/documents.ts';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FilePreviewOperation } from '../shared/file-preview.ts';
 import { observeFile } from './file-observation.ts';
 import { sameSessionFile } from '../shared/session-file-identity.ts';
-import { readWorkspacePreview, openWorkspaceBytePreview } from './workspace-preview.ts';
+import { readWorkspacePreview, openWorkspaceBytePreview, openPreviewPath } from './workspace-preview.ts';
 import { observeNativeDelivery } from './native-file-observation.ts';
 import { workspaceRequest, type ClientWorkspace } from './workspace-picker.ts';
 import type { ClientBrowseInfo, ClientDirectory } from '../shared/workspaces/host.ts';
@@ -509,7 +509,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     if (!target || typeof target !== 'object' || Array.isArray(target) || !call.request) throw new Error('Invalid workbench target');
     const keys = 'workspace_id' in target ? ['workspace_id'] : ['session_id', 'active_node'];
     if (Object.keys(target).length !== keys.length || !Object.entries(target).every(([key, value]) => keys.includes(key) && typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value))) throw new Error('Invalid workbench target');
-    if ('session_id' in target && (this.config.nativeFilesystem !== 'shared' || !this.config.transportToken)) throw new Error('Native filesystem mapping unavailable on this Product Host');
+    if ('session_id' in target && (this.config.nativeFilesystem !== 'shared' || !this.config.transportToken)) throw new WorkspaceHostError('Native filesystem mapping unavailable on this Product Host', 'mapping_unavailable');
     const read = () => this.resolveWorkbenchRoot(scope, target, signal);
     const check = (cwd: string) => {
       this.mutationScope(scope); signal?.throwIfAborted();
@@ -531,11 +531,12 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       const input = request.path;
       if (typeof input !== 'string' || !input || input.length > 4096 || /[\u0000-\u001f\u007f]/.test(input)) throw new Error('Invalid file reference');
       const path = relative(root, resolve(root, input));
-      if (!path || path === '..' || path.startsWith('../') || isAbsolute(path)) throw new Error('File reference is outside this workspace');
-      return withWorkspacePath(authorized, path, false, fd => {
-        if (!fstatSync(fd).isFile()) throw new Error('Not a regular file');
+      if (!path || path === '..' || path.startsWith('../') || isAbsolute(path)) throw new WorkspaceHostError('File reference is outside this workspace', 'outside_workspace');
+      const fd = openPreviewPath(authorized, path);
+      try {
+        if (!fstatSync(fd).isFile()) throw new WorkspaceHostError('Not a regular file', 'source_unavailable');
         return { path };
-      });
+      } finally { closeSync(fd); }
     }
     if (request.kind === 'office') {
       const path = request.path, extension = path.split('.').at(-1)?.toLowerCase();

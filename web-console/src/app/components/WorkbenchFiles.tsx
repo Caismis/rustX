@@ -23,12 +23,12 @@ import { useTranslation } from '../../locale/react';
 import { FileTypeIcon } from '../../presentation/primitives/FileTypeIcon';
 import { PathLabel } from '../../presentation/primitives/PathLabel';
 import { languageForPath } from '../../presentation/primitives/file-language';
-import { CodeBlock } from '../../presentation/markdown/CodeBlock';
+import { SourcePreview, nearEnd } from '../../presentation/right-panel/SourcePreview';
 import { Menu } from '../../presentation/primitives/Menu';
 import { IconFolderClose16, IconFolderOpenOutline16, IconRefreshOutline16, IconWrapLinesOutline16, IconCodeOutline16, IconChevronDownOutline14, IconSearchOutline16, IconCloseOutline16 } from '../../presentation/primitives/icons';
 import { workbenchFilesCss } from '../../presentation/right-panel/workbenchFilesCss';
 import type { DesktopApplication } from '../../../shared/workspaces/desktop';
-export type WorkbenchCall = ((request: WorkbenchRequest, signal?: AbortSignal) => Promise<WorkbenchResult>) & { nativeStepPreview?: boolean; openPreview?: (path: string, signal: AbortSignal) => Promise<FilePreviewOperation>; observe?: (path: string, changed: () => void, signal: AbortSignal) => Promise<PreviewObservation> };
+export type WorkbenchCall = ((request: WorkbenchRequest, signal?: AbortSignal) => Promise<WorkbenchResult>) & { external?: boolean; nativeStepPreview?: boolean; openPreview?: (path: string, signal: AbortSignal) => Promise<FilePreviewOperation>; observe?: (path: string, changed: () => void, signal: AbortSignal) => Promise<PreviewObservation> };
 /** Logical tab state; only inert layout/view metadata is persisted. */
 export interface FileTabView { line?: number; focusRevision?: number; treeFocus?: string; expanded: Set<string>; levels: Map<string, WorkbenchResult & { continued?: boolean }>; cwd: string; revision: number; mode?: Viewer; document?: PreviewViewState; top: number; left: number; wrap: boolean; cache: PreviewContentCache; current(): boolean; preview?: { call: WorkbenchCall; path: string; owner: PreviewContentOwner; dispose(): void } }
 export const fileTabView = (cache = new PreviewContentCache(), current = () => true): FileTabView => ({ expanded: new Set(), levels: new Map(), cwd: '', revision: 0, top: 0, left: 0, wrap: true, cache, current });
@@ -240,13 +240,13 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
         if (result.offset !== offset || !Number.isSafeInteger(result.lines) || result.lines! < 0 || result.lines! > FILE_PREVIEW_LIMITS.pageLines || !result.eof && !result.lines || result.data.byteLength > FILE_PREVIEW_LIMITS.pageBytes) throw new Error('malformed');
         return { text: new TextDecoder('utf-8', { fatal: true }).decode(result.data), version: result.version, offset, lines: result.lines!, eof: result.eof };
       }, bytes: async (signal, mode) => {
-        if (mode === 'geometry') return readGeometrySource(signal => {
+        if (mode === 'geometry' && !call.external) return readGeometrySource(signal => {
           const open = view.preview!.call.openPreview; if (!open) throw new Error('Preview operation unavailable'); return open(path, signal);
         }, signal);
         const result = await read({ kind: 'preview', path, read: { kind: 'bytes' } }, signal);
         if (result.offset !== 0 || !result.eof || result.data.byteLength !== result.bytes || result.data.byteLength > FILE_PREVIEW_LIMITS.fileBytes) throw new Error('malformed');
         return result;
-      }, geometry: path.toLowerCase().endsWith('.stl') ? (signal, consumer) => readGeometrySource(signal => {
+      }, geometry: !call.external && path.toLowerCase().endsWith('.stl') ? (signal, consumer) => readGeometrySource(signal => {
         const open = view.preview!.call.openPreview; if (!open) throw new Error('Preview operation unavailable'); return open(path, signal);
       }, signal, consumer) : undefined, document: (_extension, signal) => read({ kind: 'office', path }, signal),
       probe: async signal => (await read({ kind: 'preview', path, read: { kind: 'bytes', range: { offset: 0, length: 1 } } }, signal)).version,
@@ -256,7 +256,7 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
   view.preview.call = call;
   const owner = view.preview.owner, value = useSyncExternalStore(owner.subscribe, owner.getSnapshot), error = value.error;
   const failure = error === undefined ? undefined : documentFailure(error);
-  const partialMarkdown = mode === 'markdown' && value.page && (value.page.offset > 1 || !value.page.eof);
+  const partialMarkdown = mode === 'markdown' && value.page && value.page.offset > 1;
   const loaded = value.text !== undefined || value.data !== undefined || value.source !== undefined;
   const converting = mode === 'office' && (value.mode === 'docx' || value.mode === 'pptx') && value.loading && !loaded;
   const reading = useViewScroll(view.top, view.left, (top, left) => { view.top = top; view.left = left; }, `${mode}:${loaded}:${value.loadedLines}`, value.page?.offset), scroll = reading.ref;
@@ -265,32 +265,29 @@ export function WorkspaceFile({ path, call, view, onOpen, visible = true, naviga
     if (mode === 'geometry' && !visible) return;
     view.cache.release(owner); owner.activate();
   }, [owner, view, mode, visible]);
-  useEffect(() => { if (mode === 'geometry' && !visible) return; if (mode === 'geometry') preloadGeometry(path, nativeStep ? 'glb' : undefined); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : mode === 'office' ? path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx' : loadsBytes(mode) ? 'bytes' : 'pages', Math.max(view.document?.textLoadedLines ?? 0, view.line ?? 0)); }, [owner, mode, path, nativeStep, visible]);
+  useEffect(() => { if (mode === 'geometry' && !visible) return; if (mode === 'geometry') preloadGeometry(path, nativeStep ? 'glb' : undefined); if (mode) owner.ensure(mode === 'geometry' ? 'geometry' : mode === 'office' ? path.toLowerCase().endsWith('.docx') ? 'docx' : 'pptx' : loadsBytes(mode) ? 'bytes' : 'pages', view.line ?? view.document?.textLoadedLines, view.line ? undefined : view.document?.textFirstLine); }, [owner, mode, path, nativeStep, visible]);
   useLayoutEffect(() => {
     const el = scroll.current;
-    if (!el || !value.page || view.line === undefined || view.line < value.page.offset || !['code', 'text'].includes(mode) || !value.page?.eof && value.loadedLines < view.line) return;
-    const row = mode === 'text' ? el.querySelector<HTMLElement>(`[data-textpreview-line="${view.line}"]`) : el.querySelectorAll<HTMLElement>('pre .line').item(view.line - value.page.offset);
+    if (!el || !value.page || view.line === undefined || view.line < value.page.offset || mode !== 'text' || !value.page?.eof && value.loadedLines < view.line) return;
+    const row = el.querySelector<HTMLElement>(`[data-textpreview-line="${view.line}"]`);
     if (!row) return;
     el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top;
     view.top = el.scrollTop; view.line = undefined;
+    if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) row.animate?.([{ backgroundColor: 'var(--accent)' }, { backgroundColor: 'transparent' }], 1600);
   }, [view, loaded, mode, value.loadedLines, value.text]);
-  useLayoutEffect(() => {
-    const node = scroll.current; if (!node || mode !== 'code') return;
-    const changed = () => reading.onPosition(node);
-    node.addEventListener('scroll', changed); return () => node.removeEventListener('scroll', changed);
-  }, [mode, loaded]);
-  useEffect(() => { if (value.text !== undefined) view.document = { ...view.document, textLoadedLines: value.loadedLines }; }, [view, value.text, value.loadedLines]);
+  useEffect(() => { if (value.text !== undefined) view.document = { ...view.document, textLoadedLines: value.loadedLines, textFirstLine: value.page?.offset }; }, [view, value.text, value.loadedLines]);
   const [lifetime] = useState(() => new AbortController());
   useEffect(() => () => lifetime.abort(), [lifetime]);
   const bytes = value.data ?? new Uint8Array();
   const fullPath = view.cwd ? `${view.cwd.replace(/\/$/, '')}/${path}` : path;
+  const loadNext = value.page && !value.page.eof && !value.loading && !failure ? () => owner.more(true) : undefined;
   const more = value.page && !value.page.eof && <Button variant="ghost" disabled={value.loading} onClick={() => owner.more()}>{tx(value.loading ? 'artifacts:document.loading' : 'artifacts:artifact-preview.load-more')}</Button>;
-  return <PreviewFrame path={fullPath} data-workbench-file={path} navigator={navigator} tools={<><ViewerMenu choices={viewersForPath(path)} mode={mode} select={next => { view.mode = next; setMode(next); }}/><button hidden={mode !== 'text' && mode !== 'code'} type="button" className={workbenchFilesCss.tool} aria-label={tx('artifacts:artifact-preview.wrap-lines')} aria-pressed={wrap} title={tx('artifacts:artifact-preview.wrap-lines')} onClick={() => { view.wrap = !wrap; setWrap(!wrap); }}><IconWrapLinesOutline16/></button><Reload reload={() => owner.refresh()}/><OpenFileApp call={call} path={path} directory={false}/>{tools}</>}>
-    {failure !== undefined && <div className={workbenchFilesCss.noteCls} role="alert"><p>{tx(`artifacts:document.${failure}`)}</p>{!['source_missing','source_unavailable','authorization_revoked','obsolete'].includes(failure) && !(failure === 'too_large' && value.text === undefined) && <Button variant="ghost" onClick={() => owner.retry()}>{tx('artifacts:artifact-preview.retry-preview')}</Button>}</div>}
+  return <PreviewFrame path={fullPath} data-workbench-file={path} navigator={navigator} tools={<><ViewerMenu choices={viewersForPath(path)} mode={mode} select={next => { view.mode = next; setMode(next); }}/><button hidden={mode !== 'text' && mode !== 'code'} type="button" className={workbenchFilesCss.tool} aria-label={tx('artifacts:artifact-preview.wrap-lines')} aria-pressed={wrap} title={tx('artifacts:artifact-preview.wrap-lines')} onClick={() => { view.wrap = !wrap; setWrap(!wrap); }}><IconWrapLinesOutline16/></button><Reload reload={() => owner.refresh()}/>{!call.external && <OpenFileApp call={call} path={path} directory={false}/>}{tools}</>}>
+    {failure !== undefined && <div className={workbenchFilesCss.noteCls} role="alert"><p>{tx(`artifacts:document.${failure}`)}</p>{failure !== 'obsolete' && !(failure === 'too_large' && value.text === undefined) && <Button variant="ghost" onClick={() => owner.retry()}>{tx('artifacts:artifact-preview.retry-preview')}</Button>}</div>}
     {mode !== 'geometry' && !owner.automaticRefresh && <p className={workbenchFilesCss.noteCls} role="note">{tx('artifacts:document.manual-refresh')}</p>}
     {value.page && value.page.offset > 1 && <Button variant="ghost" disabled={value.loading} onClick={() => owner.previous()}>{tx('artifacts:artifact-preview.previous')}</Button>}
     {value.text === '' && value.page?.eof && <p className={workbenchFilesCss.noteCls}>{tx('artifacts:document.empty')}</p>}
-    {!mode ? <p className={workbenchFilesCss.noteCls}>{tx('artifacts:artifact-preview.this-artifact-has-no-supported-inline-viewer')}</p> : !loaded && !converting ? error === undefined && <LoadingIndicator label={mode === 'geometry' && value.loading ? <GeometryLoading stage="reading"/> : tx('artifacts:workbench.loading')}/> : !partialMarkdown && mode !== 'text' && mode !== 'code' ? <div ref={scroll} className={workbenchFilesCss.document} onScroll={reading.onScroll}><DocumentBody pending={converting} key={mode === 'office' ? value.revision : mode} visible={visible} call={call} onOpen={onOpen} mode={mode} text={value.text ?? ''} bytes={bytes} path={path} view={view} signal={lifetime.signal} retry={() => owner.retry()}/>{more}</div> : mode === 'code' ? <div className={workbenchFilesCss.renderer} data-wrap={wrap}><CodeBlock className={workbenchFilesCss.code} contentRef={scroll} code={value.text ?? ''} lang={languageForPath(path)} lineNumbers firstLine={value.page?.offset} copyLabel={tx('common:search-block.copy')} copiedLabel={tx('common:search-block.copied')} toolbarLabel={tx('artifacts:workbench.code')}/>{more}</div> : <div ref={scroll} className={workbenchFilesCss.plainText} data-wrap={wrap} onScroll={reading.onScroll}><TextLines text={value.text ?? ''} firstLine={value.page?.offset}/>{more}</div>}
+    {!mode ? <p className={workbenchFilesCss.noteCls}>{tx('artifacts:artifact-preview.this-artifact-has-no-supported-inline-viewer')}</p> : !loaded && !converting ? error === undefined && <LoadingIndicator label={mode === 'geometry' && value.loading ? <GeometryLoading stage="reading"/> : tx('artifacts:workbench.loading')}/> : !partialMarkdown && mode !== 'text' && mode !== 'code' ? <div ref={scroll} className={workbenchFilesCss.document} onScroll={event => { reading.onScroll(event); if (nearEnd(event.currentTarget)) loadNext?.(); }}><DocumentBody streaming={Boolean(more)} pending={converting} key={mode === 'office' ? value.revision : mode} visible={visible} call={call} onOpen={onOpen} mode={mode} text={value.text ?? ''} bytes={bytes} path={path} view={view} signal={lifetime.signal} retry={() => owner.retry()}/>{more}</div> : mode === 'code' ? <><SourcePreview text={value.text ?? ''} language={languageForPath(path)} firstLine={value.page?.offset} wrap={wrap} top={view.top} left={view.left} onPosition={(top, left) => { view.top = top; view.left = left; }} line={view.line} onReveal={() => { view.line = undefined; }} onMore={loadNext}/>{more}</> : <div ref={scroll} className={workbenchFilesCss.plainText} data-wrap={wrap} onScroll={event => { reading.onScroll(event); if (nearEnd(event.currentTarget)) loadNext?.(); }}><TextLines text={value.text ?? ''} firstLine={value.page?.offset}/>{more}</div>}
   </PreviewFrame>;
 }
 export function OpenFileApp({ call, path, directory }: { call: WorkbenchCall; path: string; directory: boolean }) {

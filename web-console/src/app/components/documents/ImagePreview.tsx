@@ -6,6 +6,12 @@ import type { PreviewViewStateProps } from '../../../presentation/right-panel/pr
 import { bindImagePan } from './image-pan';
 import { LoadingIndicator } from '../../../presentation/primitives/LoadingIndicator';
 import { useViewScroll } from '../../../presentation/right-panel/use-view-scroll';
+import { decodeText, encodeText } from '../workbench-documents/bytes';
+
+// Keep authored SVG in the browser's isolated image decoder, outside the app DOM and origin.
+export function svgImageUrl(bytes: Uint8Array<ArrayBuffer>) {
+  return `data:image/svg+xml;base64,${encodeText(decodeText(bytes))}`;
+}
 export function ImagePreview({ url, name, signal, decodeError, viewState, onViewStateChange }: PreviewViewStateProps & { url: string; name: string; signal: AbortSignal; decodeError: () => void }) {
   const image = useRef<HTMLImageElement>(null);
   useEffect(() => image.current ? bindImagePan(image.current) : undefined, [url]);

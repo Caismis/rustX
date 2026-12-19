@@ -16,16 +16,17 @@ import { presentRow } from '../../bindings/present';
 import { recordedToolDetails, todoDetails } from '../../bindings/recorded-tool-details';
 import { IconChecklistOutline14 } from '../../presentation/primitives/icons';
 import { ToolCard } from '../../presentation/agent/ToolCard';
+import { ToolFileLinks } from '../workbench-previews';
 import { FileLinks } from '../../presentation/markdown/FileLinks';
 import { ToolArtifacts } from '../components/Artifact';
 import { DomainActivity, domainActivity } from './DomainActivity';
 
 /** Shared presentation receives only the native facts needed by a card. */
-export function ToolPresentation({ tool, inspect, disclosure, onExpand, placeholder, panelId, titleOverride, sourceName, icon }: {
-  tool: CardTool; inspect?: () => Promise<void>; disclosure?: { open: boolean; toggle: () => void };
+export function ToolPresentation({ tool, occurrence, childSequence, inspect, disclosure, onExpand, placeholder, panelId, titleOverride, sourceName, icon }: {
+  tool: CardTool; childSequence?: number; occurrence?: import('../../../../protocol/app-server/v101').RuntimeClientToolOccurrence; inspect?: () => Promise<void>; disclosure?: { open: boolean; toggle: () => void };
   onExpand?: () => void; placeholder?: ReactNode; panelId: string; titleOverride?: string; sourceName?: string; icon?: ReactNode;
 }) {
-  const tx = useTranslation(), openFile = useContext(FileLinks);
+  const tx = useTranslation(), openFile = useContext(FileLinks), openToolFile = useContext(ToolFileLinks);
   const panels = useQuestionPanels(), agent = useContext(AgentConversationContext);
   const catalog = useContext(McpTools);
   const goal = goalActivityLabel(tx, tool);
@@ -64,9 +65,10 @@ export function ToolPresentation({ tool, inspect, disclosure, onExpand, placehol
   const imageName = readImageName(view.path);
   const title = readImage ? tx('tools:tool-card.read-image') : tool.tool_id === 'tool-todo-write' ? tx('tools:todo.title') : titleOverride ?? view.title;
   const fileTool = view.variant === 'image' || view.variant === 'read' || view.variant === 'write' || view.variant === 'edit';
-  const openPath = fileTool && openFile && view.path && !['failure', 'cancelled', 'uncertain'].includes(view.state)
-    ? () => openFile(view.filePathLine !== undefined ? { path: view.path!, line: view.filePathLine } : { path: view.path! })
-    : undefined;
+  const file = fileTool && view.path && !['failure', 'cancelled', 'uncertain'].includes(view.state)
+    ? { path: view.path, line: view.filePathLine } : undefined;
+  const openPath = file && (occurrence && openToolFile ? () => openToolFile(file, { occurrence, child_sequence: childSequence, agent_id: agent?.agent_id })
+    : openFile && (() => openFile(file)));
   const summary = readImage && view.path === view.summary ? imageName ?? view.summary : view.summary;
   return <ToolCard disclosure={disclosure}
     onExpand={onExpand} onOpenPath={openPath}

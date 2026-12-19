@@ -110,7 +110,7 @@ export function readSidebarLayout(sessionId: string): SurfaceState | undefined {
 export function writeSidebarLayout(sessionId: string, surface: SurfaceState): void {
   if (typeof localStorage === 'undefined') return
   let layout=surface.layout;
-  for (const tab of Object.values(layout.tabs)) if (tab.kind==='changes') layout=applyOp(layout,{type:'closeTab',tabId:tab.id}).state;
+  for (const tab of Object.values(layout.tabs)) if (tab.kind==='changes' || tab.kind === 'file' && tab.contentId.startsWith('reference:')) layout=applyOp(layout,{type:'closeTab',tabId:tab.id}).state;
   const saved = { bySession: { [sessionId]: { layout, minted: surface.minted } } }
   try { localStorage.setItem(`${sidebarPersistence}.${sessionId}`, JSON.stringify(saved)) }
   catch (error) { console.error('Sidebar layout persistence failed:', error) }

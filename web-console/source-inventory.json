@@ -1008,6 +1008,7 @@
         "../../../shared/workspaces/workbench",
         "../../client/preview-policy",
         "../../client/session-files",
+        "../../components/ui/button",
         "../../locale/react",
         "../../presentation/dockkit/components/DockSurface",
         "../../presentation/dockkit/components/dockkitCss",
@@ -1016,10 +1017,12 @@
         "../../presentation/dockkit/engine/controller",
         "../../presentation/dockkit/engine/tree",
         "../../presentation/primitives/FileTypeIcon",
+        "../../presentation/primitives/LoadingIndicator",
         "../../presentation/primitives/Menu",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/icons",
         "../../presentation/primitives/keyboard-composition",
+        "../../presentation/right-panel/PreviewFrame",
         "../../presentation/right-panel/sidebarRightFlash.module.css",
         "../../presentation/right-panel/workbenchCss",
         "../changes-review",
@@ -1029,6 +1032,7 @@
         "./WorkbenchIcons",
         "./WorkbenchNavigator",
         "./WorkbenchTerminal",
+        "./documents/errors",
         "./workbench-documents/definitions",
         "./workbench-persistence",
         "react"
@@ -1037,7 +1041,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "a6bad04b781ab928faa20aa63cbec0aa42486a8acf61c1417555dfe8ab83e22e",
+      "local_sha256": "fe1f93005bea19a0986298158668680d6a34a457a5893b076d9b64d7c6f00319",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -1101,7 +1105,6 @@
         "../../client/geometry-source",
         "../../client/preview-content",
         "../../locale/react",
-        "../../presentation/markdown/CodeBlock",
         "../../presentation/primitives/FileTypeIcon",
         "../../presentation/primitives/LoadingIndicator",
         "../../presentation/primitives/Menu",
@@ -1109,6 +1112,7 @@
         "../../presentation/primitives/file-language",
         "../../presentation/primitives/icons",
         "../../presentation/right-panel/PreviewFrame",
+        "../../presentation/right-panel/SourcePreview",
         "../../presentation/right-panel/TextLines",
         "../../presentation/right-panel/preview-view-state",
         "../../presentation/right-panel/use-view-scroll",
@@ -1143,7 +1147,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "95709fca37c04a83b9e13ba96c95dee417538dcc0ae106573d2faa740b5477cf"
+      "local_sha256": "57e84e6ec928ce12faeb9e1bad00d28a38f75f33ff605e757a6cf39b6fe4092e"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -1281,6 +1285,7 @@
         "../../../presentation/primitives/LoadingIndicator",
         "../../../presentation/right-panel/preview-view-state",
         "../../../presentation/right-panel/use-view-scroll",
+        "../workbench-documents/bytes",
         "../workbench-documents/zoom/ZoomViewport",
         "./image-pan",
         "react"
@@ -1289,7 +1294,7 @@
         "Cordis slots/store and resource addresses",
         "SVG/ICO decoding and broader filesystem authority"
       ],
-      "local_sha256": "787bc16c437be02dd8dee9eef3e509d790c166c7e0f62246b025d5b7b9672393"
+      "local_sha256": "165241d71b53a82b295fd16753761740fc9df063c2dc064c9aa08a36f0bd7773"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/pdf/pdf.tsx",
@@ -1369,7 +1374,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "79f2d8b62fc7f0ecc37151b0427e39b1334e194885536bce96ffa0f0d7b7fc82"
+      "local_sha256": "b6c96ad94dad17d3c326e29542079e11500fcb5de5124a0425e7f322f43e8930"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -1752,7 +1757,7 @@
         "../../presentation/dockkit/engine/operations",
         "../../presentation/dockkit/engine/sequence"
       ],
-      "local_sha256": "51ba1a10ea599aa6ec16da77aed5e006217a51113b24716c8fd98dc2e73dd07e"
+      "local_sha256": "f4561049472a5cbb846d448650a5ebed5bf63989f6f249aaaea57954db0d4518"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -3183,7 +3188,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "dfec4e93fafdbd7f6fe3c608476582393588d9a9eaf55bf056b5acdebf3b0584"
+      "local_sha256": "59d150a24d798e7486cbe14b2ec6afe5c010a80c924e3091259cf72ec146e8ed"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
