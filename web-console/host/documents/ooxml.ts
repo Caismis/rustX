@@ -1,6 +1,6 @@
 import { SaxesParser, type SaxesTagNS } from 'saxes';
 import { posix } from 'node:path';
-import { admitOoxml } from './archive.ts';
+import { admitOoxml, embeddedWorkbook } from './archive.ts';
 
 function fail(code = 'malformed'): never { throw new Error(code); }
 const attribute = (tag: SaxesTagNS, local: string) => {
@@ -8,15 +8,14 @@ const attribute = (tag: SaxesTagNS, local: string) => {
   if (values.length > 1) fail('archive_rejected');
   return values[0]?.value;
 };
-function xml(bytes: Buffer | undefined, open: (tag: SaxesTagNS) => void, text = (_: string) => {}, close = (_: SaxesTagNS) => {}) {
+function xml(bytes: Buffer | undefined, open: (tag: SaxesTagNS) => void) {
   if (!bytes) return fail();
   const parser = new SaxesParser({ xmlns: true });
   let depth = 0, nodes = 0;
   parser.on('doctype', () => fail('archive_rejected'));
   parser.on('error', () => fail());
   parser.on('opentag', tag => { if (++depth > 64 || ++nodes > 1000000) fail('parser_limit'); open(tag); });
-  parser.on('text', text); parser.on('cdata', text);
-  parser.on('closetag', tag => { close(tag); depth--; });
+  parser.on('closetag', () => { depth--; });
   const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
   const source = new TextDecoder(encoding, { fatal: true }).decode(bytes);
   parser.write(source).close();
@@ -46,11 +45,19 @@ function relationships(files: Map<string, Buffer>, owner: string) {
 /** Parser-only worker entry: rejects active/external resource relationships for
  * Office document formats. No formula engine, scripts, filesystem or network IO. */
 export function inspectOoxml(bytes: Uint8Array, extension: 'docx' | 'pptx'): void {
-  const files = admitOoxml(bytes);
+  inspectPackage(bytes, extension, { entries: 0, expanded: 0 });
+}
+
+function inspectPackage(bytes: Uint8Array, extension: 'docx' | 'pptx' | 'xlsx', budget: { entries: number; expanded: number }) {
+  const files = admitOoxml(bytes, budget);
   const main = [...relationships(files, '').values()].filter(link => link.type.endsWith('/officeDocument'));
   if (main.length !== 1) fail();
   let root = '';
   for (const [path, data] of files) {
+    if (extension !== 'xlsx' && embeddedWorkbook.test(path)) {
+      inspectPackage(data, 'xlsx', budget);
+      continue;
+    }
     if (/vba|activex|embeddings|externallinks/i.test(path)) fail('archive_rejected');
     if (path === main[0].path || /\.(?:xml|rels)$/i.test(path)) xml(data, tag => {
       if (!root && path === main[0].path) root = tag.local;
@@ -60,5 +67,5 @@ export function inspectOoxml(bytes: Uint8Array, extension: 'docx' | 'pptx'): voi
       if (['Default', 'Override'].includes(tag.local) && /macroEnabled|vbaProject|activeX/i.test(attribute(tag, 'ContentType') ?? '')) fail('archive_rejected');
     });
   }
-  if (root !== ({ docx: 'document', pptx: 'presentation' } as const)[extension]) fail();
+  if (root !== ({ docx: 'document', pptx: 'presentation', xlsx: 'workbook' } as const)[extension]) fail();
 }

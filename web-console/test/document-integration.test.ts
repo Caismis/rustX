@@ -65,8 +65,8 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform)).each(['docx', 'pptx']
   conversion.real = true;
   const bytes = readFileSync(new URL(`./fixtures/documents/linked.${extension}`, import.meta.url));
   let reads = 0;
-  const result = await documents.deriveWorkspaceOffice(extension, async () => { reads++; return { data: Uint8Array.from(bytes) }; }, new AbortController().signal);
-  expect(reads).toBe(2);
+  const result = await documents.deriveWorkspaceOffice(extension, async () => { reads++; return { data: Uint8Array.from(bytes), version: 'v1' }; }, new AbortController().signal);
+  expect(reads).toBe(3);
   expect(result.preview.kind).toBe('pdf');
   if (result.preview.kind === 'pdf') expect(Buffer.from(result.preview.data).subarray(0, 5).toString()).toBe('%PDF-');
 }, process.platform === 'darwin' ? 70000 : 20000);
