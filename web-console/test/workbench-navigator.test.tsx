@@ -1,3 +1,4 @@
+import { PreviewDemand } from '../src/client/session-files';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError } from '../shared/workspaces/host';
 import { nativeTool } from './native-tool-cases';
@@ -228,6 +229,34 @@ it('assembles external Office blocks in file order when the final block arrives 
   server.reply(second);
   const result = await loading;
   expect(new TextDecoder().decode(result.data)).toBe(pdf);
+});
+
+it('keeps the Office reservation until both dispatched blocks settle after a failure', async () => {
+  const { retained } = await fixture();
+  const read = retained.toolFileReader!({ occurrence: nativeTool('tool-read', 'read', {}, []).occurrence }, '/outside.pptx');
+  const size = 704 * 1024;
+  const demand = new PreviewDemand(1, 1, 'capacity', () => false);
+  const signal = new AbortController().signal;
+  server.held.add('fs/readToolFile');
+  server.handlers.set('fs/readToolFile', () => ({ type: 'file_chunk', chunk: {
+    offset: '0', dataBase64: btoa('%PDF-' + 'a'.repeat(size - 5)), nextOffset: String(size),
+    metadata: { size: String(size * 4), revision: 'r1', identity: 'pdf', isFile: true, isDirectory: false, isSymlink: false },
+  } }));
+  const loading = demand.run(signal, () => read({ kind: 'office' }, signal));
+  const rejected = expect(loading).rejects.toThrow('source_changed');
+  server.reply(await server.waitFor('fs/readToolFile', 1));
+  const held = await server.waitFor('fs/readToolFile', 2);
+  const failed = await server.waitFor('fs/readToolFile', 3);
+  const next = vi.fn(async () => {});
+  const retry = demand.run(signal, next);
+  server.socket.deliver({ jsonrpc: '2.0', id: failed.id, error: { code: -32000, message: 'changed', data: { kind: 'session_file_read', reason: 'replaced' } } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(next).not.toHaveBeenCalled();
+  server.socket.deliver({ jsonrpc: '2.0', id: held.id, error: { code: -32000, message: 'missing', data: { kind: 'environment_resource_not_found' } } });
+  await rejected;
+  await retry;
+  expect(next).toHaveBeenCalledOnce();
+  expect(server.requests.filter(row => row.request.method === 'fs/readToolFile')).toHaveLength(3);
 });
 
 it('stops at the requested external text window and rejects a version change between chunks', async () => {

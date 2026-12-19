@@ -89,8 +89,13 @@ async function readToolFile(request: ConnectionRequest, file: ToolFile, read: To
       }
     };
     if (next < bytes) {
-      try { await Promise.all([fill(), fill()]); }
-      finally { next = bytes; }
+      const readers = [fill(), fill()];
+      try { await Promise.all(readers); }
+      catch (error) {
+        next = bytes;
+        await Promise.allSettled(readers);
+        throw error;
+      }
     }
     return { data: pdf, version, bytes, offset: 0, eof: true };
   }

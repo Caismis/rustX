@@ -1,3 +1,4 @@
+import { nativeTool } from './native-tool-cases';
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MethodResult, Request1 } from '../../protocol/app-server/v101';
@@ -354,4 +355,33 @@ it('a missing finite Agent input receipt expires as unknown delivery without rep
  expect(s.client.getSnapshot().views.A.snapshot).toBe(before);
  expect(s.requests.filter(row=>row.request.method==='agent/sendMessage')).toHaveLength(1);
  expect(s.requests.some(row=>row.request.method==='agent/interrupt')).toBe(false);
+});
+
+it('keeps the session usable during slow Office conversion and after its local timeout', async () => {
+  const s = await connected();
+  s.held.add('fs/readToolFile');
+  vi.useFakeTimers();
+  const target = s.client.target('A');
+  const request = () => s.client.request({ method: 'fs/readToolFile', params: {
+    target, occurrence: nativeTool('tool-read', 'read', {}, []).occurrence,
+    path: '/outside.docx', officePdf: true, offset: '0', maxBytes: 720896,
+  } }, 'file_chunk');
+  const checkSession = async () => {
+    await expect(s.client.request({ method: 'session/read', params: { session_id: 'A' } }, 'session')).resolves.toMatchObject({ type: 'session' });
+  };
+  const reply = { type: 'file_chunk' as const, chunk: { offset: '0', dataBase64: btoa('%PDF-'),
+    metadata: { size: '5', revision: 'r1', identity: 'pdf', isFile: true, isDirectory: false, isSymlink: false } } };
+  s.handlers.set('fs/readToolFile', () => reply);
+  const slow = request();
+  const first = await s.waitFor('fs/readToolFile', 1);
+  await vi.advanceTimersByTimeAsync(55_000);
+  await checkSession();
+  s.reply(first);
+  await expect(slow).resolves.toMatchObject(reply);
+  const timeout = expect(request()).rejects.toThrow('converter_timeout');
+  const late = await s.waitFor('fs/readToolFile', 2);
+  await vi.advanceTimersByTimeAsync(65_000);
+  await timeout;
+  s.reply(late);
+  await checkSession();
 });
