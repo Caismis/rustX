@@ -7749,6 +7749,8 @@ os._exit(os.waitstatus_to_exitcode(status))
         );
         drop(command);
         driver.close().await;
+        let mut byte = [0];
+        assert_eq!(peer.try_read(&mut byte).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         let rejected = local_exec_command(&executable, &fixture, session.as_str(), &workspace)
             .output()
             .await
@@ -7760,12 +7762,19 @@ os._exit(os.waitstatus_to_exitcode(status))
             "{}",
             String::from_utf8_lossy(&rejected.stderr)
         );
-        let mut byte = [0];
-        assert_eq!(peer.try_read(&mut byte).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let runtime = fixture.root.path().join("runtime");
+        let machine =
+            rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+        assert_eq!(
+            rustx_execution_server::RecoveryFence::require_session_settled(&runtime, &machine)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         drop(resume);
         assert_eq!(peer.read(&mut byte).await.unwrap(), 0, "original namespace closed the descendant's writer");
 
-        let pending = fixture.root.path().join("runtime/execution-pending");
+        let pending = runtime.join("execution-pending");
         wait_for_local_execution_receipt(&pending).await;
         let mut replacement =
             local_exec_command(&executable, &fixture, session.as_str(), &workspace)
