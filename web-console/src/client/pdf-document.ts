@@ -48,6 +48,42 @@ export class PdfCanvasBudget {
   dispose() { this.retired = true; this.clear(); }
 }
 let workers = 0;
+function startWorker() {
+  if (workers >= limits.workers) throw new Error('capacity');
+  try {
+    const worker = new Worker(workerUrl, { type: 'module' });
+    workers++;
+    return worker;
+  } catch { throw new Error('worker_failure'); }
+}
+
+export interface PreparedPdfWorker {
+  take(): Worker | undefined;
+  dispose(): void;
+}
+
+export function preparePdfWorker(): PreparedPdfWorker | undefined {
+  let pending: Worker | undefined;
+  const dispose = () => {
+    if (!pending) return;
+    pending.terminate();
+    pending = undefined;
+    workers--;
+  };
+  try {
+    pending = startWorker();
+    pending.onerror = pending.onmessageerror = dispose;
+  } catch { return undefined; }
+  return {
+    take() {
+      const worker = pending;
+      pending = undefined;
+      return worker;
+    },
+    dispose,
+  };
+}
+
 /** One explicit native worker, one serialized page render, no global workerPort. */
 export class PdfDocumentOwner {
   private canvases = new PdfCanvasBudget();
@@ -92,12 +128,9 @@ export class PdfDocumentOwner {
     held.container.replaceChildren();
     this.presentations.delete(canvas);
   }
-  constructor(bytes: Uint8Array<ArrayBuffer>, private readonly failed: (code: string) => void, maxBytes = FILE_PREVIEW_LIMITS.pdfBytes) {
+  constructor(bytes: Uint8Array<ArrayBuffer>, private readonly failed: (code: string) => void, maxBytes = FILE_PREVIEW_LIMITS.pdfBytes, prepared?: PreparedPdfWorker) {
     if (bytes.length > maxBytes) throw new Error('too_large');
-    if (workers >= limits.workers) throw new Error('capacity');
-    try { this.worker = new Worker(workerUrl, { type: 'module' }); }
-    catch { throw new Error('worker_failure'); }
-    workers++;
+    this.worker = prepared?.take() ?? startWorker();
     const workerFailed = (event: Event) => { event.preventDefault(); if (!this.retired) { failed('worker_failure'); this.dispose(); } };
     this.worker.onerror = workerFailed;
     this.worker.onmessageerror = workerFailed;

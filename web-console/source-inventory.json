@@ -1143,7 +1143,7 @@
           "treatment": "Files tree, document toolbar and source viewer presentation adapted to the existing native Host and React tab lifetime."
         }
       ],
-      "local_sha256": "2bfa91ad370a0bda8862fb6b03fdcf20de1bff782dc0ce5be70759461cf62511"
+      "local_sha256": "95709fca37c04a83b9e13ba96c95dee417538dcc0ae106573d2faa740b5477cf"
     },
     {
       "upstream": "packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx",
@@ -1314,7 +1314,7 @@
       "excluded_dependencies": [
         "Harness tab/store/slots and PDF runtime authority; rustX keeps its native preview resource owner"
       ],
-      "local_sha256": "7b2a5ea269a3b429442edb733dca136250a6b07256724e733e7270d2ac8f6277",
+      "local_sha256": "df544f55d398cbb5fc2687567395438ffad40f54d65fd3ab284a53b745bbff0a",
       "additional_sources": [
         {
           "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -1369,7 +1369,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "1c423b67d7bb04098be370c94c8789a604c1814339165994d6318b85a15247b7"
+      "local_sha256": "79f2d8b62fc7f0ecc37151b0427e39b1334e194885536bce96ffa0f0d7b7fc82"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -3123,7 +3123,7 @@
       "excluded_dependencies": [
         "Harness tab/store/slots and PDF runtime authority; rustX keeps its native preview resource owner"
       ],
-      "local_sha256": "1c024c15fd47a7dff6973972177d9c3a5160c1a265b25dab1c9329ef8bce63c8"
+      "local_sha256": "99852a60bf0a80226f4e94557be117ddad2f5a8c73f8d7bd5cdce4f6e3a03bd9"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3183,7 +3183,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "1d9c9801def6dea5e91c5935b16b23be7fed3110a42e63f953cc55f6f96e574c"
+      "local_sha256": "dfec4e93fafdbd7f6fe3c608476582393588d9a9eaf55bf056b5acdebf3b0584"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

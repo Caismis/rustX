@@ -87,3 +87,25 @@ for (const width of [1440, 390]) test(`Office first page does not wait for later
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('a missing viewer module directs the user to reload without retrying conversion', async ({ page }) => {
+  let conversions = 0;
+  page.on('request', request => {
+    if (request.url().endsWith('/workbench-preview') && request.postDataJSON().call?.request.kind === 'office') conversions++;
+  });
+  const viewer = /\/PdfPreview(?:-[\w-]+\.js|\.tsx)(?:\?.*)?$/;
+  await page.route(viewer, route => route.fulfill({ status: 404 }));
+  await page.goto(`${origin}/test/fixtures/workbench.html`);
+  await page.locator('[data-preview-toggle]').click();
+  const panel = page.locator('[data-workbench]');
+  await panel.getByRole('button', { name: /^Workspace files/ }).click();
+  await panel.getByRole('button', { name: 'docs', exact: true }).click();
+  await panel.getByRole('button', { name: 'linked.docx', exact: true }).click();
+  await expect(panel.getByRole('alert')).toContainText('Reload the page and reopen the file');
+  await expect(panel.getByRole('button', { name: 'Retry preview' })).toHaveCount(0);
+  await expect.poll(() => conversions).toBe(1);
+  await page.unroute(viewer);
+  await page.reload();
+  await page.locator('[data-preview-toggle]').click();
+  await expectOfficeText(panel, 'rustX document preview');
+});

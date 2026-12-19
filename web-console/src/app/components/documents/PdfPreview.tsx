@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from Harness pdf/pdf.tsx; native resource ownership retained. See PROVENANCE.md. */
 import { LoadingIndicator } from '../../../presentation/primitives/LoadingIndicator';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { PdfDocumentOwner, type PdfPageSize } from '../../../client/pdf-document';
+import { PdfDocumentOwner, type PdfPageSize, type PreparedPdfWorker } from '../../../client/pdf-document';
 import { PDF_LIMITS } from '../../../client/pdf-limits';
 import { useTranslation } from '../../../locale/react';
 import { documentFailure } from './errors';
@@ -11,8 +11,9 @@ import { ZoomViewport, zoomSurfaceClass } from '../workbench-documents/zoom/Zoom
 import { FIT_WIDTH, type ZoomPreference } from '../workbench-documents/zoom/types';
 import { pdfPreviewCss } from './pdfPreviewCss';
 
+export { preparePdfWorker } from '../../../client/pdf-document';
 type Loaded = { bytes: Uint8Array<ArrayBuffer>; owner: PdfDocumentOwner; pages: number };
-export default function PdfPreview(props: PreviewViewStateProps & { bytes: Uint8Array<ArrayBuffer>; signal: AbortSignal; retry: () => void; maxBytes?: number }) {
+export default function PdfPreview(props: PreviewViewStateProps & { bytes: Uint8Array<ArrayBuffer>; signal: AbortSignal; retry: () => void; maxBytes?: number; prepared?: PreparedPdfWorker }) {
   const tx = useTranslation(), [loaded, setLoaded] = useState<Loaded>(), [error, setError] = useState('');
   const [pageWidth, setPageWidth] = useState<number>();
   const [renderZoom, setRenderZoom] = useState(() => props.viewState.pdfZoom?.kind === 'fixed' ? props.viewState.pdfZoom.scale : 1);
@@ -44,13 +45,13 @@ export default function PdfPreview(props: PreviewViewStateProps & { bytes: Uint8
     signal.addEventListener('abort', retire, { once: true });
     setLoaded(undefined); setError(''); setPageWidth(undefined);
     try {
-      owner = new PdfDocumentOwner(bytes, fail, props.maxBytes);
+      owner = new PdfDocumentOwner(bytes, fail, props.maxBytes, props.prepared);
       const owned = owner;
       void owned.document.then(document => { if (live) setLoaded({ bytes, owner: owned, pages: document.numPages }); }, cause => fail(documentFailure(cause)));
       void owned.firstPageSize.then(size => { clearTimeout(timer); if (live) setPageWidth(size.width); }, cause => fail(documentFailure(cause)));
     } catch (cause) { fail(documentFailure(cause)); }
     return () => { signal.removeEventListener('abort', retire); retire(); };
-  }, [props.bytes, props.signal, props.maxBytes]);
+  }, [props.bytes, props.signal, props.maxBytes, props.prepared]);
   if (error) return <div role="alert" className={pdfPreviewCss.status}><span>{tx(`artifacts:document.${documentFailure(new Error(error))}`)}</span><button type="button" onClick={props.retry}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>;
   if (!loaded || loaded.bytes !== props.bytes) return <LoadingIndicator label={tx('artifacts:document.loading')}/>;
   return <ZoomViewport preference={preference} intrinsicWidth={pageWidth} horizontalInset={24}
