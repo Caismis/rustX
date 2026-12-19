@@ -79,9 +79,9 @@ function officeRenderer() {
 
 function OfficePreview({ pending, ...props }: ComponentProps<typeof Pdf> & { pending?: boolean }) {
   const tx = useTranslation();
-  const [renderer, reset] = useState(officeRenderer);
+  const [renderer] = useState(officeRenderer);
   const rendererState = useSyncExternalStore(renderer.subscribe, renderer.getSnapshot);
-  if (rendererState === 'failed') return <div role="alert">{tx('artifacts:document.worker_failure')}<button type="button" onClick={() => reset(officeRenderer())}>{tx('artifacts:artifact-preview.retry-preview')}</button></div>;
+  if (rendererState === 'failed') return <div role="alert">{tx('artifacts:document.viewer_load_failure')}</div>;
   if (!rendererState || pending) return <LoadingIndicator label={tx('artifacts:workbench.loading')}/>;
   const { Preview, prepared } = rendererState;
   return <Preview {...props} prepared={prepared}/>;

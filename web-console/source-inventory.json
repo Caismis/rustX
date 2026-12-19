@@ -1369,7 +1369,7 @@
         "./resources",
         "react"
       ],
-      "local_sha256": "ad29e0f800595dae632481362959f685c72722cb4084959f04ba8f9276f99199"
+      "local_sha256": "79f2d8b62fc7f0ecc37151b0427e39b1334e194885536bce96ffa0f0d7b7fc82"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/html/basic-document.ts",
@@ -3183,7 +3183,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "1d9c9801def6dea5e91c5935b16b23be7fed3110a42e63f953cc55f6f96e574c"
+      "local_sha256": "dfec4e93fafdbd7f6fe3c608476582393588d9a9eaf55bf056b5acdebf3b0584"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
