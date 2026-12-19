@@ -60,6 +60,16 @@ if (mode === 'settled') {
  s.context = { compaction_count: 0, compaction_in_progress: false, occupancy: { estimated: false, model_deferred:false, model_source:null, input_tokens: "15000", context_window_tokens: "128000", model: 'native/coder', breakdown: { system_tokens: "1900", tool_tokens: "6000", message_tokens: "7100" } } };
 }
 if (mode !== 'settled' && mode !== 'composer') s.attempt = { attempt_id: 'attempt-1', phase: { type: 'running' }, turn: 1, execution_settings: { resource_revision: '1', approval_mode: 'plan' } };
+if (mode === 'mermaid') {
+ const answer = s.messages[1];
+ if (answer.role === 'assistant') answer.content = [{ type: 'text', text: [
+   '```Mermaid', 'flowchart LR', '  A[开始] --> B[Finish]', '```', '',
+   '```mermaid', 'unknownDiagram', '  A --> B', '```',
+ ].join('\n') }];
+ s.attempt!.in_flight = { message_id: 'streaming-1', blocks: [
+   { type: 'text', block_index: 0, text: '```mermaid\nflowchart TD\n  X --> Y' },
+ ] };
+}
 if (mode === 'streaming') {
  s.messages.pop(); s.transcript.entries.pop();
  s.attempt!.in_flight = { message_id: 'streaming-1', blocks: [{ type: 'reasoning', block_index: 0, text: 'Checking the native Tool lifecycle…\nThe canonical ledger owns committed output.' }, { type: 'text', block_index: 1, text: 'The browser renders a replaceable projection. It does not reconstruct execution from events.' }] };

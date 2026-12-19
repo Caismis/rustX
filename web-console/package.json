@@ -100,6 +100,7 @@
     "occt-import-js": "file:vendor/occt-import-js",
     "papaparse": "5.5.3",
     "pdfjs-dist": "6.4.299",
+    "pele": "1.13.0",
     "react": "19.3.0",
     "react-aria-components": "1.21.1",
     "react-day-picker": "10.0.2",

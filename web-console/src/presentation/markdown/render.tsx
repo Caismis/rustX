@@ -9,6 +9,7 @@ import clsx from 'clsx'
 import type * as Md from 'mdast'
 import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
+import { MermaidBlock } from './MermaidBlock.tsx'
 import { CodeBlock } from './CodeBlock.tsx'
 import { renderTexToReact } from './katex.tsx'
 import type { PositionedBlock } from './incremental.ts'
@@ -265,6 +266,9 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   const lang = language === undefined ? undefined : /^[\w-]+/.exec(language)?.[0]
   if (!context.streaming && lang === 'math') {
     return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>
+  }
+  if (!context.streaming && language?.toLowerCase() === 'mermaid' && node.value.trim()) {
+    return <MermaidBlock key={key} code={`${node.value}\n`} {...context.labels.code} />
   }
   return (
     <CodeBlock

@@ -504,6 +504,12 @@ HTTPS URLs and display alt text for other sources. The Workbench document viewer
 can also resolve relative images through the workspace that owns the document.
 Unknown code languages remain plain. Clipboard denial does not report success.
 
+A `mermaid` fence shows source while the message streams. Once it settles,
+Pele loads the diagram type on demand and renders an isolated SVG image with
+links and embedded images disabled. Use **Show code** to inspect the source.
+**Copy code** copies the source in either view. Unsupported diagrams and
+rendering errors leave the code visible.
+
 The normal real-server acceptance test still runs against the production build.
 Additional browser contracts use an isolated Vite fixture on port 5174, excluded
 from the production entry tree, to exercise native focus and layout at 390/900/1440px.

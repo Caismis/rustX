@@ -34,6 +34,8 @@ export interface CodeBlockProps {
  /** Copy-button idle label; the owner passes localized copy (this package is cordis-free, so copy arrives via props). */
  /** Use the document viewer toolbar; the owner supplies its localized language fallback. */
  toolbarLabel?: string
+ viewToggle?: ReactNode
+ preview?: ReactNode
  copyLabel: string
  /** Copy-button label during the post-copy confirmation window. */
  copiedLabel: string
@@ -64,7 +66,7 @@ function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
  )
 }
 
-export function CodeBlock({ code, lang, streaming, className, contentRef, lineNumbers = false, firstLine = 1, copyLabel, copiedLabel, toolbarLabel }: CodeBlockProps) {
+export function CodeBlock({ code, lang, streaming, className, contentRef, lineNumbers = false, firstLine = 1, copyLabel, copiedLabel, toolbarLabel, viewToggle, preview }: CodeBlockProps) {
  const trimmed = code.endsWith('\n') ? code.slice(0, -1) : code
  const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
  const rootRef = useRef<HTMLDivElement>(null)
@@ -127,8 +129,6 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
 
  const onCopy = useCallback(() => {
  if (copied) return
- /* v8 ignore next -- both arms always mount a <pre>; trimmed is the
- typed fallback if the DOM shape ever diverges. */
  const text = rootRef.current?.querySelector('pre')?.textContent ?? trimmed
  void writeClipboard(text).then((ok) => {
  if (!ok) return
@@ -163,14 +163,15 @@ export function CodeBlock({ code, lang, streaming, className, contentRef, lineNu
  <div className="sticky top-0 z-[6] bg-background rounded-t-[12px]">
  <>{toolbarLabel !== undefined ? <CodeToolbar lang={lang} label={toolbarLabel} copied={copied} copyLabel={copyLabel} copiedLabel={copiedLabel} onCopy={onCopy}/> : <div className="bg-[var(--dsl-code-block-banner-background-color)] px-[14px] py-[9px] flex justify-between items-center gap-[12px] [font:var(--dsl-code-block-banner-font)] rounded-t-[12px]" data-code-block-banner>
  <div className="text-foreground font-mono text-[11px] leading-[18px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{lang ?? ''}</div>
- <div className="flex items-center shrink-0">
+ <div className="flex items-center gap-2 shrink-0">
+ {viewToggle}
  <button type="button" className="bg-transparent border-none p-0 m-0 [color:inherit] cursor-pointer" onClick={onCopy} aria-label={copied ? copiedLabel : copyLabel} title={copied ? copiedLabel : copyLabel}>
  {copied ? copiedLabel : copyLabel}
  </button>
  </div>
  </div>}</>
  </div>
- <div ref={contentRef} className="contents" data-code-block-content>{body}</div>
+ <div ref={contentRef} className="contents" data-code-block-content>{preview ?? body}</div>
  </div>
  )
 }

@@ -3213,7 +3213,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "de5db068900dd0b20a725678034425f820177c4cf8b5be2f92793baae08f2d5e"
+      "local_sha256": "3080804a6bb0c77710c7adbd1fc7d3c01d216d0481ca0b7cc5d97f4514a84f17"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -4588,7 +4588,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "e529942bfa98f1f7b91cf964858f3f56cea55c56a6be1540f1ec76d2d10b75e7"
+      "local_sha256": "3ae06be2ab99714a089399936fe1b847dc4c9257d156169b980ed97438a40b6f"
     },
     {
       "upstream": "packages/client/ui-primitives/src/CodeToolbar.tsx",
@@ -4812,6 +4812,7 @@
         "./CodeBlock.tsx",
         "./DocumentResources",
         "./FileLinks",
+        "./MermaidBlock.tsx",
         "./incremental.ts",
         "./katex.tsx",
         "./markdownTextCss",
@@ -4828,7 +4829,7 @@
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "a42dbb5264afa301da20baafa9e99c25ceb2e49a738ed73a4472827cb32f0ba9"
+      "local_sha256": "7b01cd4e17c1cb2fa517f670e822ff34003a3f62d8d3e6a6f472f08a2a139ddc"
     },
     {
       "upstream": "packages/client/ui-primitives/src/markdown/useViewportHighlighting.ts",
