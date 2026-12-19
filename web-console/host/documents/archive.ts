@@ -41,7 +41,7 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
       // parts (including VBA and embedded OLE objects) remain inadmissible.
       || (/\.bin$/i.test(name) && !/^(?:word|ppt|xl)\/printerSettings\/printerSettings[0-9]+\.bin$/.test(name))) return rejected();
     const key = name.toLowerCase();
-    if (names.has(key) || [...names].some(p => p.startsWith(`${key}/`) || key.startsWith(`${p}/`))) return rejected();
+    if (names.has(key)) return rejected();
     names.add(key);
     expanded += size;
     if (expanded > OOXML_LIMITS.expanded || local + 30 > directory || bytes.readUInt32LE(local) !== 0x04034b50
@@ -61,11 +61,17 @@ export function admitOoxml(source: Uint8Array): Map<string, Buffer> {
         p += 4 + len;
       }
     }
-    if (entries.some(e => local < e.end && finish > e.start)) return rejected();
     entries.push({ name, start: local, end: finish, size, crc, method });
     at += 46 + length + extra + comment;
   }
   if (at !== end) return rejected();
+  // Check ancestors once all names are known, independent of directory order.
+  for (const name of names) {
+    for (let slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1)) {
+      if (names.has(name.slice(0, slash))) return rejected();
+    }
+  }
+  // Exact adjacency also excludes overlapping entries.
   let boundary = 0;
   for (const entry of [...entries].sort((a, b) => a.start - b.start)) {
     if (entry.start !== boundary) return rejected();

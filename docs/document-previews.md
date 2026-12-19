@@ -55,7 +55,7 @@ retires every incompatible active occurrence lease, including its original URL.
 | Lookup edges per observed target | 128 path components, descriptor identity rechecked around installation |
 | Workbench Markdown / opt-in HTML dependencies | 64 declarations, 1 serialized operation per body, related bytes plus complete HTML source 32 MiB; text prefixes keep their separate bound and shared 32-target observation capacity still applies |
 | Original PDF / converted PDF input to viewer | 32 MiB / 100 MiB |
-| PDF pages | 100 |
+| PDF pages | 1,000 |
 | Browser PDF workers / active renders | 2 workers; rendering serializes within each visible PDF-backed owner |
 | Each page or scratch canvas | 4096 per side / 4,194,304 pixels; checked before allocation |
 | PDF.js scratch canvases | At most 128 per document (256 aggregate), 16,777,216 pixels per document; bounded factory rejects before create/reset |
@@ -66,7 +66,7 @@ retires every incompatible active occurrence lease, including its original URL.
 | Office ZIP individual / total expansion | 50 MiB / 250 MiB |
 | ZIP declared expansion ratio | 200:1 |
 | Node parser worker | 1, 15 seconds; V8 old/young heap 64/16 MiB, stack 2 MiB |
-| Office XML depth / elements per part | 64 / 200,000 |
+| Office XML depth / elements per part | 64 / 1,000,000 |
 | Browser spreadsheet source / rectangular cell area / parser deadline | 16 MiB / 250,000 cells across worksheets / 15 seconds |
 | Browser XLSX ZIP entries / path bytes | 10,000 / 240 |
 | Browser XLSX ZIP individual / total expansion / declared ratio | 32 MiB / 64 MiB / 200:1 |
@@ -161,9 +161,9 @@ the original descriptor-open, root and historical mapping owner. Ordinary App
 Server schemas remain unchanged; older private payloads are not accepted.
 
 The Host reserves its operation before reading, copies the first authorized
-source into a private snapshot and computes its SHA-256. It reauthorizes and
-compares the source version and exact digest after parsing before conversion,
-and after conversion before publication. The delivery identity must also remain equal.
+source into a private snapshot and computes its SHA-256. A cache hit returns synchronously from
+that authorized snapshot. A miss parses and converts the same snapshot, then
+reauthorizes and compares the version and exact digest before publication. The delivery identity must also remain equal.
 There is no path-keyed cache and no result that can bypass a fresh authorization.
 An operation consumes an immutable private snapshot while the original Session
 file retains mutable-reopen semantics. The in-memory result cache additionally
@@ -197,8 +197,8 @@ Physical settlement failures preserve the owner whose obligation is unknown:
 
 `LocalWorkspaceHost` maps `OfficeSettlementError` to converter-only uncertainty
 and preserves a nested `file_settlement_unknown` unchanged. The document path
-reads the source, settles its parser, reauthorizes, runs Office for DOCX/PPTX,
-then reauthorizes again; those sequential owners must not be conflated. The
+reads the source, settles its parser, runs Office for DOCX/PPTX,
+then reauthorizes; those sequential owners must not be conflated. The
 browser HTTP adapter preserves every typed settlement failure even after caller
 cancellation. Unknown document transport cannot be narrowed to converter-only
 uncertainty because the missing response could conceal a native read.

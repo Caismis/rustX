@@ -9,7 +9,7 @@ import { OfficeSettlementError } from './office-cgroup.ts';
 import { OfficePreviewCache } from './cache.ts';
 
 type SourceBytes = { data: Uint8Array; file?: DocumentResult['file']; version?: string };
-const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 async function waitForWarmup(warming: Promise<void>, signal: AbortSignal): Promise<void> {
   let abort!: () => void;
   try {
@@ -54,26 +54,14 @@ export class OfficeDocuments {
     const source = await read();
     signal.throwIfAborted();
     if (source.data.byteLength > max) throw new Error('too_large');
-    const bytes = Buffer.from(source.data);
-    const sourceDigest = digest(bytes);
-    const decode = (source: SourceBytes) => {
-      const bytes = Buffer.from(source.data);
-      if (bytes.length > max) throw new Error('too_large');
-      if (digest(bytes) !== sourceDigest) throw new Error('source_changed');
-      return bytes;
-    };
-    const reauthorize = async () => {
-      signal.throwIfAborted();
-      const current = await read(); decode(current);
-      if (!sameSessionFile(current.file, source.file) || current.version !== source.version) throw new Error('source_changed');
-      signal.throwIfAborted();
-    };
+    const sourceDigest = digest(source.data);
     const key = `${extension}:${sourceDigest}`;
     const cached = this.cache.get(key);
     if (cached) {
-      await reauthorize();
+      // The fresh authorized snapshot and cache lookup have no intervening await.
       return { digest: sourceDigest, file: source.file, preview: { kind: 'pdf', data: Uint8Array.from(cached) } };
     }
+    const bytes = Buffer.from(source.data);
     const warming = this.converter.warm(); void warming.catch(() => {});
     const worker = new Worker(new URL('./worker.ts', import.meta.url), {
       execArgv: [], env: {},
@@ -95,9 +83,14 @@ export class OfficeDocuments {
       });
     } finally { cleanup(); await worker.terminate(); worker.removeAllListeners(); }
     await waitForWarmup(warming, signal);
-    await reauthorize();
+    signal.throwIfAborted();
     const pdf = await this.converter.render(bytes, extension, signal);
-    await reauthorize();
+    signal.throwIfAborted();
+    const current = await read();
+    signal.throwIfAborted();
+    if (current.data.byteLength > max) throw new Error('too_large');
+    if (!sameSessionFile(current.file, source.file) || current.version !== source.version
+      || digest(current.data) !== sourceDigest) throw new Error('source_changed');
     this.cache.retain(key, pdf);
     return { digest: sourceDigest, file: source.file, preview: { kind: 'pdf', data: Uint8Array.from(pdf) } };
   }

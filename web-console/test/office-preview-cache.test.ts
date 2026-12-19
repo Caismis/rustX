@@ -15,10 +15,10 @@ it('shares the converted content while each open verifies its own current source
   let reads = 0;
   const read = async () => { reads++; return { data, version: 'first' }; };
   const first = await cache.deriveWorkspaceOffice('docx', read, new AbortController().signal);
-  expect(reads).toBe(3); first.preview.data.fill(0);
+  expect(reads).toBe(2); first.preview.data.fill(0);
   reads = 0;
   const next = await cache.deriveWorkspaceOffice('docx', async () => { reads++; return { data, version: 'current' }; }, new AbortController().signal);
-  expect(reads).toBe(2); expect(convert).toHaveBeenCalledOnce();
+  expect(reads).toBe(1); expect(convert).toHaveBeenCalledOnce();
   expect(new TextDecoder().decode(next.preview.data)).toBe('%PDF-cached');
 });
 it('cached PDF reuse cannot survive revoked access, source replacement, or an extension mismatch', async () => {
@@ -27,9 +27,9 @@ it('cached PDF reuse cannot survive revoked access, source replacement, or an ex
   await cache.deriveWorkspaceOffice('docx', async () => ({ data }), new AbortController().signal);
   await expect(cache.deriveWorkspaceOffice('docx', async () => { throw Error('revoked'); }, new AbortController().signal)).rejects.toThrow('revoked');
   let reads = 0;
-  await expect(cache.deriveWorkspaceOffice('docx', async () => ({ data: ++reads === 1 ? data : source('sample.docx') }), new AbortController().signal)).rejects.toThrow('source_changed');
+  await expect(cache.deriveWorkspaceOffice('docx', async () => ({ data: ++reads === 1 ? source('sample.docx') : data }), new AbortController().signal)).rejects.toThrow('source_changed');
   await expect(cache.deriveWorkspaceOffice('pptx', async () => ({ data }), new AbortController().signal)).rejects.toThrow();
-  expect(convert).toHaveBeenCalledOnce();
+  expect(convert).toHaveBeenCalledTimes(2);
 });
 it('a source change causes a fresh conversion and failed or cancelled operations never seed the cache', async () => {
   const cache = create(), data = source();
@@ -40,7 +40,7 @@ it('a source change causes a fresh conversion and failed or cancelled operations
   expect(convert).toHaveBeenCalledTimes(3);
   await cache.dispose(); const fresh = create();
   const controller = new AbortController(); let reads = 0;
-  await expect(fresh.deriveWorkspaceOffice('docx', async () => { if (++reads === 3) controller.abort(); return { data }; }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(fresh.deriveWorkspaceOffice('docx', async () => { if (++reads === 2) controller.abort(); return { data }; }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   await fresh.deriveWorkspaceOffice('docx', async () => ({ data }), new AbortController().signal);
   expect(convert).toHaveBeenCalledTimes(5);
 });

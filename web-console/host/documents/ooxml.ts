@@ -14,7 +14,7 @@ function xml(bytes: Buffer | undefined, open: (tag: SaxesTagNS) => void, text = 
   let depth = 0, nodes = 0;
   parser.on('doctype', () => fail('archive_rejected'));
   parser.on('error', () => fail());
-  parser.on('opentag', tag => { if (++depth > 64 || ++nodes > 200000) fail('parser_limit'); open(tag); });
+  parser.on('opentag', tag => { if (++depth > 64 || ++nodes > 1000000) fail('parser_limit'); open(tag); });
   parser.on('text', text); parser.on('cdata', text);
   parser.on('closetag', tag => { close(tag); depth--; });
   const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
@@ -47,18 +47,18 @@ function relationships(files: Map<string, Buffer>, owner: string) {
  * Office document formats. No formula engine, scripts, filesystem or network IO. */
 export function inspectOoxml(bytes: Uint8Array, extension: 'docx' | 'pptx'): void {
   const files = admitOoxml(bytes);
+  const main = [...relationships(files, '').values()].filter(link => link.type.endsWith('/officeDocument'));
+  if (main.length !== 1) fail();
+  let root = '';
   for (const [path, data] of files) {
     if (/vba|activex|embeddings|externallinks/i.test(path)) fail('archive_rejected');
-    if (/\.(?:xml|rels)$/i.test(path)) xml(data, tag => {
+    if (path === main[0].path || /\.(?:xml|rels)$/i.test(path)) xml(data, tag => {
+      if (!root && path === main[0].path) root = tag.local;
       if (tag.local === 'Relationship' && ((attribute(tag, 'TargetMode') !== undefined && attribute(tag, 'TargetMode') !== 'Internal')
         || /[\\:%?#]/.test(attribute(tag, 'Target') ?? '') || /(?:vba|oleObject|activeX|externalLink|attachedTemplate)/i.test(attribute(tag, 'Type') ?? ''))
         && !externalHyperlink(tag)) fail('archive_rejected');
       if (['Default', 'Override'].includes(tag.local) && /macroEnabled|vbaProject|activeX/i.test(attribute(tag, 'ContentType') ?? '')) fail('archive_rejected');
     });
   }
-  const main = [...relationships(files, '').values()].filter(link => link.type.endsWith('/officeDocument'));
-  if (main.length !== 1) fail();
-  let root = '';
-  xml(files.get(main[0].path), tag => { if (!root) root = tag.local; });
   if (root !== ({ docx: 'document', pptx: 'presentation' } as const)[extension]) fail();
 }

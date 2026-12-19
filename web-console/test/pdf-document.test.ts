@@ -56,7 +56,8 @@ it('serializes page render settlement before starting another page', async () =>
   held.resolve(); await rejected; await next; expect(document.getPage).toHaveBeenCalledTimes(2);
 });
 it('rejects excessive page count and text-layer items', async () => {
-  document.numPages = 101; const tooMany = owner(); await expect(tooMany.document).rejects.toThrow('parser_limit'); tooMany.dispose();
+  document.numPages = 1000; const long = owner(); await expect(long.document).resolves.toBe(document); long.dispose();
+  document.numPages = 1001; const tooMany = owner(); await expect(tooMany.document).rejects.toThrow('parser_limit'); tooMany.dispose();
   document.numPages = 1;
   page.streamTextContent = () => new ReadableStream({ start(controller) {
     controller.enqueue({ items: Array.from({ length: 10001 }, () => ({ str: 'x' })), styles: {} }); controller.close();

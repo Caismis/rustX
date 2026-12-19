@@ -63,3 +63,12 @@ it('rejects external relationships, macros, entity declarations and malformed di
   expect(() => inspectOoxml(pack({ 'word/custom.xml': '<!DOCTYPE x [<!ENTITY boom "boom">]><x>&boom;</x>' }), 'docx')).toThrow('archive_rejected');
   expect(() => admitOoxml(fixture('xlsx').subarray(0, 100))).toThrow('archive_rejected');
 });
+it('accepts a large document body up to the XML element budget', () => {
+  const pack = (count: number) => zip([
+    { name: '[Content_Types].xml', data: '<Types/>' },
+    { name: '_rels/.rels', data: '<Relationships><Relationship Id="1" Type="x/officeDocument" Target="word/document.xml"/></Relationships>' },
+    { name: 'word/document.xml', data: `<document>${'<p/>'.repeat(count)}</document>` },
+  ]);
+  expect(() => inspectOoxml(pack(999999), 'docx')).not.toThrow();
+  expect(() => inspectOoxml(pack(1000000), 'docx')).toThrow('parser_limit');
+});

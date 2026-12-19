@@ -37,7 +37,7 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform))('different Office fil
 it('Host authorizes its own source snapshot and reauthorizes before publication', async () => {
   const { request, source } = fixture('docx'); let reads = 0;
   const result = await documents.deriveDocument(request, async () => { reads++; return source; }, new AbortController().signal);
-  expect(reads).toBe(3); expect(result.preview.kind).toBe('pdf');
+  expect(reads).toBe(2); expect(result.preview.kind).toBe('pdf');
 });
 it('rejects source version changes and revoked authorization without publishing a derived result', async () => {
   const { request, source } = fixture('docx');
@@ -46,7 +46,7 @@ it('rejects source version changes and revoked authorization without publishing 
   reads = 0;
   await expect(documents.deriveDocument(request, async () => { if (++reads === 2) throw new Error('revoked'); return source; }, new AbortController().signal)).rejects.toThrow('revoked');
 });
-it('real sandbox converts real DOCX and PPTX and reauthorizes all three reads', async () => {
+it('real sandbox converts real DOCX and PPTX and reauthorizes before publication', async () => {
   conversion.real = true;
   if (!['linux', 'darwin'].includes(process.platform)) {
     const { request, source } = fixture('docx');
@@ -56,7 +56,7 @@ it('real sandbox converts real DOCX and PPTX and reauthorizes all three reads', 
   for (const extension of ['docx', 'pptx'] as const) {
     const { request, source } = fixture(extension); let reads = 0;
     const result = await documents.deriveDocument(request, async () => { reads++; return source; }, new AbortController().signal);
-    expect(reads).toBe(3); expect(result.preview.kind).toBe('pdf');
+    expect(reads).toBe(2); expect(result.preview.kind).toBe('pdf');
     if (result.preview.kind === 'pdf') expect(Buffer.from(result.preview.data).subarray(0, 5).toString()).toBe('%PDF-');
   }
 }, process.platform === 'darwin' ? 130000 : 40000);
@@ -66,7 +66,7 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform)).each(['docx', 'pptx']
   const bytes = readFileSync(new URL(`./fixtures/documents/linked.${extension}`, import.meta.url));
   let reads = 0;
   const result = await documents.deriveWorkspaceOffice(extension, async () => { reads++; return { data: Uint8Array.from(bytes) }; }, new AbortController().signal);
-  expect(reads).toBe(3);
+  expect(reads).toBe(2);
   expect(result.preview.kind).toBe('pdf');
   if (result.preview.kind === 'pdf') expect(Buffer.from(result.preview.data).subarray(0, 5).toString()).toBe('%PDF-');
 }, process.platform === 'darwin' ? 70000 : 20000);
@@ -76,9 +76,9 @@ it('reauthorization compares Session-file fields, not their JSON property order'
   const file = { scope: { conversation_id: 'c', device: '1', inode: '2' }, path: 'a.docx', name: 'a.docx', mime_type: 'application/docx' };
   const reordered = { mime_type: file.mime_type, name: file.name, path: file.path, scope: { inode: '2', device: '1', conversation_id: 'c' } };
   let reads = 0;
-  await expect(documents.deriveDocument(request, async () => ({ ...source, file: ++reads === 1 ? file : reordered }), new AbortController().signal)).resolves.toMatchObject({ preview: { kind: 'pdf' } });
-  reads = 0;
   await expect(documents.deriveDocument(request, async () => ({ ...source, file: ++reads === 1 ? file : { ...reordered, scope: { ...reordered.scope, inode: '3' } } }), new AbortController().signal)).rejects.toThrow('source_changed');
+  reads = 0;
+  await expect(documents.deriveDocument(request, async () => ({ ...source, file: ++reads === 1 ? file : reordered }), new AbortController().signal)).resolves.toMatchObject({ preview: { kind: 'pdf' } });
 });
 
 let documents: OfficeDocuments;
