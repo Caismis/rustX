@@ -13,7 +13,7 @@
 - [Supervision and resource management](#supervision-and-resource-management)
 - [Future reuse and recovery](#future-reuse-and-recovery)
 - [Decision record and open work](#decision-record-and-open-work)
-- [Proposed implementation phases](#proposed-implementation-phases)
+- [Implementation phases](#implementation-phases) and [detailed delivery plan](implementation-plan.md)
 - [Verification and release gates](verification/README.md)
 
 ## Scope and ownership
@@ -461,16 +461,18 @@ Preserve stable identities and explicit relationships. Two Sessions sharing X sh
 | Environment safety | Enumerate native copy paths, secret handling, links, absolute paths, external dependency diagnostics, trust renewal, partial copy cleanup and source eligibility checks |
 | Future work | Cross-server cooperation, private channels, stronger isolation, formal deliverables, optional additional template resources, transferable objectives, and the consistency and remapping contract for historical copies remain outside release one |
 
-### Proposed implementation phases
+### Implementation phases
 
-| Phase | Usable outcome | Evidence before moving on |
+The [implementation plan](implementation-plan.md) assigns each contract, open engineering question and acceptance gate to one of four Issue / PR pairs across three phases. Native readiness checks run inside the owning PR.
+
+| Phase | Issue / PR | Usable outcome |
 | --- | --- | --- |
-| 1. Existing Sessions collaborate | A user binds two existing Roots, opens a Run, exchanges directed messages over the public Board, then stops or disbands the team | Verify binding exclusion, stable commands, trusted admission, per-direction FIFO, crash recovery and closure without templates |
-| 2. Users coordinate work | Discover members, share path references, manage tasks and operate native Sessions from the Fleet | Race task writes, verify permissions and preserve input and approval targets across member navigation and concurrent views |
-| 3. Members assemble teams | A Root forms a team, invites existing Sessions and recursively spawns with `inherit` or `existing`. Users can filter by origin and manage resources in bulk | Exercise approval, capacity, idempotent creation, departure and independent cleanup under concurrent changes |
-| 4. Reuse professional environments | Users can instantiate native Workspaces independently. Spawn can select `template` | Verify copy scope, source eligibility, credential exclusion, trust renewal, effective permissions and partial failure recovery |
+| 1. Professional environments | [WORKSPACE-01](implementation-plan.md#workspace-01) | Users independently create, reuse and manage native Workspaces |
+| 2. User-assembled teams | [FLEET-01](implementation-plan.md#fleet-01) | Existing Sessions exchange reliable messages under explicit collaboration authority |
+| 2. User-assembled teams | [FLEET-02](implementation-plan.md#fleet-02) | Users coordinate shared work and operate multiple native Sessions |
+| 3. Agent-assembled teams | [FLEET-03](implementation-plan.md#fleet-03) | Roots invite, spawn and recursively organize members with all three Workspace sources |
 
-Native Workspace work can proceed in parallel with the first three phases. Each phase includes the typed interfaces and tests needed for its outcome. These are proposed integration checkpoints. Issue sizing, PR count and detailed API and UI design remain separate planning work.
+Deliver Workspace instantiation first for its standalone value. Fleet Core remains usable without it. Template Spawn integrates the two in Phase 3.
 
 ### Engineering precedents
 

@@ -1,0 +1,185 @@
+# Fleet implementation plan
+
+**Release one · Three phases, four Issues, four PRs.** Each identifier below denotes one Issue and its corresponding PR. Checklists describe work within that PR. The [architecture](README.md) defines the contract and the [verification appendix](verification/README.md) records the current evidence and its limits. All delivery gates below are pending implementation.
+
+| Order | Phase | Issue / PR | Demonstrable outcome | Requires |
+| --- | --- | --- | --- | --- |
+| 1 | Professional environments | [WORKSPACE-01](#workspace-01) | Start separate projects from one professional environment | Native Workspace and Session management |
+| 2 | User-assembled teams | [FLEET-01](#fleet-01) | Two existing Roots exchange work, survive restart and disband safely | Native lifecycle, permission and inbound owners |
+| 3 | User-assembled teams | [FLEET-02](#fleet-02) | Manage members, tasks and files while operating multiple Sessions | FLEET-01 |
+| 4 | Agent-assembled teams | [FLEET-03](#fleet-03) | One Root assembles a specialist team and coordinates recursive recruitment | WORKSPACE-01 and FLEET-02 |
+
+```mermaid
+flowchart LR
+    subgraph P1[Phase 1]
+        W[WORKSPACE-01]
+    end
+    subgraph P2[Phase 2]
+        F1[FLEET-01] --> F2[FLEET-02]
+    end
+    subgraph P3[Phase 3]
+        F3[FLEET-03]
+    end
+    W -->|Template Spawn| F3
+    F2 -->|Team operations| F3
+```
+
+Arrows show dependencies. Ship WORKSPACE-01 first for its standalone value. Fleet Core must work with existing Sessions even when no template or managed instance exists. Native investigations for the two workstreams can run concurrently. No separate readiness phase or infrastructure-only PR is planned.
+
+## Delivery rules for every PR
+
+1. Start by reproducing the relevant native behavior. Resolve the listed engineering questions against source and tests before committing to a storage or protocol design. Keep each intermediate change usable. Record any contract discrepancy in the architecture review.
+2. Deliver the native operations, persistence, typed App Server requests, errors and observations, applicable Root tools, client interactions, diagnostics and recovery together. Use existing owners and the repository's protocol generation, compatibility and versioning rules. Candidate tool names below describe intent. Final schemas belong to the implementing PR.
+3. Scope every retryable mutation to a stable caller and operation identity. Compare semantic payloads, return the original result on a matching retry and reject conflicting reuse. Reconcile unknown outcomes before issuing new writes. A revision prevents stale edits by a different operation. Historical identifiers and receipts never confer fresh authority. Never recreate deleted owners on retry.
+4. Keep Fleet within one App Server. Native systems own execution, configuration, files, Conversations, permissions and recovery. Fleet owns organizational and coordination facts. Client focus and attachment do not establish membership. Enforce native constraints across all entry points, including CLI, TUI and Web Console.
+5. Include unit, integration, fault and relevant browser evidence with the PR. Map model actions to real guards and commit points, replay counterexamples and test uncertain outcomes. Follow [repository checks](../../CONTRIBUTING.md) and [product design](../../DESIGN.md). Update [native architecture](../architecture.md), [invariants](../invariants.md), protocol and tool references as applicable. Keep the verification evidence current. Never mark a release gate complete from a bounded model alone.
+
+## Phase 1 · Professional environments
+
+### WORKSPACE-01
+
+**Deliver native Workspace Template and Managed Workspace together.** A user should be able to create two independent design projects from the same environment and start ordinary Root Sessions in both, without creating a Fleet.
+
+**Start with native discovery.** Audit [configuration precedence](../configuration.md), Workspace identity and registration, actual resource discovery paths, working-directory reservation, trust storage and deletion guards. Compare effective configuration before and after a trial instantiation. Enumerate how to handle secrets, links, absolute references, missing external dependencies, interrupted copies and source eligibility before exposing the command.
+
+**Build in this order**
+
+1. Reuse native registration and stable `WorkspaceId`. Track path, `User` or `Managed` kind, template eligibility and usage separately. Support a blank Managed Workspace with a real independent directory outside any Fleet or member identity. Distinguish unregistering from deleting files. Respect active use and native deletion barriers.
+2. Discover permitted sources. The initiating user Workspace and user-registered Workspaces are candidates by default. Managed instances require explicit user publication even when they later initiate a Spawn. Reuse Root description, Skill and Workflow descriptions for discovery. Eligibility does not grant execution permissions.
+3. Instantiate only the native environment described below. Stage privately, register a usable instance under a stable creation operation and recover interrupted work through the native owner. Keep origin and source Workspace ID when available. Retry must locate a committed instance after a lost reply. Remove incomplete private staging safely.
+4. Expose typed operations and Web Console controls to register, browse, inspect, mark template eligibility, create blank or derived instances, start native Sessions, filter by origin and clean up safely. Keep ordinary configuration editing on native paths. There is no runtime synchronization with the source.
+
+| Resource | Required treatment |
+| --- | --- |
+| Workspace `rustx.toml`, `AGENTS.md`, native Agent definitions, Workflows and Skills | Copy supported declarations and complete Skill directories, including bundled scripts and references. Preserve the native precedence of Builtin, User, Workspace and Session |
+| Hooks, plugins, MCP | Copy native definitions or declarations only. Recheck policy, dependencies, availability and trust at destination. Exclude credentials and grants. Fail closed on unsafe links, embedded secrets or unresolved unsafe references |
+| User and Session overrides, source tree, project inputs, results, Git state, history, external scripts and datasets | Exclude. Do not reconstruct host software or silently copy arbitrary dependencies |
+
+**Merge gate.** Create blank and template-derived instances through the product. Confirm independent paths, expected effective capabilities and permissions, explicit publication, no inherited trust, no copied working data and continued operation after source edits or removal. Race deletion with use, fail each copy and registration boundary, retry after acknowledgement loss and verify one instance. Test denied access, link escape, missing dependencies and credential handling. No new template format, editor, registry, Git worktree or clone is needed.
+
+## Phase 2 · User-assembled teams
+
+### FLEET-01
+
+**Deliver reliable collaboration between existing Roots.** A user creates a team, binds two Sessions, configures directed edges and starts a Run. A delegates to B, B replies, and both continue independently after the user disbands the team. Include a minimal usable client path for this entire scenario.
+
+**Start with native boundaries.** Trace [residency](../runtime-residency.md), [deletion](../session-deletion-ownership.md), [lineage](../../src/local_runtime/session_controller/lineage.rs), [native admission](../../src/runtime/conversation_runtime/admission.rs), [SQLite Inbox](../../crates/rustx-durable/src/sqlite/inbox.rs) and [permission evidence](../../src/runtime/permission/task.rs). Select the common serialization boundary, lock order, command identity and retention policy, acknowledgement lookup, cold access, shutdown and deletion recovery. Resolve the [dispatch and native integration questions](README.md#open-engineering-register) inside this PR.
+
+**Organization and lifecycle**
+
+- Use `FleetAuthority = (FleetId, RunId, MembershipId)` for active collaboration. Stopped teams retain bindings and user management, with no live Agent grant. Run identity controls collaboration only. Never infer team progress from execution status. Persist Fleet ID, name, active Run, Run history, member limit, Memberships, edges, Board and command outcomes. Only one effective Membership per Session across all Fleets, including stopped ones. Bind immutable `(FleetId, MembershipId, SessionId, ConversationId)`. Fresh identity on each join and Start. Track the original binding independently of residency or current client selection.
+- Serialize Join with competing joins, branch creation, branch selection, deletion, unload and replacement. Membership prevents branch changes and deletion of bound resources. Allow ordinary execution, history reads and independent Session Fork without inherited membership. Never redirect cold delivery to another Conversation.
+- Support user-managed joining, removal and graph edits. Count idle and unloaded members and outstanding reservations toward `max_active_members`. Never lower it below occupancy. Permit peers, hubs, disconnected components and isolated members. Removal drops incident edges only. Show connectivity consequences before approval. Never cascade to recruits or silently reconnect peers.
+- Expose basic self and peer identity, directed reachability, `fleet_post` and paged `fleet_board_read`. Keep collaboration tools Root-only. Use native permissions on the receiver, including explicit denial. Authorized edges permit cross-mode delegation without another privilege comparison. Verify trusted Fleet input as task evidence, retaining its actual source. Board reads and copied text cannot create grants.
+
+| User control | Required result |
+| --- | --- |
+| Create, Start, Restart | Create stopped, then open a fresh Run on user activation. No history replay or automatic wakeup. Running means collaboration is open even if every member is idle, unloaded or in error |
+| Stop | Close new admission, resolve or fence competing commits, invalidate Fleet grants and approvals, cancel unaccepted deliveries and retain membership, history, tasks, native approvals and execution |
+| Stop All | User only. Stop collaboration and request native interruption against captured member executions. Report each outcome, including pending, failed and unknown. Never interrupt a replacement on retry. Respect native child and job behavior. Preserve queues, Goals and Schedules |
+| Leave or Retire | Release the exact binding and slot, end incoming delivery eligibility and preserve independent work. FLEET-02 adds atomic task release |
+| Delete | User only, from either state. Close first, resolve outstanding writes, release bindings and remove Fleet-owned records. Recover interrupted cleanup. Retain native Sessions, accepted messages, Todos, delivery cards, files, Workspaces and ProductRoot schedules |
+
+**Delivery contract**
+
+```mermaid
+sequenceDiagram
+    participant A as Sender
+    participant F as Fleet Board
+    participant B as Native Inbox
+    A->>F: Publish once and freeze recipients
+    F->>B: Admit M1 under protected target authority
+    B->>B: Commit receipt and input
+    Note over F,B: Crash before reply
+    F->>B: Reconcile the original key
+    B-->>F: Already accepted
+    F->>B: Next message in this direction may proceed
+    F->>F: Settle each post when all targets terminate
+```
+
+1. Validate sender, Run and edges at publication. Freeze payload, provenance, order and eligible target bindings, expanding `@all` once. Retain accepted posts after sender departure or edge removal. A new member begins at the Board head, can read public history across Runs and inherits no backlog. Resolve user-authored Board provenance and ordering explicitly. Private direct user turns remain Human and off the Board.
+2. Keep exact Run and recipient Membership valid through Inbox commit. An old Run or rejoined recipient cannot resurrect unaccepted work. Preserve FIFO at acceptance per `(RunId, sender MembershipId, recipient MembershipId)` across overlapping broadcasts and retries. Other lanes progress independently. Do not require global order or ordered execution effects.
+3. Use a deterministic key such as `fleet:<fleet_id>:<run_id>:<message_id>:<target_membership_id>` with one trusted native ingress. Reserve its namespace and look it up in the exact original Conversation and inbound channel. Keep the receiver's native message identity separate from the Board ID. Preserve stable payload and timestamp semantics. The current sourced entry drops correlation and the store compares timestamps on retries. Query authoritative acceptance, including immediate adoption and already adopted messages. Fence any uncertain old writer before relying on absence.
+4. Board owns sending, Inbox owns acceptance, ledger owns adoption. Mark `settled` only when every frozen target has a receipt or is permanently ineligible. A false bit may lag. Lookup failure never proves absence. Scan unsettled posts on recovery, isolate unavailable targets and expose diagnostics. No duplicate delivery table or permanent receipt guarantee after native history deletion.
+5. Preserve `UserSource::Fleet`, `InboundKind::Message`, sender and team names and IDs, Run, message identity and content in the Session independently of Board retention. Use native steering, safe adoption, frozen requests, compaction and capability refresh. Do not continually inject team state into the System Prompt. Recheck live authority even when a tool remains visible in an old Attempt.
+
+**Merge gate.** Extend [the one-post model](verification/FleetDelivery.tla) to multiple posts and senders, overlapping fan-out, competing dispatchers, failed lookups, repeated Restart and FIFO overtaking. Demonstrate an ordering counterexample with the guard removed. Run real process-death tests at [each crash cut](README.md#crash-cuts), both admission paths and close races. Verify idle, busy and unloaded targets, forged-source rejection, cross-mode delegation, native denials, compaction, stale grants and binding races. Exercise the two-member scenario through the client without templates. No dedicated wait, peer parking or reply obligation.
+
+### FLEET-02
+
+**Deliver coordinated work and direct user control.** Users assemble a multidisciplinary team, inspect capabilities, share inputs, track tasks, intervene in several Sessions and optionally arrange periodic supervision. This PR closes Phase 2 with no dependency on autonomous recruitment.
+
+**Start with observation and permissions.** Audit authoritative Session status, capability resolution, native request input, draft and approval ownership, and Scheduler target semantics. Finalize typed card freshness and unavailable states, name and duty edits, pagination and field bounds. Define task snapshot and revision conflict responses. Reuse native Session operations across both entry points.
+
+**Discovery and context**
+
+- Extend `fleet_info` and `fleet_peers` with self identity, roles, list and describe queries. Include disconnected members, reachability, native state, model, reasoning level, mode, effective Skills and Workflows. Reuse baseline capability descriptions from Workspace declarations. Mark membership-specific duties and supplemental descriptions as claims. Refresh effective facts at native boundaries, distinguish unknown from absent and retain claims through Stop. Do not transfer them to a new Membership.
+- Exclude private history, prompt, credentials, detailed tool schemas, default disclosure of Workspace paths and inferred long-term experience. No automatic card summaries. A member may update its own supplemental description without gaining permissions. Other members' duty changes require privileged approval when Agent management ships.
+- Keep working memory in the Conversation and editable material in native Workspaces. Share via public Board, tasks and references. Joining members query prior records on demand, with optional explicit brief or handoff. No automatic replay or summary.
+- Accept `files` with a path and optional description. Resolve relative paths against the **sender's** Workspace at publication. Persist absolute references in the post and received history. Warn that public paths are visible to all members. Read only on demand via receiver tools and native permissions. Handle changed, deleted or unreachable files without redelivery. Use native content blocks where applicable, including references to JSON data. No file copy, checksum, implicit grant, extra shared root, independent Part hierarchy or team artifact store.
+
+**Task contract.** Persist Fleet and task IDs, title, description, creator (`User` or original `MembershipId`), optional assignee Membership, status, revision and timestamps. Tasks span Runs. Users may perform every valid transition without topology restrictions. Apply the following member rules to a current grant in the active Run.
+
+| Action | Required state and member authority | Result |
+| --- | --- | --- |
+| List, inspect, create | All members can read all tasks and create unassigned work | New work starts `Pending` |
+| Claim | Unassigned `Pending`, self only | `InProgress` with caller assigned |
+| Assign | Unassigned `Pending`, current target in the same Fleet with a direct outgoing edge from caller | `InProgress` with target assigned. Edge removal later preserves it |
+| Take over or reassign assigned work | User only | Change assignee without implicit execution |
+| Edit title or description | Creator while unassigned. User only once assigned | Update open work without bypassing transition guards |
+| Report progress or complete | Current assignee only. User may also complete unassigned work | Record progress or terminal `Completed` |
+| Release | Current assignee only, or system release on Leave or Retire | Clear unfinished assignment and return to `Pending` |
+| Cancel | Creator while unassigned or current assignee | Terminal `Cancelled` |
+
+Use a stable create key. All caller changes including user overrides require `expected_revision`. Verify authority, exact identities, revision and state in the same SQLite write transaction. Claim and assignment use an atomic conditional update on Fleet, task, matching revision, pending state and null assignee. Commit status, assignment, timestamp and revision increment together. Return the latest authorized snapshot on conflict. Never overwrite or retry a stale edit automatically. A missing or denied target must not leak inaccessible data.
+
+Atomically release unfinished tasks on departure and advance their revisions. Preserve terminal attribution and reject reopening. Stop preserves assignments. Rejoining cannot regain creator or assignee rights from an earlier Membership. Assignment never wakes an Agent, grants execution or synchronizes native Todos. Request immediate work via an authorized post with a task reference. No mandatory deliverables, acceptance process, dependency graph or automatic scheduling.
+
+**Product integration and supervision**
+
+- Use [mockup v2](mockup-v2.html) as the interaction reference for navigation and task conflicts. The [architecture contract](README.md#shared-work-records) governs behavior where the illustration is incomplete. Provide an independent Fleet destination and a lightweight Session entry. Selecting a Member card opens the complete native Session in the full main area. Return by breadcrumb or member list. The old right-hand mockup panel is superseded. Preserve simultaneous observation, intervention and operation across multiple Sessions. Layout details remain open.
+- Preserve exact Session, Conversation, execution and approval targets, drafts, attachments and activity through navigation. Support direct Human input, steering, questions, approvals and interrupts even when Fleet collaboration is stopped. Aggregate native activity, errors and pending actions without inventing team progress or dismissing valid native decisions when a Fleet approval expires.
+- Exercise an ordinary supervisor using an authorized [native Schedule](../scheduler.md) targeting `this_session`. Check intended team identity and authority on every trigger. Verify coalescing, missing-target pause, independent schedules after Stop or deletion, and no grants from scheduling. Native Goal, Skills and Workflows remain optional within their own authority. No internal monitor, team Goal, stall inference, automatic Stop or cumulative cost budget. Keep native backpressure and user interruption controls.
+
+**Merge gate.** Run [task and navigation checks](verification/README.md#task-and-navigation-acceptance-checks) with separate SQLite connections, held client responses and real clients. Race claim, assignment, edit, completion, release, departure and revocation. Check stale user writes, retries, terminal history and absence of task-triggered Inbox effects. Demonstrate public history without unsolicited delivery, different sender and receiver directories, unavailable files, unavailable capability facts, independent approvals and a scheduled review.
+
+## Phase 3 · Agent-assembled teams
+
+### FLEET-03
+
+**Deliver autonomous recruitment in one PR.** An independent Root creates a team in place, obtains user activation, invites existing specialists and recursively creates new ones through all three Workspace sources. Users can intervene, disband and clean up retained resources by creation source.
+
+**Start with creation authority.** Review [native Session configuration](../configuration.md), capability freezing, the [Spawn model](verification/spawn.py) and WORKSPACE-01 operation lookup. Resolve valid Root model and profile selectors, reasoning level, compatible native Fork contexts, initial brief admission, operation recovery, approval expiry, reservation release and pending native creation during deletion. Document how a changed effective environment invalidates an earlier proposal.
+
+| Operation | Agent authority and limits |
+| --- | --- |
+| Create a Fleet | Independent Root under native tool policy may create and join in place and request user activation. Start and Restart remain user decisions |
+| Discover, read, post, manage tasks, edit own supplemental description | Ordinary collaboration under current authority, outgoing edges and task rules in all three modes |
+| Invite, Leave, Retire, Stop, change another member's duties, edit edges or member limit | Human approval even in `full_access`. Use a supported approval path under [Code Mode rules](../permission-modes.md) |
+| Stop All or Delete Fleet | User only |
+| Spawn | Apply the effective-mode matrix and additional edge checks below |
+
+Invite binds an existing Session without changing configuration, history or working directory. Leave removes self. Retire removes the specified member and never interrupts or deletes it. Creator and Coordinator carry no automatic privileges. Freeze the exact proposal, caller, `FleetId`, `RunId`, `MembershipId`, target membership or Session and Conversation, and operation parameters. Revalidate at commit. No historic approval applies to a new identity.
+
+**Creation matrix.** Allow means no extra approval for mode elevation alone. Independent denials and native trust checks always apply.
+
+| Creator to resolved target | `plan` | `automatic` | `full_access` |
+| --- | --- | --- | --- |
+| `plan` | Allow | Approve | Approve |
+| `automatic` | Allow | Allow | Approve |
+| `full_access` | Allow | Allow | Allow |
+
+1. Accept a name, brief and optional workspace, model with reasoning selection, valid Root profile and approval mode. Only authorized structured creation inputs may be supplied. Never write an existing Session's configuration or an existing project's `rustx.toml`, inject arbitrary MCP or accept unrestricted TOML. No Named Subagent Profile on a Root.
+2. `inherit` defaults to the creator's current directory and native baseline. `existing` selects an eligible registered Workspace in place. `template` discovers a professional environment and requests an independent Managed instance. No blind copying of per-Session overrides or trust. Optional native Fork supplies history separately, conveys no membership or grant and must respect native reference restrictions.
+3. Resolve actual target authority even when omitted. Connect only creator and recruit bidirectionally by default. Extra edges require approval. Present one all-or-nothing decision covering elevation and additional edges. Do not reserve capacity throughout unbounded human review.
+4. Reserve capacity atomically against Invite and other Spawns. Count all effective memberships and reservations, including unloaded members. Use stable native creation keys for both Workspace and Session. Recover existing results after response loss. Revalidate resolved authority, active caller, target, current Conversation and exclusion at commit. Commit Membership, initial edges and command outcome together. Only expose recursion with these guards active.
+5. On closure, failure or departure, prevent stale binding and release failed reservations. Fence late creation or hand it to the native owner before deleting coordination records. Retain committed native resources, even after a failed bind. No implicit cleanup of recruits or rollback of files.
+6. Show all Roots equally. Record immutable creation origin separately for Session and Managed Workspace, including stable operation identity, original Fleet ID and name, direct creator identity and name, time and applicable template source. Filter separately by origin, current membership and Workspace even after origin deletion. Provide explicit bulk management with per-item outcomes, use checks and native deletion guards. Never silently leave a team, cascade through shared directories or garbage-collect by origin.
+
+**Merge gate.** Validate the complete team scenario through the product, including recursion and cross-mode delegation. Race Spawn and Invite for the last slot, change configuration during approval, switch or delete the target before binding, remove the creator and close or delete mid-operation. Kill after each native resource commit and after binding before reply. Confirm no duplicate resource, invalid edge, orphan reservation or restored grant. Exercise user cleanup with one retained Workspace shared by several Sessions. Repeat the [Spawn counterexamples](verification/README.md#spawn-model) against actual transaction boundaries.
+
+## Release boundary
+
+The four PRs must preserve [future reuse and recovery](README.md#future-reuse-and-recovery). Keep stable resource identities, shared Workspace relationships, historical authorship and live authority separate. A future Fleet Template starts fresh from organization definitions. Fork or Restore creates independent instances from selected progress under linear facts. Neither rewrites prior work nor replays old messages, approvals, claims or external effects. No global snapshot machinery is required now.
+
+Defer team templates, team Fork, Checkpoint and Restore, shared deliverable governance, extra template resources, private channels, distributed teams, stronger filesystem isolation and transferable objectives. Keep user-authored Board ordering, lock choices, retry retention, recovery diagnostics, schema details and environment safety decisions with their owning PR above. A decision still open at review must be resolved before shipping its affected capability.
