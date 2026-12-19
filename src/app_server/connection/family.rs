@@ -22,6 +22,7 @@ impl Family<'_> {
             | Method::CommandResize { .. }
             | Method::CommandTerminate { .. }
             | Method::FsReadFile { .. }
+            | Method::FsReadToolFile { .. }
             | Method::FsWriteFile { .. }
             | Method::FsReadDirectory { .. }
             | Method::FsGetMetadata { .. }

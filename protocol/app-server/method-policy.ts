@@ -45,6 +45,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'command/exec/resize': { effect: 'connection_local' },
   'command/exec/terminate': { effect: 'connection_local', lane: 'control' },
   'fs/readFile': { effect: 'read' },
+  'fs/readToolFile': { effect: 'read' },
   'fs/getMetadata': { effect: 'read' },
   'fs/readDirectory': { effect: 'read' },
   'fs/writeFile': { effect: 'side_effecting' },

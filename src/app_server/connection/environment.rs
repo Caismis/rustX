@@ -45,6 +45,26 @@ pub(in crate::app_server) fn error(error: std::io::Error) -> RpcError {
     };
     domain(data)
 }
+fn file_chunk(range: rustx_execution_server::RangeRead) -> MethodResult {
+    MethodResult::FileChunk {
+        chunk: rustx_confined_fs::FileChunk {
+            data_base64: base64::engine::general_purpose::STANDARD.encode(range.bytes),
+            offset: range.offset,
+            next_offset: range.next_offset,
+            metadata: rustx_confined_fs::FileMetadata {
+                is_directory: false,
+                is_file: true,
+                is_symlink: false,
+                mode: 0,
+                size: range.metadata.size.get(),
+                revision: range.metadata.revision,
+                identity: range.metadata.identity,
+                modified_at_ms: range.metadata.modified_at_ms,
+            },
+        },
+    }
+}
+
 impl AppServerConnection {
     async fn execution_file_query(
         &self,
@@ -168,24 +188,44 @@ impl AppServerConnection {
                         bounded,
                         expected_revision.as_deref(),
                     )?;
-                    Ok(MethodResult::FileChunk {
-                        chunk: rustx_confined_fs::FileChunk {
-                            data_base64: base64::engine::general_purpose::STANDARD
-                                .encode(range.bytes),
-                            offset: range.offset,
-                            next_offset: range.next_offset,
-                            metadata: rustx_confined_fs::FileMetadata {
-                                is_directory: false,
-                                is_file: true,
-                                is_symlink: false,
-                                mode: 0,
-                                size: range.metadata.size.get(),
-                                revision: range.metadata.revision,
-                                identity: range.metadata.identity,
-                                modified_at_ms: range.metadata.modified_at_ms,
-                            },
-                        },
-                    })
+                    Ok(file_chunk(range))
+                })
+                .await
+            }
+            Method::FsReadToolFile {
+                target,
+                agent_id,
+                occurrence,
+                child_sequence,
+                path,
+                offset,
+                max_bytes,
+                expected_revision,
+            } => {
+                if !(1..=rustx_execution_protocol::MAX_RAW_CHUNK_BYTES).contains(&max_bytes) {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                let route = self.route(&target)?;
+                let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                self.execution_file_query(target.session_id, owner, move |endpoint| {
+                    let authority = route.attachment.read_authority().map_err(|_| denied())?;
+                    let verified = authority
+                        .tool_file_path(
+                            agent_id.as_ref(),
+                            &occurrence,
+                            child_sequence,
+                            endpoint.workspace(),
+                            &path,
+                        )
+                        .ok_or_else(denied)?;
+                    let range = endpoint.read_tool_range(
+                        &verified,
+                        offset,
+                        u32::try_from(max_bytes).map_err(|_| denied())?,
+                        expected_revision.as_deref(),
+                    )?;
+                    route.attachment.read_authority().map_err(|_| denied())?;
+                    Ok(file_chunk(range))
                 })
                 .await
             }

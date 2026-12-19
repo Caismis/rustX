@@ -100,6 +100,13 @@ pub(crate) fn is_agent_supervision(name: &str) -> bool {
     is_agent_control(name) && name != SUBAGENT_TOOL_NAME && name != agents::NAMES[1]
 }
 
+pub(crate) fn is_file_tool(id: &str, name: &str) -> bool {
+    matches!(
+        (id, name),
+        (read::TOOL_ID, read::NAME) | (write::TOOL_ID, write::NAME) | (edit::TOOL_ID, edit::NAME)
+    )
+}
+
 pub(crate) fn agent_control_tool_id(name: &str) -> crate::runtime::identity::ToolId {
     debug_assert!(is_agent_control(name));
     crate::runtime::identity::ToolId::new(format!("tool-{name}"))

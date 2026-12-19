@@ -792,15 +792,27 @@ struct DurableHistoryFixture {
 }
 
 fn durable_history_fixture() -> DurableHistoryFixture {
+    durable_tool_history(
+        "read",
+        serde_json::json!({"path": "README.md"}),
+        ToolExecutionStatus::Success,
+    )
+}
+
+fn durable_tool_history(
+    name: &str,
+    arguments: serde_json::Value,
+    status: ToolExecutionStatus,
+) -> DurableHistoryFixture {
     let conversation_id = ConversationId::new("conv_8ae2de1c-f83b-7ff0-882f-98321c50d37d");
     let store =
         Arc::new(SqliteConversationStore::in_memory(conversation_id.clone()).expect("child store"));
     let user = MessageBlock::User(inbound_text("child-user", "inspect this child"));
     let call = ToolCall {
         id: ToolCallId::new("child-call-1"),
-        tool_id: ToolId::new("tool-read"),
-        name: "read".to_owned(),
-        arguments: serde_json::json!({"path": "README.md"}),
+        tool_id: ToolId::new(format!("tool-{name}")),
+        name: name.to_owned(),
+        arguments,
         arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
@@ -813,7 +825,10 @@ fn durable_history_fixture() -> DurableHistoryFixture {
             AssistantContentBlock::ToolCall(call.clone()),
         ],
     });
-    let tool_result = durable_tool_result();
+    let tool_result = ToolExecutionResult {
+        status,
+        ..durable_tool_result()
+    };
     let tool = MessageBlock::Tool(ToolMessageBlock {
         occurrence: crate::message::types::ToolCallOccurrenceRef::new(
             crate::runtime::identity::MessageId::new("child-assistant"),
@@ -841,6 +856,68 @@ fn durable_history_fixture() -> DurableHistoryFixture {
         call,
         tool_result,
     }
+}
+
+#[test]
+fn tool_file_preview_requires_the_exact_successful_call() {
+    let fixture = durable_history_fixture();
+    let occurrence = crate::observation::tool::RuntimeClientToolOccurrence {
+        locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+            message_id: fixture.assistant.id().clone(),
+        },
+        block_index: ContentBlockIndex::new(1),
+    };
+    let workspace = std::path::Path::new("/client/workspace");
+    let verify = |occurrence, path| {
+        super::read::verified_tool_file_path(
+            fixture.store.as_ref(),
+            occurrence,
+            None,
+            workspace,
+            path,
+        )
+    };
+    assert_eq!(
+        verify(&occurrence, "README.md"),
+        Some(workspace.join("README.md"))
+    );
+    assert_eq!(verify(&occurrence, "/client/other"), None);
+    let external = "/client/other";
+    for (name, status, granted) in [
+        ("write", ToolExecutionStatus::Success, true),
+        ("edit", ToolExecutionStatus::Success, true),
+        ("read", ToolExecutionStatus::Success, true),
+        ("bash", ToolExecutionStatus::Success, false),
+        (
+            "read",
+            ToolExecutionStatus::Failed {
+                error: "missing".into(),
+            },
+            false,
+        ),
+    ] {
+        let mut arguments = serde_json::json!({"path": external});
+        if name == "write" {
+            arguments["content"] = "x".repeat(2048).into();
+        }
+        let history = durable_tool_history(name, arguments, status);
+        assert_eq!(
+            super::read::verified_tool_file_path(
+                history.store.as_ref(),
+                &occurrence,
+                None,
+                workspace,
+                external
+            ),
+            granted.then(|| std::path::PathBuf::from(external)),
+            "{name}"
+        );
+    }
+    let other = crate::observation::tool::RuntimeClientToolOccurrence {
+        block_index: ContentBlockIndex::new(0),
+        ..occurrence.clone()
+    };
+    assert_eq!(verify(&other, "README.md"), None);
 }
 
 fn append_durable_history(

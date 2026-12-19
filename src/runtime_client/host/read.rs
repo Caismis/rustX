@@ -1338,6 +1338,27 @@ impl ClientInner {
         Ok(None)
     }
 
+    pub(crate) fn tool_file_path(
+        &self,
+        agent_id: Option<&crate::runtime::identity::AgentId>,
+        occurrence: &crate::observation::tool::RuntimeClientToolOccurrence,
+        child_sequence: Option<u32>,
+        workspace: &std::path::Path,
+        requested: &str,
+    ) -> Option<std::path::PathBuf> {
+        let child;
+        let store: &dyn crate::durable::ConversationStore = if let Some(id) = agent_id {
+            if self.agent_file_workspace(id).ok()? != workspace {
+                return None;
+            }
+            child = self.agent_reading_store(id).ok()?;
+            &child
+        } else {
+            self.store.as_ref()
+        };
+        verified_tool_file_path(store, occurrence, child_sequence, workspace, requested)
+    }
+
     pub(crate) fn session_file_reference(
         &self,
         locator: &crate::observation::content::CanonicalContentLocator,
@@ -1367,5 +1388,115 @@ impl ClientInner {
         .map_err(|_| RuntimeClientError::InvalidState {
             message: "artifact unavailable".into(),
         })
+    }
+}
+
+pub(super) fn verified_tool_file_path(
+    store: &dyn crate::durable::ConversationStore,
+    occurrence: &crate::observation::tool::RuntimeClientToolOccurrence,
+    child_sequence: Option<u32>,
+    workspace: &std::path::Path,
+    requested: &str,
+) -> Option<std::path::PathBuf> {
+    use crate::message::types::{AssistantContentBlock, MessageBlock};
+    use crate::tools::types::ToolExecutionStatus;
+    let cut = store.observation_read_cut().ok()?;
+    let recorded = if let Some(sequence) = child_sequence {
+        let child = tool_file_child(store, &cut, occurrence, sequence)?;
+        if !matches!(
+            child.state,
+            rustx_durable::observation::code_mode::CodeModeChildState::Settled {
+                status: ToolExecutionStatus::Success
+            }
+        ) || !crate::tools::native::is_file_tool(child.tool_id.as_str(), &child.name)
+        {
+            return None;
+        }
+        serde_json::from_str::<serde_json::Value>(child.arguments.as_deref()?)
+            .ok()?
+            .get("path")?
+            .as_str()?
+            .to_owned()
+    } else {
+        let page = store
+            .transcript_tool_headers(
+                &cut,
+                &occurrence.locator,
+                u64::from(occurrence.block_index.get()),
+                1,
+            )
+            .ok()?;
+        let header = page.headers.first()?;
+        if header.association.block_index != occurrence.block_index
+            || header.terminal.is_none()
+            || !matches!(
+                header.committed_result.as_ref()?.result.status,
+                ToolExecutionStatus::Success
+            )
+            || !crate::tools::native::is_file_tool(
+                header.association.tool_id.as_ref()?.as_str(),
+                &header.name,
+            )
+        {
+            return None;
+        }
+        // Read the executed arguments, including Write/Edit payloads too large for a display header.
+        let messages = store.load_messages(&[page.message_id?]).ok()?;
+        let [MessageBlock::Assistant(assistant)] = messages.as_slice() else {
+            return None;
+        };
+        let AssistantContentBlock::ToolCall(call) = assistant
+            .content
+            .get(occurrence.block_index.get() as usize)?
+        else {
+            return None;
+        };
+        call.arguments.get("path")?.as_str()?.to_owned()
+    };
+    if recorded != requested || requested.starts_with(crate::tools::text_input::DELEGATION_PREFIX) {
+        return None;
+    }
+    let path = crate::tools::native::support::interpret_file_path(workspace, requested).ok()?;
+    if crate::tools::managed_import::locator_at(&path).is_some()
+        || crate::tools::native::bash_operation_at(&path).is_some()
+    {
+        return None;
+    }
+    Some(path)
+}
+
+fn tool_file_child(
+    store: &dyn crate::durable::ConversationStore,
+    cut: &rustx_durable::observation::ObservationReadCut,
+    occurrence: &crate::observation::tool::RuntimeClientToolOccurrence,
+    sequence: u32,
+) -> Option<rustx_durable::observation::code_mode::CodeModeChild> {
+    // Start at the contiguous position, then search the ordered journal if sequences have gaps.
+    let mut end = usize::try_from(sequence).ok()?;
+    let mut start = 0;
+    let mut index = end.checked_sub(1)?;
+    loop {
+        let page = store
+            .code_mode_children(
+                cut,
+                &occurrence.locator,
+                occurrence.block_index,
+                index..index + 1,
+            )
+            .ok()?;
+        end = end.min(page.total);
+        if let Some(child) = page.children.into_iter().next() {
+            match child.sequence.cmp(&sequence) {
+                std::cmp::Ordering::Less => start = index + 1,
+                std::cmp::Ordering::Greater => end = index,
+                std::cmp::Ordering::Equal => return Some(child),
+            }
+        } else {
+            end = end.min(index);
+        }
+        if start >= end {
+            return None;
+        }
+        index = usize::midpoint(start, end);
     }
 }

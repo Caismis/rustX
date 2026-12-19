@@ -419,6 +419,21 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             ),
             limit: 32,
         },
+        Method::FsReadToolFile {
+            target: target.clone(),
+            agent_id: None,
+            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
+                locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                    message_id: crate::runtime::identity::MessageId::new("assistant-fixture"),
+                },
+                block_index: crate::message::types::ContentBlockIndex::new(2),
+            },
+            child_sequence: Some(3),
+            path: "/tmp/preview.txt".into(),
+            offset: 0,
+            max_bytes: 65536,
+            expected_revision: None,
+        },
         Method::TraceLocateTool {
             target: target.clone(),
             locator: crate::runtime_client::trace::TraceToolLocator {

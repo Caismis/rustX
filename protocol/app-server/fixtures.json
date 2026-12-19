@@ -557,6 +557,32 @@
   {
     "jsonrpc": "2.0",
     "id": "exact-u64",
+    "method": "fs/readToolFile",
+    "params": {
+      "target": {
+        "session_id": "ses_00000000-0000-7000-8000-000000000001",
+        "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+        "runtime_incarnation": "9007199254740993",
+        "attachment_id": "attachment-fixture"
+      },
+      "agent_id": null,
+      "occurrence": {
+        "locator": {
+          "type": "by_message_id",
+          "message_id": "assistant-fixture"
+        },
+        "block_index": 2
+      },
+      "child_sequence": 3,
+      "path": "/tmp/preview.txt",
+      "offset": "0",
+      "maxBytes": 65536,
+      "expectedRevision": null
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
     "method": "session/traceLocateTool",
     "params": {
       "target": {
