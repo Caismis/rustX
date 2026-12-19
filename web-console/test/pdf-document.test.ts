@@ -6,7 +6,7 @@ const api = vi.hoisted(() => ({ load: vi.fn(), bridge: vi.fn(), text: vi.fn(), c
 vi.mock('pdfjs-dist', () => ({ getDocument: api.load, PDFWorker: { create: api.bridge }, TextLayer: class {
   static cleanup = api.cleanup; cancel = vi.fn(); render = api.text;
 } }));
-import { PdfDocumentOwner } from '../src/client/pdf-document';
+import { PdfDocumentOwner, preparePdfWorker } from '../src/client/pdf-document';
 import type { PreviewViewState } from '../src/presentation/right-panel/preview-view-state';
 function deferred<T>() { let resolve!: (v: T) => void, reject!: (cause: unknown) => void; const promise = new Promise<T>((r, fail) => { resolve = r; reject = fail; }); return { promise, resolve, reject }; }
 const workers: FakeWorker[] = [], owners: PdfDocumentOwner[] = [];
@@ -359,4 +359,32 @@ it('keeps document zoom and Fit width available after the first bitmap is cancel
   ui.unmount();
   expect(workers[0].terminate).toHaveBeenCalledOnce();
   expect([canvas.width, canvas.height, twentieth.querySelector('[data-pdf-text]')?.childElementCount]).toEqual([0, 0, 0]);
+});
+
+it('counts a pending Office worker against capacity and hands it off only once', () => {
+  const prepared = preparePdfWorker()!;
+  const other = owner();
+  expect(preparePdfWorker()).toBeUndefined();
+  expect(() => owner()).toThrow('capacity');
+  const pdf = new PdfDocumentOwner(new Uint8Array([1]), vi.fn(), undefined, prepared);
+  owners.push(pdf);
+  expect(api.bridge).toHaveBeenLastCalledWith({ port: workers[0] });
+  expect(prepared.take()).toBeUndefined();
+  prepared.dispose();
+  expect(workers[0].terminate).not.toHaveBeenCalled();
+  pdf.dispose();
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+  other.dispose();
+});
+
+it('releases failed and cancelled reservations without consuming a future preview slot', () => {
+  const failed = preparePdfWorker()!, cancelled = preparePdfWorker()!;
+  workers[0].onerror!(new Event('error'));
+  failed.dispose();
+  cancelled.dispose();
+  cancelled.dispose();
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+  expect(workers[1].terminate).toHaveBeenCalledOnce();
+  owner(); owner();
+  expect(() => owner()).toThrow('capacity');
 });

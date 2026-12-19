@@ -2,6 +2,8 @@ import { pdfAssets } from './scripts/pdf-assets.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { startLocalWorkspaceHost } from './host/workspaces.ts';
 import { workspaceHandler } from './host/http.ts';
+import { relative } from 'node:path';
+import { normalizePath, send, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -13,10 +15,22 @@ if (host && authorityFile) {
   const { authorityId } = await host.listWorkspaces();
   writeFileSync(authorityFile, authorityId, { flag: 'wx', mode: 0o600 });
 }
+const pdfWorker: Plugin = {
+  name: 'pdf-worker',
+  configureServer(server) {
+    const file = fileURLToPath(import.meta.resolve('pdfjs-dist/build/pdf.worker.min.mjs'));
+    const url = '/' + normalizePath(relative(server.config.root, file));
+    server.middlewares.use((request, response, next) => {
+      if (request.url !== url || request.method !== 'GET') return next();
+      send(request, response, readFileSync(file), 'text/javascript', {});
+    });
+  },
+};
+
 export default defineConfig({
   cacheDir: `node_modules/.vite/cad-${geometryRuntime.assets['occt-import-js.js'].sha256.slice(0, 12)}-${geometryRuntime.assets['occt-import-js.wasm'].sha256.slice(0, 12)}`,
   define: { __RUSTX_PDFJS_ASSETS__: JSON.stringify(pdfAssets()) },
-  plugins: [react(), tailwindcss(), { name: 'product-host-workspaces', async closeBundle() { await host?.close(); }, async closePreviewServer() { await host?.close(); }, configureServer(server) { server.middlewares.use(workspaceHandler(host));  }, configurePreviewServer(server) { server.middlewares.use(workspaceHandler(host));  } }],
+  plugins: [react(), tailwindcss(), pdfWorker, { name: 'product-host-workspaces', async closeBundle() { await host?.close(); }, async closePreviewServer() { await host?.close(); }, configureServer(server) { server.middlewares.use(workspaceHandler(host));  }, configurePreviewServer(server) { server.middlewares.use(workspaceHandler(host));  } }],
   // TanStack Form core always constructs a devtools event client that
   // broadcasts and queues complete form state, secret field values included.
   // It is replaced by an inert module in the bundle and in tests alike; see
