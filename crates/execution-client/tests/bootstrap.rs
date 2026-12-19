@@ -742,6 +742,34 @@ fn a_fully_consumed_empty_file_is_a_valid_read() {
 }
 
 #[test]
+fn office_preview_checks_the_external_source_before_conversion() {
+    let rig = rig_with(BTreeSet::from([
+        Capability::Connection,
+        Capability::ReadOfficePreviewRange,
+    ]));
+    let (_external, directory) = private_dir();
+    let path = directory.join("slides.pptx");
+    fs::write(&path, b"original").unwrap();
+    let stamp = rustx_confined_fs::FileMetadata::of(&fs::File::open(&path).unwrap()).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+
+    let mut child = spawn_client(&rig);
+    let mut connection = admit_pair(&rig, &mut child);
+    let deadline = Instant::now() + ACCEPT_DEADLINE;
+    let error = connection
+        .read_office_preview_range(&path, 0, Some(&stamp.revision), deadline)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    let error = connection
+        .read_office_preview_range(&path.with_extension("pdf"), 0, None, deadline)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
 fn stale_expected_revision_is_a_conflict_not_a_read() {
     let rig = rig();
     let path = rig.workspace_path.join("asset");

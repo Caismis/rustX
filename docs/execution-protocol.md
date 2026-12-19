@@ -7,7 +7,9 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v22
+## Machine admission in v23
+
+Revision 23 adds the Office preview capability to the Client Hello. Upgrade both sides together.
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -543,6 +545,7 @@ the binding, Unix listener and proof of the published bootstrap bundle:
   stream is shut down still nonblocking.
 - `LocalConnection` exposes only typed, Server-initiated exchanges —
   `ping()` (`Ping`/`Pong`), `read_range(...)` (`ReadRange`/`Range`),
+  `read_office_preview_range(...)` (`ReadOfficePreviewRange`/`Range`),
   `entry_metadata(...)` (`GetMetadata`/`Metadata`),
   `directory_page(...)` (`ReadDirectory`/`Directory`),
   `read_lines(...)` (`ReadLines`/`Lines`),
@@ -553,7 +556,7 @@ the binding, Unix listener and proof of the published bootstrap bundle:
   commit/abort) — never a raw
   message path. Each first consults the capabilities the peer actually
   advertised in its Hello: a connection that never claimed `ReadRange`,
-  `DirectoryMetadata`, `TreeMutations`, `ConditionalWrite`, `ConditionalEdit`,
+  `ReadOfficePreviewRange`, `DirectoryMetadata`, `TreeMutations`, `ConditionalWrite`, `ConditionalEdit`,
   `ReadLines`, or
   `DocumentPages` gets
   `io::ErrorKind::Unsupported` and
@@ -710,6 +713,14 @@ reply, and a nonregular result is denied rather than stamped. The wire
 file type is implicitly regular; `Range` never describes another kind.
 The Client validates `relative_path` to normal components only and
 enforces `1..=64 KiB` before touching the filesystem.
+
+`ReadOfficePreviewRange` requires its own capability. It names the original
+DOCX or PPTX file using the same Client paths as tool reads. The Client checks
+the source on each request and serves up to 704 KiB of its rendered PDF per
+`Range` reply. Offsets, size and identity describe the PDF. The revision and
+modification time describe the source. After the first chunk, the caller must
+supply the source revision and check that the PDF identity and size stay
+constant. A missing cached rendering on continuation returns `conflict`.
 
 The two query operations share the same exchange discipline.
 `ClientRequest::GetMetadata { relative_path }` is answered by

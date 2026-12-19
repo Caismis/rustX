@@ -554,7 +554,7 @@ class Workflow(unittest.TestCase):
         # fresh-compile runner crash signature documented for rust-boundaries in ci.yml.
         for job in ("rust-contracts", "rust-contracts-post"):
             self.assertIn('CARGO_BUILD_JOBS: "2"', jobs[job])
-        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-boundaries"])
+        self.assertIn('CARGO_BUILD_JOBS: "1"', jobs["rust-boundaries"])
         # macOS lanes overlap two codegen workers; one rustX compilation peaks
         # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
         for job in ("rust-platform-core", "rust-platform-boundaries"):

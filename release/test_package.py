@@ -15,6 +15,16 @@ import package
 
 
 class PackagePaths(unittest.TestCase):
+    def test_client_dependency_audit_accepts_the_client_graph_but_refuses_session_storage(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(package, "run"):
+            target = Path(directory)
+            package.build_client(target)
+            dependencies = (target / "dependency-audit/rustx-execution-client.txt").read_text()
+            self.assertIn("rustx-execution-client ", dependencies)
+            with patch.object(package, "graph", return_value={"rustx-durable v0.1.0"}):
+                with self.assertRaisesRegex(ValueError, "rustx-durable"):
+                    package.build_client(target)
+
     def test_native_server_targets_use_their_release_codegen(self):
         target = Path("/tmp/isolated-server-build")
         for system, extra in (
@@ -59,9 +69,14 @@ class PackagePaths(unittest.TestCase):
             archives.mkdir()
             installed.mkdir()
             for product in package.PRODUCTS:
-                with self.subTest(product=product), patch.object(package, "install_ui"):
+                with self.subTest(product=product), patch.object(package, "install_runtime") as runtime:
                     package.package(product, archives, server, client, "test", "0.0.0", "linux-x86_64", 0)
                     manifest = extract(archives / f"{product}-0.0.0-linux-x86_64.tar.gz", installed)
+                    if product == "rustx-server":
+                        runtime.assert_not_called()
+                    else:
+                        runtime.assert_called_once()
+                        self.assertEqual(runtime.call_args.kwargs, {"standalone": product == "rustx-client"})
                     name = "bin/rustx-code-mode-worker"
                     worker = installed / product / name
                     self.assertEqual(manifest["files"]["bin/interactive-supervisor"]["mode"], "0o755")

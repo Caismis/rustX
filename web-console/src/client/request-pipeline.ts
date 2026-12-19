@@ -250,7 +250,19 @@ export class RequestPipeline {
       pending.submittedWhileRunning = !!attempt && ['admitted', 'running'].includes(attempt.phase.type);
     }
     pending.sent = true;
-    if (hasResponseDeadline(pending.request.method) && ['rpc', 'metadata'].includes(requestLane(pending.request.method))) pending.timer = setTimeout(() => this.port.lose(generation), this.port.timeoutMs());
+    if (pending.request.method.startsWith('fs/') && requestEffect(pending.request) === 'read') {
+      // Client reads share a connection with Office conversion. Allow the
+      // native 60s deadline plus transit, then retire only the waiting read.
+      const office = pending.request.method === 'fs/readToolFile' && pending.request.params.officePdf;
+      pending.timer = setTimeout(() => {
+        if (!this.pending.delete(String(pending.request.id))) return;
+        this.capacityReleased();
+        pending.reject(new Error(office ? 'converter_timeout' : 'capacity'));
+        this.pump();
+      }, 65_000);
+    } else if (hasResponseDeadline(pending.request.method) && ['rpc', 'metadata'].includes(requestLane(pending.request.method))) {
+      pending.timer = setTimeout(() => this.port.lose(generation), this.port.timeoutMs());
+    }
     try { socket.send(raw); } catch { this.port.lose(generation); }
     if ((pending.request.method === 'inbound/queue' || pending.request.method === 'turn/steer') && pending.submittedWhileRunning && this.pending.has(String(pending.request.id))) this.port.inboundChanged(pending.request.params.target.session_id);
     try { if (typeof pending.dispatchCurrent === 'object') pending.dispatchCurrent.sent?.(); }

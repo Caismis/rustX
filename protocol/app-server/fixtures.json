@@ -574,9 +574,10 @@
         "block_index": 2
       },
       "child_sequence": 3,
-      "path": "/tmp/preview.txt",
+      "path": "/tmp/preview.docx",
+      "officePdf": true,
       "offset": "0",
-      "maxBytes": 65536,
+      "maxBytes": 720896,
       "expectedRevision": null
     }
   },

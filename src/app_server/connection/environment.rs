@@ -60,6 +60,12 @@ fn tool_read_error(io: std::io::Error) -> RpcError {
         ErrorKind::AlreadyExists => domain(ErrorData::SessionFileRead {
             reason: crate::tools::session_files::SessionFileReadFailure::Replaced,
         }),
+        ErrorKind::FileTooLarge => domain(ErrorData::SessionFileRead {
+            reason: crate::tools::session_files::SessionFileReadFailure::TooLarge,
+        }),
+        ErrorKind::Unsupported => domain(ErrorData::SessionFileRead {
+            reason: crate::tools::session_files::SessionFileReadFailure::Unavailable,
+        }),
         ErrorKind::ResourceBusy => domain(ErrorData::EnvironmentCapacityOrConflict),
         _ => file_query_error(io),
     }
@@ -214,11 +220,18 @@ impl AppServerConnection {
                 occurrence,
                 child_sequence,
                 path,
+                office_pdf,
                 offset,
                 max_bytes,
                 expected_revision,
             } => {
-                if !(1..=rustx_execution_protocol::MAX_RAW_CHUNK_BYTES).contains(&max_bytes) {
+                let valid = if office_pdf {
+                    max_bytes == rustx_execution_protocol::MAX_OFFICE_PREVIEW_CHUNK_BYTES
+                        && (offset == 0 || expected_revision.is_some())
+                } else {
+                    (1..=rustx_execution_protocol::MAX_RAW_CHUNK_BYTES).contains(&max_bytes)
+                };
+                if !valid {
                     return Err(domain(ErrorData::InvalidParams));
                 }
                 let route = self.route(&target)?;
@@ -234,14 +247,21 @@ impl AppServerConnection {
                             &path,
                         )
                         .ok_or_else(denied)?;
-                    let range = endpoint
-                        .read_tool_range(
+                    let range = if office_pdf {
+                        endpoint.read_office_preview_range(
+                            &verified,
+                            offset,
+                            expected_revision.as_deref(),
+                        )
+                    } else {
+                        endpoint.read_tool_range(
                             &verified,
                             offset,
                             u32::try_from(max_bytes).map_err(|_| denied())?,
                             expected_revision.as_deref(),
                         )
-                        .map_err(tool_read_error)?;
+                    }
+                    .map_err(tool_read_error)?;
                     route.attachment.read_authority().map_err(|_| denied())?;
                     Ok(file_chunk(range))
                 })

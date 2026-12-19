@@ -1229,6 +1229,46 @@ impl LocalConnection {
         self.validate_range(offset, bound, expected_revision, &reply)
     }
 
+    /// Request a PDF chunk pinned to a source file revision.
+    ///
+    /// # Errors
+    /// Returns a capability, dispatch, rendering, or range validation error.
+    pub fn read_office_preview_range(
+        &mut self,
+        relative_path: &Path,
+        offset: u64,
+        expected_revision: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<RangeRead> {
+        if !self.supports(Capability::ReadOfficePreviewRange) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if (offset != 0 && expected_revision.is_none())
+            || expected_revision.is_some_and(|revision| !valid_revision(revision))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let reply = self.exchange_admitted(
+            &ClientRequest::ReadOfficePreviewRange {
+                relative_path: relative_path.to_owned(),
+                offset: DecimalU64::new(offset),
+                expected_revision: expected_revision.map(str::to_owned),
+            },
+            Some(deadline),
+            || Ok(()),
+            || (),
+        )?;
+        if let ClientReply::Error { kind } = reply {
+            return Err(read_error(kind));
+        }
+        self.validate_range(
+            offset,
+            rustx_execution_protocol::MAX_OFFICE_PREVIEW_CHUNK_BYTES,
+            expected_revision,
+            &reply,
+        )
+    }
+
     /// Read one Present chunk under the same stamp and range checks as a workspace read.
     ///
     /// # Errors

@@ -675,6 +675,78 @@ fn websocket_revocation_wakes_a_blocked_exchange() {
 }
 
 #[test]
+fn office_preview_requires_its_own_capability() {
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::ReadRange,
+    ]));
+    let (mut connection, _peer) = live(&binding, &hello);
+    let error = connection
+        .read_office_preview_range(Path::new("file.docx"), 0, None, Instant::now())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn office_preview_ranges_fit_the_frame_and_pin_the_source_revision() {
+    use rustx_execution_protocol::MAX_OFFICE_PREVIEW_CHUNK_BYTES as CHUNK;
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::ReadOfficePreviewRange,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let path = Path::new("/external/file.pptx");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let invalid = connection
+        .read_office_preview_range(path, 1, None, deadline)
+        .unwrap_err();
+    assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
+    let worker = thread::spawn(move || {
+        for offset in [0, CHUNK as u64] {
+            let first = offset == 0;
+            assert_eq!(
+                read_request(&mut peer).unwrap(),
+                ClientRequest::ReadOfficePreviewRange {
+                    relative_path: path.to_owned(),
+                    offset: DecimalU64::new(offset),
+                    expected_revision: (!first).then(|| "a".repeat(64)),
+                }
+            );
+            let len = if first { CHUNK } else { 1 };
+            write_record(
+                &mut peer,
+                &ClientReply::Range {
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(vec![0; len]),
+                    offset: DecimalU64::new(offset),
+                    next_offset: first.then(|| DecimalU64::new(CHUNK as u64)),
+                    metadata: FileStamp {
+                        size: DecimalU64::new(CHUNK as u64 + 1),
+                        revision: if first { "a" } else { "b" }.repeat(64),
+                        identity: "1:1".into(),
+                        modified_at_ms: None,
+                    },
+                },
+            )
+            .unwrap();
+        }
+    });
+    let first = connection
+        .read_office_preview_range(path, 0, None, deadline)
+        .unwrap();
+    assert_eq!(first.bytes.len(), CHUNK);
+    let error = connection
+        .read_office_preview_range(
+            path,
+            first.next_offset.unwrap(),
+            Some(&first.metadata.revision),
+            deadline,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    worker.join().unwrap();
+}
+
+#[test]
 fn a_peer_without_the_range_capability_gets_no_request() {
     let (binding, hello) = reserved(BTreeSet::from([Capability::Connection]));
     let (mut connection, mut peer) = live(&binding, &hello);
@@ -717,7 +789,7 @@ fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 22);
+    assert_eq!(PROTOCOL_VERSION, 23);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();

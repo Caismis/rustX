@@ -1041,7 +1041,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "bb82e21f73ff91b8e20c3225f458001fbae37c56bec40f516bd141b2a9e48948",
+      "local_sha256": "63903da9a45a81c2da4a5f6321f338df3282b75bc3abb5662e8951c083686ae4",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",
@@ -3188,7 +3188,7 @@
           "treatment": "Right-sidebar parity: source chrome, fading tab titles, localized affordances, shortcut keycaps, focus continuity and selected-body retention; native workspace authority remains rustX-owned."
         }
       ],
-      "local_sha256": "59d150a24d798e7486cbe14b2ec6afe5c010a80c924e3091259cf72ec146e8ed"
+      "local_sha256": "3f9f044c9ab40da5fcb1c90cfea77cf55a689fa921f1145c8bfc92c72faf6e3d"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

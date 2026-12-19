@@ -936,6 +936,19 @@ impl LocalExecutionEndpoint {
         self.dispatch_range(&relative, offset, max_bytes, expected_revision)
     }
 
+    pub(crate) fn read_office_preview_range(
+        &self,
+        path: &Path,
+        offset: u64,
+        expected_revision: Option<&str>,
+    ) -> io::Result<RangeRead> {
+        let path = client_file_path(self.workspace(), path, false)?;
+        let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+        self.with_bounded_data_connection(deadline, |connection| {
+            connection.read_office_preview_range(&path, offset, expected_revision, deadline)
+        })
+    }
+
     pub(crate) fn read_tool_range(
         &self,
         path: &Path,
