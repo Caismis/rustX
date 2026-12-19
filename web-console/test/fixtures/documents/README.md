@@ -30,3 +30,5 @@ gs -q -dBATCH -dNOPAUSE -sDEVICE=pdfwrite -sOwnerPassword=owner \
 
 Archive attack cases are constructed in memory by `document-archive.test.ts`.
 There is no committed large archive bomb, converter profile or extracted tree.
+
+`chart.pptx` is a single column chart with an embedded XLSX linked from the chart part. Regenerate it separately with `python3 generate_chart.py` using python-pptx and XlsxWriter. Its category labels occur only inside the chart and workbook.

@@ -37,7 +37,7 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform))('different Office fil
 it('Host authorizes its own source snapshot and reauthorizes before publication', async () => {
   const { request, source } = fixture('docx'); let reads = 0;
   const result = await documents.deriveDocument(request, async () => { reads++; return source; }, new AbortController().signal);
-  expect(reads).toBe(2); expect(result.preview.kind).toBe('pdf');
+  expect(reads).toBe(3); expect(result.preview.kind).toBe('pdf');
 });
 it('rejects source version changes and revoked authorization without publishing a derived result', async () => {
   const { request, source } = fixture('docx');
@@ -56,7 +56,7 @@ it('real sandbox converts real DOCX and PPTX and reauthorizes before publication
   for (const extension of ['docx', 'pptx'] as const) {
     const { request, source } = fixture(extension); let reads = 0;
     const result = await documents.deriveDocument(request, async () => { reads++; return source; }, new AbortController().signal);
-    expect(reads).toBe(2); expect(result.preview.kind).toBe('pdf');
+    expect(reads).toBe(3); expect(result.preview.kind).toBe('pdf');
     if (result.preview.kind === 'pdf') expect(Buffer.from(result.preview.data).subarray(0, 5).toString()).toBe('%PDF-');
   }
 }, process.platform === 'darwin' ? 130000 : 40000);
@@ -66,7 +66,7 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform)).each(['docx', 'pptx']
   const bytes = readFileSync(new URL(`./fixtures/documents/linked.${extension}`, import.meta.url));
   let reads = 0;
   const result = await documents.deriveWorkspaceOffice(extension, async () => { reads++; return { data: Uint8Array.from(bytes), version: 'v1' }; }, new AbortController().signal);
-  expect(reads).toBe(3);
+  expect(reads).toBe(4);
   expect(result.preview.kind).toBe('pdf');
   if (result.preview.kind === 'pdf') expect(Buffer.from(result.preview.data).subarray(0, 5).toString()).toBe('%PDF-');
 }, process.platform === 'darwin' ? 70000 : 20000);
@@ -84,3 +84,16 @@ it('reauthorization compares Session-file fields, not their JSON property order'
 let documents: OfficeDocuments;
 beforeEach(() => { documents = new OfficeDocuments(); });
 afterEach(async () => { await documents.dispose(); });
+
+it.skipIf(!['linux', 'darwin'].includes(process.platform))('renders the categories of a chart backed by an embedded workbook', async () => {
+  conversion.real = true;
+  const data = readFileSync(new URL('./fixtures/documents/chart.pptx', import.meta.url));
+  const result = await documents.deriveWorkspaceOffice('pptx', async () => ({ data, version: 'chart' }), new AbortController().signal);
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: result.preview.data });
+  try {
+    const page = await (await task.promise).getPage(1);
+    const text = (await page.getTextContent()).items.map(item => 'str' in item ? item.str : '').join('');
+    for (const label of ['North', 'East', 'West']) expect(text).toContain(label);
+  } finally { await task.destroy(); }
+}, 70000);

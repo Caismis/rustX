@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { deferred } from '../host/documents/deferred';
 import { afterEach, expect, it, vi } from 'vitest';
-const convert = vi.hoisted(() => vi.fn());
-vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { warm = async () => {}; render = convert; dispose = async () => {}; } }));
+const { convert, warm } = vi.hoisted(() => ({ convert: vi.fn(), warm: vi.fn(async () => {}) }));
+vi.mock('../host/documents/converter', () => ({ OfficeConverter: class { warm = warm; render = convert; dispose = async () => {}; } }));
 import { OfficePreviewCache } from '../host/documents/cache';
 import { OfficeDocuments } from '../host/documents/operation';
 const source = (name = 'linked.docx') => Uint8Array.from(readFileSync(new URL(`./fixtures/documents/${name}`, import.meta.url)));
@@ -15,7 +16,7 @@ it('shares the converted content while each open verifies its own current source
   const read = vi.fn(async (mode: 'probe' | 'full') => ({ data: mode === 'full' ? data : data.subarray(0, 1), version: 'first' }));
   const signal = new AbortController().signal;
   const first = await cache.deriveWorkspaceOffice('docx', read, signal);
-  expect(read.mock.calls.flat()).toEqual(['probe', 'full', 'probe']);
+  expect(read.mock.calls.flat()).toEqual(['probe', 'full', 'probe', 'probe']);
   first.preview.data.fill(0); read.mockClear();
   const next = await cache.deriveWorkspaceOffice('docx', read, signal);
   expect(read.mock.calls.flat()).toEqual(['probe']);
@@ -31,7 +32,7 @@ it('rejects revoked access, replacement during conversion and an extension misma
   await expect(cache.deriveWorkspaceOffice('docx', async () => { throw Error('revoked'); }, signal)).rejects.toThrow('revoked');
   await expect(cache.deriveWorkspaceOffice('docx', async mode => ({ data, version: mode === 'probe' ? 'b' : 'a' }), signal)).rejects.toThrow('source_changed');
   let reads = 0;
-  await expect(cache.deriveWorkspaceOffice('docx', async () => ({ data: source('sample.docx'), version: ++reads === 3 ? 'c' : 'b' }), signal)).rejects.toThrow('source_changed');
+  await expect(cache.deriveWorkspaceOffice('docx', async () => ({ data: source('sample.docx'), version: ++reads === 4 ? 'c' : 'b' }), signal)).rejects.toThrow('source_changed');
   await expect(cache.deriveWorkspaceOffice('pptx', async () => ({ data, version: 'a' }), signal)).rejects.toThrow();
   expect(convert).toHaveBeenCalledTimes(2);
 });
@@ -45,7 +46,7 @@ it('failed or cancelled operations never seed the cache', async () => {
   expect(convert).toHaveBeenCalledTimes(3);
   await cache.dispose(); const fresh = create();
   const controller = new AbortController(); let reads = 0;
-  await expect(fresh.deriveWorkspaceOffice('docx', async () => { if (++reads === 3) controller.abort(); return read(); }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  await expect(fresh.deriveWorkspaceOffice('docx', async () => { if (++reads === 4) controller.abort(); return read(); }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   await fresh.deriveWorkspaceOffice('docx', read, signal);
   expect(convert).toHaveBeenCalledTimes(5);
 });
@@ -56,4 +57,16 @@ it('bounds retained PDF count and bytes, refreshes LRU order, and releases all e
   cache.retain('large', Buffer.alloc(8)); expect(cache.get('a')).toBeUndefined(); expect(cache.get('c')).toBeUndefined();
   cache.retain('oversized', Buffer.alloc(11)); expect(cache.get('large')).toHaveLength(8); expect(cache.get('oversized')).toBeUndefined();
   cache.clear(); expect(cache.get('large')).toBeUndefined();
+});
+
+it('does not submit a replaced workspace snapshot after waiting for warmup', async () => {
+  const cache = create(), data = source();
+  const started = deferred<void>(), gate = deferred<void>();
+  warm.mockImplementationOnce(() => { started.resolve(); return gate.promise; });
+  let version = 'original';
+  const work = cache.deriveWorkspaceOffice('docx', async () => ({ data, version }), new AbortController().signal);
+  await started.promise;
+  version = 'replacement'; gate.resolve();
+  await expect(work).rejects.toThrow('source_changed');
+  expect(convert).not.toHaveBeenCalled();
 });

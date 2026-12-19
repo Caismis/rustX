@@ -165,13 +165,13 @@ Server schemas remain unchanged; older private payloads are not accepted.
 Workspace Office opens first read one byte through the authorized descriptor walk.
 An unchanged device, inode, size, mtime and ctime (nanosecond timestamps) plus
 extension can reuse the cached PDF. On a miss, the Host reads the full file once,
-checks the probe version, and looks up its SHA-256. A new conversion requires a
-second authorized one-byte probe with the same version before publication.
+checks the probe version, and looks up its SHA-256. A new conversion requires matching
+authorized one-byte probes immediately before rendering and before publication.
 
 For Session files and Artifacts the Host reserves its operation before reading, copies the first authorized
 source into a private snapshot and computes its SHA-256. A cache hit returns synchronously from
-that authorized snapshot. A miss parses and converts the same snapshot, then
-reauthorizes and compares the version and exact digest before publication. The delivery identity must also remain equal.
+that authorized snapshot. A miss parses the snapshot, then
+reauthorizes and compares the version and exact digest before rendering and again before publication. The delivery identity must also remain equal.
 There is no path-keyed cache and no result that can bypass a fresh authorization.
 An operation consumes an immutable private snapshot while the original Session
 file retains mutable-reopen semantics. The in-memory result cache additionally

@@ -94,19 +94,25 @@ export class OfficeDocuments {
     } finally { cleanup(); await worker.terminate(); worker.removeAllListeners(); }
     await waitForWarmup(warming, signal);
     signal.throwIfAborted();
+    const revalidate = async () => {
+      if (input.probe) {
+        const current = await input.probe();
+        signal.throwIfAborted();
+        if (current !== version) throw new Error('source_changed');
+      } else {
+        const current = await input.read();
+        signal.throwIfAborted();
+        if (current.data.byteLength > max) throw new Error('too_large');
+        if (!sameSessionFile(current.file, source.file) || current.version !== source.version
+          || digest(current.data) !== sourceDigest) throw new Error('source_changed');
+      }
+    };
+    await revalidate();
+    signal.throwIfAborted();
     const pdf = await this.converter.render(bytes, extension, signal);
     signal.throwIfAborted();
-    if (input.probe) {
-      const current = await input.probe();
-      signal.throwIfAborted();
-      if (current !== version) throw new Error('source_changed');
-    } else {
-      const current = await input.read();
-      signal.throwIfAborted();
-      if (current.data.byteLength > max) throw new Error('too_large');
-      if (!sameSessionFile(current.file, source.file) || current.version !== source.version
-        || digest(current.data) !== sourceDigest) throw new Error('source_changed');
-    }
+    await revalidate();
+    signal.throwIfAborted();
     this.cache.retain(key, pdf, version);
     return { digest: sourceDigest, file: source.file, preview: { kind: 'pdf', data: Uint8Array.from(pdf) } };
   }
