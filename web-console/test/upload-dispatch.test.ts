@@ -31,7 +31,7 @@ it('unsent queued prepare is known failed, with no read or carrier; explicit int
   };
   const work = owner.upload(initial.id, port);
   expect(count(server, 'session/uploadPrepare')).toBe(0);
-  const queued = reads(server, 55);
+  const queued = reads(server, 8);
   await expect(server.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary')).rejects.toBeInstanceOf(RequestNotDispatched);
   server.socket.close();
   await Promise.all([work, ...held, ...queued]);
@@ -61,7 +61,11 @@ it('unsent queued prepare is known failed, with no read or carrier; explicit int
 });
 
 it('immediate request capacity refusal is a known upload failure without native reads or carrier', async () => {
-  const server = await connected(); const held = reads(server, 64);
+  const server = await connected();
+  server.held.add('session/name');
+  const held = Array.from({ length: 64 }, (_, index) => server.client.request(
+    { method: 'session/name', params: { session_id: 'A', name: String(index) } }, 'session',
+  ).catch(error => error));
   await expect(server.client.upload('A', [new File(['x'], 'x')])).rejects.toMatchObject({
     state: 'failed', cause: expect.any(RequestNotDispatched),
   });

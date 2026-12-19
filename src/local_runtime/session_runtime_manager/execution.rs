@@ -8,11 +8,10 @@
 //! generation, socket bind, bootstrap write — happens exactly once on a
 //! spawned blocking task after the slot is claimed. A published endpoint is
 //! never replaced, a closed claim is never recovered, and endpoint teardown
-//! never runs under a registry or residency mutex. Each published endpoint
-//! can admit exactly one Client connection — stored once, never replaced —
-//! and dispatch bounded range reads over it; at most one synchronous
-//! exchange runs at a time and a concurrent dispatch is refused as busy,
-//! never queued.
+//! never runs under a registry or residency mutex. After the same Client
+//! authenticates a fresh pair, the next dispatch resumes its retained
+//! context under the original generation. The failed exchange is never
+//! replayed here. The machine serializes exchanges across all contexts.
 
 mod delivery;
 pub(super) mod local_sessions;
@@ -240,6 +239,7 @@ type SkillTransferAckHook =
 #[cfg(test)]
 #[derive(Default)]
 struct ExecutionTestHooks {
+    page_timeout: Option<Duration>,
     expire_bash_capture_query: bool,
     after_user_skill_capture: Option<Box<dyn FnOnce() + Send>>,
     after_user_skill_transfer: Option<(u64, Box<dyn FnOnce() + Send>)>,
@@ -280,7 +280,7 @@ enum EndpointAuthority {
     Context {
         machine: Arc<LocalExecutionEndpoint>,
         id: rustx_execution_protocol::machine::ContextId,
-        lane: rustx_execution_server::ControlHandle,
+        lane: Mutex<rustx_execution_server::ControlHandle>,
         workspace_id: uuid::Uuid,
         workspace_identity: rustx_execution_protocol::machine::DirectoryIdentity,
         endpoint: std::sync::Weak<LocalExecutionEndpoint>,
@@ -689,6 +689,9 @@ impl LocalExecutionEndpoint {
     /// The live pair's cloneable control handle — health, mutation
     /// cancellation, process cancellation, and revocation independent
     /// of the data lane's dispatch lock. `None` while no pair is live.
+    ///
+    /// # Panics
+    /// Panics if the context control lane mutex is poisoned.
     #[must_use]
     pub fn control(&self) -> Option<rustx_execution_server::ControlHandle> {
         match &self.authority {
@@ -697,7 +700,10 @@ impl LocalExecutionEndpoint {
                 machine, id, lane, ..
             } => machine
                 .control()
-                .filter(|live| !self.lifetime.is_cancelled() && live.same_pair(lane))
+                .filter(|live| {
+                    !self.lifetime.is_cancelled()
+                        && live.same_pair(&lane.lock().expect("context lane"))
+                })
                 .map(|live| live.for_context(id.clone())),
             EndpointAuthority::Delegated { control, .. } => Some(control.clone()),
         }
@@ -756,7 +762,7 @@ impl LocalExecutionEndpoint {
         &self,
         request: &rustx_execution_protocol::process::ProcessRequest,
     ) -> io::Result<rustx_execution_protocol::process::ProcessReply> {
-        self.with_connection(None, false, |connection| connection.process(request))
+        self.with_connection(false, |connection| connection.process(request))
     }
 
     /// [`Self::process`] with the exchange bounded by one absolute `deadline`.
@@ -770,7 +776,7 @@ impl LocalExecutionEndpoint {
         request: &rustx_execution_protocol::process::ProcessRequest,
         deadline: std::time::Instant,
     ) -> io::Result<rustx_execution_protocol::process::ProcessReply> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection_until(None, false, deadline, |connection| {
             connection.process_until(request, deadline)
         })
     }
@@ -897,7 +903,7 @@ impl LocalExecutionEndpoint {
         deadline: Instant,
         admit: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<rustx_execution_protocol::process::ProcessReply> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection_until(None, false, deadline, |connection| {
             connection.process_admitted(request, deadline, admit)
         })
     }
@@ -981,7 +987,7 @@ impl LocalExecutionEndpoint {
                 )
             });
         }
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             connection.read_range(relative, offset, max_bytes, expected_revision)
         })
     }
@@ -1286,14 +1292,18 @@ impl LocalExecutionEndpoint {
             let dispatch = dispatch.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let exchange_cut = deadline.min(Instant::now() + PAGE_REQUEST_TIMEOUT);
-                endpoint.with_retained_connection(|connection| dispatch(connection, exchange_cut))
+                endpoint.with_connection_slot(false, exchange_cut, |connection| {
+                    dispatch(connection, exchange_cut)
+                })
             })
             .await;
             match result {
                 Ok(Ok(true)) => return RetainedRelease::Released,
                 Ok(Err(error))
-                    if error.kind() == io::ErrorKind::WouldBlock
-                        || recoverable_lane_loss(&error) =>
+                    if self.dispatch_open()
+                        && !self.lifetime.is_cancelled()
+                        && (error.kind() == io::ErrorKind::WouldBlock
+                            || recoverable_lane_loss(&error)) =>
                 {
                     pending = if error.kind() == io::ErrorKind::WouldBlock {
                         RetainedRelease::Busy
@@ -1311,24 +1321,6 @@ impl LocalExecutionEndpoint {
             }
         }
         pending
-    }
-
-    fn with_retained_connection<T>(
-        &self,
-        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let EndpointAuthority::Context { machine, id, .. } = &self.authority else {
-            return self.with_connection_slot(false, dispatch);
-        };
-        machine.with_pair_slot(false, |connection| {
-            if self.lifetime.is_cancelled() || !self.dispatch_open() {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            if connection.select_context(id).is_err() {
-                connection.resume_context(id.clone(), self.workspace.clone())?;
-            }
-            dispatch(connection)
-        })
     }
 
     pub(crate) fn prepare_managed_python_source(
@@ -1373,7 +1365,12 @@ impl LocalExecutionEndpoint {
             if Instant::now() >= deadline {
                 return Err(execution_wait_timeout());
             }
-            match self.with_connection_slot(false, &mut dispatch) {
+            match self.with_connection_slot(false, deadline, |connection| {
+                if cancellation.is_some_and(crate::runtime::CancellationSignal::is_cancelled) {
+                    return Err(cancelled_before_dispatch());
+                }
+                dispatch(connection)
+            }) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if let Some(signal) = cancellation {
                         tokio::select! {
@@ -1407,9 +1404,11 @@ impl LocalExecutionEndpoint {
     /// Returns the same gating kinds as [`read_range`](Self::read_range)
     /// and the typed exchange's own errors.
     pub fn entry_metadata(&self, path: &Path) -> io::Result<rustx_confined_fs::FileMetadata> {
-        self.with_connection(None, false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             let relative = workspace_entry(self.workspace(), path)?;
-            connection.entry_metadata(&relative).map(project_metadata)
+            connection
+                .entry_metadata_until(&relative, deadline)
+                .map(project_metadata)
         })
     }
 
@@ -1429,9 +1428,9 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<rustx_confined_fs::DirectoryPage> {
         let relative = workspace_entry(self.workspace(), path)?;
-        self.with_connection(None, false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             connection
-                .directory_page(&relative, offset, limit, expected_revision)
+                .directory_page_until(&relative, offset, limit, expected_revision, deadline)
                 .map(project_page)
         })
     }
@@ -1461,10 +1460,18 @@ impl LocalExecutionEndpoint {
         limit: Option<u64>,
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
-        self.with_connection(None, false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             let relative = workspace_relative(self.workspace(), path)?;
             connection
-                .read_lines(&relative, offset, limit, expected_revision)
+                .read_lines_admitted(
+                    &relative,
+                    offset,
+                    limit,
+                    expected_revision,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
                 .map(project_lines)
         })
     }
@@ -1496,7 +1503,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
         authorize: impl FnOnce(Option<&FileStamp>) -> io::Result<()>,
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .write_file(&relative, bytes, expected_revision, authorize)
@@ -1521,7 +1528,7 @@ impl LocalExecutionEndpoint {
             Option<rustx_execution_protocol::ReadError>,
         ),
     ) -> io::Result<()> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             let workspace = self.workspace();
             match &mut mutation {
                 TreeMutation::CreateDirectory { path, .. }
@@ -1572,11 +1579,12 @@ impl LocalExecutionEndpoint {
         &self,
         path: &Path,
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
-        self.read_workspace_source(
-            path,
-            Instant::now() + PAGE_REQUEST_TIMEOUT,
-            |connection, path| connection.entry_metadata(path).map(project_metadata),
-        )
+        let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+        self.read_workspace_source(path, deadline, |connection, path| {
+            connection
+                .entry_metadata_until(path, deadline)
+                .map(project_metadata)
+        })
     }
 
     pub(crate) fn register_watch(
@@ -1585,7 +1593,7 @@ impl LocalExecutionEndpoint {
         path: &Path,
         authorize: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<(PathBuf, rustx_execution_server::ControlHandle)> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             let relative = workspace_entry(self.workspace(), path)?;
             let lane = connection.control().ok_or(io::ErrorKind::NotConnected)?;
             connection.register_watch(id, &relative, authorize)?;
@@ -1599,7 +1607,7 @@ impl LocalExecutionEndpoint {
         path: &Path,
         lane: &rustx_execution_server::ControlHandle,
     ) -> io::Result<WatchChange> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             if connection
                 .control()
                 .is_some_and(|current| current.same_pair(lane))
@@ -1669,7 +1677,7 @@ impl LocalExecutionEndpoint {
         watches: &[ConfigWatchSpec],
         authorize: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<(bool, rustx_execution_server::ControlHandle)> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             let lane = connection.control().ok_or(io::ErrorKind::NotConnected)?;
             let complete = connection.sync_config_watch(watches, authorize)?;
             Ok((complete, lane))
@@ -1680,7 +1688,7 @@ impl LocalExecutionEndpoint {
         &self,
         lane: &rustx_execution_server::ControlHandle,
     ) -> io::Result<ConfigWatchBatch> {
-        self.with_connection(None, false, |connection| {
+        self.with_connection(false, |connection| {
             if connection
                 .control()
                 .is_some_and(|current| current.same_pair(lane))
@@ -1739,10 +1747,12 @@ impl LocalExecutionEndpoint {
                 machine,
                 lane: admitted,
                 ..
-            } => admitted
-                .same_pair(lane)
-                .then(|| machine.with_control_lane(lane, publish))
-                .flatten(),
+            } => {
+                if !admitted.lock().expect("context lane").same_pair(lane) {
+                    return None;
+                }
+                machine.with_control_lane(lane, publish)
+            }
             EndpointAuthority::Delegated { control, .. } => control.same_pair(lane).then(publish),
         }
     }
@@ -1761,7 +1771,7 @@ impl LocalExecutionEndpoint {
                 lane: admitted,
                 ..
             } => {
-                if !admitted.same_pair(lane) {
+                if !admitted.lock().expect("context lane").same_pair(lane) {
                     return None;
                 }
                 self.with_open_dispatch(|| machine.with_live_control_lane(lane, publish))
@@ -1799,10 +1809,18 @@ impl LocalExecutionEndpoint {
         limit: Option<u64>,
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
-        self.with_connection(None, false, |connection| {
+        self.with_page_connection(|connection, deadline| {
             let relative = workspace_relative(self.workspace(), path)?;
             connection
-                .read_document(&relative, offset, limit, expected_revision)
+                .read_document_admitted(
+                    &relative,
+                    offset,
+                    limit,
+                    expected_revision,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
                 .map(project_document)
         })
     }
@@ -1820,7 +1838,7 @@ impl LocalExecutionEndpoint {
         admit: impl FnOnce() -> io::Result<()>,
         sent: impl FnOnce(),
     ) -> io::Result<rustx_confined_fs::TextPage> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             let relative = client_file_path(self.workspace(), path, false)?;
             if document {
                 connection
@@ -1847,7 +1865,7 @@ impl LocalExecutionEndpoint {
         admit: impl FnOnce() -> io::Result<()>,
         sent: impl FnOnce(),
     ) -> io::Result<SearchResult> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             let relative = client_file_path(self.workspace(), path, true)?;
             connection.search_admitted(&relative, spec, deadline, admit, sent)
         })
@@ -1861,7 +1879,7 @@ impl LocalExecutionEndpoint {
         _writer: OwnedSemaphorePermit,
         cancellation: &ExecutionCancellation,
     ) -> io::Result<Vec<u8>> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             let relative = client_file_path(self.workspace(), path, false)?;
             connection
                 .read_bounded_file(
@@ -1891,7 +1909,7 @@ impl LocalExecutionEndpoint {
         admit: impl Fn() -> io::Result<()>,
         sent: impl Fn(),
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             let relative = client_file_path(self.workspace(), path, false)?;
             connection.prepare_write_reader(
                 &relative,
@@ -1917,7 +1935,7 @@ impl LocalExecutionEndpoint {
         admit: impl Fn() -> io::Result<()>,
         sent: impl Fn(),
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             let relative = client_file_path(self.workspace(), path, false)?;
             connection.prepare_edit(
                 &relative,
@@ -1939,7 +1957,7 @@ impl LocalExecutionEndpoint {
         admit: impl Fn() -> io::Result<()>,
         sent: impl Fn(),
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             connection
                 .commit_prepared(prepared, Some(deadline), &admit, &sent)
                 .map(project_stamp)
@@ -1955,9 +1973,35 @@ impl LocalExecutionEndpoint {
         admit: impl Fn() -> io::Result<()>,
         sent: impl Fn(),
     ) -> io::Result<()> {
-        self.with_connection(Some(data), true, |connection| {
+        self.with_connection_until(Some(data), true, deadline, |connection| {
             connection.abort_prepared(prepared, Some(deadline), &admit, &sent)
         })
+    }
+
+    fn with_page_connection<T>(
+        &self,
+        dispatch: impl FnOnce(&mut LocalConnection, Instant) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let timeout = PAGE_REQUEST_TIMEOUT;
+        #[cfg(test)]
+        let timeout = self
+            .test_hooks
+            .lock()
+            .unwrap()
+            .page_timeout
+            .unwrap_or(timeout);
+        let deadline = Instant::now() + timeout;
+        self.with_connection_until(None, false, deadline, |connection| {
+            dispatch(connection, deadline)
+        })
+    }
+
+    fn with_connection<T>(
+        &self,
+        wait: bool,
+        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.with_connection_until(None, wait, Instant::now() + PAGE_REQUEST_TIMEOUT, dispatch)
     }
 
     /// Serializes one synchronous exchange on the admitted connection:
@@ -1973,10 +2017,11 @@ impl LocalExecutionEndpoint {
     /// waits. `wait` serializes the one admitted Agent dispatch that
     /// holds the writer permit: it may block on the connection lock at
     /// most one in-flight non-agent exchange rather than busy-failing.
-    fn with_connection<T>(
+    fn with_connection_until<T>(
         &self,
         data_permit: Option<OwnedSemaphorePermit>,
         wait: bool,
+        deadline: Instant,
         dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
     ) -> io::Result<T> {
         let busy = || io::Error::new(io::ErrorKind::WouldBlock, "execution connection is busy");
@@ -1988,12 +2033,13 @@ impl LocalExecutionEndpoint {
                 .try_acquire_owned()
                 .map_err(|_| busy())?,
         };
-        self.with_connection_slot(wait, dispatch)
+        self.with_connection_slot(wait, deadline, dispatch)
     }
 
     fn with_connection_slot<T>(
         &self,
         wait: bool,
+        deadline: Instant,
         dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
     ) -> io::Result<T> {
         if let EndpointAuthority::Context {
@@ -2007,18 +2053,25 @@ impl LocalExecutionEndpoint {
                 ));
             }
             return machine.with_pair_slot(wait, |connection| {
-                if self.lifetime.is_cancelled()
-                    || !self.dispatch_open()
-                    || !connection
-                        .control()
-                        .is_some_and(|current| current.same_pair(lane))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "Session execution unavailable: execution context is closed",
-                    ));
+                if self.lifetime.is_cancelled() || !self.dispatch_open() {
+                    return Err(io::ErrorKind::NotConnected.into());
                 }
-                connection.select_context(id)?;
+                let current = connection.control().ok_or(io::ErrorKind::NotConnected)?;
+                if current.same_pair(&lane.lock().expect("context lane")) {
+                    connection.select_context(id)?;
+                } else {
+                    if Instant::now() >= deadline {
+                        return Err(execution_wait_timeout());
+                    }
+                    connection.resume_context(id.clone(), self.workspace.clone(), deadline)?;
+                    self.with_open_dispatch(|| {
+                        *lane.lock().expect("context lane") = current;
+                    })
+                    .ok_or(io::ErrorKind::NotConnected)?;
+                    if Instant::now() >= deadline {
+                        return Err(execution_wait_timeout());
+                    }
+                }
                 dispatch(connection)
             });
         }
@@ -2084,7 +2137,7 @@ impl LocalExecutionEndpoint {
 
     #[cfg(test)]
     pub(crate) fn hold_data_exchange_for_test<T>(&self, hold: impl FnOnce() -> T) -> io::Result<T> {
-        self.with_connection(None, true, |_| Ok(hold()))
+        self.with_connection(true, |_| Ok(hold()))
     }
 
     #[cfg(test)]
@@ -3144,9 +3197,10 @@ impl SessionExecutionScope {
             DataCapacity::Immediate,
             Instant::now() + PAGE_REQUEST_TIMEOUT,
             move |endpoint, data, _writer, deadline, _cancel| {
-                let operation = endpoint.with_connection(Some(data), true, |connection| {
-                    connection.delegated_bash_output(path.clone(), deadline)
-                })?;
+                let operation =
+                    endpoint.with_connection_until(Some(data), true, deadline, |connection| {
+                        connection.delegated_bash_output(path.clone(), deadline)
+                    })?;
                 if let Some((operation, conversation)) = operation {
                     endpoint.bind_bash_output(&path, operation, &conversation)?;
                     Ok(Some(locator))
@@ -3201,7 +3255,7 @@ impl SessionExecutionScope {
             move |endpoint, data, writer, deadline, cancellation| {
                 let _writer = writer;
                 let key = operation.key_for(&endpoint)?;
-                endpoint.with_connection(Some(data), true, |connection| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     connection.inspect_output(&request(key), deadline, move || {
                         cancellation
                             .with_active(|| ())
@@ -3273,7 +3327,7 @@ impl SessionExecutionScope {
             cancellation,
             DataCapacity::WaitForSlot,
             move |endpoint, data, _writer, deadline, cancellation| {
-                endpoint.with_connection(Some(data), true, |connection| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     connection.prepare_workspace_python(deadline, || {
                         cancellation
                             .with_active(|| ())
@@ -3293,8 +3347,8 @@ impl SessionExecutionScope {
         self.dispatch_data(
             cancellation,
             DataCapacity::WaitForSlot,
-            |endpoint, data, _writer, _deadline, _cancellation| {
-                endpoint.with_connection(Some(data), true, |connection| {
+            |endpoint, data, _writer, deadline, _cancellation| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     connection.workspace_python_status()
                 })
             },
@@ -3314,7 +3368,7 @@ impl SessionExecutionScope {
                 if endpoint.process_key(request.key().operation)? != *request.key() {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                endpoint.with_connection(Some(data), true, |connection| {
+                endpoint.with_connection_until(Some(data), true, deadline, |connection| {
                     connection.workspace_changes(request, deadline, || {
                         cancellation
                             .with_active(|| ())
@@ -4486,7 +4540,7 @@ mod tests {
         tokio::task::block_in_place(|| {
             let prepare = |endpoint: &LocalExecutionEndpoint, path: &str| {
                 endpoint
-                    .with_connection(None, false, |connection| {
+                    .with_connection(false, |connection| {
                         connection.prepare_write(
                             Path::new(path),
                             &rustx_execution_protocol::WriteExpectation::Absent,
@@ -4502,7 +4556,7 @@ mod tests {
             let tb = prepare(&b, "from-b");
             assert_eq!(ta.connection, tb.connection);
             assert_eq!(ta.ticket, tb.ticket);
-            b.with_connection(None, false, |connection| {
+            b.with_connection(false, |connection| {
                 assert!(
                     connection
                         .abort_prepared(&ta, None, &|| Ok(()), &|| ())
@@ -4511,7 +4565,7 @@ mod tests {
                 connection.abort_prepared(&tb, None, &|| Ok(()), &|| ())
             })
             .unwrap();
-            a.with_connection(None, false, |connection| {
+            a.with_connection(false, |connection| {
                 connection.abort_prepared(&ta, None, &|| Ok(()), &|| ())
             })
             .unwrap();
@@ -4616,6 +4670,98 @@ mod tests {
         assert_eq!(std::fs::read(&broken).unwrap(), b"{");
         std::fs::remove_file(&broken).unwrap();
         manager.remove_workspace(registration.id).await.unwrap();
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_machine_startup_waits_for_the_previous_supervisors_proof() {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let (_root, manager, _) = fixture(0).await;
+        let previous = manager.reserve_unix_workspace_machine().await.unwrap();
+        let grant = previous.arm_local_domain().unwrap();
+        drop(previous);
+        let startup = manager.workspace_machine();
+        tokio::pin!(startup);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut startup)
+                .await
+                .is_err()
+        );
+        let mut proof = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(grant.receipt())
+            .unwrap();
+        proof.write_all(grant.token()).unwrap();
+        proof.sync_all().unwrap();
+        let replacement = startup.await.unwrap();
+        assert!(replacement.control().is_some());
+        assert!(!grant.receipt().exists());
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_machine_concurrent_waiters_share_one_handshake_window() {
+        let (_root, manager, _) = fixture(0).await;
+        let machine = manager.reserve_unix_workspace_machine().await.unwrap();
+        let grant = machine.arm_local_domain().unwrap();
+        let _peer = admit_scripted_peer(
+            &machine,
+            BTreeSet::from([Capability::Connection]),
+            control_peer_loop,
+        );
+        machine.detach_live_pair_for_test();
+        let owner = machine.reservation().context.session.clone();
+        manager.install_pending_local_machine(machine).await;
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let (first, second) =
+            tokio::join!(manager.workspace_machine(), manager.workspace_machine());
+        for result in [first, second] {
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+        }
+        let elapsed = started.elapsed();
+        assert!(elapsed >= LOCAL_HANDSHAKE_TIMEOUT);
+        assert!(elapsed <= LOCAL_HANDSHAKE_TIMEOUT + std::time::Duration::from_millis(1));
+        assert!(!grant.receipt().exists());
+        assert_eq!(
+            rustx_execution_server::RecoveryFence::require_session_settled(
+                manager.configuration.runtime_root(),
+                &owner,
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[tokio::test]
+    async fn detached_local_machine_reconnects_under_its_existing_fence() {
+        let (_root, manager, _) = fixture(0).await;
+        let machine = manager.workspace_machine().await.unwrap();
+        let original = machine.control().unwrap();
+        machine.detach_live_pair_for_test();
+        assert!(machine.control().is_none());
+        let recovered = manager.workspace_machine().await.unwrap();
+        assert!(Arc::ptr_eq(&machine, &recovered));
+        assert!(!original.same_pair(&recovered.control().unwrap()));
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_machine_replacement_joins_terminal_client_settlement() {
+        let (_root, manager, _) = fixture(0).await;
+        let machine = manager.workspace_machine().await.unwrap();
+        machine.retire_connection();
+        let replacement = manager.workspace_machine().await.unwrap();
+        assert!(!Arc::ptr_eq(&machine, &replacement));
+        assert!(replacement.control().is_some());
         manager.shutdown_workspace_machine().await.unwrap();
     }
 
@@ -5230,10 +5376,30 @@ mod tests {
         capabilities: BTreeSet<Capability>,
         control_loop: impl FnOnce(UnixStream) + Send + 'static,
     ) -> (Arc<LocalExecutionEndpoint>, UnixStream) {
+        let (endpoint, peer, _) =
+            scripted_context_with_recovery(session, workspace, capabilities, control_loop);
+        (endpoint, peer)
+    }
+
+    fn scripted_context_with_recovery(
+        session: &SessionId,
+        workspace: &Path,
+        capabilities: BTreeSet<Capability>,
+        control_loop: impl FnOnce(UnixStream) + Send + 'static,
+    ) -> (
+        Arc<LocalExecutionEndpoint>,
+        UnixStream,
+        rustx_execution_protocol::BindingCredential,
+    ) {
         use rustx_execution_protocol::machine::{ContextId, DirectoryIdentity, MachineRequest};
         use std::os::unix::fs::MetadataExt as _;
         let machine = Arc::new(reserve_test_machine(&SessionId::generate()));
-        let mut peer = admit_scripted_peer(&machine, capabilities, control_loop);
+        let (mut peer, recovery) = pair_scripted_peer(
+            &machine,
+            capabilities,
+            control_loop,
+            bundle(&machine).credential,
+        );
         let metadata = std::fs::metadata(workspace).unwrap();
         let registration = crate::local_runtime::environment::workspaces::WorkspaceRegistration {
             id: uuid::Uuid::new_v4(),
@@ -5284,7 +5450,7 @@ mod tests {
             reply.join().unwrap();
             endpoint.join().unwrap()
         });
-        (endpoint, peer)
+        (endpoint, peer, recovery)
     }
 
     fn admit_scripted_peer(
@@ -5292,6 +5458,21 @@ mod tests {
         capabilities: BTreeSet<Capability>,
         control_loop: impl FnOnce(UnixStream) + Send + 'static,
     ) -> UnixStream {
+        pair_scripted_peer(
+            endpoint,
+            capabilities,
+            control_loop,
+            bundle(endpoint).credential,
+        )
+        .0
+    }
+
+    fn pair_scripted_peer(
+        endpoint: &LocalExecutionEndpoint,
+        capabilities: BTreeSet<Capability>,
+        control_loop: impl FnOnce(UnixStream) + Send + 'static,
+        credential: rustx_execution_protocol::BindingCredential,
+    ) -> (UnixStream, rustx_execution_protocol::BindingCredential) {
         let published = bundle(endpoint);
         let mut client = UnixStream::connect(socket_path(&published)).unwrap();
         let hello = Hello {
@@ -5303,7 +5484,7 @@ mod tests {
 
             paths: scripted_machine_paths(),
             capabilities,
-            credential: published.credential.clone(),
+            credential,
         };
         let (accepted, _) = match endpoint.listener() {
             ExecutionListener::Unix(listener) => listener.accept().unwrap(),
@@ -5323,6 +5504,7 @@ mod tests {
             ExecutionListener::Unix(listener) => listener.accept().unwrap(),
             ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
         };
+        let recovery = hello.credential.recovery_credential(&data.challenge);
         write_record(&mut control, &control_peer_hello(&hello, data.challenge)).unwrap();
         assert_eq!(
             endpoint.admit_local_stream(accepted).unwrap(),
@@ -5331,7 +5513,7 @@ mod tests {
         let reply: ControlHelloReply = read_record(&mut control).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
         std::thread::spawn(move || control_loop(control));
-        client
+        (client, recovery)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -7085,10 +7267,122 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wire_is_quiet(&mut client);
     }
 
+    fn recovering_context() -> (Arc<LocalExecutionEndpoint>, UnixStream, tempfile::TempDir) {
+        let (dir, workspace) = workspace();
+        let capabilities = BTreeSet::from([
+            Capability::Connection,
+            Capability::ReadRange,
+            Capability::DirectoryMetadata,
+        ]);
+        let (endpoint, _old, recovery) = scripted_context_with_recovery(
+            &SessionId::generate(),
+            &workspace,
+            capabilities.clone(),
+            control_peer_loop,
+        );
+        endpoint.detach_live_pair_for_test();
+        let (peer, _) = pair_scripted_peer(
+            machine_owner(&endpoint),
+            capabilities,
+            control_peer_loop,
+            recovery,
+        );
+        (endpoint, peer, dir)
+    }
+
     #[test]
-    fn an_expired_page_deadline_times_out_and_retires_the_connection() {
-        let (_registry, _session, endpoint, mut client, _workspace, _dir) =
-            admitted_lines_endpoint();
+    fn metadata_page_uses_only_the_time_remaining_after_resume() {
+        use rustx_execution_protocol::machine::MachineRequest;
+        let (endpoint, mut peer, _dir) = recovering_context();
+        endpoint.test_hooks.lock().unwrap().page_timeout = Some(Duration::from_millis(500));
+        let answer = std::thread::spawn(move || {
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            assert!(matches!(
+                read_record::<MachineRequest>(&mut peer).unwrap(),
+                MachineRequest::ResumeContext { .. }
+            ));
+            std::thread::sleep(Duration::from_millis(250));
+            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+            assert!(matches!(
+                read_session_request(&mut peer).unwrap(),
+                ClientRequest::GetMetadata { .. }
+            ));
+            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        });
+        let started = Instant::now();
+        let error = endpoint
+            .entry_metadata(Path::new("report.pdf"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_millis(700));
+        answer.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn context_resume_shares_the_read_deadline() {
+        use rustx_execution_protocol::machine::MachineRequest;
+        let (endpoint, mut peer, _dir) = recovering_context();
+        let answer = std::thread::spawn(move || {
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            assert!(matches!(
+                read_record::<MachineRequest>(&mut peer).unwrap(),
+                MachineRequest::ResumeContext { .. }
+            ));
+            // Withhold the acknowledgement until the caller closes the timed-out lane.
+            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        });
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let error = endpoint
+            .wait_for_connection(deadline, |_| -> io::Result<()> {
+                panic!("an unconfirmed resume must not dispatch a read")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(endpoint.control().is_none());
+        answer.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn context_resume_rechecks_cancellation_after_acknowledgement() {
+        use rustx_execution_protocol::machine::MachineRequest;
+        let (endpoint, mut peer, _dir) = recovering_context();
+        let cancellation = crate::runtime::CancellationSignal::new();
+        let signal = cancellation.clone();
+        let answer = std::thread::spawn(move || {
+            assert!(matches!(
+                read_record::<MachineRequest>(&mut peer).unwrap(),
+                MachineRequest::ResumeContext { .. }
+            ));
+            signal.cancel();
+            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+            peer
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = endpoint
+            .wait_for_connection_cancellable(deadline, Some(&cancellation), |_| -> io::Result<()> {
+                panic!("a cancelled read must not dispatch after resume")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(endpoint.control().is_some());
+        wire_is_quiet(&mut answer.join().unwrap());
+    }
+
+    #[test]
+    fn expired_page_retires_the_pair_and_next_read_resumes_the_same_context() {
+        use rustx_execution_protocol::machine::MachineRequest;
+        let (_dir, workspace) = workspace();
+        let session = SessionId::generate();
+        let capabilities = BTreeSet::from([Capability::Connection, Capability::ReadLines]);
+        let (endpoint, mut client, recovery) = scripted_context_with_recovery(
+            &session,
+            &workspace,
+            capabilities.clone(),
+            control_peer_loop,
+        );
+        let old = endpoint.control().unwrap();
         let data = endpoint.data_slots.clone().try_acquire_owned().unwrap();
         let writer = endpoint.agent_writer.clone().try_acquire_owned().unwrap();
         let error = endpoint
@@ -7112,6 +7406,38 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             BindingPhase::Detached
         ));
         wire_is_closed(&mut client);
+        let (mut peer, _) = pair_scripted_peer(
+            machine_owner(&endpoint),
+            capabilities,
+            control_peer_loop,
+            recovery,
+        );
+        assert!(endpoint.control().is_none());
+        let answer = std::thread::spawn(move || {
+            assert_eq!(
+                read_record::<MachineRequest>(&mut peer).unwrap(),
+                MachineRequest::ResumeContext {
+                    context: rustx_execution_protocol::machine::ContextId {
+                        session: rustx_execution_protocol::SessionId::new(session.as_str()),
+                        generation: Generation::new(NonZeroU64::MIN),
+                    },
+                    workspace,
+                }
+            );
+            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+            answer_lines(peer, Path::new("next"))
+        });
+        assert_eq!(
+            endpoint
+                .read_lines(Path::new("next"), 1, None, None)
+                .unwrap()
+                .1
+                .text,
+            "next\n"
+        );
+        assert!(!endpoint.control().unwrap().same_pair(&old));
+        assert!(endpoint.with_live_control_lane(&old, || ()).is_none());
+        drop(answer.join().unwrap());
     }
 
     fn detached_cancellation() -> ExecutionCancellation {

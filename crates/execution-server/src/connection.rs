@@ -246,6 +246,7 @@ impl LocalConnection {
             },
             context,
             workspace,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
         )
     }
 
@@ -253,7 +254,12 @@ impl LocalConnection {
     ///
     /// # Errors
     /// Returns an error if the context is gone, the directory has changed, or the exchange fails.
-    pub fn resume_context(&mut self, context: ContextId, workspace: PathBuf) -> io::Result<()> {
+    pub fn resume_context(
+        &mut self,
+        context: ContextId,
+        workspace: PathBuf,
+        deadline: Instant,
+    ) -> io::Result<()> {
         self.bind_machine_context(
             &MachineRequest::ResumeContext {
                 context: context.clone(),
@@ -261,6 +267,7 @@ impl LocalConnection {
             },
             context,
             workspace,
+            deadline,
         )
         .map(|_| ())
     }
@@ -270,13 +277,14 @@ impl LocalConnection {
         request: &MachineRequest,
         context: ContextId,
         workspace: PathBuf,
+        deadline: Instant,
     ) -> io::Result<&Admission> {
         let machine = self
             .machine_admission
             .as_ref()
             .ok_or(io::ErrorKind::Unsupported)?;
         let admission = machine.session(context.session.clone(), context.generation, workspace);
-        match self.exchange_machine(request)? {
+        match self.exchange_machine_until(request, deadline)? {
             ClientReply::ContextOpened => {
                 self.contexts.insert(context, admission.clone());
                 Ok(self.admission.insert(admission))
@@ -423,12 +431,20 @@ impl LocalConnection {
     }
 
     fn exchange_machine(&mut self, request: &MachineRequest) -> io::Result<ClientReply> {
+        self.exchange_machine_until(request, Instant::now() + PAGE_REQUEST_TIMEOUT)
+    }
+
+    fn exchange_machine_until(
+        &mut self,
+        request: &MachineRequest,
+        deadline: Instant,
+    ) -> io::Result<ClientReply> {
         if self.machine_admission.is_none() {
             return Err(io::ErrorKind::Unsupported.into());
         }
         let encoded = encode_record(request)?;
         self.gate()?;
-        let deadline = Some(Instant::now() + PAGE_REQUEST_TIMEOUT);
+        let deadline = Some(deadline);
         self.channel
             .send(&encoded, deadline)
             .and_then(|()| self.channel.receive(deadline))

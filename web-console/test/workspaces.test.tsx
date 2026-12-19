@@ -969,6 +969,21 @@ it.each(['ready', 'failed', 'disconnected'] as const)('shows Send preparation on
   }
 });
 
+it.each([
+  'previous Session execution domain requires physical settlement (Session ses_00000000-0000-7000-8000-000000000000)',
+  'previous Workspace execution owner requires physical settlement',
+  'local execution Client has not reconnected or settled',
+])('explains pending execution cleanup without offering a configuration reread: %s', async message => {
+  const host = hostFixture();
+  host.configureWorkspace = async () => {
+    throw new WorkspaceHostError(message);
+  };
+  await mount(host);
+  expect((await screen.findByRole('alert')).textContent).toContain('Wait for the previous execution environment to shut down');
+  expect(screen.queryByRole('button', { name: 'Reread Workspace' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
+});
+
 it.each(['native diagnostic', 'missing diagnostic'] as const)('explains settled invalid Workspace permissions and rereads without sending: %s', async diagnostic => {
   const host = hostFixture();
   const capabilities = { inputModalities: ['text' as const], outputModalities: ['text' as const], jsonSchemaOutput: false };
