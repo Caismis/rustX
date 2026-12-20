@@ -935,7 +935,13 @@ fn translate_user_content<'a>(
         #[cfg(feature = "issue-387-profile")]
         crate::model::adapter::profile::block();
         match user_content {
-            UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+            UserContentBlock::RuntimeArchive(text) => {
+                content.push(WireBlock::Text(WireTextBlock {
+                    r#type: "text",
+                    text: Cow::Owned(crate::model::render_runtime_archive(&text.text)),
+                }));
+            }
+            UserContentBlock::Text(text) => {
                 content.push(WireBlock::Text(WireTextBlock {
                     r#type: "text",
                     text: Cow::Borrowed(&text.text),

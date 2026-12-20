@@ -3980,7 +3980,7 @@ async fn goal350_settlement_before_interrupt_leaves_active_unchanged() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal350_background_terminal_publication_wakes_next_continuation() {
+async fn goal350_background_cancellation_unblocks_goal_without_owning_a_turn() {
     let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_45000000-0000-7000-8000-000000000003", &extensions);
     let capability =

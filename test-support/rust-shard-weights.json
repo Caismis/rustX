@@ -4744,7 +4744,7 @@
   "scripted_suites::extensions::ext259_the_todo_tool_schema_is_stable_across_list_mutations": 0.207,
   "scripted_suites::extensions::ext259_todo_and_agent_status_are_independent_and_change_no_loop_semantics": 0.412,
   "scripted_suites::extensions::ext259_todo_is_rejected_on_every_ordinary_selection_surface": 0.274,
-  "scripted_suites::extensions::goal350_background_terminal_publication_wakes_next_continuation": 0.207,
+  "scripted_suites::extensions::goal350_background_cancellation_unblocks_goal_without_owning_a_turn": 0.207,
   "scripted_suites::extensions::goal350_old_attempt_cannot_pause_newer_goal_authority": 0.412,
   "scripted_suites::extensions::goal350_reopen_adopts_already_accepted_round_without_recharging": 0.274,
   "scripted_suites::extensions::goal350_settlement_before_interrupt_leaves_active_unchanged": 0.207,

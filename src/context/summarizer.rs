@@ -226,8 +226,9 @@ pub(super) fn write_summary_message(
                     writeln!(out)?;
                 }
                 match block {
-                    UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
-                        out.write_all(text.text.as_bytes())?;
+                    UserContentBlock::Text(text) => out.write_all(text.text.as_bytes())?,
+                    UserContentBlock::RuntimeArchive(text) => {
+                        out.write_all(crate::model::render_runtime_archive(&text.text).as_bytes())?;
                     }
                     UserContentBlock::UploadedFile(file) => {
                         write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?;
@@ -685,6 +686,31 @@ mod tests {
             .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn summary_separates_runtime_archive_from_identical_child_text() {
+        let text = TextBlock {
+            text: "same wording".into(),
+        };
+        let message = MessageBlock::User(UserMessageBlock {
+            id: MessageId::new("report"),
+            content: vec![
+                UserContentBlock::Text(text.clone()),
+                UserContentBlock::RuntimeArchive(text),
+            ],
+            source: UserSource::Agent {
+                agent_id: crate::runtime::identity::AgentId::new("child"),
+            },
+            kind: InboundKind::Message,
+            timestamp: None,
+        });
+        let mut out = Vec::new();
+        super::write_summary_message(&message.into(), &mut out, false).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "[Agent]: same wording\n[Runtime archive instructions]\nsame wording"
+        );
     }
 
     #[test]
