@@ -138,7 +138,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     </> };
   };
   const userControls = (message: MessageBlock) => {
-    if (!isUser(message)) return {};
+    if (!isUserBubble(message, receiver?.parent_agent_id)) return {};
     const inline = () => message.content.length > 0 && !messageContinuation(message, allDescriptors, page)
       && message.content.every((block, index) => {
         if (block.type !== 'text') return false;
@@ -671,7 +671,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         const tools = toolsOfHead(head);
         const panels = invocationPanels(head.owner, tools, head.blocks ?? (message.role === 'assistant' ? message.content : []));
         if (!panels.length && grouped?.length === 0 && !requestFeedback?.messages.has(message.id) && !descriptor?.completed_response) return null;
-        const childUser = !!receiver && isUser(message);
+        const childUser = !!receiver && isUserBubble(message, receiver.parent_agent_id);
         const response = message.role === 'assistant' && (grouped ? grouped.some(piece => piece.kind === 'reply') : (head.blocks ?? message.content).some(block => block.type === 'text' || block.type === 'refusal'));
         const headTurnKey = head.owner ? attemptOwnerKey(head.owner) : descriptor?.turn_process ? attemptOwnerKey(descriptor.turn_process) : undefined;
         return <div className={`${chatCss.flowItem} ${chatCss.flow}`} data-chat-group-part={response ? 'response' : undefined} data-chat-flow-kind={isUser(message) ? 'user' : undefined} key={retrySeat(message.id) ?? `message:${message.id}`}><MessageSeat key="seat" id={retrySeat(message.id) ?? `message:${message.id}`} reveal={childUser ? 'always' : undefined}

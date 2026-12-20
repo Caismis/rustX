@@ -38,7 +38,7 @@ export function InboundDisclosure({ source, label, inbound, preview, children }:
   </div>;
 }
 
-export function InboundMessage({ message, inbound }: { message: Extract<MessageBlock, { role: 'user' }>; inbound?: Receipt }) {
+export function InboundMessage({ message, inbound, label: sourceName }: { label?: string; message: Extract<MessageBlock, { role: 'user' }>; inbound?: Receipt }) {
   const tx = useTranslation(), scope = useSubagents();
   const notice = backgroundNotice(message);
   const label = sourceLabel(tx, message, inbound?.trigger);
@@ -48,7 +48,7 @@ export function InboundMessage({ message, inbound }: { message: Extract<MessageB
   </InboundDisclosure>;
   const agentId = typeof message.source === 'object' && 'agent' in message.source ? message.source.agent.agent_id : undefined;
   const agent = scope?.agents.find(agent => agent.agent_id === agentId);
-  const title = agentId ? tx('common:subagents.message', { name: agent?.title ?? agentId }) : label;
+  const title = sourceName ?? (agentId ? tx('common:subagents.message', { name: agent?.title ?? agentId }) : label);
   const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
   return <InboundDisclosure source={agentId ? 'agent' : 'context'} label={title} inbound={inbound} preview={text}>
     <div className={blockCss.panel}><Content messageId={message.id} blocks={message.content} markdown/></div>

@@ -388,6 +388,16 @@ it('native task titles identify returns while the direct parent uses the ordinar
   expect(task.source).toEqual({ agent: { agent_id: agent.parent_agent_id } });
 });
 
+it('keeps a delegated task attributed and copyable without a human bubble', () => {
+  const task: MessageBlock = { ...report, source: { agent: { agent_id: agent.parent_agent_id } } };
+  const entry = { cursor: '2', inbound: { trigger: 'continuation' as const, followup: true }, item: { type: 'message' as const, message: task } };
+  const ui = render(<AgentConversationContext value={agent}><AgentTranscript snapshot={{ ...snapshot(), transcript: { entries: [entry] } }}/></AgentConversationContext>);
+  const article = ui.getByRole('article', { name: 'Message from parent agent' });
+  expect(article.querySelector('[data-turn-trigger]')?.textContent).toContain('Turn started by Parent agent');
+  expect(ui.getByRole('button', { name: 'Copy' })).toBeTruthy();
+  expect(ui.container.querySelector('[data-chat-flow-kind="user"]')).toBeNull();
+});
+
 it('a parent canonical head keeps its bubble, time and Copy when the native transcript catches up', () => {
   const task: MessageBlock = { role: 'user', id: 'parent-task', source: { agent: { agent_id: agent.parent_agent_id } }, timestamp: '2026-10-08T07:15:00Z', content: [{ type: 'text', text: 'Delegated task\n\nKeep the original line breaks.' }] };
   const s = { ...snapshot(), messages: [task] };

@@ -63,7 +63,13 @@ export function Message({ message, inbound, tools = [], actions, editor, streami
   // Harness hidden rows, whose content Trace keeps.
   if (message.role === 'tool' || isContextInjection(message)) return null;
   if (message.role === 'user' && !isPlainMessageKind(message.kind) && !('goal_continuation' in message.kind)) return <details className={blockCss.detail}><summary className={`${blockCss.rowText} text-muted-foreground cursor-pointer`}>{tx('agent:message.context')}{' '}{Object.keys(message.kind)[0]}</summary><Content messageId={message.id} blocks={message.content} markdown/></details>;
-  if (message.role === 'user' && (inbound || !isUserBubble(message, receiver?.parent_agent_id))) return <InboundMessage message={message} inbound={inbound}/>;
+  if (message.role === 'user' && message.source !== 'human' && inbound && isUserBubble(message, receiver?.parent_agent_id)) {
+    return <article aria-label={tx('common:subagents.parent-message')}>
+      <InboundMessage message={message} inbound={inbound} label={tx('inbound:parent')}/>
+      {actions}
+    </article>;
+  }
+  if (message.role === 'user' && !isUserBubble(message, receiver?.parent_agent_id)) return <InboundMessage message={message} inbound={inbound}/>;
   return message.role === 'user' ? <UserMessageContent message={message} label={tx(message.source === 'human' ? 'agent:message.your-message' : 'common:subagents.parent-message')} actions={actions} editor={editor}/>
     : <AssistantMessage label={tx(stopped ? 'agent:message.incomplete-response' : streaming ? 'agent:agent-transcript.streaming-response' : 'agent:message.assistant-response')} stopped={stopped ? tx('agent:turn-process.stopped') : undefined} actions={actions}><Content messageId={message.id} blocks={blocks ?? message.content} markdown tools={tools} streaming={streaming} aborted={message.aborted} reasoningHidden={reasoningHidden} include={include}/></AssistantMessage>;
 }

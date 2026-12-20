@@ -1,4 +1,5 @@
 export const en = {
+  parent: 'Parent agent',
   preview: 'Only a preview is available.',
   pending: 'Waiting for the next step',
   started: 'Turn started by {source}',
@@ -12,6 +13,7 @@ export const en = {
 };
 
 export const zh = {
+  parent: '父智能体',
   preview: '仅显示部分内容。',
   pending: '等待下一步采纳',
   started: '由{source}启动回合',
