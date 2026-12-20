@@ -109,7 +109,7 @@ test('T1-17 X03 X04 X05 X06 X09 Settings save/reread, busy boundary, automatic c
     expect((await f.control('requests')).requests).toHaveLength(2);
     expect(wire.requests.filter(request => request.method === 'configuration/sourceWrite').map(request => request.params.mutation.kind))
       .toEqual(['global_guidance', 'config']);
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(0);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(0);
     await returnHome(page);
     await remote.client.call('session/detach', { target: attachedA.target }, 'detached');
     await page.locator(`button[data-session-id="${a}"]`).click();

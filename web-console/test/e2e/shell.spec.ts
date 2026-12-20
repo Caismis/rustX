@@ -25,7 +25,7 @@ for (const width of [390, 1440]) test(`later accepted input stays visible throug
   const input = page.getByRole('textbox', { name: 'Message', exact: true });
   await input.fill('Later input remains visible');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(row => row.method === 'inbound/queue').length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(row => row.method === 'turn/start').length)).toBe(1);
   await page.evaluate(() => window.sessionFixture.settleInput());
   await expect(input).toHaveValue('');
   const message = page.locator('[data-provisional-message-id="accepted-user"]');
@@ -458,15 +458,15 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'session/submissionIntent').map(request => request.params))).toEqual([{ session_id: 'C', node_id: 'node-C' }]);
   expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method.startsWith('turn/'))).toEqual([]);
   await page.evaluate(() => window.sessionFixture.settleAttach(true, 'C'));
-  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'inbound/queue').length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'turn/start').length)).toBe(1);
   await page.evaluate(() => window.sessionFixture.settleInput());
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
   await expect(editor).toBeEditable();
   await editor.fill('C remains usable after its first acceptance');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'inbound/queue').length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.sessionFixture.requests().filter(request => request.method === 'turn/start').length)).toBe(2);
   const requests = await page.evaluate(() => window.sessionFixture.requests());
-  const inputs = requests.filter(request => request.method === 'inbound/queue');
+  const inputs = requests.filter(request => request.method === 'turn/start');
   expect(inputs.map(request => request.params.target)).toEqual([expect.objectContaining({ session_id: 'C', conversation_id: 'conversation-C' }), expect.objectContaining({ session_id: 'C', conversation_id: 'conversation-C' })]);
   expect(inputs.map(request => request.params.content)).toEqual([[{ type: 'text', text: 'Only this C Send arms its pending preparation' }], [{ type: 'text', text: 'C remains usable after its first acceptance' }]]);
   expect(requests.filter(request => request.method === 'session/submissionIntent')).toHaveLength(1);

@@ -227,6 +227,7 @@ impl SqliteConversationStore {
         validation: &mut append_validation::Batch,
         watermark: InboundSequence,
         attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
+        steering_only: bool,
     ) -> Result<crate::AdoptedBatch, ConversationStoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(probe) = self
@@ -239,11 +240,15 @@ impl SqliteConversationStore {
         }
         ensure_surface_head(transaction)?;
 
-        let steering_only = attempt_id.is_some();
         let mut items = load_pending_until(transaction, watermark)?;
-        if steering_only {
+        crate::inbox::select_lane(&mut items, attempt_id.is_some());
+        if steering_only && attempt_id.is_some() {
+            use rustx_types::message::types::InboundKind;
             items.retain(|item| {
-                item.message.kind != rustx_types::message::types::InboundKind::QueuedMessage
+                matches!(
+                    item.message.kind,
+                    InboundKind::Message | InboundKind::GoalContinuation(_)
+                )
             });
         }
         if let Some(attempt) = &attempt_id
@@ -273,16 +278,14 @@ impl SqliteConversationStore {
             }
             item.transcript_cursor = cursor;
         }
-        let adopted_count = transaction
-            .execute_cached(
-                concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'))
-                         WHERE ", queued!(), " AND inbound_sequence<=?1
-                         AND (NOT ?2 OR json_extract(record,'$.kind') IS NOT 'queued_message')"),
-                params![seq_to_i64(watermark.get())?, steering_only],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("adopt inbound submission: {error}"))
-            })?;
+        let mut adopted_count = 0;
+        for item in &items {
+            adopted_count += transaction.execute_cached(
+                concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'),'intent',json_extract(record,'$.intent'))
+                         WHERE ", queued!(), " AND inbound_sequence=?1"),
+                params![seq_to_i64(item.sequence.get())?],
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, "adopt inbound submission"))?;
+        }
         if adopted_count != items.len() {
             return Err(ConversationStoreError::InvalidReference(
                 "pending adoption updated a different set of rows".into(),
@@ -491,12 +494,15 @@ impl SqliteConversationStore {
                 )?;
                 turn_facts = Some(turn_completed.facts);
                 let turn_completed = turn_completed.event;
-                let (adopted, attempt_completed) = if let Some(watermark) = boundary.pending_watermark {
+                let (adopted, attempt_completed) = if let Some(crate::BoundaryInput::StageForRequest) = boundary.pending {
+                    (None, None)
+                } else if let Some(crate::BoundaryInput::Adopt(watermark)) = boundary.pending {
                     let adopted = store.adopt_pending_tx(
                         transaction,
                         &mut validation,
                         watermark,
                         Some(stream.start.attempt_id.clone()),
+                        true,
                     )?;
                     if adopted.items.is_empty() {
                         return Err(ConversationStoreError::PublicationViolation(
@@ -510,7 +516,7 @@ impl SqliteConversationStore {
                             concat!(
                                 "SELECT EXISTS(SELECT 1 FROM submissions INDEXED BY submissions_queued WHERE ",
                                 queued!(),
-                                " AND json_extract(record,'$.kind') IS NOT 'queued_message'
+                                " AND (json_extract(record,'$.kind')='message' OR json_type(record,'$.kind.goal_continuation') IS NOT NULL)
                                         AND (?1=0 OR json_extract(record,'$.source')='human'))"
                             ),
                             [settlement.stop_hooks.is_some()],

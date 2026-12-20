@@ -488,7 +488,7 @@ impl RuntimeInner {
             self.admit_continuation(state);
             return;
         }
-        let batch = match self.mailbox.select_pending_batch() {
+        let batch = match self.mailbox.select_idle_batch() {
             Ok(Some(batch)) => {
                 Self::record_durability_success(&mut state, DurableOperation::SelectPendingBatch);
                 batch
@@ -751,6 +751,18 @@ impl RuntimeInner {
                 .is_some_and(|permits| state.foreground.admitted_attempts >= permits)
         {
             return false;
+        }
+        match self.store.admission_stopped() {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => {
+                self.record_durability_failure(
+                    state,
+                    DurableOperation::SelectPendingBatch,
+                    error.to_string(),
+                );
+                return false;
+            }
         }
         if let Some(gate) = self.membership_gate.get()
             && gate.pending()

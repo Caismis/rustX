@@ -42,7 +42,7 @@ it('a transmitted Attach establishes its exact bounded observation after Shell n
   expect(checkpoint.snapshot.conversation_id).toBe('conversation-left');
   expect(s.client.isAttachmentControlCurrent('A', s.client.getSnapshot().views.A.attachmentObservation)).toBe(false);
   await expect(s.client.send('A', 'held subscription cannot admit input')).rejects.toThrow('revoked');
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   s.reply(subscribe); await open;
   const view = s.client.getSnapshot().views.A;
   expect(view.observationState).toBe('following');
@@ -204,7 +204,7 @@ it.each(['wrong-conversation', 'released'] as const)('cold History pagination ca
   expect(requests(s)).toHaveLength(1); expect(s.claims()).toHaveLength(0);
   s.reply(await s.waitFor('thread/resume', 1)); await opening; await release;
   expect(requests(s)).toHaveLength(invalidation === 'released' ? 2 : 1);
-  expect(s.requests.some(({ request }) => ['inbound/queue', 'turn/steer', 'session/setModel'].includes(request.method))).toBe(false);
+  expect(s.requests.some(({ request }) => ['turn/start', 'turn/steer', 'session/setModel'].includes(request.method))).toBe(false);
 });
 
 
@@ -257,7 +257,7 @@ it.each(['capacity', 'validation'] as const)('a revoked unsent control cannot cr
   expect(s.claims()).toEqual([s.client.target('A')]); expect(s.client.target('A')).not.toEqual(target);
   if (signal) expect(signal.aborted).toBe(true);
   await s.client.send('A', 'fresh authority');
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   const before = s.requests.filter(row => row.request.method === 'server/info').length;
   const reused = Array.from({ length: 6 }, () => s.client.request({ method: 'server/info', params: {} }, 'server_info'));
   const sentReads = s.requests.filter(row => row.request.method === 'server/info').slice(before);
@@ -266,10 +266,10 @@ it.each(['capacity', 'validation'] as const)('a revoked unsent control cannot cr
 });
 
 it('a transmitted control keeps its correlated acknowledgement after Release', async () => {
-  const s = await setup(); await s.client.attach('A', 'left'); s.held.add('inbound/queue'); s.held.add('session/detach');
-  const sent = s.client.send('A', 'already sent'), request = await s.waitFor('inbound/queue', 1);
+  const s = await setup(); await s.client.attach('A', 'left'); s.held.add('turn/start'); s.held.add('session/detach');
+  const sent = s.client.send('A', 'already sent'), request = await s.waitFor('turn/start', 1);
   s.commit(request); const release = s.client.release('A');
-  s.reply(request); await expect(sent).resolves.toMatchObject({ type: 'inbound_accepted' });
+  s.reply(request); await expect(sent).resolves.toMatchObject({ type: 'turn_input_accepted', turnId: 'attempt-A', disposition: 'started' });
   s.reply(await s.waitFor('session/detach', 1)); await release;
   expect(s.claims()).toHaveLength(0); expect(s.client.getSnapshot().uncertain).toHaveLength(0);
 });
@@ -349,7 +349,7 @@ it('deletion rejection cannot restore an older control proof', async () => {
   expect(s.claims()).toHaveLength(1);
   await s.client.release('A'); await s.client.attach('A', 'left');
   await s.client.send('A', 'fresh proof');
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
 it('disconnect between switch ACK decoding and lifecycle continuation cannot reopen the old Node', async () => {
@@ -533,7 +533,7 @@ it('equivalent Open joins observation resynchronization without reviving revoked
   expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(false);
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
   await expect(s.client.send('A', 'retired input')).rejects.toThrow('not authoritatively attached');
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
 });
 
 it('a lost initial subscription receipt cannot enable input from its retained checkpoint', async () => {
@@ -547,7 +547,7 @@ it('a lost initial subscription receipt cannot enable input from its retained ch
   s.socket.close(); await opening;
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
   await expect(s.client.send('A', 'disconnected input')).rejects.toThrow();
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
 });

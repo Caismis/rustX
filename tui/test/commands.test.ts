@@ -213,7 +213,7 @@ describe("Goal commands", () => {
       if (created.kind !== "inspect") throw new Error(`expected an inspect outcome, got ${created.kind}`);
       assert.match(created.body, /Status: Active · armed/);
       assert.ok(created.body.includes(`Progress: 0/${budget ?? 10} autonomous rounds`));
-      assert.equal(h.transport.log.count("inbound/queue"), 0);
+      assert.equal(h.transport.log.count("turn/start"), 0);
       assert.equal(h.transport.log.count("goal/control"), 2);
     });
   }
@@ -387,20 +387,20 @@ describe("CommandDispatcher", () => {
     const failure = await h.dispatcher.submit("/export");
     assert.equal(failure.kind, "transient");
     if (failure.kind === "transient") { assert.equal(failure.level, "error"); assert.match(failure.text, /Native preflight failed/); }
-    assert.equal(h.transport.log.count("inbound/queue"), 0);
+    assert.equal(h.transport.log.count("turn/start"), 0);
   });
 
   it("submits plain text as one inbound message", async () => {
     const h = await harness();
     const submitting = h.dispatcher.submit("hello runtime");
-    const start = await nextRequest(h, "inbound/queue");
-    const params = paramsOf(start, "inbound/queue");
+    const start = await nextRequest(h, "turn/start");
+    const params = paramsOf(start, "turn/start");
 
     assert.deepEqual(params.target, h.target);
     assert.deepEqual(params.content, [{ type: "text", text: "hello runtime" }]);
 
     h.transport.respond(start.id, {
-      type: "inbound_accepted",
+      type: "turn_input_accepted", turnId: "a1", disposition: "started",
       message_id: "m1",
       inbound_sequence: "1",
     });
@@ -412,14 +412,14 @@ describe("CommandDispatcher", () => {
       snapshot({ pending_interactions: [questionnaireInteraction()] }),
     );
     const responding = h.dispatcher.submit("production");
-    const start = await nextRequest(h, "inbound/queue");
+    const start = await nextRequest(h, "turn/start");
 
-    assert.deepEqual(paramsOf(start, "inbound/queue").content, [
+    assert.deepEqual(paramsOf(start, "turn/start").content, [
       { type: "text", text: "production" },
     ]);
     assert.equal(h.transport.log.count("interaction/respond"), 0);
     h.transport.respond(start.id, {
-      type: "inbound_accepted",
+      type: "turn_input_accepted", turnId: "a1", disposition: "started",
       message_id: "m-question-text",
       inbound_sequence: "1",
     });
@@ -435,12 +435,12 @@ describe("CommandDispatcher", () => {
       }),
     );
     const responding = h.dispatcher.submit("a private environment");
-    const start = await nextRequest(h, "inbound/queue");
-    assert.deepEqual(paramsOf(start, "inbound/queue").content, [
+    const start = await nextRequest(h, "turn/start");
+    assert.deepEqual(paramsOf(start, "turn/start").content, [
       { type: "text", text: "a private environment" },
     ]);
     h.transport.respond(start.id, {
-      type: "inbound_accepted",
+      type: "turn_input_accepted", turnId: "a1", disposition: "started",
       message_id: "m-free-text",
       inbound_sequence: "1",
     });
@@ -457,10 +457,10 @@ describe("CommandDispatcher", () => {
       }),
     );
     const responding = h.dispatcher.submit("production");
-    const start = await nextRequest(h, "inbound/queue");
+    const start = await nextRequest(h, "turn/start");
     assert.equal(h.transport.log.count("interaction/respond"), 0);
     h.transport.respond(start.id, {
-      type: "inbound_accepted",
+      type: "turn_input_accepted", turnId: "a1", disposition: "started",
       message_id: "m-question-text",
       inbound_sequence: "1",
     });
@@ -472,10 +472,10 @@ describe("CommandDispatcher", () => {
       snapshot({ pending_interactions: [questionnaireInteraction()] }),
     );
     const submitting = h.dispatcher.submit("custom environment");
-    const start = await nextRequest(h, "inbound/queue");
+    const start = await nextRequest(h, "turn/start");
     assert.equal(h.transport.log.count("interaction/respond"), 0);
     h.transport.respond(start.id, {
-      type: "inbound_accepted",
+      type: "turn_input_accepted", turnId: "a1", disposition: "started",
       message_id: "m-custom-text",
       inbound_sequence: "1",
     });
@@ -871,7 +871,7 @@ describe("CommandDispatcher", () => {
     if (outcome.kind === "transient") {
       assert.match(outcome.text, /session named design review/);
     }
-    assert.equal(h.transport.log.count("inbound/queue"), 0);
+    assert.equal(h.transport.log.count("turn/start"), 0);
   });
 
   it("reports the active Session name instead of naming it", async () => {

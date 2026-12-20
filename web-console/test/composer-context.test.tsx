@@ -27,7 +27,7 @@ const withTodos = (tasks: TodoTask[] | undefined, base = snapshot()): RuntimeCli
 } } });
 const withGoal = (current: RuntimeClientGoalSnapshot | null, base = snapshot()): RuntimeClientSnapshot => ({ ...base, goal: { current } });
 const running = (base = snapshot()): RuntimeClientSnapshot => ({ ...base, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 } });
-const inbound = (sequence: string, text: string, message: { id?: string; source?: 'human' | 'runtime'; kind?: { goal_continuation: { id: string; revision: string } } } = {}) =>
+const inbound = (sequence: string, text: string, message: { id?: string; source?: 'human' | 'runtime'; kind?: 'message' | 'inject' | 'required_result' | { goal_continuation: { id: string; revision: string } } } = {}) =>
   ({ revision: "0", sequence, message: { id: `message-${sequence}`, source: 'human' as const, kind: 'queued_message' as const, content: [{ type: 'text' as const, text }], ...message } });
 const withQueue = (rows: ReturnType<typeof inbound>[], base = snapshot()): RuntimeClientSnapshot => ({ ...base, inbound: { pending: rows } });
 const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
@@ -517,6 +517,13 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
 describe('Queue dock binds the native inbound mailbox', () => {
   it('rows come from authoritative pending inbound in native sequence order', async () => {
     expect(queueRows(snapshot())).toEqual([]);
+    const queued = inbound('4', 'Next task', { source: 'runtime' });
+    expect(queueRows(withQueue([
+      inbound('1', 'Passive', { source: 'runtime', kind: 'inject' }),
+      inbound('2', 'Inline until settlement', { source: 'runtime', kind: 'required_result' }),
+      inbound('3', 'Steering', { kind: 'message' }),
+      queued,
+    ]))).toEqual([queued]);
     await mount(running(withQueue([inbound('7', 'First queued'), inbound('8', 'Continue', { source: 'runtime', kind: { goal_continuation: { id: 'goal-1', revision: '2' } } })])));
     const header = within(dock('Queue')).getByRole('button', { expanded: false });
     expect(header.textContent).toContain('2 queued');
@@ -562,7 +569,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(screen.queryByLabelText('Delivery')).toBeNull();
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Idle again' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-    expect((await server.waitFor('inbound/queue', 2)).params).toMatchObject({ content: [{ type: 'text', text: 'Idle again' }] });
+    expect((await server.waitFor('turn/start', 1)).params).toMatchObject({ content: [{ type: 'text', text: 'Idle again' }] });
   });
   it('an in-flight queue request renders a Sending row with disabled actions and hands off to accepted then native rows', async () => {
     await mount(running(withQueue([inbound('1', 'Native row')])));

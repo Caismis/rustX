@@ -167,7 +167,7 @@ it('failed observation exposes one Refresh observation action which refreshes wi
   const operations = server.requests.slice(before).map(row => row.request.method);
   expect(operations.filter(method => method === 'session/checkpoint')).toHaveLength(1);
   expect(operations).not.toContain('thread/resume');
-  expect(operations).not.toContain('inbound/queue');
+  expect(operations).not.toContain('turn/start');
   expect(operations).not.toContain('turn/interrupt');
   expect(screen.queryByRole('button', { name: 'Refresh observation' })).toBeNull();
 });

@@ -140,7 +140,7 @@ it('single-file transfers preserve selection order and Send references receipts 
     receipts.push(...(await work).map(item => item.receipt));
   }
   await server.client.send('A', 'text', receipts);
-  const turns = server.requests.filter(item => item.request.method === 'inbound/queue');
+  const turns = server.requests.filter(item => item.request.method === 'turn/start');
   expect(turns).toHaveLength(1);
   expect(turns[0].request.params).toMatchObject({ content: [{ type: 'upload', ...receipts[0] }, { type: 'upload', ...receipts[1] }, { type: 'text', text: 'text' }] });
   expect(server.client.getSnapshot().views.A.snapshot?.messages).toEqual([]);

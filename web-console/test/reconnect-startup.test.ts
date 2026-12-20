@@ -57,7 +57,7 @@ it('same-authority reconnect accepts first Send while a previously completed Ses
   const intent = await server.waitFor('session/submissionIntent', 1);
   expect(intent.params).toEqual({session_id:'A',node_id:'node-A'});
   expect(server.loaded.has('A')).toBe(false);
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(4);
   expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(0);
 
@@ -69,7 +69,7 @@ it('same-authority reconnect accepts first Send while a previously completed Ses
   expect(target.attachment_id).not.toBe(previous.attachment_id);
   expect(server.coldLoads.get('A')).toBe(2);
   expect(server.client.isAttachmentControlCurrent('A', oldObservation)).toBe(false);
-  const starts = server.requests.filter(row => row.request.method === 'inbound/queue');
+  const starts = server.requests.filter(row => row.request.method === 'turn/start');
   expect(starts).toHaveLength(1);
   expect(starts[0].request.params).toMatchObject({ target, content: [{ type: 'text', text: 'Next request' }] });
   const installed = server.client.getSnapshot().views.A;
@@ -104,7 +104,7 @@ it.each(['navigation', 'disconnect', 'replacement'] as const)('a first Send wait
   }
   await expect(submitting).resolves.toBe(false);
   expect(port.current()).toBe(false);
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
   expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(4);
 });

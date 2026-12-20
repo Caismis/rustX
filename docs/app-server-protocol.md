@@ -1032,12 +1032,21 @@ clears it. Superseded source completions cannot publish stale tools or failures.
 
 `turn/start` starts idle work or steers an open active Attempt at native admission.
 `turn/steer` requires `expectedTurnId` and refuses a different or closed Attempt.
-Both carry `inputId`; receipts retain the exact native Turn, disposition, message
-identity and inbound sequence. `inbound/queue` explicitly waits for a future
-Attempt rather than steering current work. `inbound/steer` promotes one expected
-queued row, or every eligible queued row through the observed sequence, into that running Attempt without a
-new identity. These use one native coordinator and
-mailbox, with no separate execution state machine.
+Both carry `inputId`. Receipts retain the exact native Turn, disposition, message
+identity and inbound sequence. `inbound/queue` schedules an independent turn for
+each message in FIFO order. Direct input takes the next safe step and leaves
+queued tasks pending. `inbound/steer` promotes one expected queued row or every
+eligible queued row through the observed sequence into the running Attempt.
+
+The native mailbox projects delivery in `snapshot.inbound.pending[].message.kind`.
+A missing kind means `message` (Steer). Each `queued_message` is a Followup.
+An `inject` joins an eligible request without starting work. A `required_result`
+can join the active request path until settlement, when any outstanding result
+moves to the tail as a `queued_message`. Promotion and settlement preserve the
+original ID and acceptance sequence. Pending snapshots list acceptance order,
+which can differ from delivery order. Clients use the native kind and receipt
+to distinguish steering from queueing even if the Attempt changes during send.
+After Stop, direct human input resumes automatic admission.
 
 `turn/interrupt` requires exact `turnId`; the native coordinator checks and cancels
 that Attempt under one guard. A stale ID cannot cancel its successor. The receipt
@@ -1629,10 +1638,10 @@ boundary.
 
 ## Exact pending inbound controls (WEB-06)
 
-Protocol v101 includes `inbound/edit { target, expected, text }` and
+Protocol v101 includes `inbound/edit { target, editId, expected, text }` and
 `inbound/remove { target, expected }`. `target` is the ordinary exact Session,
 Conversation, runtime incarnation and exact attachment authority.
-`expected` contains the native `sequence`, `message_id` and `revision` from
+`expected` contains the native `sequence` and `revision` from
 `snapshot.inbound.pending`. Exact integers use the existing decimal-string wire
 encoding. This is a mandatory vocabulary change; no v4 compatibility mode exists.
 

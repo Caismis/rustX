@@ -40,7 +40,7 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
   /** Exact live Root attachment permits cancellation while observation is unavailable. */
   cancellationOnly?: boolean;
   separateStop?: boolean;
-  onSend: (text: string, receipts: readonly UploadReceipt[], delivery: 'send' | 'steer', acknowledged?: (acceptance?: InputAcceptance, conversation?: ComposerConversation) => void) => Promise<boolean>;
+  onSend: (text: string, receipts: readonly UploadReceipt[], delivery: 'send' | 'steer' | 'queue', acknowledged?: (acceptance?: InputAcceptance, conversation?: ComposerConversation) => void) => Promise<boolean>;
   onUpload: (files: readonly File[], operation?: string) => Promise<UploadedFile[]>; onCancel: () => void;
   onCommand?: (id: CommandId) => void; commandAvailable?: (id: CommandId) => boolean; hasGoal?: boolean; lineageSwitchSafe?: boolean; initialContent?: UserInputBlock[];
   consumed?: { id: string; sequence: number };

@@ -54,7 +54,7 @@ for (const theme of ['dark', 'light'] as const) for (const width of [1440, 390])
   await expect(input).toHaveValue('Keep my child draft'); await expect(stop).toBeEnabled();
   expect(await inputNode!.evaluate(node => node.isConnected)).toBe(true);
   await page.screenshot({ path: `/tmp/rustx-child-recovered-${theme}-${width}.png` });
-  expect(await page.evaluate(() => (window as any).startupFixture.requests().filter((r: any) => ['agent/sendMessage', 'agent/interrupt', 'inbound/queue'].includes(r.method)))).toEqual([]);
+  expect(await page.evaluate(() => (window as any).startupFixture.requests().filter((r: any) => ['agent/sendMessage', 'agent/interrupt', 'turn/start'].includes(r.method)))).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);

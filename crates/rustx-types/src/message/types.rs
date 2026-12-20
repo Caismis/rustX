@@ -66,6 +66,8 @@ impl MessageBlock {
             Self::User(user) => match &user.kind {
                 InboundKind::Context(kind) => kind.agent_status_metadata(),
                 InboundKind::Message
+                | InboundKind::Inject
+                | InboundKind::RequiredResult
                 | InboundKind::QueuedMessage
                 | InboundKind::GoalContinuation(_) => None,
             },
@@ -413,12 +415,16 @@ fn validate_ordered_unique(paths: &[String]) -> Result<(), CompactionSummaryMeta
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum InboundKind {
-    /// Pending explicit queue content, adopted only by a subsequent Attempt.
-    /// Canonical adoption normalizes this producer intent to `Message`.
+    /// Passive input for the next request. Never starts a turn by itself.
+    Inject,
+    /// Inline result with an outstanding obligation to continue at settlement.
+    RequiredResult,
+    /// Independent followup from a queue submission or an unconsumed result.
+    /// Promotion and canonical adoption normalize this intent to `Message`.
     QueuedMessage,
     /// Ordinary autonomous inbound, tied to the pre-admission Goal revision.
     GoalContinuation(crate::goal::GoalRef),
-    /// An ordinary inbound message.
+    /// Steer the next safe step or start a turn when idle.
     #[default]
     Message,
     /// A model-visible context fact admitted through the rustX Context

@@ -19,7 +19,7 @@ export type SubmitGesture = 'enter' | 'accelerated';
 export type ComposerAction = { disabled: boolean; title: TranslationKey } & (
   | { kind: 'stop'; label: 'agent:submission.stop' }
   | { kind: 'command'; label: 'agent:submission.run-command' | 'agent:submission.review-command' }
-  | { kind: 'message'; label: 'agent:submission.send' | 'agent:submission.queue' | 'agent:submission.steer'; delivery: 'send' | 'steer' }
+  | { kind: 'message'; label: 'agent:submission.send' | 'agent:submission.queue' | 'agent:submission.steer'; delivery: 'send' | 'steer' | 'queue' }
 );
 export function composerSubmissionPolicy(facts: ComposerSubmissionFacts, gesture: SubmitGesture = 'enter'): ComposerAction {
   if (!facts.separateStop && ((facts.running && (!facts.actionable || facts.blocked)) || (facts.blocked && facts.cancellationAvailable))) {
@@ -31,7 +31,7 @@ export function composerSubmissionPolicy(facts: ComposerSubmissionFacts, gesture
     return { kind: 'command', label, title: label, disabled };
   }
   const steer = facts.running && (gesture === 'enter' ? facts.busyEnter === 'steer' : facts.busyEnter === 'queue');
-  const delivery = steer ? 'steer' : 'send';
+  const delivery = !facts.running ? 'send' : steer ? 'steer' : 'queue';
   const label = disabled || !facts.running ? 'agent:submission.send' : delivery === 'steer' ? 'agent:submission.steer' : 'agent:submission.queue';
   const title = facts.acknowledging ? 'agent:submission.awaiting-acknowledgement' : facts.uploadsPending ? 'agent:submission.resolve-draft-uploads-before-sending'
     : gesture === 'accelerated' ? label : label === 'agent:submission.queue' ? 'agent:submission.queue-enter-ctrl-cmd-enter-to-steer' : label === 'agent:submission.steer' ? 'agent:submission.steer-enter-ctrl-cmd-enter-to-queue' : label;

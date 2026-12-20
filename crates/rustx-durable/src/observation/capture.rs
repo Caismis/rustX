@@ -66,6 +66,8 @@ fn bounded_inbound_kind(
             })),
         ),
         InboundKind::Message
+        | InboundKind::Inject
+        | InboundKind::RequiredResult
         | InboundKind::QueuedMessage
         | InboundKind::GoalContinuation(_)
         | InboundKind::Context(_) => kind.clone(),

@@ -54,7 +54,7 @@ test('edits and retries a user message, then pages through durable conversation 
     const answer = (text: string) => chat.getByText(text, { exact: true });
     const attachedFile = userMessage.getByText(attachment.name, { exact: true });
     const providerRequests = async (): Promise<ProviderRequest[]> => (await fixture.control('requests')).requests;
-    const submissions = (): UserInputBlock[][] => wire.requests.filter(request => request.method === 'inbound/queue')
+    const submissions = (): UserInputBlock[][] => wire.requests.filter(request => request.method === 'turn/start')
       .map(request => request.params.content);
     const editorReceipts = () => wire.responses.filter(response => response.method === 'session/editorRead')
       .flatMap(({ result }: { result?: { page: EditorPage } }) => result?.page.upload ? [result.page.upload] : []);

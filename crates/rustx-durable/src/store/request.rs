@@ -159,11 +159,11 @@ impl<T: RequestStore + ?Sized> ContributionEmissionLookup for T {
     }
 }
 
-/// A queued admission prepared against the current canonical projection.
+/// Pending input committed with its consuming request.
 pub struct StagedModelAdmission<'a> {
     pub batch: &'a crate::inbound::InboundBatch,
-    pub attempt: RuntimeEventEnvelope,
-    pub turn: RuntimeEventEnvelope,
+    /// Only a new followup owns the attempt and turn start events.
+    pub start: Option<[RuntimeEventEnvelope; 2]>,
 }
 
 /// Placement and lifecycle facts committed before the request or terminal.

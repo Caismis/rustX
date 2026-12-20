@@ -68,7 +68,7 @@ it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues 
   const recovered = await server.waitFor('session/subscribe', 2);
   expect(ready).not.toHaveBeenCalled();
   expect(published).not.toHaveBeenCalled();
-  expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare' || row.request.method === 'inbound/queue')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare' || row.request.method === 'turn/start')).toHaveLength(0);
   if (caller === 'navigation') navigationCurrent = false;
   if (caller === 'disconnect') {
     const socket = server.socket;
@@ -83,7 +83,7 @@ it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues 
     expect(ready).toHaveBeenCalledExactlyOnceWith(server.client.target(session.id));
     expect(published).toHaveBeenCalledExactlyOnceWith(session.id);
     expect(server.carrierTransfers).toBe(1);
-    const starts = server.requests.filter(row => row.request.method === 'inbound/queue');
+    const starts = server.requests.filter(row => row.request.method === 'turn/start');
     expect(starts).toHaveLength(1);
     expect(starts[0].request.params).toMatchObject({ target: server.client.target(session.id), content: [
       { type: 'upload', session_id: session.id }, { type: 'text', text: draft.text },
@@ -93,7 +93,7 @@ it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues 
     expect(ready).not.toHaveBeenCalled();
     expect(published).not.toHaveBeenCalled();
     expect(server.carrierTransfers).toBe(0);
-    expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
     expect(owner.session(session.id)).toMatchObject({ phase: 'failed', draft });
   }
 });

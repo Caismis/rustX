@@ -7,6 +7,12 @@ description: Verify summary previews, fragment coverage, installation and frozen
 
 A Trace entry belongs to the primary request that committed its start. Its complete logical input must reconstruct the visible header and every ordered occurrence in that request's frozen Snapshot. The contract ends at the local start boundary. Provider continuation, remote receipt and consumption have separate evidence.
 
+## Mailbox adoption
+
+[Mailbox.tla](model/Mailbox.tla) checks admission in `src/runtime/conversation_runtime/admission.rs` and durable ownership in `crates/rustx-durable/src/sqlite/inbox.rs`. Two queued humans, one passive input, one direct input and one required result can race closing, promotion, Stop and resumption. Claim freezes a batch. Restart discards a claim and retains the durable lanes and committed request IDs. Commit transfers ownership atomically. Retry of a frozen request stutters here and is checked separately in RequestInput.
+
+The runner disables wake conversion to reproduce `BeginClosing → Accept → Settle`. Wake requires an unconsumed result at idle to be queued even when Stop prevents admission. [Mailbox.lean](model/Mailbox.lean) proves the FIFO partition for arbitrary queue lengths and a single wake for a fresh result. These safety checks assume serialized transitions and omit storage failures, scheduling fairness, payload edits and tool pairing.
+
 ## Tool ownership at a primary start
 
 Checked against `9b57644a5b95afc490bc08340e06c6135d41f37b`. The previous verification revision was `8e07ae251`. Under `crates/rustx-durable/src/sqlite/`, `request.rs::advance_logical_step_tx` points to the frozen request only at retry zero. A successful installation in `projection.rs` stores an inline replacement. `request/configuration.rs::presentation` resolves either representation.

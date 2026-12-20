@@ -18718,7 +18718,17 @@
       "description": "Typed kind of inbound information.",
       "oneOf": [
         {
-          "description": "Pending explicit queue content, adopted only by a subsequent Attempt.\nCanonical adoption normalizes this producer intent to `Message`.",
+          "description": "Passive input for the next request. Never starts a turn by itself.",
+          "type": "string",
+          "const": "inject"
+        },
+        {
+          "description": "Inline result with an outstanding obligation to continue at settlement.",
+          "type": "string",
+          "const": "required_result"
+        },
+        {
+          "description": "Independent followup from a queue submission or an unconsumed result.\nPromotion and canonical adoption normalize this intent to `Message`.",
           "type": "string",
           "const": "queued_message"
         },
@@ -18736,7 +18746,7 @@
           "additionalProperties": false
         },
         {
-          "description": "An ordinary inbound message.",
+          "description": "Steer the next safe step or start a turn when idle.",
           "type": "string",
           "const": "message"
         },

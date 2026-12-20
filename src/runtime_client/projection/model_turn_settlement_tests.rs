@@ -157,7 +157,7 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                     "model-family-canonical",
                 ),
                 boundary: Some(ModelTurnBoundary {
-                    pending_watermark: pending,
+                    pending: pending.map(crate::durable::BoundaryInput::Adopt),
                     turn_completed: source_tool_event(
                         &store,
                         RuntimeEvent::TurnCompleted,

@@ -9749,6 +9749,8 @@ export type ToolCancellationPhase = 'before_start' | 'during_execution';
  * via the `definition` "InboundKind".
  */
 export type InboundKind =
+  | 'inject'
+  | 'required_result'
   | 'queued_message'
   | {
       goal_continuation: GoalRef;
@@ -14954,6 +14956,8 @@ export interface UserMessageBlock {
    * Typed kind of inbound information.
    */
   kind?:
+    | 'inject'
+    | 'required_result'
     | 'queued_message'
     | {
         goal_continuation: GoalRef;
@@ -17123,6 +17127,8 @@ export interface UserMessageBlock1 {
    * Typed kind of inbound information.
    */
   kind?:
+    | 'inject'
+    | 'required_result'
     | 'queued_message'
     | {
         goal_continuation: GoalRef;
@@ -21015,6 +21021,8 @@ export interface UserMessageBlock2 {
    * Typed kind of inbound information.
    */
   kind?:
+    | 'inject'
+    | 'required_result'
     | 'queued_message'
     | {
         goal_continuation: GoalRef;

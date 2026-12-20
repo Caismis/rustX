@@ -372,6 +372,8 @@ fn reopened_chat_and_model_input_share_the_adoption_order() {
     drop(store);
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store.adopt_pending_batch(steer.sequence, None).unwrap();
+    assert_eq!(store.load_pending().unwrap()[0].sequence, queued.sequence);
+    store.adopt_pending_batch(queued.sequence, None).unwrap();
     drop(store);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let ids = message_ids(&store);
@@ -467,6 +469,20 @@ fn steering_a_queued_row_keeps_identity_sequence_and_order() {
     assert_eq!(pending[1].message.kind, InboundKind::Message);
     assert_eq!(pending[1].message.id, queued.message_id);
     assert_eq!(pending[2].sequence, after.sequence);
+    let selected = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_step()
+        .unwrap();
+    assert_eq!(
+        selected
+            .items
+            .iter()
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [before.sequence, after.sequence, queued.sequence]
+    );
     let PendingMutationOutcome::Applied {
         pending_observation,
         ..
@@ -706,4 +722,119 @@ fn steer_races_adoption_and_retries_without_double_delivery() {
             .count(),
         1
     );
+}
+
+#[test]
+fn passive_input_waits_for_work_and_direct_input_leaves_both_followups() {
+    let store = store();
+    let mut passive = draft("passive");
+    passive.source = UserSource::Runtime;
+    passive.kind = InboundKind::Inject;
+    let passive = store.accept_inbound(passive).unwrap();
+    let batch = store.select_pending_batch().unwrap().unwrap();
+    assert!(batch.clone().for_idle().is_none());
+    assert_eq!(
+        batch.for_step().unwrap().items[0].sequence,
+        passive.sequence
+    );
+    let first = store.accept_inbound(queued("first")).unwrap();
+    let second = store.accept_inbound(queued("second")).unwrap();
+    let (direct, started) = store
+        .accept_and_start_attempt(
+            draft("direct"),
+            rustx_types::runtime::identity::AttemptId::new("direct"),
+        )
+        .unwrap();
+    let (adopted, _) = started.unwrap();
+    assert_eq!(
+        adopted
+            .items
+            .iter()
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [passive.sequence, direct.sequence]
+    );
+    assert_eq!(
+        store
+            .load_pending()
+            .unwrap()
+            .iter()
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [first.sequence, second.sequence]
+    );
+}
+
+#[test]
+fn later_inject_does_not_expand_followup_selection() {
+    let store = store();
+    let first = store.accept_inbound(queued("first")).unwrap();
+    let second = store.accept_inbound(queued("second")).unwrap();
+    let mut passive = draft("passive");
+    passive.source = UserSource::Runtime;
+    passive.kind = InboundKind::Inject;
+    let passive = store.accept_inbound(passive).unwrap();
+    let batch = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_idle()
+        .unwrap();
+    assert_eq!(batch.watermark, passive.sequence);
+    let adopted = store.adopt_pending_batch(batch.watermark, None).unwrap();
+    assert_eq!(adopted.items.len(), 2);
+    assert!(
+        adopted
+            .items
+            .iter()
+            .any(|item| item.sequence == first.sequence)
+    );
+    assert!(
+        adopted
+            .items
+            .iter()
+            .any(|item| item.sequence == passive.sequence)
+    );
+    let receipt = adopted.pending_observation.unwrap();
+    assert_eq!(receipt.total, 1);
+    assert_eq!(receipt.head[0].sequence, second.sequence.get());
+    assert_eq!(
+        store
+            .adopt_pending_batch(second.sequence, None)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        store.load_pending().unwrap(),
+        [] as [crate::PendingInboundItem; 0]
+    );
+}
+
+#[test]
+fn stop_survives_recovery_and_correlation_retry_until_new_human_input() {
+    use crate::ConversationStore;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stopped.db");
+    let id = store().conversation_id().clone();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let mut original = draft("earlier");
+    original.correlation = Some("app-server:earlier".into());
+    store.accept_inbound(original.clone()).unwrap();
+    store.stop_admission().unwrap();
+    drop(store);
+
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    reopened.reconcile_inbound().unwrap();
+    assert!(reopened.accept_inbound(original).unwrap().retried);
+    reopened.accept_inbound(queued("later")).unwrap();
+    let mut result = draft("required");
+    result.kind = InboundKind::RequiredResult;
+    result.source = UserSource::Runtime;
+    reopened.accept_inbound(result).unwrap();
+    assert!(reopened.admission_stopped().unwrap());
+    reopened.accept_inbound(draft("resume")).unwrap();
+    assert!(!reopened.admission_stopped().unwrap());
+    assert_eq!(reopened.load_pending().unwrap().len(), 4);
 }

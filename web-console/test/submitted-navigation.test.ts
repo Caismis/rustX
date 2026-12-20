@@ -50,7 +50,7 @@ it.each(['attachment', 'Settings', 'same Session', 'Workflows', 'discarded failu
     expect(flow).toMatchObject({ phase: 'failed', session: { id: session.id } });
     expect(submissions.discard(flow)).toBe(true);
     expect(f.requests().filter(row => row.method === 'thread/start')).toHaveLength(1);
-    expect(f.requests().filter(row => row.method === 'inbound/queue')).toHaveLength(0);
+    expect(f.requests().filter(row => row.method === 'turn/start')).toHaveLength(0);
     navigation.actor.send({ type: 'DRAFT', workspaceId: 'workspace-b' });
     return;
   }
@@ -58,7 +58,7 @@ it.each(['attachment', 'Settings', 'same Session', 'Workflows', 'discarded failu
   expect(await work).toBe(true);
   expect(navigation.actor.getSnapshot().context.route).toEqual(outcome === 'Workflows' ? { kind: 'workflows' } : outcome === 'Settings' ? { kind: 'settings' } : { kind: 'session', sessionId: session.id });
   expect(f.requests().filter(row => row.method === 'thread/start')).toHaveLength(1);
-  expect(f.requests().filter(row => row.method === 'inbound/queue')).toHaveLength(1);
+  expect(f.requests().filter(row => row.method === 'turn/start')).toHaveLength(1);
 });
 it.each([
   { outcome: 'admitted', next: 'Workspace selection' }, { outcome: 'admitted', next: 'New Conversation' },
@@ -112,5 +112,5 @@ it.each([
   expect(navigation.actor.getSnapshot().context).toMatchObject({ binding: fresh, route: { kind: 'new-conversation', workspaceId: 'workspace-b' } });
   expect(submissions.draft(String(fresh))).toBeUndefined();
   expect(f.requests().filter(row => row.method === 'thread/start')).toHaveLength(1);
-  expect(f.requests().filter(row => row.method === 'inbound/queue')).toHaveLength(outcome === 'admitted' ? 1 : 0);
+  expect(f.requests().filter(row => row.method === 'turn/start')).toHaveLength(outcome === 'admitted' ? 1 : 0);
 });

@@ -64,6 +64,19 @@ impl SqliteConversationStore {
 }
 
 impl InboxStore for SqliteConversationStore {
+    fn reconcile_inbound(&self) -> Result<(), ConversationStoreError> {
+        self.write_batch(|transaction| {
+            // An interrupted attempt can remain on the recovery frontier until
+            // journal repair. Only a later AttemptStarted may accept inline work.
+            transaction.execute_cached(
+                "UPDATE conversations SET record=json_set(record,'$.inbound_recovered',record->>'$.event_seq')
+                 WHERE rowid=rustx_conversation_row() AND json_type(record,'$.recovery.attempts')='object'",
+                [],
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, "recover inbound attempts"))?;
+            queue_unconsumed_results(transaction)
+        })
+    }
+
     fn lookup_inbound(
         &self,
         correlation: &str,
@@ -243,6 +256,9 @@ impl InboxStore for SqliteConversationStore {
         attempt_id: rustx_types::runtime::identity::AttemptId,
     ) -> Result<(AcceptedInbound, Option<crate::inbox::AttemptStart>), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
+        if draft.kind != InboundKind::Message {
+            return Err(storage("direct admission requires a steering message"));
+        }
         let timestamp = draft.timestamp;
         let store = self.clone();
         let (accepted, started, validation) = self.write_batch(move |transaction| {
@@ -256,8 +272,13 @@ impl InboxStore for SqliteConversationStore {
                 process_death::reach("before:accept_inbound");
                 return Ok((accepted, None, None));
             }
-            let mut adopted =
-                store.adopt_pending_tx(transaction, &mut validation, accepted.sequence, None)?;
+            let mut adopted = store.adopt_pending_tx(
+                transaction,
+                &mut validation,
+                accepted.sequence,
+                None,
+                false,
+            )?;
             if !adopted
                 .items
                 .iter()
@@ -524,8 +545,13 @@ impl InboxStore for SqliteConversationStore {
         let store = self.clone();
         let (adopted, validation) = self.write_batch(move |transaction| {
             let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-            let mut adopted =
-                store.adopt_pending_tx(transaction, &mut validation, watermark, attempt_id)?;
+            let mut adopted = store.adopt_pending_tx(
+                transaction,
+                &mut validation,
+                watermark,
+                attempt_id,
+                true,
+            )?;
             store.observe_idle_adoption(transaction, &mut adopted);
             process_death::reach("before:adopt_pending_batch");
             Ok((adopted, validation))
@@ -733,7 +759,11 @@ pub fn accept_scheduled_inbound_tx(
             .is_some_and(|id| id != &message_id)
             || message.id != message_id
             || draft.source != message.source
-            || draft.kind != message.kind
+            || !transaction.query_row_cached(
+                "SELECT json_extract(record,'$.intent')=json_extract(?1,'$') FROM submissions
+                 WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND inbound_sequence=?2",
+                params![encode(&draft.kind, "inbound intent")?, sequence], |row| row.get::<_,bool>(0)
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, "compare inbound intent"))?
             || draft.content != message.content
             || message.timestamp != Some(draft.timestamp)
         {
@@ -783,25 +813,56 @@ pub fn accept_scheduled_inbound_tx(
     if message_exists(transaction, &message_id)? {
         return Err(ConversationStoreError::DuplicateMessageId(message_id));
     }
+    if draft.source == UserSource::Human
+        && matches!(
+            draft.kind,
+            InboundKind::Inject | InboundKind::RequiredResult
+        )
+    {
+        return Err(storage("passive input requires a non-human producer"));
+    }
+    let resume = draft.source == UserSource::Human
+        && draft.kind == InboundKind::Message
+        && !draft
+            .correlation
+            .as_deref()
+            .is_some_and(|id| id.starts_with("scheduler:"));
+    let intent = encode(&draft.kind, "inbound intent")?;
+    let mut kind = draft.kind;
+    if kind == InboundKind::RequiredResult {
+        let busy: bool = transaction
+            .query_row_cached(
+                "SELECT EXISTS(SELECT 1 FROM json_each(record,'$.recovery.attempts')
+                           WHERE value->>'$.started' > coalesce(record->>'$.inbound_recovered',0))
+             FROM conversations WHERE rowid=rustx_conversation_row()",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error, "read active attempt"))?;
+        if !busy {
+            kind = InboundKind::QueuedMessage;
+        }
+    }
     let message = UserMessageBlock {
         id: message_id.clone(),
         content: draft.content,
         source: draft.source,
-        kind: draft.kind,
+        kind,
         timestamp: Some(draft.timestamp),
     };
     let json = encode(&message, "inbound")?;
     transaction
         .execute_cached(
             "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
-             VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',?3)",
-            params![next, draft.correlation.as_deref(), json],
+             VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',json_set(?3,'$.intent',json(?4)))",
+            params![next, draft.correlation.as_deref(), json, intent],
         )
         .map_err(|error| map_insert_error(&error, &message_id))?;
     transaction
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1,'$.pending_count',(record->>'$.pending_count')+1) WHERE rowid=rustx_conversation_row()",
-            [next],
+            "UPDATE conversations SET record=json_set(CASE WHEN ?2 THEN json_remove(record,'$.admission_stopped') ELSE record END,
+                '$.inbound_seq',?1,'$.pending_count',(record->>'$.pending_count')+1) WHERE rowid=rustx_conversation_row()",
+            params![next, resume],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("update inbound sequence: {error}")))?;
     Ok(AcceptedInbound {
@@ -1178,5 +1239,28 @@ fn reclassify_queued_row(
             "pending steer changed a different row".into(),
         ));
     }
+    Ok(())
+}
+
+// The attempt journal and inbound producers share the same SQLite writer.
+// Keep acceptance identities stable while ordering converted results after
+// every followup already present at the terminal boundary.
+pub(super) fn queue_unconsumed_results(
+    transaction: &Transaction<'_>,
+) -> Result<(), ConversationStoreError> {
+    transaction
+        .execute_cached(
+            concat!(
+                "UPDATE submissions SET record=(SELECT json_set(submissions.record,
+                '$.kind','queued_message','$.promoted_after',record->>'$.inbound_seq',
+                '$.promotion_revision',record->>'$.mutation')
+                FROM conversations WHERE rowid=rustx_conversation_row())
+             WHERE ",
+                queued!(),
+                " AND record->>'$.kind'='required_result'"
+            ),
+            [],
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "queue unconsumed results"))?;
     Ok(())
 }

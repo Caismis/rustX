@@ -17,7 +17,7 @@ async function fixture() {
   return { ...f, server };
 }
 const idle = (actor: ShellNavigationActor) => waitFor(actor, snapshot => snapshot.matches('idle'));
-const mutations = (server: Server) => server.requests.filter(row => ['thread/resume', 'session/detach', 'session/switchNode', 'inbound/queue'].includes(row.request.method)).map(row => row.request);
+const mutations = (server: Server) => server.requests.filter(row => ['thread/resume', 'session/detach', 'session/switchNode', 'turn/start'].includes(row.request.method)).map(row => row.request);
 it('opens the Hooks catalog without attaching or mutating a Session', async () => {
   const f = await fixture();
   const original = f.server.client.target('A'), before = mutations(f.server);
@@ -51,7 +51,7 @@ it('opens an original task node in an already attached Session through the nativ
   expect(f.server.client.target('A')?.conversation_id).toBe(original.conversation_id);
   expect(f.actor.getSnapshot().context.binding).toBeGreaterThan(binding);
   expect(f.server.client.target('B')).toBe(other);
-  expect(f.server.requests.some(row => row.request.method === 'inbound/queue' || row.request.method === 'turn/interrupt')).toBe(false);
+  expect(f.server.requests.some(row => row.request.method === 'turn/start' || row.request.method === 'turn/interrupt')).toBe(false);
 });
 it('reselecting the same cold task node preserves its local editor identity while attachment is held', async () => {
   const f = await fixture(), original = snapshot('task-cold'); f.server.nodeSnapshots.set('task-cold-node', original);
@@ -200,12 +200,12 @@ it.each(['cancel', 'newer Session', 'new authority'] as const)('cold reconnect c
     : outcome === 'newer Session' ? { kind: 'session', sessionId: 'B' } : { kind: 'new-conversation' });
   expect(f.actor.getSnapshot().context.pending).toBeUndefined();
   expect(f.actor.getSnapshot().context.draftSession).toBeUndefined();
-  expect(f.server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
+  expect(f.server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
 });
 
 it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Send retains its creation receipt while %s supersedes route publication', async destination => {
   const f = await fixture(); f.actor.send({ type: 'DRAFT', workspaceId: 'workspace-a' });
-  const startupRequests = () => f.server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'tools/catalog', 'inbound/queue'].includes(row.request.method));
+  const startupRequests = () => f.server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'tools/catalog', 'turn/start'].includes(row.request.method));
   expect(startupRequests()).toEqual([]);
   const control = f.actor.getSnapshot().context.control, generation = f.server.client.getSnapshot().generation, binding = String(f.actor.getSnapshot().context.binding);
   const { firstSubmitPort } = await import('../src/app/new-conversation/port');
@@ -243,7 +243,7 @@ it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Sen
   expect(settled).toMatchObject({ session: { id: 'A-created', conversation: 'created-conversation' }, phase: destination === 'Settings' ? 'admitted' : 'failed' });
   expect(submissions.session('A-created')).toBe(settled);
   expect(settled?.draft.text).toBe(destination === 'Settings' ? '' : 'Native execution intent');
-  expect(startupRequests().map(row => row.request.method)).toEqual(destination === 'Settings' ? ['thread/start', 'inbound/queue'] : ['thread/start']);
+  expect(startupRequests().map(row => row.request.method)).toEqual(destination === 'Settings' ? ['thread/start', 'turn/start'] : ['thread/start']);
   if (destination === 'Settings') {
     f.settings.send({ type: 'SUSPEND' });
     f.actor.send({ type: 'DRAFT', workspaceId: 'workspace-b' });
@@ -322,7 +322,7 @@ it.each(['cancel', 'newer Session', 'new authority'] as const)('same-generation 
   expect(f.actor.getSnapshot().context.route).toEqual(outcome === 'cancel' ? { kind: 'session-draft', sessionId: 'C' } : outcome === 'newer Session' ? { kind: 'session', sessionId: 'B' } : { kind: 'new-conversation' });
   expect(f.actor.getSnapshot().context.draftSession).toBeUndefined();
   expect(f.server.requests.filter(row => row.request.method === 'thread/resume' && f.server.sessionForThread(row.request.params.threadId) === 'C')).toHaveLength(1);
-  expect(f.server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
+  expect(f.server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
 });
 
 

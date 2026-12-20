@@ -49,7 +49,7 @@ function interleavedDraft(uploads: number): UserInputBlock[] {
   return draft;
 }
 
-it('TUI refuses an ambiguous restored edit without inbound/queue and retains the draft for exact recovery', async (t) => {
+it('TUI refuses an ambiguous restored edit without turn/start and retains the draft for exact recovery', async (t) => {
   const draft = interleavedDraft(2);
   const original = structuredClone(draft);
   const turns: UserInputBlock[][] = [];
@@ -65,7 +65,7 @@ it('TUI refuses an ambiguous restored edit without inbound/queue and retains the
       if(method==='session/checkpoint')return {checkpoint:checkpoint({...snapshot(),conversation_id:target.conversation_id},runtimeCursor(1))};
       if(method==='session/subscribe')return {target,registration_id:'fixture-registration',after_cursor:runtimeCursor(1)};
       if(method==='session/configuration')return {projection:null};
-      assert.equal(method, 'inbound/queue');
+      assert.equal(method, 'turn/start');
       turns.push(params.content);
       return { message_id: 'accepted', inbound_sequence: '1' };
     },
@@ -108,7 +108,7 @@ it('TUI refuses an ambiguous restored edit without inbound/queue and retains the
     const edited = '\n edited text \n';
     editor.setText(edited);
     editor.handleInput('\r');
-    assert.deepEqual(turns, [], 'no inbound/queue or reordered payload is sent');
+    assert.deepEqual(turns, [], 'no turn/start or reordered payload is sent');
     assert.equal(editor.getExpandedText(), edited, 'Pi-cleared editor is restored exactly');
     assert.deepEqual(draft, original, 'all receipts and original text remain intact');
     assert.equal(feedback.at(-1)?.level, 'error');

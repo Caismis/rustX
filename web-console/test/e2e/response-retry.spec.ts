@@ -88,7 +88,7 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
         requestAnimationFrame(sample);
       });
       await page.screenshot({ path: `/tmp/rustx-retry-pending-${width}.png` });
-      for (const next of ['session/switchNode', 'thread/resume', 'inbound/queue']) {
+      for (const next of ['session/switchNode', 'thread/resume', 'turn/start']) {
         wire.holdNext(next); wire.releaseHeld(); await expect.poll(wire.held).toBe(1);
         await expect(page.getByRole('heading', { name: 'Original response' })).toHaveCount(0);
         await expect(page.getByText('Retry this question', { exact: true })).toHaveCount(1);
@@ -112,7 +112,7 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
       expect(frames.length).toBeGreaterThan(0);
       expect(frames.every(frame => !frame.old && frame.input && frame.previous && frame.surface && frame.editor && !frame.disconnected)).toBe(true);
       expect(wire.requests.filter(request => request.method === 'session/branch')).toHaveLength(1);
-      expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(3);
+      expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(3);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
       passed = true;

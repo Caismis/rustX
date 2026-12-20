@@ -23,7 +23,7 @@
 //! without destroying accepted inbound work; the wake is a liveness
 //! optimization, never the source of truth.
 //!
-//! The mailbox accepts only [`InboundKind::Message`] with a persisted
+//! The mailbox accepts inbound messages with a persisted
 //! [`UserMessageBlock::timestamp`]; a runtime-provided derived compaction
 //! summary is not new asynchronous work and is rejected. All `UserSource`
 //! provenance shares the same ordering domain, so Human, Runtime, Agent,
@@ -44,6 +44,14 @@ pub use rustx_durable::inbound::{
     AdoptedInbound, FreshInboundError, FreshInboundTurn, InboundBatch, InboundItem,
     InboundObserver, InboundSequence, InitialTurnTrigger, MailboxError,
 };
+fn inbound_batch(batch: crate::durable::PendingBatch) -> InboundBatch {
+    InboundBatch {
+        conversation_id: batch.conversation_id,
+        watermark: batch.watermark,
+        items: batch.items.into_iter().map(inbound_from_pending).collect(),
+    }
+}
+
 fn inbound_from_pending(item: crate::durable::PendingInboundItem) -> InboundItem {
     InboundItem {
         revision: item.revision,
@@ -345,7 +353,7 @@ impl ConversationInboundMailbox {
     /// Enqueues one ordinary inbound message through the durable acceptance
     /// owner.
     ///
-    /// The message must be an [`InboundKind::Message`] carrying a persisted
+    /// The message must carry a persisted
     /// [`UserMessageBlock::timestamp`]. Sequence allocation and pending
     /// persistence commit in one durable transaction before success is
     /// returned; only after that commit does the process-local wake fire.
@@ -597,28 +605,23 @@ impl ConversationInboundMailbox {
     ///
     /// Returns [`MailboxError::Durable`] on a durable read failure.
     pub fn select_pending_batch(&self) -> Result<Option<InboundBatch>, MailboxError> {
-        let Some(batch) = self.inbound.select_pending_batch()? else {
-            return Ok(None);
-        };
-        Ok(Some(InboundBatch {
-            conversation_id: self.conversation_id.clone(),
-            watermark: batch.watermark,
-            items: batch.items.into_iter().map(inbound_from_pending).collect(),
-        }))
+        Ok(self.inbound.select_pending_batch()?.map(inbound_batch))
+    }
+
+    pub(crate) fn select_idle_batch(&self) -> Result<Option<InboundBatch>, MailboxError> {
+        Ok(self
+            .inbound
+            .select_pending_batch()?
+            .and_then(crate::durable::PendingBatch::for_idle)
+            .map(inbound_batch))
     }
 
     pub(crate) fn select_steering_batch(&self) -> Result<Option<InboundBatch>, MailboxError> {
-        let Some(mut batch) = self.select_pending_batch()? else {
-            return Ok(None);
-        };
-        batch
-            .items
-            .retain(|item| item.message.kind != InboundKind::QueuedMessage);
-        let Some(watermark) = batch.items.iter().map(InboundItem::sequence).max() else {
-            return Ok(None);
-        };
-        batch.watermark = watermark;
-        Ok(Some(batch))
+        Ok(self
+            .inbound
+            .select_pending_batch()?
+            .and_then(crate::durable::PendingBatch::for_step)
+            .map(inbound_batch))
     }
 
     /// Whether the durable Pending Inbound Inbox currently holds any

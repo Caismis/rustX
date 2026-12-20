@@ -21,8 +21,9 @@ export function goalDock(snapshot?: RuntimeClientSnapshot): GoalDockState | unde
 }
 
 export type InboundRow = NonNullable<RuntimeClientSnapshot['inbound']['pending']>[number];
-/** Accepted, not yet adopted native inbound in runtime sequence order. */
-export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow[] => snapshot?.inbound.pending?.filter(row => row.message.source !== 'human' || row.message.kind === 'queued_message') ?? [];
+/** Only independent tasks and pending goal continuations appear in the queue. */
+export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow[] => snapshot?.inbound.pending?.filter(({ message: { kind } }) =>
+  kind === 'queued_message' || (kind && typeof kind === 'object' && 'goal_continuation' in kind)) ?? [];
 
 /** Presentation-only one-line summary of submitted content. Native inbound rows
  * carry canonical `UserContentBlock`s; an accepted submission carries the

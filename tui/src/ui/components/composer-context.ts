@@ -2,7 +2,7 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { PresentationState } from "../../presentation/state.ts";
 import { isAttemptActive } from "../../presentation/state.ts";
 import type { ComposerDraft } from "../composer-draft.ts";
-import { pendingText } from "./pending-input.ts";
+import { pendingText, queuedHumanInput } from "./pending-input.ts";
 
 /** Small native queue viewport above Pi's height-bounded editor. */
 export class ComposerContext {
@@ -13,9 +13,9 @@ export class ComposerContext {
     const { state, draft } = this.#facts();
     if (!state) return [];
     const rows: string[] = [];
-    const pending = (state.inbound.pending ?? []).filter(item => item.message.source === "human");
+    const pending = (state.inbound.pending ?? []).filter(queuedHumanInput);
     if (pending.length) {
-      rows.push(`Queued ${pending.length} · /queue edit/remove`);
+      rows.push(`Queued ${pending.length} · /queue edit/remove${isAttemptActive(state) ? "/steer" : ""}`);
       rows.push(`↳ ${pendingText(pending[0]!).replaceAll("\n", " ↵ ")}`);
     }
     const prefix = draft.tail ? draft.blocks?.filter(block => block.type === "text").map(block => block.text).join("") : "";

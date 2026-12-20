@@ -705,6 +705,9 @@ impl ConversationRuntime {
                 ConversationRuntimeError::RecoveryRequired { reason }
             }
         })?;
+        store
+            .reconcile_inbound()
+            .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
         super::compaction_observation::reconcile_compaction_restart(store.as_ref(), clock.as_ref())
             .map_err(|error| {
                 ConversationRuntimeError::Storage(format!(

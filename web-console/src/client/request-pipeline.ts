@@ -13,7 +13,6 @@ interface Pending {
   acknowledged?: (result: MethodResult) => void;
   request: Request;
   sessionId?: string;
-  submittedWhileRunning: boolean;
   mutation: boolean;
   sent: boolean;
   expected: readonly MethodResult['type'][];
@@ -75,8 +74,8 @@ export class RequestPipeline {
   }
   sendingSubmissions(id: string): Submission[] {
     const target = this.port.state().views[id]?.target;
-    return [...this.pending.values()].flatMap(({ request, sent, submittedWhileRunning }) => {
-      if (!sent || !submittedWhileRunning || (request.method !== 'inbound/queue' && request.method !== 'turn/steer') || !sameTarget(target, request.params.target)) return [];
+    return [...this.pending.values()].flatMap(({ request, sent }) => {
+      if (!sent || (request.method !== 'inbound/queue' && request.method !== 'turn/steer') || !sameTarget(target, request.params.target)) return [];
       const { inputId, content } = request.params;
       return [{ messageId: `sending:${inputId}`, sendingInputId: inputId, content, placement: request.method === 'turn/steer' ? 'steering' : 'queued' }];
     });
@@ -134,7 +133,7 @@ export class RequestPipeline {
     const work = new Promise<MethodResult>((resolve, reject) => {
       const params = operation.params;
       const sessionId = operation.method==='thread/resume' ? Object.values(this.port.state().views).find(view=>view.nodeConversationId===operation.params.threadId||view.target?.conversation_id===operation.params.threadId)?.id : 'target' in params && 'session_id' in params.target ? params.target.session_id : 'session_id' in params ? params.session_id ?? undefined : undefined;
-      this.pending.set(id, { request, sessionId, submittedWhileRunning: false, mutation: mayCommit(operation), sent: false, expected: allowed, resolve, reject, dispatchCurrent, authority, acknowledged: result => acknowledged?.(result as Extract<MethodResult, { type: T }>) });
+      this.pending.set(id, { request, sessionId, mutation: mayCommit(operation), sent: false, expected: allowed, resolve, reject, dispatchCurrent, authority, acknowledged: result => acknowledged?.(result as Extract<MethodResult, { type: T }>) });
       abortObservation = () => {
         const auxiliaryRead = ['auxiliary/status', 'auxiliary/result', 'auxiliary/submissionLookup'].includes(operation.method);
         if (operation.method !== 'agent/observe' && !auxiliaryRead) return;
@@ -253,10 +252,6 @@ export class RequestPipeline {
       || this.pending.get(String(pending.request.id)) !== pending || pending.sent) return;
     if (this.observeOccupied(pending)) return;
     if (socket.readyState !== 1) { this.port.lose(generation); return; }
-    if (pending.request.method === 'turn/start' || pending.request.method === 'turn/steer' || pending.request.method === 'inbound/queue') {
-      const attempt = this.port.state().views[pending.request.params.target.session_id]?.snapshot?.attempt;
-      pending.submittedWhileRunning = !!attempt && ['admitted', 'running'].includes(attempt.phase.type);
-    }
     pending.sent = true;
     if (pending.request.method.startsWith('fs/') && requestEffect(pending.request) === 'read') {
       // Client reads share a connection with Office conversion. Allow the
@@ -273,7 +268,7 @@ export class RequestPipeline {
       pending.timer = setTimeout(() => this.port.lose(generation), this.port.timeoutMs());
     }
     try { socket.send(raw); } catch { this.port.lose(generation); }
-    if ((pending.request.method === 'inbound/queue' || pending.request.method === 'turn/steer') && pending.submittedWhileRunning && this.pending.has(String(pending.request.id))) this.port.inboundChanged(pending.request.params.target.session_id);
+    if ((pending.request.method === 'inbound/queue' || pending.request.method === 'turn/steer') && this.pending.has(String(pending.request.id))) this.port.inboundChanged(pending.request.params.target.session_id);
     try { if (typeof pending.dispatchCurrent === 'object') pending.dispatchCurrent.sent?.(); }
     catch (error) { console.error('App Server dispatch observer failed', error); }
   }
@@ -307,7 +302,7 @@ export class RequestPipeline {
       if (operation.method === 'turn/start' || operation.method === 'turn/steer' || operation.method === 'inbound/queue') {
         const target = operation.params.target;
         const accepted: Submission | undefined = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && sameTarget(this.port.state().views[target.session_id]?.target, target)
-          ? { messageId: value.result.message_id, content: operation.params.content, placement: value.result.type === 'turn_input_accepted' ? (value.result.disposition === 'steered' ? 'steering' : 'transcript') : pending.submittedWhileRunning ? 'queued' : 'transcript' } : undefined;
+          ? { messageId: value.result.message_id, content: operation.params.content, placement: value.result.type === 'turn_input_accepted' ? (value.result.disposition === 'steered' ? 'steering' : 'transcript') : 'queued' } : undefined;
         this.port.inboundAnswered(target.session_id, accepted);
       }
     } catch (error) {

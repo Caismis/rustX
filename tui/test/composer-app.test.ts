@@ -240,16 +240,16 @@ for (const boundary of ['prepared subscription', 'repair checkpoint'] as const) 
     h.transport.respond(read.id, { type: 'checkpoint', checkpoint: checkpoint(snapshot(), '2') });
     const subscribe = await nextRequest(h, 'session/subscribe');
     h.input('\r'); assert.equal(h.editor.getExpandedText(), draft);
-    assert.equal(h.transport.log.count('inbound/queue'), 0);
+    assert.equal(h.transport.log.count('turn/start'), 0);
     h.transport.respond(subscribe.id, { type: 'subscribed', target: h.target, registration_id: 'composer-repair', after_cursor: '2' });
     await repairing;
   } else await h.completeInitialReceipt();
   assert.equal(h.session.controlReady, true); assert.equal(h.editor.getExpandedText(), draft);
-  h.input('\r'); const start = await nextRequest(h, 'inbound/queue');
+  h.input('\r'); const start = await nextRequest(h, 'turn/start');
   assert.deepEqual(start.params, {inputId: inputIdOf(start), target: h.session.target, content: [{ type: 'text', text: draft }] });
-  h.transport.respond(start.id, { type: 'inbound_accepted', message_id: 'original-admitted-message', inbound_sequence: '1' });
+  h.transport.respond(start.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'original-admitted-message', inbound_sequence: '1' });
   await continuation(); assert.equal(h.editor.getExpandedText(), '');
-  assert.equal(h.transport.log.count('inbound/queue'), 1);
+  assert.equal(h.transport.log.count('turn/start'), 1);
 });
 
 const unavailableStates = [
@@ -267,7 +267,7 @@ for (const [stateName, initial] of unavailableStates) for (const gesture of (sta
   assert.equal(h.session.observationPhase, 'unavailable'); assert.equal(h.session.controlReady, false);
   if (stateName !== 'pending interaction') h.input('\r');
   assert.equal(h.editor.getExpandedText(), 'retained draft 中');
-  assert.equal(h.transport.log.count('inbound/queue'), 0); assert.equal(h.transport.log.count('turn/steer'), 0);
+  assert.equal(h.transport.log.count('turn/start'), 0); assert.equal(h.transport.log.count('turn/steer'), 0);
   if (gesture === '/cancel') { h.editor.setText('/cancel'); h.input('\r'); }
   else h.input(gesture === 'Escape' ? '\x1b' : '\x03');
   if(!initial.attempt?.attempt_id) {
@@ -319,29 +319,29 @@ for (const retirement of ['attachment', 'connection'] as const) test(`unavailabl
 test("actual app uses Send/Steer/Queue and never clears a newly typed draft after admission", async t => {
   const h = await appHarness(t);
   h.editor.setText("idle"); h.input("\r");
-  const first = await nextRequest(h, "inbound/queue", 0);
+  const first = await nextRequest(h, "turn/start", 0);
   h.editor.setText("typed during transport");
-  h.transport.respond(first.id, { type: "inbound_accepted", message_id: "m1", inbound_sequence: "1" });
+  h.transport.respond(first.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: "m1", inbound_sequence: "1" });
   await continuation(); assert.equal(h.editor.getExpandedText(), "typed during transport");
   h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: { registration_id: registrationId(h.target), target: h.target, cursor: "1", event: { type: "attempt_started", attempt_id: "a", model: null, execution_settings: null } } });
   h.input("\r"); const steer = await nextRequest(h, "turn/steer", 0);
   h.transport.respond(steer.id, { type: "turn_input_accepted",turnId:"a1",disposition:"steered", message_id: "m2", inbound_sequence: "2" }); await continuation();
-  h.editor.setText("queue"); h.input("\t"); const queue = await nextRequest(h, "inbound/queue", 1);
+  h.editor.setText("queue"); h.input("\t"); const queue = await nextRequest(h, "inbound/queue", 0);
   h.transport.respond(queue.id, { type: "inbound_accepted", message_id: "m3", inbound_sequence: "3" }); await continuation();
-  assert.equal(h.transport.transportCount("inbound/queue"), 2); assert.equal(h.transport.transportCount("turn/steer"), 1);
+  assert.equal(h.transport.transportCount("turn/start"), 1); assert.equal(h.transport.transportCount("inbound/queue"), 1); assert.equal(h.transport.transportCount("turn/steer"), 1);
 });
 
 test("actual app Ctrl+R searches local prompts, excludes commands, Esc preserves exact cursor draft", async t => {
   const h = await appHarness(t);
   h.editor.setText("searchable prompt"); h.input("\r");
-  const request = await nextRequest(h, "inbound/queue", 0); h.transport.respond(request.id, { type: "inbound_accepted", message_id: "m", inbound_sequence: "1" }); await continuation();
+  const request = await nextRequest(h, "turn/start", 0); h.transport.respond(request.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: "m", inbound_sequence: "1" }); await continuation();
   h.editor.setText("draft中👩‍💻e\u0301"); h.input("\x1b[D");
   h.input("\x12"); h.input("searchable");
   assert.ok(h.focus instanceof PopupFrame); assert.match(h.focus.render(80).join("\n"), /searchable prompt/);
   h.input("\x1b"); assert.equal(h.editor.getExpandedText(), "draft中👩‍💻e\u0301");
   h.input("\x7f"); assert.equal(h.editor.getExpandedText(), "draft中e\u0301", "cursor was preserved too");
   h.input("\x12"); h.input("\r"); assert.equal(h.editor.getExpandedText(), "searchable prompt");
-  assert.equal(h.transport.transportCount("inbound/queue"), 1);
+  assert.equal(h.transport.transportCount("turn/start"), 1);
 });
 
 test("actual app command overlay uploads selected bytes without losing text order or local draft", async t => {
@@ -369,10 +369,10 @@ test("actual app command overlay uploads selected bytes without losing text orde
   h.transport.respond(read.id, {type:'checkpoint', checkpoint:checkpoint(snapshot(),"2")});
   const subscribe = await nextRequest(h, "session/subscribe", 0);
   h.transport.respond(subscribe.id, { type: "subscribed", target:h.target,registration_id:"00000000-0000-4000-8000-000000000099", after_cursor: "2" }); await repair;
-  h.input("\r"); const sent = await nextRequest(h, "inbound/queue", 0);
+  h.input("\r"); const sent = await nextRequest(h, "turn/start", 0);
   assert.deepEqual(sent.params, {inputId: inputIdOf(sent), target: h.target, content: [{ type: "text", text: "before\n" }, { type: "upload", ...receipt }, { type: "text", text: "after" }] });
   assert.ok(!JSON.stringify(sent.params).includes(path)); assert.ok(!JSON.stringify(sent.params).includes("/server/native/path"));
-  h.transport.respond(sent.id, { type: "inbound_accepted", message_id: "m", inbound_sequence: "3" }); await continuation();
+  h.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: "m", inbound_sequence: "3" }); await continuation();
 });
 
 test("restored interleaved drafts cannot be flattened", () => {
@@ -425,7 +425,7 @@ test("committed IME text and paste are content at the app boundary, never interr
   const h = await appHarness(t, snapshot({ attempt: attemptView() }));
   h.input("中文入力👩‍💻e\u0301");
   h.input("\x1b[200~"); h.input("\r"); h.input("\t"); h.input("\x1b"); h.input("\x1b[201~");
-  assert.equal(h.transport.transportCount("inbound/queue"), 0); assert.equal(h.transport.transportCount("turn/steer"), 0); assert.equal(h.transport.transportCount("turn/interrupt"), 0);
+  assert.equal(h.transport.transportCount("turn/start"), 0); assert.equal(h.transport.transportCount("turn/steer"), 0); assert.equal(h.transport.transportCount("turn/interrupt"), 0);
   assert.match(h.editor.getExpandedText(), /中文入力/);
 });
 
@@ -439,7 +439,7 @@ test("queue and capability overlays keep the draft intact and command history st
   }
   h.input("\x12"); assert.ok(h.focus instanceof PopupFrame);
   assert.match(h.focus.render(80).join("\n"), /No matching prompts/);
-  assert.equal(h.transport.transportCount("inbound/queue"), 0);
+  assert.equal(h.transport.transportCount("turn/start"), 0);
 });
 
 test("settlement keeps the actual history overlay; resyncRequired invalidates it and preserves the draft", async t => {
@@ -464,11 +464,11 @@ test("pasted leading command tokens dispatch as Agent input, including typed suf
   const h = await appHarness(t);
   for (const [pasted, typed] of [["/settings", ""], ["/attach /tmp/a", ""], ["/attach ", "foo.txt"], ["ordinary pasted content", ""]] as const) {
     h.input(`\x1b[200~${pasted}\x1b[201~`); if (typed) h.input(typed);
-    const count = h.transport.transportCount("inbound/queue");
+    const count = h.transport.transportCount("turn/start");
     h.input("\r");
-    const request = await nextRequest(h, "inbound/queue", count);
+    const request = await nextRequest(h, "turn/start", count);
     assert.deepEqual(request.params, {inputId: inputIdOf(request), target: h.target, content: [{ type: "text", text: pasted + typed }] });
-    h.transport.respond(request.id, { type: "inbound_accepted", message_id: `m-${count}`, inbound_sequence: String(count + 1) });
+    h.transport.respond(request.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: `m-${count}`, inbound_sequence: String(count + 1) });
     await continuation();
   }
   assert.equal(h.transport.transportCount("session/uploadPrepare"), 0);
@@ -491,7 +491,7 @@ test("typed attach token with pasted path arguments executes upload, including s
   h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt: { session_id: h.session.sessionId, batch_id: `batch-${count}`, name, token: "receipt" }, file: { batch_id: `batch-${count}`, name }, path: "/server/native/path" }] } });
     await continuation();
   }
-  assert.equal(h.transport.transportCount("inbound/queue"), 0);
+  assert.equal(h.transport.transportCount("turn/start"), 0);
 });
 
 test("typed settings remains a command and clearing or replacing resets paste provenance", async t => {
@@ -508,7 +508,7 @@ test("typed settings remains a command and clearing or replacing resets paste pr
     await continuation();
   }
   assert.equal(h.transport.transportCount("configuration/sourcesRead"), 3);
-  assert.equal(h.transport.transportCount("inbound/queue"), 0);
+  assert.equal(h.transport.transportCount("turn/start"), 0);
 });
 
 test("typed attach token accepts a pasted separator and path across whole and fragmented paste", async t => {
@@ -525,7 +525,7 @@ test("typed attach token accepts a pasted separator and path across whole and fr
   h.transport.respond(status.id, { type: "upload_status", outcome: { state: "ready", files: [{ receipt: { session_id: h.session.sessionId, batch_id: `batch-${count}`, name: "my file.txt", token: "receipt" }, file: { batch_id: `batch-${count}`, name: "my file.txt" }, path: "/server/native/path" }] } });
     await continuation();
   }
-  assert.equal(h.transport.transportCount("inbound/queue"), 0);
+  assert.equal(h.transport.transportCount("turn/start"), 0);
 });
 
 test("pasted token extensions and a pasted leading slash remain literal Agent input", async t => {
@@ -534,10 +534,10 @@ test("pasted token extensions and a pasted leading slash remain literal Agent in
     if (typed) h.input(typed);
     h.input("\x1b[200~"); h.input(pasted); h.input("\x1b[201~");
     if (suffix) h.input(suffix);
-    const count = h.transport.transportCount("inbound/queue"); h.input("\r");
-    const request = await nextRequest(h, "inbound/queue", count);
+    const count = h.transport.transportCount("turn/start"); h.input("\r");
+    const request = await nextRequest(h, "turn/start", count);
     assert.deepEqual(request.params, {inputId: inputIdOf(request), target: h.target, content: [{ type: "text", text: typed + pasted + suffix }] });
-    h.transport.respond(request.id, { type: "inbound_accepted", message_id: `m-${count}`, inbound_sequence: String(count + 1) });
+    h.transport.respond(request.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: `m-${count}`, inbound_sequence: String(count + 1) });
     await continuation();
   }
   assert.equal(h.transport.transportCount("session/uploadPrepare"), 0);
@@ -561,7 +561,7 @@ test("child inspection preserves exact parent draft and cursor; Esc sends no req
   assert.equal(h.session.state, parent);
   h.input("\x7f"); assert.equal(h.editor.getExpandedText(), "draft中e\u0301");
   assert.equal(h.transport.transportCount("thread/resume"), 1);
-  for (const method of ["inbound/queue", "turn/steer", "agent/interrupt", "interaction/respond"]) assert.equal(h.transport.transportCount(method), 0);
+  for (const method of ["turn/start", "turn/steer", "agent/interrupt", "interaction/respond"]) assert.equal(h.transport.transportCount(method), 0);
 });
 
 

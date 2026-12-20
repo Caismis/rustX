@@ -15,7 +15,7 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     socket = new WebSocket(url, protocols);
     socket.addEventListener('message', event => {
       const reply = JSON.parse(String(event.data));
-      if (hold && methods.get(String(reply.id)) === 'inbound/queue') {
+      if (hold && methods.get(String(reply.id)) === 'turn/start') {
         event.stopImmediatePropagation();
         received.resolve(() => socket.onmessage?.(event));
       }
@@ -73,7 +73,7 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     expect(requests.slice(before).filter(request =>
       (request.method !== 'session/summary' || request.params.session_id !== sessionId)
       && (request.method !== 'session/trace' || request.params.target.session_id !== sessionId || request.params.before !== null))).toEqual([]);
-    expect(requests.filter(request => request.method === 'inbound/queue')).toHaveLength(2);
+    expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(2);
     expect(requests.filter(request => request.method === 'thread/resume')).toHaveLength(2);
     expect(requests.filter(request => request.method === 'session/switchNode')).toHaveLength(replacement === 'switch' ? 1 : 0);
     passed = true;

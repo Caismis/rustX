@@ -22,27 +22,27 @@ function terminal(columns = 80, rows = 24): TUI {
   return new TUI({ columns, rows, write() {}, start() {}, stop() {}, hideCursor() {}, showCursor() {}, moveBy() {}, clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {} } as unknown as ConstructorParameters<typeof TUI>[0]);
 }
 function pending(sequence: string, revision: string, text: string) {
-  return { sequence, revision, message: { id: `m-${sequence}`, source: "human" as const, content: [{ type: "text" as const, text }] } };
+  return { sequence, revision, message: { id: `m-${sequence}`, source: "human" as const, kind: "queued_message" as const, content: [{ type: "text" as const, text }] } };
 }
 
 test("Composer idle Enter, running Enter and running Tab issue exactly one native request each", async () => {
-  for (const [running, key, method] of [[false, "\r", "inbound/queue"], [true, "\r", "turn/steer"], [true, "\t", "inbound/queue"]] as const) {
+  for (const [running, key, method] of [[false, "\r", "turn/start"], [true, "\r", "turn/steer"], [true, "\t", "inbound/queue"]] as const) {
     const h = await harness(snapshot({ attempt: running ? attemptView() : undefined }));
     const editor = new ComposerEditor(terminal());
     editor.running = () => running;
     let done: Promise<unknown> | undefined;
     const submit = (text: string, queue: boolean) => {
       const intent = composerIntent(h.session.state, queue);
-      done = intent === "steer" ? h.session.steer([{ type: "text", text }]) : h.session.submitInbound([{ type: "text", text }]);
+      done = intent === "send" ? h.session.startTurn([{ type: "text", text }]) : intent === "steer" ? h.session.steer([{ type: "text", text }]) : h.session.submitInbound([{ type: "text", text }]);
     };
     editor.onPrompt = text => submit(text, false);
     editor.onQueue = text => submit(text, true);
     editor.setText("draft"); editor.handleInput(key);
     const request = await nextRequest(h, method, 0);
     assert.deepEqual(request.params, {inputId: inputIdOf(request), ...(method==='turn/steer'?{expectedTurnId:'a1'}:{}), target: h.target, content: [{ type: "text", text: "draft" }] });
-    h.transport.respond(request.id, method==='turn/steer' ? {type:"turn_input_accepted",turnId:"a1",disposition:"steered",message_id:"m",inbound_sequence:"10"} : { type: "inbound_accepted", message_id: "m", inbound_sequence: "10" });
+    h.transport.respond(request.id, method!=='inbound/queue' ? {type:"turn_input_accepted",turnId:"a1",disposition: method==='turn/start' ? 'started' : 'steered',message_id:"m",inbound_sequence:"10"} : { type: "inbound_accepted", message_id: "m", inbound_sequence: "10" });
     await done;
-    assert.equal(h.transport.transportCount("inbound/queue") + h.transport.transportCount("turn/steer"), 1);
+    assert.equal(h.transport.transportCount("turn/start") + h.transport.transportCount("inbound/queue") + h.transport.transportCount("turn/steer"), 1);
     assert.deepEqual(h.session.state.inbound.pending, []);
     h.client.close();
   }
@@ -338,5 +338,23 @@ test('T11 T15 a deferred queued Human input cannot be overwritten from its parti
   await removing;
   assert.equal(h.transport.transportCount('inbound/remove'),1);
   assert.equal(h.session.state.inbound.pending?.[0]?.message.id,item.message.id);
+  h.client.close();
+});
+
+test("Ctrl+S promotes only the selected queued row against the observed turn and revision", async () => {
+  const item = pending("9", "2", "promote");
+  const direct = { ...pending("8", "0", "already steering"), message: { ...item.message, kind: "message" as const } };
+  const h = await harness(snapshot({ attempt: attemptView(), inbound: { pending: [direct, item] } }));
+  const view = new PendingInputView(terminal(), h.session, () => {}, () => {});
+  assert.deepEqual(view.items, [item]);
+  assert.match(view.popupFooter().join(" "), /Ctrl\+S steer/);
+  view.handleInput("\x13");
+  view.handleInput("\x13");
+  const request = await nextRequest(h, "inbound/steer", 0);
+  assert.deepEqual(request.params, { target: h.target, expectedTurnId: "a1", scope: { kind: "row", expected: { sequence: "9", revision: "2" } } });
+  h.transport.respond(request.id, { type: "inbound_mutation", outcome: { status: "conflict" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(view.render(120).join("\n"), /conflict/);
+  assert.equal(h.transport.transportCount("inbound/steer"), 1);
   h.client.close();
 });

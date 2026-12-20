@@ -783,7 +783,7 @@ impl AgentExecution<'_> {
     pub(super) fn staged_inbound_blocks(&self) -> impl Iterator<Item = MessageBlock> + '_ {
         self.staged_inbound
             .iter()
-            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .flat_map(|staged| staged.batch().items())
             .map(|item| crate::durable::canonical_block(item.message()))
     }
 
@@ -802,7 +802,7 @@ impl AgentExecution<'_> {
     fn preparation_surface_revision(&self) -> crate::conversation::SurfaceRevision {
         self.staged_inbound
             .iter()
-            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .flat_map(|staged| staged.batch().items())
             .fold(self.conversation.revision(), |revision, _| revision.next())
     }
 

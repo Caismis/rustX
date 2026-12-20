@@ -204,12 +204,15 @@ async fn permission_task_commits_only_when_the_primary_request_starts() {
                 };
                 pre_start.await_park(1).await;
                 assert_eq!(request_snapshots(&runtime.request_history()).len(), 1);
-                runtime
-                    .cancel_current_attempt(&AttemptId::for_conversation(
+                assert_eq!(
+                    runtime.cancel_current_or_next_attempt(
+                        crate::runtime::types::CancellationReason::ParentCancelled,
+                    ),
+                    Some(AttemptId::for_conversation(
                         runtime.conversation_id(),
-                        cancel_ordinal,
+                        cancel_ordinal
                     ))
-                    .unwrap();
+                );
                 pre_start.release();
                 await_settled_ledger(&runtime, settled_count).await;
                 assert_eq!(

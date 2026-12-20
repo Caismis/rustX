@@ -303,7 +303,7 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     const counts = await page.evaluate(() => { const state = (window as any).previewObservation; return { workers: state.maximumWorkers, urls: state.maximumUrls, duplicate: state.duplicateRevocations }; });
     expect(counts).toEqual({ workers: 2, urls: 1, duplicate: 0 });
     expect((await fixture.control('requests')).requests).toHaveLength(modelRequests);
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(2);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(2);
     expect(errors).toEqual([]); passed = true;
   } finally { await page.close(); await fixture.stop(passed); }
 });

@@ -97,7 +97,7 @@ if (cold) {
   server.snapshots.get('A')!.transcript.statistics = { turns: '8', steps: '46', completed_responses: '8', model_requests: '46', requests_with_usage: '46', reported_usage: { input_tokens: "900000", output_tokens: "100000", total_tokens: "1000000" } };
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A', model: { model: 'DeepSeek/deepseek-flash' } },'0')));
   server.snapshots.get('A')!.trace = { records: [traceRecord(1)] };
-  server.held.add('thread/resume'); server.held.add('inbound/queue');
+  server.held.add('thread/resume'); server.held.add('turn/start');
   await server.connect();
 } else await server.attached('A', 'B');
 localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
@@ -114,9 +114,9 @@ window.sessionFixture = {
     history.attempt = running ? { attempt_id: `attempt-${id}`, phase: { type: 'running' }, turn: 1 } : undefined;
     server.socket.deliver({ jsonrpc: '2.0', method: 'thread/status/changed', params: server.statusFor(id) });
   },
-  holdInput: () => { server.held.add('inbound/queue'); server.held.add('turn/steer'); },
+  holdInput: () => { server.held.add('turn/start'); server.held.add('turn/steer'); },
   settleInput: async () => {
-    const row = server.requests.filter(row => row.request.method === 'inbound/queue' || row.request.method === 'turn/steer').at(-1)!;
+    const row = server.requests.filter(row => row.request.method === 'turn/start' || row.request.method === 'turn/steer').at(-1)!;
     server.reply(row.request, row.socket);
     await server.client.request({ method: 'server/info', params: {} }, 'server_info');
   },
@@ -159,9 +159,9 @@ window.sessionFixture = {
   },
   async releaseCold() {
     server.reply(await server.waitFor('thread/resume', 1));
-    const start = await server.waitFor('inbound/queue', 1);
+    const start = await server.waitFor('turn/start', 1);
     server.reply(start);
-    return server.requests.filter(row => row.request.method === 'inbound/queue').length;
+    return server.requests.filter(row => row.request.method === 'turn/start').length;
   },
   async activity(id, timestamp) {
     server.summaries.set(id, { ...server.summaries.get(id), updated_at: timestamp });
@@ -187,9 +187,9 @@ window.sessionFixture = {
     if (mode === 'delete') server.handlers.set('session/deletePreview', () => ({ type: 'deletion', result: { status: 'preview', preview: { session_id: 'A', target_revision: '9007199254740999', owned_node_count: 3, owned_conversation_count: 3, owned_child_count: 1 } } }));
     if (mode === 'other-uncertain') {
       server.snapshots.get('B')!.pending_interactions = [];
-      server.held.add('inbound/queue');
+      server.held.add('turn/start');
       const lost = server.client.send('B', 'Verify this operation', [], 'send').catch(() => {});
-      await server.waitFor('inbound/queue', 1);
+      await server.waitFor('turn/start', 1);
       server.socket.close(); await lost; await server.connect();
     }
   },

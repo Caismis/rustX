@@ -29,7 +29,7 @@ for (let sample = 1; sample <= 3; sample++) test(`startup phase measurement ${sa
             if (response.method === 'session/event' && (response.params.event.type === 'block_content_advanced' || response.params.event.type === 'projection_transition' && response.params.event.events.some((event: {type:string}) => event.type === 'block_content_advanced'))) mark('T10');
             const trace = response.result?.snapshot?.trace?.records;
             if (trace) evidence.providerTimings = trace.filter((r: any) => r.request?.generation).map((r: any) => ({ request_id: r.request.request_id, generation: r.request.generation }));
-            if (method === 'inbound/queue') mark('T9');
+            if (method === 'turn/start') mark('T9');
           });
         }
         send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
@@ -39,7 +39,7 @@ for (let sample = 1; sample <= 3; sample++) test(`startup phase measurement ${sa
             if (evidence.times.T0 !== undefined) { evidence.requests.push(request.method); evidence.rpcIds.push({ id: request.id, method: request.method }); }
             if (request.method === 'thread/start') mark('T2');
             if (request.method === 'thread/resume') mark('T4');
-            if (request.method === 'inbound/queue') { mark('T8'); evidence.startupRequests = [...evidence.requests]; }
+            if (request.method === 'turn/start') { mark('T8'); evidence.startupRequests = [...evidence.requests]; }
           }
           super.send(data);
         }

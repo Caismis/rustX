@@ -122,11 +122,15 @@ impl AgentExecution<'_> {
                 let admission = self.staged_inbound.as_ref().map(|batch| {
                     publication = Some(mailbox.pending_publication());
                     crate::durable::store::request::StagedModelAdmission {
-                        batch,
-                        attempt: self.event_envelope(RuntimeEvent::AttemptStarted {
-                            attempt_id: self.request.attempt_id.clone(),
+                        batch: batch.batch(),
+                        start: matches!(batch, super::StagedInbound::Followup(_)).then(|| {
+                            [
+                                self.event_envelope(RuntimeEvent::AttemptStarted {
+                                    attempt_id: self.request.attempt_id.clone(),
+                                }),
+                                self.event_envelope(RuntimeEvent::TurnStarted),
+                            ]
                         }),
-                        turn: self.event_envelope(RuntimeEvent::TurnStarted),
                     }
                 });
                 store.commit_model_start_with_admission(

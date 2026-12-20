@@ -37,7 +37,7 @@ it.each(['button', 'Enter', 'Control', 'Meta'])('resolves %s through the same me
     if (gesture === 'button') fireEvent.click(screen.getByRole('button', { name: 'Queue' }));
     else fireEvent.keyDown(input, { key: 'Enter', ctrlKey: gesture === 'Control', metaKey: gesture === 'Meta' });
   });
-  expect(p.onSend).toHaveBeenCalledExactlyOnceWith('Keep the native contract', [], ['Control', 'Meta'].includes(gesture) ? 'steer' : 'send', expect.any(Function));
+  expect(p.onSend).toHaveBeenCalledExactlyOnceWith('Keep the native contract', [], ['Control', 'Meta'].includes(gesture) ? 'steer' : 'queue', expect.any(Function));
   expect(input).toHaveProperty('value', 'Keep the native contract');
   ui.rerender(<AgentComposer uploadPolicy={uploadCapabilities.upload_policy} {...p} />);
   expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
@@ -97,7 +97,7 @@ it.each(['button', 'Enter', 'Control', 'Meta'])('Steer preference resolves %s an
   expect(screen.getByRole('button', { name: 'Steer' }).title).toBe('Steer · Enter (Ctrl/Cmd+Enter to Queue)');
   await act(async () => gesture === 'button' ? fireEvent.click(screen.getByRole('button', { name: 'Steer' }))
     : fireEvent.keyDown(input, { key: 'Enter', ctrlKey: gesture === 'Control', metaKey: gesture === 'Meta' }));
-  expect(p.onSend).toHaveBeenCalledExactlyOnceWith('exact draft', [], ['Control', 'Meta'].includes(gesture) ? 'send' : 'steer', expect.any(Function));
+  expect(p.onSend).toHaveBeenCalledExactlyOnceWith('exact draft', [], ['Control', 'Meta'].includes(gesture) ? 'queue' : 'steer', expect.any(Function));
 });
 it.each(['button', 'Enter', 'Control', 'Meta'])('idle %s stays Send with Steer preference', async gesture => {
   const p = props(); render(<AgentComposer uploadPolicy={uploadCapabilities.upload_policy} {...p} />); preferSteer();

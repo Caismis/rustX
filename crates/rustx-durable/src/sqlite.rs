@@ -1090,6 +1090,26 @@ impl SqliteConversationStore {
 }
 
 impl ConversationStore for SqliteConversationStore {
+    fn stop_admission(&self) -> Result<(), ConversationStoreError> {
+        self.write_batch(|transaction| {
+            transaction
+                .execute_cached(
+                    "UPDATE conversations SET record=json_set(record,'$.admission_stopped',1)
+                 WHERE rowid=rustx_conversation_row()",
+                    [],
+                )
+                .map_err(|error| sqlite_error(&error, "stop admission"))?;
+            Ok(())
+        })
+    }
+
+    fn admission_stopped(&self) -> Result<bool, ConversationStoreError> {
+        self.lock()?.prepare_cached(
+            "SELECT record->>'$.admission_stopped' IS 1 FROM conversations WHERE rowid=rustx_conversation_row()",
+        ).and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .map_err(|error| sqlite_error(&error, "read admission gate"))
+    }
+
     fn lineage_request(&self) -> Option<&super::store::LineageRequest> {
         self.lineage_request.as_deref()
     }

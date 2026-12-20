@@ -142,7 +142,7 @@ it('failed snapshot remains stale until explicit recovery and never replays a mu
   await s.client.refresh('A');
   expect(s.client.getSnapshot().views.A.cursor).toBe('4');
   expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(2);
-  expect(s.requests.some(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
+  expect(s.requests.some(row => ['turn/start', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
 });
 it('same Session replacement fences the old snapshot and old events by exact attachment', async () => {
   const s = await create(); const oldTarget = s.target('A');
@@ -191,7 +191,7 @@ it('resync during an explicit snapshot survives acquisition and installs an exac
   expect(s.client.getSnapshot().views.A.snapshot?.attempt?.in_flight?.blocks).toEqual([]);
   expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
-  expect(s.requests.some(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
+  expect(s.requests.some(row => ['turn/start', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
   emit(s, '8', delta());
   expect(s.client.getSnapshot().views.A.cursor).toBe('8');
 });
@@ -218,7 +218,7 @@ it.each([2, null])('acquisition-time resync uses bounded authoritative replay re
   expect(s.client.getSnapshot().views.A).toMatchObject({ cursor: String(6 + attempts), attachment: successAt ? 'attached' : 'stale' });
   expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(attempts);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(attempts);
-  expect(s.requests.some(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
+  expect(s.requests.some(row => ['turn/start', 'turn/steer', 'session/uploadPrepare', 'thread/start'].includes(row.request.method))).toBe(false);
 });
 
 it('registered native replay preceding subscribe ACK advances the cut without enabling controls early', async () => {

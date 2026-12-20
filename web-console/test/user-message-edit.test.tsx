@@ -65,7 +65,7 @@ describe('edit user message and send', () => {
     const work = scope.transition('retry', selection, EDITED_TEXT);
     await server.waitFor('session/branch', 1);
     await act(async () => server.reply(server.requests.find(r => r.request.method === 'session/branch')!.request));
-    await waitFor(() => expect(methods()).toContain('inbound/queue'));
+    await waitFor(() => expect(methods()).toContain('turn/start'));
     await act(async () => { await Promise.resolve(); });
     const result = await work;
     expect(result?.replay).toBeTruthy();

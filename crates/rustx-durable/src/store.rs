@@ -186,6 +186,10 @@ pub trait ConversationStore:
 {
     /// The conversation this store is the durable authority of.
     fn conversation_id(&self) -> &ConversationId;
+    /// Persist explicit Stop before releasing the current attempt.
+    fn stop_admission(&self) -> Result<(), ConversationStoreError>;
+    /// Whether automatic admission awaits a new direct human submission.
+    fn admission_stopped(&self) -> Result<bool, ConversationStoreError>;
     /// Read-only context of the first request on an in-session version.
     fn lineage_request(&self) -> Option<&LineageRequest> {
         None

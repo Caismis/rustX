@@ -123,7 +123,7 @@ for (const width of [1440, 390]) test(`DSH model and effort panes retain layout 
  };
  await switchHeld('effort', 'low', 'high'); await expect(trigger).toContainText('low');
  await switchHeld('model', 'fixture/second', 'fixture/native'); await expect(trigger).toContainText('fixture/second');
- expect(await page.evaluate(() => (window as any).startupFixture.requests().filter((r: any) => r.method === 'inbound/queue').length)).toBe(0);
+ expect(await page.evaluate(() => (window as any).startupFixture.requests().filter((r: any) => r.method === 'turn/start').length)).toBe(0);
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
  await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
 });

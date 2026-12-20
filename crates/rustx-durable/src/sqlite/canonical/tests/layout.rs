@@ -202,6 +202,9 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
         store
             .append_canonical(&request_context_message("canonical-before", "context"))
             .unwrap();
+        let mut task = draft("visible task");
+        task.kind = rustx_types::message::types::InboundKind::QueuedMessage;
+        let task = store.accept_inbound(task).unwrap();
         store
             .lock()
             .unwrap()
@@ -258,9 +261,11 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
             .unwrap();
         assert_eq!(count, 3);
         drop(connection);
-        assert_eq!(
-            store.load_transcript_page(None, 8).unwrap().entries,
-            [] as [crate::store::canonical::TranscriptEntry; 0]
+        let transcript = store.load_transcript_page(None, 8).unwrap();
+        assert_eq!(transcript.entries.len(), 1);
+        assert!(
+            matches!(&transcript.entries[0].item, crate::TranscriptItem::Message { message }
+            if message.id() == &task.message_id)
         );
     }
 }

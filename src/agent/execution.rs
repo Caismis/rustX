@@ -325,6 +325,19 @@ pub(crate) struct AgentExecutionRuntimePolicy {
     pub(crate) asynchronous: Option<Arc<dyn crate::context::asynchronous::CompactionCoordinator>>,
 }
 
+pub(crate) enum StagedInbound {
+    Followup(crate::runtime::inbound::InboundBatch),
+    Step(crate::runtime::inbound::InboundBatch),
+}
+
+impl StagedInbound {
+    fn batch(&self) -> &crate::runtime::inbound::InboundBatch {
+        match self {
+            Self::Followup(batch) | Self::Step(batch) => batch,
+        }
+    }
+}
+
 /// One agent attempt execution.
 ///
 /// The loop borrows the model adapter, the immutable tool registry, the
@@ -349,7 +362,7 @@ pub struct AgentExecution<'a> {
     continuation_owner: Option<MessageId>,
     continuation_source: Option<crate::runtime::continuation::AcceptedOutputContinuationSource>,
     pending_fresh_inbound: Option<FreshInboundTurn>,
-    pub(crate) staged_inbound: Option<crate::runtime::inbound::InboundBatch>,
+    pub(crate) staged_inbound: Option<StagedInbound>,
     goal_human_grant: std::sync::Mutex<Option<crate::goal::GoalHumanGrant>>,
     goal_executor: Option<crate::goal::GoalRef>,
     schedule_authorization: std::sync::Mutex<Option<crate::scheduler::control::ScheduleHumanGrant>>,

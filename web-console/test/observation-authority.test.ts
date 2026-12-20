@@ -43,7 +43,7 @@ it.each(['release', 'switch'] as const)('%s revokes Runtime event publication be
   s.reply(closing.request); await closing.work;
   expect(s.claims()).toHaveLength(0); expect(count(s, 'thread/resume')).toBe(1);
   expect(count(s, 'session/detach')).toBe(kind === 'release' ? 1 : 0); expect(count(s, 'session/switchNode')).toBe(kind === 'switch' ? 1 : 0);
-  expect(count(s, 'inbound/queue')).toBe(0);
+  expect(count(s, 'turn/start')).toBe(0);
   if (kind === 'switch') { expect(view(s).nodeId).toBe('right'); expect(s.residentConversations.get('A')).toBe('conversation-right'); expect(view(s).snapshot).toBeUndefined(); }
 });
 it('a held Snapshot cannot publish or reconcile after Release, and cleanup retains the exact claim', async () => {
@@ -222,7 +222,7 @@ it.each([true, false])('pending inbound invalidation rechecks after synchronous 
     expect(reconcile).toHaveBeenCalledTimes(1); expect(submissions).toHaveBeenCalledTimes(1);
   }
   s.socket.success(read, { type: 'transcript_window', window: { cut, page: { entries: [entry(1)] } } }); await page;
-  expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'inbound/queue')).toBe(0);
+  expect(count(s, 'session/checkpoint')).toBe(0); expect(count(s, 'turn/start')).toBe(0);
   if (release) { s.reply(await s.waitFor('session/detach', 1)); await release; expect(s.claims()).toHaveLength(0); }
   else expect(s.claims()).toHaveLength(1);
 });

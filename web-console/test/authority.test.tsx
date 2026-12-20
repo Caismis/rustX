@@ -52,16 +52,16 @@ it('replacement fences immediately and waits for exactly one close before retiri
 });
 it('old mutation uncertainty stays inspectable and inert despite the same Session ID on the replacement server', async () => {
   const { a, b, client, owner } = pair(); await owner.start(); await client.attach('A');
-  a.held.add('inbound/queue');
+  a.held.add('turn/start');
   const sending = client.send('A', 'do not replay').catch(error => error);
-  await a.waitFor('inbound/queue', 1);
+  await a.waitFor('turn/start', 1);
   await owner.select('remote'); await owner.connectRemote(remote, TOKEN); await sending;
   expect(client.getSnapshot().uncertain).toEqual([]);
   expect(client.getSnapshot().interactionOperations).toEqual({});
-  expect(client.getSnapshot().detached).toEqual([expect.objectContaining({ authority: endpoint, operations: [expect.objectContaining({ method: 'inbound/queue', sessionId: 'A' })] })]);
-  expect(b.requests.some(row => row.request.method === 'inbound/queue')).toBe(false);
+  expect(client.getSnapshot().detached).toEqual([expect.objectContaining({ authority: endpoint, operations: [expect.objectContaining({ method: 'turn/start', sessionId: 'A' })] })]);
+  expect(b.requests.some(row => row.request.method === 'turn/start')).toBe(false);
   await client.attach('A'); await client.send('A', 'new explicit B operation');
-  expect(b.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(b.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   render(<ConnectionSettings connection={owner} client={client} />);
   expect(screen.getByText('Review previous connections')).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Previous connection 1' })).toBeTruthy();

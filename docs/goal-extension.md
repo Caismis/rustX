@@ -364,12 +364,12 @@ the frontier wins first
 
 A stale/superseded reference returns `Ok(None)`: no newer Goal is mutated or
 substituted, no CAS retry occurs, and cancellation of the old attempt succeeds.
-This is not `GoalPauseFailed`. If storage or lifecycle refusal prevents the pause
+This is not `PauseFailed`. If storage or lifecycle refusal prevents the pause
 operation, nothing fabricates a pause. The attempt is
 still cancelled (containment), a genuine storage fault is recorded through the
 existing absorbing `goal_pause` durability owner — which fences all further
 admission, so no later Goal round can be admitted even though the phase still
-reads `Active` — and the caller receives `CancelAttemptError::GoalPauseFailed`
+reads `Active` — and the caller receives `CancelAttemptError::PauseFailed`
 rather than a success. A lifecycle refusal (the runtime no longer admits
 semantic commits, and therefore no longer admits Goal rounds either) is reported
 the same way but earns no durability fact.

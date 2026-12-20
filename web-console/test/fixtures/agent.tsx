@@ -215,11 +215,11 @@ if (mode === 'composer') {
       await server.update('A', next);
     },
     holdCancellation: () => { server.held.add('turn/interrupt'); },
-    holdSubmission: () => { server.held.add('inbound/queue'); server.held.add('turn/steer'); },
+    holdSubmission: () => { server.held.add('turn/start'); server.held.add('inbound/queue'); server.held.add('turn/steer'); },
     acknowledgeSubmission: () => {
-      const row = server.requests.filter(({ request }) => request.method === 'inbound/queue' || request.method === 'turn/steer').at(-1);
+      const row = server.requests.filter(({ request }) => request.method === 'turn/start' || request.method === 'inbound/queue' || request.method === 'turn/steer').at(-1);
       if (!row) throw new Error('No submission requested');
-      server.held.delete('inbound/queue'); server.held.delete('turn/steer'); server.reply(row.request, row.socket);
+      server.held.delete('turn/start'); server.held.delete('inbound/queue'); server.held.delete('turn/steer'); server.reply(row.request, row.socket);
     },
     // Stands in for the General Settings row, which owns this preference.
     busyEnter: value => composerPreferences().setBusyEnter(value),
@@ -232,7 +232,7 @@ if (mode === 'composer') {
       next.attempt!.phase = { type: 'settled', outcome: { type: 'cancelled', reason: 'user_requested' } };
       server.snapshots.set('A', next); await server.client.refresh('A');
     },
-    submissions: () => server.requests.flatMap(row => row.request.method === 'inbound/queue' || row.request.method === 'turn/steer' ? [row.request.method] : []),
+    submissions: () => server.requests.flatMap(row => row.request.method === 'turn/start' || row.request.method === 'inbound/queue' || row.request.method === 'turn/steer' ? [row.request.method] : []),
   };
 }
 declare global {

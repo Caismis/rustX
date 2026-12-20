@@ -134,12 +134,8 @@ impl InboundItem {
 
 /// One finite watermark-bounded pending batch.
 ///
-/// A batch is non-empty, belongs to exactly one [`ConversationId`], contains
-/// items in strictly increasing [`InboundSequence`] order, and its watermark
-/// equals the sequence of the final/highest selected item; no item sequence
-/// exceeds the watermark. One pending item still produces a one-item batch,
-/// and every item remains a separate canonical `UserMessageBlock`. An empty
-/// inbox produces `None`, never an empty batch.
+/// Items follow delivery order within one conversation. Promotion preserves
+/// acceptance identity, so the highest sequence can precede the last item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboundBatch {
     pub conversation_id: ConversationId,
@@ -148,6 +144,17 @@ pub struct InboundBatch {
 }
 
 impl InboundBatch {
+    /// Passive inputs stay pending until a model request commits.
+    #[must_use]
+    pub fn has_passive_input(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item.message.kind,
+                InboundKind::Inject | InboundKind::RequiredResult
+            )
+        })
+    }
+
     /// The conversation the batch belongs to.
     #[must_use]
     pub fn conversation_id(&self) -> &ConversationId {
@@ -160,7 +167,7 @@ impl InboundBatch {
         self.watermark
     }
 
-    /// The batch items in strictly increasing inbound sequence order.
+    /// The batch items in delivery order.
     #[must_use]
     pub fn items(&self) -> &[InboundItem] {
         &self.items

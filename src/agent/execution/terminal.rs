@@ -208,7 +208,7 @@ impl AgentExecution<'_> {
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
-        if self.staged_inbound.take().is_some() {
+        if let Some(super::StagedInbound::Followup(staged)) = self.staged_inbound.take() {
             if self.durable_failure.is_some() {
                 return None;
             }
@@ -221,7 +221,8 @@ impl AgentExecution<'_> {
                     for event in events {
                         self.record_persisted_event(event);
                     }
-                    (cut.pending_total > 0).then_some((cut.pending_through, cut.mutation_revision))
+                    (!staged.items.is_empty() && cut.pending_total > 0)
+                        .then_some((cut.pending_through, cut.mutation_revision))
                 }
                 Err(error) => {
                     self.record_event_failure(&error);

@@ -56,6 +56,7 @@ impl RuntimeInner {
             || state.foreground.manual_tail.is_unreaped()
             || state.config.configuration_commit_waiting
             || self.durability_gate.is_failed()
+            || self.store.admission_stopped().unwrap_or(true)
         {
             return None;
         }
@@ -69,7 +70,7 @@ impl RuntimeInner {
             .iter()
             .find(|head| matches!(head.state, ScheduledWorkflowState::Claimed { .. }))
             .cloned();
-        if recovered.is_none() && !matches!(self.mailbox.select_pending_batch(), Ok(None)) {
+        if recovered.is_none() && !matches!(self.mailbox.select_idle_batch(), Ok(None)) {
             return None;
         }
         let next = recovered.or_else(|| {

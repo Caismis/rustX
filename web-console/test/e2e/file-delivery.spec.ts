@@ -190,7 +190,7 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await expect(page.getByRole('alert').filter({ hasText: '无法下载已授权的原始文件' })).toBeVisible();
     await chinese.getByRole('button', { name: /^关闭预览 / }).first().click(); await expect.poll(countUrls).toBe(0);
     expect((await fixture.control('requests')).requests).toHaveLength(modelRequests);
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
     expect(errors).toEqual([]); passed = true;
   } finally { await stopDogfoodPage(page, fixture, passed); }
 });
@@ -209,5 +209,5 @@ test('managed Artifact Markdown/text/code previews download original bytes throu
   }
   const methods = await page.evaluate(() => (window as any).managedPreviewRequests.map((value: any) => value.request.method));
   expect(methods.filter((method: string) => method === 'artifact/read')).toHaveLength(6);
-  expect(methods.filter((method: string) => method === 'session/fileRead' || method === 'inbound/queue')).toHaveLength(0);
+  expect(methods.filter((method: string) => method === 'session/fileRead' || method === 'turn/start')).toHaveLength(0);
 });

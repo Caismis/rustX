@@ -971,7 +971,11 @@ export class RustxTuiApp {
     if (this.#promptHistory.length > 1000) this.#promptHistory.shift();
     this.#editor.addToHistory(prompt);
     this.#submitting = true;
-    try { if (intent === "steer") await session.steer(content); else await session.submitInbound(content); }
+    try {
+      if (intent === "steer") await session.steer(content);
+      else if (intent === "queue") await session.submitInbound(content);
+      else await session.startTurn(content);
+    }
     catch (error) { if (this.#isCurrentPresentationLease(lease)) this.#showTransient("error", `${intent}: ${compactDiagnostic(error)} · Not replayed. Prompt remains in local history.`); }
     finally { this.#submitting = false; }
   }

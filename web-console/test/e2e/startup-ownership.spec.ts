@@ -47,38 +47,38 @@ for (const language of ['en', 'zh']) test(`create ACK renders Conversation befor
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(bars.first()).toHaveCSS('animation-name', 'none');
   await expect.poll(() => methods(page)).toContain('thread/resume');
-  expect((await methods(page)).filter(m => ['session/uploadPrepare', 'inbound/queue', 'session/setModel'].includes(m))).toEqual([]);
+  expect((await methods(page)).filter(m => ['session/uploadPrepare', 'turn/start', 'session/setModel'].includes(m))).toEqual([]);
   await expect(page.locator('button[data-session-id=created]')).toHaveCount(0);
   await page.screenshot({ path: `test-results/startup-${language}-attaching.png`, fullPage: true });
   await page.evaluate(() => (window as any).startupFixture.remount());
   await expect(page.locator('#session-view')).toHaveAttribute('data-phase', 'active');
   await expect(page.locator('[data-pending-message]')).toContainText('Retained first input');
   await release(page, 'thread/resume');
-  await expect.poll(() => methods(page)).toContain('inbound/queue');
+  await expect.poll(() => methods(page)).toContain('turn/start');
   await expect(page.locator('[data-pending-message]')).toContainText('first.txt');
   await expect(page.locator('[data-pending-message]')).toContainText('second.txt');
   const requests = await page.evaluate(() => (window as any).startupFixture.requests());
   expect(requests.filter((r: any) => r.method === 'thread/resume')).toHaveLength(1);
   expect(requests.filter((r: any) => r.method === 'session/uploadPrepare').map((r: any) => r.params.files[0].name)).toEqual(['first.txt', 'second.txt']);
-  const sent = requests.find((r: any) => r.method === 'inbound/queue');
+  const sent = requests.find((r: any) => r.method === 'turn/start');
   const retained = await page.evaluate(() => (window as any).startupFixture.operation());
   expect(sent.params.content).toEqual([...retained.receipts.map((receipt: any) => ({ type: 'upload', ...receipt })), { type: 'text', text: 'Retained first input' }]);
   expect(new Set(retained.receipts.map((receipt: any) => receipt.batch_id)).size).toBe(2);
   await page.evaluate(() => (window as any).startupFixture.remount());
   await expect(page.locator('[data-pending-message]')).toContainText('Retained first input');
-  await release(page, 'inbound/queue');
+  await release(page, 'turn/start');
   await expect(page.locator('textarea')).toHaveValue('');
-  expect((await methods(page)).filter(m => m === 'inbound/queue')).toHaveLength(1);
+  expect((await methods(page)).filter(m => m === 'turn/start')).toHaveLength(1);
   expect((await methods(page)).filter(m => m === 'session/setModel')).toHaveLength(0);
   await page.evaluate(() => (window as any).startupFixture.resumeCatalog());
   await expect(page.locator('button[data-session-id=created]')).toBeVisible();
   expect(errors).toEqual([]);
 });
-for (const language of ['en', 'zh']) for (const phase of ['thread/resume', 'inbound/queue']) test(`post-create ${phase} rejection is Session-scoped and not replayed (${language})`, async ({ page }) => {
+for (const language of ['en', 'zh']) for (const phase of ['thread/resume', 'turn/start']) test(`post-create ${phase} rejection is Session-scoped and not replayed (${language})`, async ({ page }) => {
   await begin(page, language); await release(page, 'thread/start');
   await expect.poll(() => methods(page)).toContain('thread/resume');
   await release(page, 'thread/resume', phase === 'thread/resume' ? 'startup rejected' : undefined);
-  if (phase === 'inbound/queue') { await expect.poll(() => methods(page)).toContain('inbound/queue'); await release(page, 'inbound/queue', 'admission rejected'); }
+  if (phase === 'turn/start') { await expect.poll(() => methods(page)).toContain('turn/start'); await release(page, 'turn/start', 'admission rejected'); }
   await expect(page.locator('[data-first-submission]')).toHaveAttribute('data-first-submission', 'failed');
   await page.evaluate(() => (window as any).startupFixture.remount());
   await expect(page.locator('#session-view')).toHaveAttribute('data-phase', 'active');
@@ -90,13 +90,13 @@ for (const language of ['en', 'zh']) for (const phase of ['thread/resume', 'inbo
 test('lost admission response survives remount/reconnect without replay', async ({ page }) => {
   await begin(page); await release(page, 'thread/start');
   await expect.poll(() => methods(page)).toContain('thread/resume'); await release(page, 'thread/resume');
-  await expect.poll(() => methods(page)).toContain('inbound/queue');
+  await expect.poll(() => methods(page)).toContain('turn/start');
   await page.evaluate(() => (window as any).startupFixture.disconnect());
   await expect(page.locator('[data-first-submission]')).toHaveAttribute('data-first-submission', 'uncertain');
   await page.evaluate(() => (window as any).startupFixture.remount());
   await page.evaluate(() => (window as any).startupFixture.reconnect());
   await expect(page.locator('textarea')).toHaveValue('Retained first input');
-  expect((await methods(page)).filter(m => m === 'inbound/queue')).toHaveLength(1);
+  expect((await methods(page)).filter(m => m === 'turn/start')).toHaveLength(1);
 });
 
 for (const method of ['thread/start', 'session/uploadPrepare']) test(`lost ${method} response is not replayed by remount/reconnect`, async ({ page }) => {
@@ -114,7 +114,7 @@ for (const method of ['thread/start', 'session/uploadPrepare']) test(`lost ${met
   await expect(page.locator('textarea')).toHaveValue('Retained first input');
   if (method === 'session/uploadPrepare') await expect(page.getByText('Upload outcome uncertain', { exact: true })).toBeVisible();
   expect((await methods(page)).filter(m => m === method)).toHaveLength(1);
-  expect((await methods(page)).filter(m => m === 'inbound/queue')).toHaveLength(0);
+  expect((await methods(page)).filter(m => m === 'turn/start')).toHaveLength(0);
 });
 
 test('failed catalog refresh cannot reject attach or block admission; later native invalidation repairs it', async ({ page }) => {
@@ -122,11 +122,11 @@ test('failed catalog refresh cannot reject attach or block admission; later nati
   await expect.poll(() => methods(page)).toContain('thread/resume');
   await release(page, 'session/list', 'catalog unavailable');
   await release(page, 'thread/resume');
-  await expect.poll(() => methods(page)).toContain('inbound/queue'); await release(page, 'inbound/queue');
+  await expect.poll(() => methods(page)).toContain('turn/start'); await release(page, 'turn/start');
   await expect(page.locator('textarea')).toHaveValue('');
   await page.evaluate(() => { (window as any).startupFixture.allow('session/list'); (window as any).startupFixture.invalidateCatalog(); });
   await expect(page.locator('button[data-session-id=created]')).toBeVisible();
-  expect((await methods(page)).filter(m => m === 'inbound/queue')).toHaveLength(1);
+  expect((await methods(page)).filter(m => m === 'turn/start')).toHaveLength(1);
 });
 
 for (const intent of ['explicit', 'preference', 'omitted'] as const) test(`creation owns ${intent} model intent without a second mutation`, async ({ page }) => {
@@ -135,7 +135,7 @@ for (const intent of ['explicit', 'preference', 'omitted'] as const) test(`creat
   expect(create.params.settings.model).toEqual(intent === 'omitted' ? undefined : { model: 'fixture/second' });
   if (intent === 'omitted') await page.evaluate(() => (window as any).startupFixture.defaultModel('fixture/second'));
   await release(page, 'thread/start'); await expect.poll(() => methods(page)).toContain('thread/resume'); await release(page, 'thread/resume');
-  await expect.poll(() => methods(page)).toContain('inbound/queue');
+  await expect.poll(() => methods(page)).toContain('turn/start');
   expect(await page.evaluate(() => (window as any).startupFixture.model().configured.model)).toBe('fixture/second');
   const preference = await page.evaluate(() => localStorage.getItem('rustx-new-session-model-v1'));
   if (intent === 'omitted') expect(preference).toBeNull();
@@ -149,7 +149,7 @@ for (const intent of ['explicit', 'preference', 'omitted'] as const) test(`creat
   expect(checkpoints[0].params.target).toEqual(observation.target);
   expect(subscriptions[0].params).toEqual({ target: observation.target, after_cursor: observation.cursor });
   expect(observation.revision).toBe(observation.cursor); expect(observation.state).toBe('following');
-  for (const method of ['thread/start', 'thread/resume', 'inbound/queue']) expect(requests.filter((request: any) => request.method === method)).toHaveLength(1);
+  for (const method of ['thread/start', 'thread/resume', 'turn/start']) expect(requests.filter((request: any) => request.method === method)).toHaveLength(1);
 });
 
 for (const language of ['en', 'zh']) test(`lost ready read is reconciled from the original operation after remount (${language})`, async ({ page }) => {
@@ -169,12 +169,12 @@ for (const language of ['en', 'zh']) test(`lost ready read is reconciled from th
   const repaired = await page.evaluate(() => (window as any).startupFixture.operation());
   expect(repaired.operations[0]).toBe(operation); expect(repaired.receipts).toHaveLength(1);
   expect((await methods(page)).filter(m => m === 'session/uploadPrepare')).toHaveLength(1);
-  expect((await methods(page)).filter(m => m === 'inbound/queue')).toHaveLength(0);
+  expect((await methods(page)).filter(m => m === 'turn/start')).toHaveLength(0);
   await page.getByRole('button', { name: language === 'en' ? 'Continue submission' : '继续提交', exact: true }).click();
-  await expect.poll(() => methods(page)).toContain('inbound/queue');
+  await expect.poll(() => methods(page)).toContain('turn/start');
   expect((await methods(page)).filter(m => m === 'session/uploadPrepare')).toHaveLength(2);
   expect((await methods(page)).filter(m => m === 'thread/start')).toHaveLength(1);
-  await release(page, 'inbound/queue'); await expect(page.locator('textarea')).toHaveValue('');
+  await release(page, 'turn/start'); await expect(page.locator('textarea')).toHaveValue('');
 });
 
 
@@ -190,17 +190,17 @@ test('existing Session accepts text and files before connection, then sends once
   await page.locator('[data-composer-primary]').click();
   await expect(page.locator('[data-pending-message]').getByRole('status', { name: 'Sending…', exact: true })).toBeVisible();
   await expect(page.locator('[data-pending-message]')).not.toContainText('Connecting…');
-  expect((await methods(page)).filter(method => ['inbound/queue', 'session/uploadPrepare'].includes(method))).toEqual([]);
+  expect((await methods(page)).filter(method => ['turn/start', 'session/uploadPrepare'].includes(method))).toEqual([]);
   await expect(page.getByText('Retained first input outside this Conversation')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/existing-connecting.png', fullPage: true });
   await release(page, 'thread/resume');
-  await expect.poll(() => methods(page)).toContain('inbound/queue');
+  await expect.poll(() => methods(page)).toContain('turn/start');
   const requests = await page.evaluate(() => (window as any).startupFixture.requests());
   expect(requests.filter((r: any) => r.method === 'thread/resume')).toHaveLength(1);
-  expect(requests.filter((r: any) => r.method === 'inbound/queue')).toHaveLength(1);
+  expect(requests.filter((r: any) => r.method === 'turn/start')).toHaveLength(1);
   expect(requests.filter((r: any) => r.method === 'thread/start')).toHaveLength(0);
-  const sent = requests.find((r: any) => r.method === 'inbound/queue');
+  const sent = requests.find((r: any) => r.method === 'turn/start');
   expect(sent.params.content).toEqual([expect.objectContaining({ type: 'upload' }), { type: 'text', text: 'Ready when connected' }]);
-  await release(page, 'inbound/queue');
+  await release(page, 'turn/start');
   await expect(page.locator('textarea')).toHaveValue('');
 });

@@ -311,7 +311,7 @@ test('deleting the default and then the last model preserves old conversations a
     await expect(unavailable).toBeVisible();
     await input.fill('Continue the old conversation');
     await expect(send).toBeDisabled();
-    const sends = () => wire.requests.filter(request => request.method === 'inbound/queue').length;
+    const sends = () => wire.requests.filter(request => request.method === 'turn/start').length;
     const before = sends();
     await input.press('Enter');
     expect(sends()).toBe(before);

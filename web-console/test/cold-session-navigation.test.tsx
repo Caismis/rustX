@@ -47,6 +47,7 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
     let sourceInput: Awaited<ReturnType<Server['waitFor']>> | undefined, ticket: ComposerSubmission | undefined;
     if (settlement !== 'upload') {
       await waitFor(() => expect(f.sourceIntake.snapshot()[0]?.status).toBe('ready'));
+      server.held.add('turn/start');
       server.held.add('inbound/queue');
       await act(async () => fireEvent.keyDown(f.editor(), { key: 'Enter' }));
       sourceInput = await server.waitFor('inbound/queue', 1);
@@ -93,8 +94,8 @@ for (const origin of ['session', 'workflows'] as const) for (const settlement of
       expect(consumeA).not.toHaveBeenCalled();
     }
     await act(async () => server.reply(attached));
-    const sent = await server.waitFor('inbound/queue', sourceInput ? 2 : 1);
-    if (sent.method !== 'inbound/queue') throw new Error('Expected B input');
+    const sent = await server.waitFor('turn/start', 1);
+    if (sent.method !== 'turn/start') throw new Error('Expected B input');
     expect(sent.params.target.session_id).toBe('B');
     expect(sent.params.content.filter(block => block.type === 'text')).toEqual([{ type: 'text', text: 'Only Session B receives this new input' }]);
     const uploaded = server.requests.filter(row => row.request.method === 'session/uploadPrepare').map(row => row.request.params);
@@ -137,7 +138,7 @@ it.each(['failure', 'cancel'] as const)('cold navigation %s retains B local file
   expect(f.editor().value).toBe('B local draft');
   expect(f.ui.getByText('B-local.txt')).toBeTruthy();
   expect(server.client.target('A')).toBe(f.target);
-  expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session A' })));
   expect(f.editor().value).toBe(''); expect(f.ui.queryByText('B-local.txt')).toBeNull();
   expect(server.client.attachmentIntakes.size).toBe(1);
@@ -147,7 +148,7 @@ it.each(['failure', 'cancel'] as const)('cold navigation %s retains B local file
     expect(f.editor().value).toBe('A explicit replacement editor');
     expect(server.client.target('A')).toBe(f.target);
     expect(f.ui.queryByText('B-local.txt')).toBeNull();
-    expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+    expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
   }
 });
 
@@ -161,7 +162,7 @@ it('a Server refusal of the cold Session submission intent preserves the unsent 
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
   await waitFor(() => expect(firstSubmissions(server.client).draft('1')?.phase).toBe('failed'));
   expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
-  expect(server.requests.filter(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'session/uploadPrepare'].includes(row.request.method))).toEqual([]);
   expect(server.client.target('A')).toBe(f.target);
   expect(f.editor().value).toBe('Must remain an unsent B draft');
 });
@@ -217,7 +218,7 @@ it.each(['immediate reconnect', 'settled disconnect and reopened Settings', 'rec
   expect(f.editor().value).toBe('B draft survives its connection generation');
   expect(f.ui.queryByText('A-owned.txt')).toBeNull();
   expect(f.ui.getByText('B-local.txt')).toBeTruthy();
-  expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
   await waitFor(() => expect(f.editor().disabled).toBe(false));
   expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session');
   await act(async () => oldSocket.deliver(lateMetadata));
@@ -260,7 +261,7 @@ it.each(['lost Attach ACK', 'known Attach refusal', 'released before Attach'] as
     expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session-draft');
     expect(f.editor().value).toBe('B remains an unsent local draft');
     expect(f.ui.getByText('B-uncommitted.txt')).toBeTruthy();
-    expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
+    expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
   };
   expectUnopened();
   if (late) { await act(async () => oldSocket.deliver(late)); expectUnopened(); }
@@ -269,7 +270,7 @@ it.each(['lost Attach ACK', 'known Attach refusal', 'released before Attach'] as
   await waitFor(() => expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session'));
   expect(f.editor().value).toBe('B remains an unsent local draft');
   expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === 'B')).toHaveLength(outcome === 'released before Attach' ? 1 : 2);
-  expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
 });
 
 it('admitted cold recovery renews B input interest before its Attach ACK without manufacturing another Open', async () => {
@@ -294,16 +295,16 @@ it('admitted cold recovery renews B input interest before its Attach ACK without
   expect(f.editor().value).toBe('Explicit B input while recovery remains cold');
   expect(f.sourceOwner.snapshot()!.incarnation).toBe(incarnation);
   expect(f.ui.getByText('B-recovered.txt')).toBeTruthy();
-  expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer'].includes(row.request.method))).toEqual([]);
   await act(async () => oldSocket.deliver(lateMetadata));
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
   const intent = await server.waitFor('session/submissionIntent', 1);
   expect(intent.params).toEqual({ session_id: 'B', node_id: 'node-B' });
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue' || row.request.method === 'session/uploadPrepare')).toEqual([]);
+  expect(server.requests.filter(row => row.request.method === 'turn/start' || row.request.method === 'session/uploadPrepare')).toEqual([]);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(3);
   await act(async () => server.reply(recovered[1].request));
-  const input = await server.waitFor('inbound/queue', 1);
-  if (input.method !== 'inbound/queue') throw new Error('Expected B input');
+  const input = await server.waitFor('turn/start', 1);
+  if (input.method !== 'turn/start') throw new Error('Expected B input');
   expect(input.params.target).toMatchObject({ session_id: 'B', conversation_id: 'conversation-B' });
   expect(input.params.content).toEqual([
     { type: 'upload', session_id: 'B', batch_id: expect.any(String), name: 'B-recovered.txt', token: 'file-0' },
@@ -312,7 +313,7 @@ it('admitted cold recovery renews B input interest before its Attach ACK without
   await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).toBe('admitted'));
   await waitFor(() => expect(f.ui.container.querySelector('[data-shell-route]')?.getAttribute('data-shell-route')).toBe('session'));
   expect(f.editor().value).toBe('');
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(3);
   expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
@@ -372,5 +373,5 @@ it.each(['same target', 'newer Session'] as const)('Refresh observation restores
   expect(server.client.getSnapshot().views.A.snapshot?.attempt).toBe(f.attempt);
   expect(server.requests.filter(row => row.request.method === 'thread/resume').map(row => row.request.params)).toEqual([{threadId:'conversation-A'},{threadId:'conversation-B'}]);
   expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
-  expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach', 'session/switchNode'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach', 'session/switchNode'].includes(row.request.method))).toEqual([]);
 });

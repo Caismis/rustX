@@ -846,6 +846,16 @@ pub(super) fn persist_event_tx_with_requests(
             "request {request_id} already has a request-start fact"
         )));
     }
+    if matches!(
+        event.event,
+        RuntimeEvent::AttemptCompleted { .. }
+            | RuntimeEvent::AttemptCancelled { .. }
+            | RuntimeEvent::AttemptTimedOut { .. }
+            | RuntimeEvent::AttemptLimitExceeded { .. }
+            | RuntimeEvent::AttemptFailed { .. }
+    ) {
+        super::inbox::queue_unconsumed_results(transaction)?;
+    }
     super::hooks::before_attempt_terminal(
         &super::hooks::HookJournal {
             guard,

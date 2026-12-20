@@ -123,7 +123,7 @@ test('opens only valid HTTPS destinations from an Express card in assistant hist
     expect(await destination.evaluate(() => [window.opener === null, document.referrer])).toEqual([true, '']);
     await destination.close();
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
     expect((await fixture.control('requests')).requests).toHaveLength(1);
     passed = true;
   } finally {
@@ -175,7 +175,7 @@ test('Express inputs update only their own card and never submit another turn', 
     await expect(submit).toHaveAttribute('data-variant', 'default');
     await expect(submit).toBeEnabled();
     await expect(composer).toHaveValue('');
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
     expect((await fixture.control('requests')).requests).toHaveLength(1);
     await page.screenshot({ path: info.outputPath('express-controls.png') });
     passed = true;
@@ -281,7 +281,7 @@ test('renders the Express spec examples and sends only a real button activation'
     const reply = beta.getByRole('button', { name: 'Reply', exact: true });
     await expect(reply).toBeEnabled();
     await reply.evaluate((button: HTMLButtonElement) => button.click());
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
     await composer.fill('Keep this draft');
     await reply.click();
     await expect(chat.getByText('Replying to Beta: 10', { exact: true })).toBeVisible();
@@ -290,7 +290,7 @@ test('renders the Express spec examples and sends only a real button activation'
 
     await cards.first().getByRole('button', { name: 'Yes', exact: true }).click();
     await expect(chat.getByText('Notifications accepted.', { exact: true })).toBeVisible();
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(3);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(3);
     expect((await fixture.control('requests')).requests).toHaveLength(3);
     expect(errors).toEqual([]);
     await template.screenshot({ path: info.outputPath('express-official-template.png') });
@@ -576,13 +576,13 @@ test('uses the Playground interactions for weather, diagrams, tables, and form c
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
     const action = chat.getByRole('button', { name: 'Select forecast', exact: true });
     await action.evaluate((element: HTMLElement) => {
       element.click();
       element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    expect(wire.requests.filter(request => request.method === 'inbound/queue')).toHaveLength(1);
+    expect(wire.requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
     await composer.fill('Keep draft');
     await action.press('Enter');
     await expect(chat.getByText('Forecast action confirmed.', { exact: true })).toBeVisible();

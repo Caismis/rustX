@@ -80,7 +80,7 @@ test('typed selectors, native upload-bearing retry branch, original lineage and 
     phase = 'regenerating the completed response';
     await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    phase = 'awaiting validated retry provider request (branch → switchNode → attach → inbound/queue)';
+    phase = 'awaiting validated retry provider request (branch → switchNode → attach → turn/start)';
     await test.step('native retry reaches the provider with validated editor content', async () => {
       expect(await fixture.gate('retry-request-reached')).toMatchObject({ kind: 'gate_reached', name: 'retry-request-reached', requestIndex: 1 });
       phase = 'validated retry request reached; checking attached native lineage while provider is parked';

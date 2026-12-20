@@ -67,12 +67,18 @@ def tlc_checks(directory, name):
             ("drop concurrent tail", "current' = <<\"summary\", tail>>", "current' = <<\"summary\", <<>>>>", "TailPreserved"),
             ("use ready summary", "Start == /\\ phase = \"installed\" /\\ phase' = \"started\"", "Start == /\\ phase = \"ready\" /\\ phase' = phase", "StartedOnly"),
         ]
+    if name == "Mailbox":
+        mutations = [
+            ("forget wake at settlement", "Append(queue, result)", "queue", "Wake"),
+            ("batch independent tasks", "<<Head(queue)>>", "queue", "Admission"),
+            ("ignore Stop", "Claim == /\\ ~stopped", "Claim == /\\ TRUE", "Gated"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
         path = re.findall(r"State \d+: <([^ >]+)", result)
         print(f"TLC rejected {label} ({rule}) at {' -> '.join(path)}")
-    if name == "Summary":
+    if name != "RequestInput":
         return
     spec.write_text(changed(source, " /\\ WF_vars(Commit \\/ Cancel)", ""))
     result = checked(command, directory, "Temporal property PreparedResolves was violated.", success=False)
@@ -88,6 +94,10 @@ def lean_checks(directory, name):
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
+    if name == "Mailbox":
+        check_lean(directory, name, changed(source, "queue.take 1", "queue.take 2"), "partition")
+        check_lean(directory, name, changed(source, "queue ++ owed.toList", "queue ++ owed.toList ++ owed.toList"), "wakeOnce")
+        return
     if name == "Summary":
         witnesses = [
             ("reset per block", "splitBody n (join blocks)", "splitBody n (join (blocks.map (keep n)))",

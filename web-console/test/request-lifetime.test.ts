@@ -116,7 +116,7 @@ it.each([25_000, 61_000])('attachment remains pending for %i ms before first Sen
   const attachment = await s.waitFor('thread/resume', 1);
   await vi.advanceTimersByTimeAsync(beforeSubmission);
   expect(s.client.getSnapshot().connection).toBe('connected');
-  expect(s.requests.filter(row => ['session/submissionIntent', 'inbound/queue'].includes(row.request.method))).toEqual([]);
+  expect(s.requests.filter(row => ['session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
   const port = firstSubmitPort(s.client, s.workspaceHost, () => true, () => () => {}, true);
   const submitted = port.readExisting!('A'); void submitted.catch(() => {});
@@ -126,11 +126,11 @@ it.each([25_000, 61_000])('attachment remains pending for %i ms before first Sen
   expect(s.client.getSnapshot().connection).toBe('connected');
   expect(s.client.getSnapshot().views.A.attachment).toBe('attaching');
   expect(s.client.getSnapshot().uncertain).toEqual([]);
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
   s.reply(attachment); await opening;
   await expect(submitted).resolves.toEqual({ id: 'A', node: 'node-A', conversation: 'conversation-A' });
   await s.client.send('A', 'one authorized first input');
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
 });
 
@@ -166,7 +166,7 @@ it('real attachment response loss remains one uncertain mutation after an unboun
   s.socket.close(); await rejected;
   expect(s.client.getSnapshot().uncertain).toEqual([expect.objectContaining({ method: 'thread/resume', sessionId: 'A' })]);
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
-  expect(s.requests.filter(row => row.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(row => row.request.method === 'turn/start')).toEqual([]);
 });
 
 it.each([...methods, 'turn/interrupt', 'context/compact'] as const)('%s owns its lifetime without incidental traffic', async method => {
@@ -388,7 +388,7 @@ it('full wait and RPC lanes preserve controls and retired startup dispatch owner
   current = false;
   for (const item of s.requests.filter(item => item.request.method === 'server/info').slice(-3)) s.reply(item.request);
   await Promise.all([...reads, rejected]);
-  expect(s.requests.filter(item => item.request.method === 'inbound/queue')).toEqual([]);
+  expect(s.requests.filter(item => item.request.method === 'turn/start')).toEqual([]);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
   expect(s.client.getSnapshot().connection).toBe('connected');
   for (const item of s.requests.filter(item => item.request.method === 'agent/wait')) s.socket.success(item.request, result('agent/wait'));

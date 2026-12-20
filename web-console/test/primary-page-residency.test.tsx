@@ -109,7 +109,7 @@ it.each(creationReturns)('the first creation ACK from $page follows only its ret
   expect(screen.getByLabelText('Session title').textContent).toBe(arrival === 'newer Session' ? 'Session B' : 'Session created');
   expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === session.id)).toHaveLength(arrival === 'newer Session' ? 0 : 1);
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(arrival === 'newer Session' ? 0 : 1);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(arrival === 'newer Session' ? 0 : 1);
 });
 
 const attachingReturns = ['Settings', 'Workflows', 'Scheduled Tasks'].flatMap(page =>
@@ -127,7 +127,7 @@ it.each(attachingReturns)('a known creation from $page retains its original Send
   expect(document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation')).toBe(incarnation);
   expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === session.id)).toHaveLength(1);
-  expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
 it.each(['Settings', 'Workflows', 'Scheduled Tasks'])('an admitted creation from %s follows native readiness after Home authorization resumes during resync', async page => {
@@ -158,7 +158,7 @@ it.each(['Settings', 'Workflows', 'Scheduled Tasks'])('an admitted creation from
     expect(document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation')).toBe(incarnation);
     expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === session.id)).toHaveLength(1);
-    expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   } finally { stop(); releaseHome(); }
 });
 
@@ -191,13 +191,13 @@ it.each(recoveringReturns)('a retained upload failure from $page can recover and
     server.held.delete('session/uploadStatus');
     await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Check status for recover.txt' })));
     await waitFor(() => expect(firstSubmissions(server.client).session(session.id)?.phase).toBe('paused'));
-    expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue submission' })));
     await waitFor(() => expect(firstSubmissions(server.client).session(session.id)?.phase).toBe('admitted'));
     expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === session.id)).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
-    expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
     expect(server.carrierTransfers).toBe(1);
     await waitFor(() => expect(document.querySelector('#session-view')!.getAttribute('data-shell-route')).toBe('session'));
     expect(document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation')).toBe(incarnation);
@@ -237,7 +237,7 @@ it.each(discardedReturns)('discarding the first input after $page follows only i
     expect(server.client.isAttachmentControlCurrent(session.id, server.client.getSnapshot().views[session.id].attachmentObservation)).toBe(true);
     await waitFor(() => expect(document.querySelector('#session-view')!.getAttribute('data-shell-route')).toBe(replace ? 'new-conversation' : 'session'));
     expect(document.querySelector('[data-editor-incarnation]')!.getAttribute('data-editor-incarnation')).toBe(incarnation);
-    expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(0);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
     expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === session.id)).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
@@ -245,8 +245,8 @@ it.each(discardedReturns)('discarding the first input after $page follows only i
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'After discard' } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', false));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
-    const sent = await server.waitFor('inbound/queue', 1);
-    expect(sent.method === 'inbound/queue' && sent.params.content).toEqual([{ type: 'text', text: 'After discard' }]);
+    const sent = await server.waitFor('turn/start', 1);
+    expect(sent.method === 'turn/start' && sent.params.content).toEqual([{ type: 'text', text: 'After discard' }]);
   } finally { releaseHome(); await act(settleResync); }
 });
 
@@ -348,6 +348,6 @@ it.each(['Settings', 'Workflows', 'Scheduled Tasks'])('a late created Session de
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveProperty('value', '');
     expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
     expect(server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === session.id)).toHaveLength(1);
-    expect(server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
   } finally { releaseHome(); }
 });

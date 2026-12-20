@@ -44,8 +44,7 @@ pub struct InboundDraft {
     pub message_id: Option<MessageId>,
     /// Provenance of the inbound work.
     pub source: UserSource,
-    /// The typed inbound kind. The ordinary inbound seam accepts only
-    /// [`InboundKind::Message`]; a compaction summary is not new work.
+    /// The producer intent, retained for idempotent correlation retries.
     pub kind: InboundKind,
     /// The bounded canonical content.
     pub content: Vec<UserContentBlock>,
@@ -229,6 +228,50 @@ pub struct PendingBatch {
     pub watermark: InboundSequence,
     /// The selected items in model delivery order.
     pub items: Vec<PendingInboundItem>,
+}
+
+impl PendingBatch {
+    /// Select steering work or one independent followup, plus passive inputs.
+    #[must_use]
+    pub fn for_idle(self) -> Option<Self> {
+        self.select(false)
+    }
+
+    /// Passive inputs may join a request already owned by a running attempt.
+    #[must_use]
+    pub fn for_step(self) -> Option<Self> {
+        self.select(true)
+    }
+
+    fn select(mut self, active: bool) -> Option<Self> {
+        select_lane(&mut self.items, active);
+        self.watermark = self.items.iter().map(|item| item.sequence).max()?;
+        Some(self)
+    }
+}
+
+pub(crate) fn select_lane(items: &mut Vec<PendingInboundItem>, active: bool) {
+    let steering = items.iter().any(|item| {
+        matches!(
+            item.message.kind,
+            InboundKind::Message | InboundKind::GoalContinuation(_)
+        )
+    });
+    let head = if active || steering {
+        None
+    } else {
+        items
+            .iter()
+            .find(|item| item.message.kind == InboundKind::QueuedMessage)
+            .map(|item| item.sequence)
+    };
+    if !active && !steering && head.is_none() {
+        items.clear();
+        return;
+    }
+    items.retain(|item| {
+        item.message.kind != InboundKind::QueuedMessage || Some(item.sequence) == head
+    });
 }
 
 /// The committed result of one adoption transaction.
@@ -1130,7 +1173,10 @@ impl ConversationInboundCapability for StoreInboundCapability {
 #[must_use]
 pub fn canonical_block(message: &UserMessageBlock) -> MessageBlock {
     let mut message = message.clone();
-    if message.kind == InboundKind::QueuedMessage {
+    if matches!(
+        message.kind,
+        InboundKind::QueuedMessage | InboundKind::Inject | InboundKind::RequiredResult
+    ) {
         message.kind = InboundKind::Message;
     }
     MessageBlock::User(message)
@@ -1161,6 +1207,9 @@ pub type AttemptStart = (AdoptedBatch, [RuntimeEventEnvelope; 2]);
 ///   been durably accepted the answer stays `true` forever.
 #[allow(clippy::missing_errors_doc)]
 pub trait InboxStore: Send + Sync + 'static {
+    /// Recover pending obligations before a new runtime starts accepting work.
+    fn reconcile_inbound(&self) -> Result<(), ConversationStoreError>;
+
     /// Accepts and starts one idle attempt. A retry of an already-adopted
     /// correlated input returns its existing acceptance and no new transition.
     fn accept_and_start_attempt(

@@ -53,10 +53,15 @@ pub struct ModelTurnSettlement<'a> {
     pub boundary: Option<ModelTurnBoundary>,
 }
 
+/// How the next turn takes ownership of pending input.
+pub enum BoundaryInput {
+    Adopt(InboundSequence),
+    StageForRequest,
+}
+
 /// Finite pending selection protected by the mailbox publication owner.
 pub struct ModelTurnBoundary {
-    /// Selected finite watermark; None asserts an empty native inbox.
-    pub pending_watermark: Option<InboundSequence>,
+    pub pending: Option<BoundaryInput>,
     /// Completion of the accepted model turn.
     pub turn_completed: RuntimeEventEnvelope,
     /// Candidate terminal, committed only if there is no selected inbound work.

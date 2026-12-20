@@ -1718,10 +1718,10 @@ describe("RustxTuiApp lifecycle", () => {
       "ses_5d906140-8048-712d-8539-25aed45333a1",
     );
     (nextSession as unknown as {
-      submitInbound: (
+      startTurn: (
         content: Array<{ type: "text"; text: string }>,
       ) => Promise<{ messageId: string; sequence: string }>;
-    }).submitInbound = async (content) => {
+    }).startTurn = async (content) => {
       submitted(content.map((block) => block.text).join("\n"));
       return { messageId: "destination-user-1", sequence: "1" };
     };
@@ -1831,7 +1831,7 @@ async function deletionAppHarness(overlapInitial = false, currentTarget = false)
   };
   session.cancelCurrentAttempt = async () => { cancelled++; return "attempt-1"; };
   session.respondInteraction = async (interaction: unknown, response: unknown) => { responses.push({ interaction, response }); };
-  session.submitInbound = async () => { assert.fail("deletion must not submit model-visible input"); };
+  session.startTurn = async () => { assert.fail("deletion must not submit model-visible input"); };
   let close!: (error: TransportClosedError) => void;
   const host = fakeHost({ catalog, onClose: (listener) => { close = listener; } });
   const original = TUI.prototype.showOverlay;
@@ -2196,10 +2196,10 @@ it("remote recovery installs a fresh attachment and fences old callbacks without
   let close!: (error: TransportClosedError) => void;
   const old = fakeSession(emptyPresentationState(sessionModel("alpha/model-a")));
   const next = fakeSession(emptyPresentationState(sessionModel("beta/model-b")));
-  const pending = deferred<{ messageId: string; sequence: string }>();
+  const pending = deferred<void>();
   let submissions = 0;
-  old.submitInbound = () => { submissions++; return pending.promise; };
-  next.submitInbound = async () => { submissions++; return { messageId: "new", sequence: "2" }; };
+  old.startTurn = () => { submissions++; return pending.promise; };
+  next.startTurn = async () => { submissions++; };
   const first = fakeHost({ ownership: "external", onClose: (listener) => { close = listener; } });
   let attachments = 0;
   let inheritedUncertainty = false;
@@ -2221,7 +2221,7 @@ it("remote recovery installs a fresh attachment and fences old callbacks without
   Object.defineProperty(first.client, "closed", { value: error });
   close(error);
   await waitForApplicationContinuation();
-  pending.reject(new UncertainOutcomeError("inbound/queue", error));
+  pending.reject(new UncertainOutcomeError("turn/start", error));
   await waitForApplicationContinuation();
   assert.equal(connects, 1);
   assert.equal(attachments, 1);
