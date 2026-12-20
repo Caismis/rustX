@@ -2119,6 +2119,17 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
                 .expect("resumed settlement");
         }
     }
+    if scenario == REOPEN_SUBAGENT_SETTLEMENT
+        && (child
+            .runtime()
+            .tool_runtime()
+            .mailbox()
+            .has_pending()
+            .unwrap()
+            || child.runtime().has_current_attempt())
+    {
+        child.log.wait_settled(1).await;
+    }
     if reopening {
         child
             .headless

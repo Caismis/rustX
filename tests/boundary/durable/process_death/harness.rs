@@ -325,7 +325,9 @@ impl Lab {
                 let durable = Durable {
                     store: Arc::new(store),
                 };
-                if durable.canonical().len() == 14 && durable.journal().is_empty() {
+                if durable.canonical().len() == super::conformance::CUT_SHAPES.len()
+                    && durable.journal().is_empty()
+                {
                     seeds.push((SessionId::new(session.file_name().to_str().unwrap()), id));
                 }
             }

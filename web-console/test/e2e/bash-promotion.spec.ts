@@ -129,7 +129,15 @@ test('default foreground Bash promotes the original process after 120 seconds an
     await row.getByRole('button', { name: 'Click again to confirm', exact: true }).click();
     await expect(panel.locator('[data-job-state="cancelled"]')).toHaveCount(1);
     await expect.poll(() => business!.readableEnded).toBe(true);
+    expect((await fixture.control('requests')).requests).toHaveLength(3);
+    const followUp = 'What happened to the background shell?';
+    await send(followUp);
     await expect(page.getByText('The shell has stopped.', { exact: true })).toBeVisible();
+    const { requests } = await fixture.control('requests');
+    expect(requests).toHaveLength(4);
+    const delivery = JSON.stringify(requests[3].body.messages);
+    expect(delivery).toContain(followUp);
+    expect(delivery.match(/settled: cancelled/g)).toHaveLength(1);
     const notice = page.locator('[data-inbound-source="job"]');
     await notice.getByRole('button', { expanded: false }).click();
     await expect(notice.locator('[data-tool-details]')).toContainText(receipt.job_id);
