@@ -1083,6 +1083,8 @@ export class AppServerClient {
   }
   async sendContent(id: string, content: UserInputBlock[], delivery: 'send' | 'steer' | 'queue' = 'send', acknowledged?: (result: Extract<MethodResult, { type: 'inbound_accepted' | 'turn_input_accepted' }>) => void, dispatchCurrent?: () => boolean) {
     const generation = this.state.generation;
+    const attempt = this.state.views[id]?.snapshot?.attempt;
+    const expectedTurnId = attempt && ['admitted', 'running'].includes(attempt.phase.type) ? attempt.attempt_id : undefined;
     const preparation = this.models.preparation(id);
     if (preparation) await preparation;
     if (!this.current(generation)) throw new Error('Connection changed before sending.');
@@ -1094,16 +1096,8 @@ export class AppServerClient {
     const acknowledge: typeof acknowledged = result => { this.inputAcknowledgements.delete(inputId); acknowledged?.(result); };
     try {
       if (delivery === 'steer') {
-        const attempt = this.state.views[id]?.snapshot?.attempt;
-        const expectedTurnId = attempt && ['admitted', 'running'].includes(attempt.phase.type) ? attempt.attempt_id : undefined;
-        if (expectedTurnId) {
-          try {
-            return await this.request({ method:'turn/steer', params:{target,content,expectedTurnId,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
-          } catch (error) {
-            if (!(error instanceof RpcFailure) || error.error.data?.kind !== 'steer_unavailable') throw error;
-            if (!this.current(generation)) throw new Error('Connection changed before sending.');
-          }
-        }
+        if (!expectedTurnId) throw new RequestNotDispatched('The attempt is no longer active.', 'stale_scope');
+        return await this.request({ method:'turn/steer', params:{target,content,expectedTurnId,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);
       }
       if (delivery !== 'queue') {
         return await this.request({ method:'turn/start', params:{target,content,inputId} }, 'turn_input_accepted', acknowledge, dispatchCurrent);

@@ -971,41 +971,12 @@ it('lost input receipts repair by exact native correlation without retransmittin
   expect(lookup.params).toMatchObject({inputId:request.params.inputId,target:{conversation_id:request.params.target.conversation_id}});
 });
 
-it('sendContent selects turn/start before dispatch when no active Turn is present', async () => {
+it('refuses Steer without an active Attempt until a fresh Send', async () => {
   const s = server(); await s.attached('A');
   await s.update('A', { ...snapshot(), attempt: { attempt_id: 'settled-attempt', turn: 1, phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } } } });
-  const acknowledged = vi.fn();
-  const result = await s.client.sendContent('A', [{ type: 'text', text: 'after settle' }], 'steer', acknowledged);
-  expect(result.type).toBe('turn_input_accepted');
-  expect(acknowledged).toHaveBeenCalledExactlyOnceWith(result);
-  expect(s.requests.filter(row => row.request.method === 'turn/steer')).toEqual([]);
-  expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
-});
-
-it('sendContent catches exact steer_unavailable refusal and falls back to turn/start with same inputId, target, and dispatchCurrent', async () => {
-  const s = server(); await s.attached('A');
-  await s.update('A', { ...snapshot(), attempt: { attempt_id: 'attempt-A', turn: 1, phase: { type: 'running' } } });
-  const expectedTarget = s.client.target('A');
-  s.handlers.set('turn/steer', () => { throw new RpcFailure({ code: -32000, message: 'not steerable', data: { kind: 'steer_unavailable' } }); });
-  let allowed = true;
-  const dispatchCurrent = vi.fn(() => allowed);
-  const acknowledged = vi.fn();
-  const result = await s.client.sendContent('A', [{ type: 'text', text: 'steer fallback' }], 'steer', acknowledged, dispatchCurrent);
-  expect(result.type).toBe('turn_input_accepted');
-  expect(acknowledged).toHaveBeenCalledExactlyOnceWith(result);
-  const steer = s.requests.find(row => row.request.method === 'turn/steer')!.request;
-  const started = s.requests.find(row => row.request.method === 'turn/start')!.request;
-  if (steer.method !== 'turn/steer' || started.method !== 'turn/start') throw new Error('Expected steer and start');
-  expect(started.params.inputId).toBe(steer.params.inputId);
-  expect(started.params.target).toEqual(expectedTarget);
-  expect(dispatchCurrent.mock.calls.length).toBeGreaterThanOrEqual(2);
-
-  allowed = true;
-  s.handlers.set('turn/steer', () => {
-    allowed = false;
-    throw new RpcFailure({ code: -32000, message: 'not steerable', data: { kind: 'steer_unavailable' } });
-  });
-  await expect(s.client.sendContent('A', [{ type: 'text', text: 'gated fallback' }], 'steer', undefined, dispatchCurrent)).rejects.toBeInstanceOf(RequestNotDispatched);
+  await expect(s.client.send('A', 'after settle', [], 'steer')).rejects.toBeInstanceOf(RequestNotDispatched);
+  expect(s.requests.filter(row => ['turn/start', 'turn/steer', 'inbound/queue'].includes(row.request.method))).toEqual([]);
+  await s.client.send('A', 'after settle');
   expect(s.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
 });
 
