@@ -15,6 +15,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::context::status::{TimeReminderReason, TodoReminderReason};
 use crate::message::content::{FileReference, ImageReference, TextBlock};
 use crate::runtime::continuation::ProviderContinuationState;
 use crate::runtime::identity::{
@@ -535,6 +536,7 @@ impl ContributionEmission {
 pub enum AgentStatusMetadataError {
     /// A generation must contain at least one admitted module.
     EmptyModules,
+    InconsistentEvidence,
     /// A module appeared more than once in the membership list.
     DuplicateModule(AgentStatusModuleId),
     /// Modules must use the closed semantic order (`Time`, `Background`, then
@@ -550,6 +552,7 @@ pub enum AgentStatusMetadataError {
 impl core::fmt::Display for AgentStatusMetadataError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::InconsistentEvidence => f.write_str("invalid Agent Status reminder evidence"),
             Self::EmptyModules => f.write_str("an Agent Status generation must contain a module"),
             Self::DuplicateModule(module) => {
                 write!(f, "Agent Status module {module:?} is duplicated")
@@ -602,12 +605,23 @@ impl std::error::Error for AgentStatusMetadataError {}
 pub struct AgentStatusGenerationMetadata {
     generated_at: DateTime<Utc>,
     modules: Vec<AgentStatusModuleId>,
+    compaction_generation: u64,
+    #[schemars(with = "Option<String>")]
+    timezone: Option<chrono_tz::Tz>,
+    time_reasons: Vec<TimeReminderReason>,
+    todo_reason: Option<TodoReminderReason>,
+    todo_progress_key: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Deserialize)]
 struct AgentStatusGenerationMetadataRepr {
     generated_at: DateTime<Utc>,
     modules: Vec<AgentStatusModuleId>,
+    compaction_generation: u64,
+    timezone: Option<chrono_tz::Tz>,
+    time_reasons: Vec<TimeReminderReason>,
+    todo_reason: Option<TodoReminderReason>,
+    todo_progress_key: Option<[u8; 32]>,
 }
 
 impl<'de> Deserialize<'de> for AgentStatusGenerationMetadata {
@@ -616,12 +630,21 @@ impl<'de> Deserialize<'de> for AgentStatusGenerationMetadata {
         D: serde::Deserializer<'de>,
     {
         let repr = AgentStatusGenerationMetadataRepr::deserialize(deserializer)?;
-        Self::new(repr.generated_at, repr.modules).map_err(serde::de::Error::custom)
+        Self::from_sections(
+            repr.generated_at,
+            repr.modules,
+            repr.compaction_generation,
+            repr.timezone,
+            repr.time_reasons,
+            repr.todo_reason,
+            repr.todo_progress_key,
+        )
+        .map_err(serde::de::Error::custom)
     }
 }
 
 impl AgentStatusGenerationMetadata {
-    /// Creates canonical metadata for one admitted Agent Status generation.
+    /// Creates initial-window metadata with UTC Time and restored Todo when present.
     ///
     /// # Errors
     ///
@@ -631,12 +654,40 @@ impl AgentStatusGenerationMetadata {
         generated_at: DateTime<Utc>,
         modules: impl IntoIterator<Item = AgentStatusModuleId>,
     ) -> Result<Self, AgentStatusMetadataError> {
-        let mut validated = Vec::new();
-        for module in modules {
-            if validated.contains(&module) {
+        let modules = modules.into_iter().collect::<Vec<_>>();
+        let time = modules.contains(&AgentStatusModuleId::Time);
+        let todo = modules.contains(&AgentStatusModuleId::Todo);
+        Self::from_sections(
+            generated_at,
+            modules,
+            0,
+            time.then_some(chrono_tz::UTC),
+            time.then_some(TimeReminderReason::FirstRequest)
+                .into_iter()
+                .collect(),
+            todo.then_some(TodoReminderReason::Restore),
+            todo.then_some([0; 32]),
+        )
+    }
+
+    pub(crate) fn from_sections(
+        generated_at: DateTime<Utc>,
+        modules: Vec<AgentStatusModuleId>,
+        compaction_generation: u64,
+        timezone: Option<chrono_tz::Tz>,
+        time_reasons: Vec<TimeReminderReason>,
+        todo_reason: Option<TodoReminderReason>,
+        todo_progress_key: Option<[u8; 32]>,
+    ) -> Result<Self, AgentStatusMetadataError> {
+        if modules.is_empty() {
+            return Err(AgentStatusMetadataError::EmptyModules);
+        }
+        for (index, &module) in modules.iter().enumerate() {
+            let preceding = &modules[..index];
+            if preceding.contains(&module) {
                 return Err(AgentStatusMetadataError::DuplicateModule(module));
             }
-            if let Some(previous) = validated.last().copied()
+            if let Some(&previous) = preceding.last()
                 && module < previous
             {
                 return Err(AgentStatusMetadataError::NonCanonicalOrder {
@@ -644,15 +695,58 @@ impl AgentStatusGenerationMetadata {
                     next: module,
                 });
             }
-            validated.push(module);
         }
-        if validated.is_empty() {
-            return Err(AgentStatusMetadataError::EmptyModules);
+        let time = modules.contains(&AgentStatusModuleId::Time);
+        if time != timezone.is_some()
+            || time == time_reasons.is_empty()
+            || modules.contains(&AgentStatusModuleId::Todo) != todo_reason.is_some()
+            || todo_reason.is_some() != todo_progress_key.is_some()
+            || time_reasons
+                .iter()
+                .enumerate()
+                .any(|(i, reason)| time_reasons[..i].contains(reason))
+        {
+            return Err(AgentStatusMetadataError::InconsistentEvidence);
         }
         Ok(Self {
             generated_at,
-            modules: validated,
+            modules,
+            compaction_generation,
+            timezone,
+            time_reasons,
+            todo_reason,
+            todo_progress_key,
         })
+    }
+
+    pub(crate) fn remove_code_mode(&mut self) {
+        self.modules
+            .retain(|module| *module != AgentStatusModuleId::CodeMode);
+    }
+
+    #[must_use]
+    pub fn compaction_generation(&self) -> u64 {
+        self.compaction_generation
+    }
+
+    #[must_use]
+    pub fn timezone(&self) -> Option<chrono_tz::Tz> {
+        self.timezone
+    }
+
+    #[must_use]
+    pub fn time_reasons(&self) -> &[TimeReminderReason] {
+        &self.time_reasons
+    }
+
+    #[must_use]
+    pub fn todo_progress_key(&self) -> Option<[u8; 32]> {
+        self.todo_progress_key
+    }
+
+    #[must_use]
+    pub fn todo_reason(&self) -> Option<TodoReminderReason> {
+        self.todo_reason
     }
 
     /// The UTC instant at which this generation was produced.
@@ -1153,6 +1247,11 @@ mod tests {
         for modules in invalid_memberships {
             let value = serde_json::json!({
                 "generated_at": status_timestamp(),
+                "compaction_generation": 0,
+                "timezone": "UTC",
+                "time_reasons": ["first_request"],
+                "todo_reason": null,
+                "todo_progress_key": null,
                 "modules": modules,
             });
             assert!(
@@ -1163,7 +1262,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_status_metadata_keeps_the_existing_wire_shape() {
+    fn agent_status_metadata_records_time_evidence() {
         let metadata = AgentStatusGenerationMetadata::new(
             status_timestamp(),
             [AgentStatusModuleId::Time, AgentStatusModuleId::Background],
@@ -1173,6 +1272,11 @@ mod tests {
             serde_json::to_value(metadata).expect("serialize metadata"),
             serde_json::json!({
                 "generated_at": status_timestamp(),
+                "compaction_generation": 0,
+                "timezone": "UTC",
+                "time_reasons": ["first_request"],
+                "todo_reason": null,
+                "todo_progress_key": null,
                 "modules": ["time", "background"],
             })
         );

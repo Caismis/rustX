@@ -862,6 +862,55 @@ async fn inbound_during_backoff_is_not_inserted_into_frozen_retry() {
 }
 
 #[tokio::test]
+async fn proactive_compaction_refreshes_time_once_before_transient_retry() {
+    let model = fake_model(vec![
+        vec![
+            FakeStep::Emit(ModelEvent::Started),
+            FakeStep::Emit(transient_failure("temporary", Some(0))),
+        ],
+        vec![
+            FakeStep::Emit(ModelEvent::Started),
+            FakeStep::Emit(completed()),
+        ],
+    ]);
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let tool_runtime = common::tool_runtime(CONVERSATION);
+    let publication = common::RecordingPublicationObserver::default();
+    let history = (0..5)
+        .map(|index| user(&format!("seed-{index}"), "history"))
+        .collect();
+    let mut request = continuation_request("attempt-post-compaction-time", history, &model);
+    request.model = support::attempt_model_with_window(model.clone(), "fake-model", 10_000_000, 1);
+    let execution = make_execution(
+        request,
+        ToolRegistry::new(),
+        &cancellation,
+        compacting_runtime(vec![FakeSummaryStep::Return("summary".to_owned())]),
+        &tool_runtime,
+    )
+    .await;
+    let audit = finish_execution(execution, &tool_runtime, &publication).await;
+    assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    let metadata = requests[0]
+        .messages
+        .iter()
+        .filter_map(|message| message.as_canonical()?.agent_status_metadata())
+        .collect::<Vec<_>>();
+    assert_eq!(metadata.len(), 1);
+    assert_eq!(metadata[0].compaction_generation(), 1);
+    assert_eq!(
+        metadata[0].time_reasons(),
+        &[rustx_types::context::status::TimeReminderReason::AfterCompaction]
+    );
+    let snapshots = audit.snapshot_history();
+    assert_eq!(snapshots[0].contributions, snapshots[1].contributions);
+    assert_eq!(snapshots[1].request_context_ids.len(), 0);
+}
+
+#[tokio::test]
 async fn transient_retry_does_not_regenerate_status_or_contributors() {
     let model = fake_model(vec![
         vec![

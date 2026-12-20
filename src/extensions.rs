@@ -31,19 +31,17 @@ impl NativeContextComposition {
                 .filter(|c| c.todo().is_some())
                 .and_then(|_| runtime.todos())
                 .cloned();
-            assembly.register_native(
-                crate::runtime::identity::NativeContextContributor::AgentStatus,
-                Arc::new(crate::context::status::StatusContextContributor {
+            assembly.register_status(Arc::new(
+                crate::context::status::StatusContextContributor {
                     engine: std::sync::Mutex::new(engine),
                     background: Arc::new(move || background.active_snapshot()),
                     todo: Arc::new(move || {
                         todos
                             .as_ref()
-                            .map(|todos| todos.committed().status_presentation())
+                            .map(crate::tools::todo::ConversationTodoList::status_presentation)
                     }),
-                    reminders: Arc::new(ContributionReminderReader(runtime.durable_store())),
-                }),
-            )?;
+                },
+            ))?;
         }
         #[cfg(test)]
         let lifecycle = runtime
@@ -64,24 +62,6 @@ impl NativeContextComposition {
                     })
             })?;
         Ok(lifecycle)
-    }
-}
-
-struct ContributionReminderReader(Arc<dyn crate::durable::RequestStore>);
-
-impl crate::durable::ContributionEmissionLookup for ContributionReminderReader {
-    fn latest_contribution_emission(
-        &self,
-        producer: &crate::runtime::identity::ContextContributorIdentity,
-        key: &str,
-    ) -> Result<
-        Option<crate::durable::ContributionEmissionRecord>,
-        crate::durable::ConversationStoreError,
-    > {
-        self.0.latest_contribution_emission(producer, key)
-    }
-    fn current_logical_step_progress(&self) -> Result<u64, crate::durable::ConversationStoreError> {
-        self.0.current_logical_step_progress()
     }
 }
 

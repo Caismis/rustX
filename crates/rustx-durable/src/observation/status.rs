@@ -73,6 +73,7 @@ pub struct AgentStatusView {
 pub enum RuntimeClientStatusSection {
     /// The typed Time payload.
     Temporal {
+        reasons: Vec<rustx_types::context::status::TimeReminderReason>,
         /// The runtime clock value sampled at composition time.
         current_time: DateTime<Utc>,
         /// The Time status timezone, when configured.
@@ -91,6 +92,7 @@ pub enum RuntimeClientStatusSection {
     CodeMode { changes: Vec<CodeModeChange> },
     /// The bounded conversation-owned Todo reminder.
     Todo {
+        reason: rustx_types::context::status::TodoReminderReason,
         /// The first committed in-progress task, when any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         current: Option<TodoTask>,
@@ -210,9 +212,11 @@ pub fn prepared_status(
         .map(|section| match &section.data {
             AgentStatusSectionData::Temporal {
                 current_time,
+                reasons,
                 timezone,
             } => RuntimeClientStatusSection::Temporal {
                 current_time: *current_time,
+                reasons: reasons.clone(),
                 timezone: *timezone,
             },
             AgentStatusSectionData::BackgroundExecution {
@@ -235,7 +239,11 @@ pub fn prepared_status(
             AgentStatusSectionData::CodeMode { changes } => RuntimeClientStatusSection::CodeMode {
                 changes: changes.clone(),
             },
-            AgentStatusSectionData::Todo { presentation } => RuntimeClientStatusSection::Todo {
+            AgentStatusSectionData::Todo {
+                presentation,
+                reason,
+            } => RuntimeClientStatusSection::Todo {
+                reason: *reason,
                 current: presentation.current.clone(),
                 tasks: presentation.tasks.clone(),
                 active_count: presentation.active_count,

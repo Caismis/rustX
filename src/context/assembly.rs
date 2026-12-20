@@ -376,6 +376,20 @@ impl AcceptedContext {
             })
             .sum::<usize>();
         if bytes > MAX_CONTEXT_TEXT_BYTES {
+            if native == NativeContextContributor::AgentStatus {
+                if self.omissions.len() < MAX_CONTRIBUTION_OMISSIONS {
+                    self.omissions.push(ContributionOmission {
+                        source: entry.identity,
+                        reason: ContributionOmissionReason::BudgetExceeded {
+                            phase: entry.phase,
+                            sequence: entry.sequence,
+                        },
+                    });
+                } else {
+                    self.omission_overflow += 1;
+                }
+                return Ok(());
+            }
             return Err(ContextAssemblyError::InvalidProposal(
                 "mandatory context exceeds the total contribution budget".to_owned(),
             ));
@@ -570,6 +584,7 @@ struct RegisteredExtension {
 /// The rustX-owned Context Assembly registry and validator.
 #[derive(Clone)]
 pub struct ContextAssembly {
+    status: Option<Arc<super::status::StatusContextContributor>>,
     extensions: Vec<RegisteredExtension>,
 }
 
@@ -582,6 +597,7 @@ impl Default for ContextAssembly {
 impl core::fmt::Debug for ContextAssembly {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ContextAssembly")
+            .field("status", &self.status.is_some())
             .field(
                 "extensions",
                 &self
@@ -601,6 +617,7 @@ impl ContextAssembly {
         let identity = NativeContextContributor::RuntimeToolObservation;
         let generation = native_generation(identity);
         Self {
+            status: None,
             extensions: vec![RegisteredExtension {
                 identity: generation.identity.clone(),
                 generation,
@@ -649,6 +666,75 @@ impl ContextAssembly {
             contributor,
         });
         Ok(identity)
+    }
+
+    pub(crate) fn register_status(
+        &mut self,
+        status: Arc<super::status::StatusContextContributor>,
+    ) -> Result<(), ContextAssemblyError> {
+        self.register_native(NativeContextContributor::AgentStatus, status.clone())?;
+        self.status = Some(status);
+        Ok(())
+    }
+
+    pub(crate) fn time_expired(
+        &self,
+        conversation: &crate::conversation::ConversationState,
+        staged: &[MessageBlock],
+        accepted: Option<&AcceptedContext>,
+    ) -> bool {
+        let owner = ContextContributorIdentity::Native(NativeContextContributor::AgentStatus);
+        if accepted.is_some_and(|context| {
+            context.omission_overflow > 0
+                || context
+                    .omissions
+                    .iter()
+                    .any(|omission| omission.source == owner)
+        }) {
+            return false;
+        }
+        self.status.as_ref().is_some_and(|status| {
+            status.time_expired(&conversation.freeze_active_surface(), staged)
+        })
+    }
+
+    pub(crate) fn refresh_compacted_status(
+        &self,
+        context: &mut AcceptedContext,
+        conversation: &crate::conversation::ConversationState,
+    ) -> Result<(), ContextAssemblyError> {
+        let Some(status) = &self.status else {
+            return Ok(());
+        };
+        let native = NativeContextContributor::AgentStatus;
+        let owner = ContextContributorIdentity::Native(native);
+        context
+            .omissions
+            .retain(|omission| omission.source != owner);
+        context.user_messages.retain(|entry| {
+            entry.producer != owner
+                || entry
+                    .message_id
+                    .as_ref()
+                    .is_some_and(|id| conversation.ledger().contains(id))
+        });
+        if !context
+            .user_messages
+            .iter()
+            .any(|entry| entry.producer == owner)
+        {
+            context
+                .generation
+                .contributors
+                .retain(|item| item.identity != owner);
+        }
+        if let Some(proposal) =
+            status.after_compaction(&context.opportunities, conversation.freeze_active_surface())?
+        {
+            let entry = contribution_entry(&owner, proposal, ContributionPhase::RequestTime, 0)?;
+            context.append_native_entry(entry, native)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn register_native(
@@ -1354,6 +1440,44 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<ContextProposal>, ContextAssemblyError>> {
             Box::pin(async { self.0.clone() })
         }
+    }
+
+    #[tokio::test]
+    async fn omitted_time_cannot_displace_mandatory_context_after_compaction() {
+        let mut assembly = ContextAssembly::new();
+        assembly
+            .register_status(Arc::new(crate::context::status::StatusContextContributor {
+                engine: std::sync::Mutex::new(crate::context::AgentStatusEngine::default()),
+                background: Arc::new(Vec::new),
+                todo: Arc::new(|| None),
+            }))
+            .unwrap();
+        let required = "x".repeat(MAX_CONTEXT_TEXT_BYTES);
+        let message = user_message(&required);
+        assembly
+            .register_extension(
+                "required",
+                None,
+                Arc::new(move |_: &ContributorInputSnapshot| {
+                    Ok(vec![ContextProposal::UserMessage(message.clone())])
+                }),
+            )
+            .unwrap();
+        let mut accepted = assembly
+            .assemble(&input(), &NativeContextInput::default(), &[])
+            .await
+            .unwrap();
+        let conversation = crate::conversation::ConversationState::new();
+        assembly
+            .refresh_compacted_status(&mut accepted, &conversation)
+            .unwrap();
+        assert_eq!(texts(&accepted), [required.as_str()]);
+        assert_eq!(accepted.omissions.len(), 1);
+        assert_eq!(
+            accepted.omissions[0].source,
+            ContextContributorIdentity::Native(NativeContextContributor::AgentStatus)
+        );
+        assert!(!assembly.time_expired(&conversation, &[], Some(&accepted)));
     }
 
     #[tokio::test]

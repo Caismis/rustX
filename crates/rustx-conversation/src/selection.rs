@@ -7,7 +7,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
 
-use rustx_types::message::types::{AgentStatusModuleId, MessageBlock};
+use rustx_types::message::types::{AgentStatusModuleId, AssistantContentBlock, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
 
 /// A persistent ordered selection of immutable canonical bodies.
@@ -16,10 +16,75 @@ pub struct CanonicalSelection {
     records: imbl::Vector<CanonicalRecord>,
     positions: imbl::HashMap<MessageId, (usize, usize)>,
     non_status: usize,
+    todo: TodoProgress,
     latest_status: [Option<(MessageId, DateTime<Utc>)>; 4],
 }
 
+/// Rebuilt from the same committed messages on resume and lineage cuts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TodoProgress {
+    publication: Option<[u8; 32]>,
+    /// Substantive assistant messages since a change or admitted reminder.
+    pub messages: usize,
+    /// Generation of the latest reminder for the current list.
+    pub reminded: Option<u64>,
+    pub fresh_result: bool,
+}
+
+impl TodoProgress {
+    #[must_use]
+    pub fn has_publication(&self) -> bool {
+        self.publication.is_some()
+    }
+
+    fn observe(&mut self, body: &MessageBlock) {
+        if matches!(body, MessageBlock::Assistant(_)) {
+            self.fresh_result = false;
+        }
+        match body {
+            MessageBlock::Assistant(message)
+                if !message.aborted
+                    && message.content.iter().any(|block| match block {
+                        AssistantContentBlock::Text(text) => !text.text.trim().is_empty(),
+                        AssistantContentBlock::Refusal(refusal) => !refusal.text.trim().is_empty(),
+                        AssistantContentBlock::ToolCall(_) | AssistantContentBlock::Image(_) => {
+                            true
+                        }
+                        AssistantContentBlock::Reasoning(_) => false,
+                    }) =>
+            {
+                self.messages += 1;
+            }
+            MessageBlock::Tool(tool) => {
+                for effect in &tool.result.todo_effects {
+                    self.fresh_result = true;
+                    let key = effect.snapshot.progress_key();
+                    if self.publication != Some(key) {
+                        self.publication = Some(key);
+                        self.messages = 0;
+                        self.reminded = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(metadata) = body.agent_status_metadata()
+            && metadata.contains(AgentStatusModuleId::Todo)
+        {
+            self.messages = 0;
+            self.publication = metadata.todo_progress_key();
+            self.fresh_result = false;
+            self.reminded = Some(metadata.compaction_generation());
+        }
+    }
+}
+
 impl CanonicalSelection {
+    #[must_use]
+    pub fn todo_progress(&self) -> &TodoProgress {
+        &self.todo
+    }
+
     /// Number of selected canonical messages.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -78,6 +143,7 @@ impl CanonicalSelection {
         self.records.push_back(message);
     }
     fn index(&mut self, body: &MessageBlock) {
+        self.todo.observe(body);
         let id = body.id().clone();
         assert!(
             !self.positions.contains_key(&id),

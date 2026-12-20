@@ -5212,8 +5212,8 @@ message role, history shape, or timestamps:
   (`InitialTurnTrigger::FreshInbound(fresh)` vs `Continuation`), never an
   `Option` used to select status behavior. A FreshInbound turn offers the
   optional Agent Status opportunity; launch configuration can disable the
-  configurable Time and Background modules, while the closed Todo policy
-  remains enabled and emits only for committed actionable work.
+  configurable Time and Background modules. Every admitted primary request
+  can receive Time and Todo even when both opportunity markers are absent.
 - One logical primary step owns exactly one finite
   `ContributionOpportunities`. Its independent `fresh_inbound` and
   `post_tool_batch` members may coexist; they are not enum alternatives. A
@@ -5240,8 +5240,8 @@ message role, history shape, or timestamps:
   canonical `UserSource::Runtime` /
   `InboundKind::Context(ContextKind::AgentStatus(metadata))`
   `UserMessageBlock`. The canonical metadata carries the one UTC generation
-  instant and typed admitted module membership (`Time`, `Background`, and/or
-  `Todo`);
+  instant, projection activation, admitted modules, effective Time zone and
+  typed reminder reasons. On restart
   it is the durable source of truth for later Surface scans, including after
   restart/resume. `AgentStatusGenerationMetadata` is validated canonical truth:
   construction and deserialization reject empty, duplicate, unknown, or
@@ -5251,17 +5251,10 @@ message role, history shape, or timestamps:
   adapters never inject it. Equal rendered bytes at different admitted steps
   remain distinct facts with distinct MessageIds. If no module contributes,
   there is no empty wrapper/message and no structured status observation.
-- Every composed Agent Status has exactly one deterministic presentation
-  anchor, and once observable in conversation history its placement never
-  changes or disappears because a later attempt starts. Placement is published
-  by the runtime, never inferred by a client: each eligible opportunity
-  carries the durable identity it was established against. A composition with
-  a `FreshInbound` opportunity is anchored to that opportunity's
-  `target_message_id`; one without is anchored to the `PostToolBatch`
-  opportunity's `transcript_anchor`. A composition eligible through both is
-  anchored by the message identity alone, so it can never be presented twice.
-  Clients never parse the model-facing rendered body to recover section
-  structure, and no layout instruction crosses the projection boundary.
+- Status observations carry the placement evidence available at preparation.
+  Fresh inbound supplies a message identity and takes precedence over the
+  settled tool batch anchor when both apply. Continuations can have neither
+  marker. Their status remains inspectable in the recorded model request.
 - A `PostToolBatch` Agent Status is anchored to the durable transcript
   frontier of the canonical `ToolResult` batch that caused the composition,
   and later unrelated durable transcript activity cannot move that anchor. The
@@ -5298,11 +5291,10 @@ message role, history shape, or timestamps:
   directory only by the whole edits admitted in that request. Both views
   survive ordinary resume. A replacement atomically resets both, and a branch
   starts independently. Discovery and execution use live admitted grants.
-- Time contributes when no visible typed Time membership exists, or when the
-  latest visible Time generation is at least 30 minutes old. The threshold is
-  inclusive. It renders only the configured IANA timezone (or deterministic
-  UTC) and the frozen instant as `YYYY-MM-DD HH:mm:SS`; it does not parse
-  rendered text or use delivery-opportunity-specific timestamps.
+- Time evaluates every admitted primary request. A missing visible Time,
+  a new projection activation, a changed local date or IANA timezone, or
+  at least 30 elapsed minutes makes it due. One section records all matching
+  reasons and renders the sampled instant in the configured zone (default UTC).
 - Background captures one immutable snapshot from the authoritative
   `ConversationBackgroundRegistry`, never from historical status text. It
   contributes only when active work exists and either no visible typed
@@ -5311,37 +5303,20 @@ message role, history shape, or timestamps:
   Agent Status messages do not advance that distance, and an empty active set
   produces no Background generation. The heuristic is code-owned, not TOML
   configuration.
-- Surface visibility, authoritative domain state, and durable emission history
-  are distinct inputs. Compaction may retire a visible Time or Background
-  generation, making that module eligible immediately on the next existing
-  primary step; it never resets Todo suppression. Todo reads only the
-  conversation-owned committed `ConversationTodoList` snapshot and performs
-  one bounded lookup of its durable latest-emission head. Suppression is not
-  inferred from active Surface membership or rendered status text.
-- Todo's concrete policy is intentionally small: any committed snapshot with
-  at least one non-terminal `Pending` or `InProgress` task is actionable;
-  blocked active tasks remain relevant and are marked/count as blocked. An
-  empty, completed-only, or deleted-only snapshot contributes nothing. The
-  first `InProgress` task is shown as `current`, remaining active tasks retain
-  creation order, at most six active tasks are shown in total, each subject and
-  active-form is bounded to 256 UTF-8 bytes, and complete-snapshot active,
-  blocked, completed, deleted, and omitted counts are included. The stable
-  semantic key is `active_actionable`; the fingerprint is a SHA-256 of that
-  bounded structured presentation. The latest durable head for
-  `(module=Todo, key=active_actionable)` suppresses an identical fingerprint
-  while fewer than four later newly committed first requests of logical
-  primary model steps have followed the reminder's durable origin; the
-  identical fingerprint is eligible again at exactly four later starts. A
-  changed fingerprint bypasses that duplicate window at the next eligible
-  opportunity. The progress coordinate is the store-owned
-  `logical_step_sequence`, not a Surface revision: one successful
-  `retry_number == 0` model-turn-start transaction advances it once, while
-  request-scoped context, Agent Status (including Time and Background),
-  RuntimeToolObservation, compaction, provider-overflow retries, cancellation,
-  and failed transactions do not add units. The sequence survives restart and
-  compaction. There is no wall-clock polling or generic cooldown framework;
-  cooldown expiry only changes eligibility for a step that already exists.
-  FreshInbound and PostToolBatch use this same policy.
+- A new context window restores the committed nonempty Todo list. The first
+  in-progress task takes priority, followed by pending work in list order.
+  The presentation includes totals and at most six tasks of 256 UTF-8 bytes
+  each. Its fingerprint and the `active_actionable` emission key identify the
+  receipt. The canonical selection separately compares the full list so an
+  edit outside the rendered prefix counts as progress.
+- Unfinished work becomes due after eight substantive assistant messages
+  since a meaningful change or committed reminder. A tool-call message counts
+  once. Aborted, blank and reasoning-only messages, tool results, streaming
+  fragments, retries and status records contribute zero. An unchanged write
+  preserves progress. Clearing the list resets it.
+- A completed list prompts for cleanup after the visible result, then at
+  intervals of sixteen substantive assistant messages. Only an explicit write
+  changes the list. Reminders never enqueue work or extend an attempt.
 - Each interested module captures authoritative runtime state once into a
   finite immutable snapshot, then evaluates only that snapshot plus immutable
   configuration. Capture, evaluation, and payload-validation failures are

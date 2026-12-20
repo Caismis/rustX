@@ -494,7 +494,11 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert!(r1_wire.contains("Current time:"));
     assert_eq!(mixed_compaction_summaries(&requests[0].messages), 0);
 
-    assert_eq!(requests[2].messages.len(), 3, "[sum1, in2, permission]");
+    assert_eq!(
+        requests[2].messages.len(),
+        4,
+        "[sum1, in2, st2, permission]"
+    );
     assert_eq!(mixed_compaction_summaries(&requests[2].messages), 1);
     let r2_wire = request_wire(&requests[2].messages);
     assert!(r2_wire.contains("SUMMARY-ONE covers filler one"));
@@ -503,7 +507,7 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         "the retired filler never appears in a rebuilt request"
     );
     assert!(r2_wire.contains("turn two"));
-    assert!(!r2_wire.contains("Current time:"));
+    assert!(r2_wire.contains("Current time:"));
 
     assert_eq!(
         requests[4].messages.len(),
@@ -562,19 +566,28 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     .await;
     assert_eq!(
         ledger.len(),
-        11,
-        "3 inbounds + 2 status facts + 3 permission reminders + 3 assistants; summaries belong to checkpoints"
+        12,
+        "three turns each contain inbound, status, permissions and an answer"
     );
-    for index in [0, 4, 7] {
+    for index in [0, 4, 8] {
         assert!(matches!(&ledger[index], MessageBlock::User(u) if u.kind == InboundKind::Message));
     }
-    for index in [1, 8] {
+    for (generation, index) in [1, 5, 9].into_iter().enumerate() {
         assert!(is_agent_status(&ledger[index]));
+        let metadata = ledger[index].agent_status_metadata().unwrap();
+        assert_eq!(metadata.compaction_generation(), generation as u64);
+        if generation > 0 {
+            assert!(
+                metadata
+                    .time_reasons()
+                    .contains(&rustx_types::context::status::TimeReminderReason::AfterCompaction)
+            );
+        }
     }
-    for index in [2, 5, 9] {
+    for index in [2, 6, 10] {
         assert!(is_permission_reminder(&ledger[index]));
     }
-    for index in [3, 6, 10] {
+    for index in [3, 7, 11] {
         assert!(matches!(&ledger[index], MessageBlock::Assistant(_)));
     }
     assert_eq!(
@@ -634,16 +647,12 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
         2
     );
 
-    assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 3);
-    assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 3);
-    assert_eq!(
-        status_seam.capture_count(AgentStatusModuleId::Background),
-        3
-    );
-    assert_eq!(
-        status_seam.evaluate_count(AgentStatusModuleId::Background),
-        3
-    );
+    let preparations =
+        snapshots.len() + usize::try_from(snapshot.context.compaction_count).unwrap();
+    for module in [AgentStatusModuleId::Time, AgentStatusModuleId::Background] {
+        assert_eq!(status_seam.capture_count(module), preparations);
+        assert_eq!(status_seam.evaluate_count(module), preparations);
+    }
 
     let view = fixture.runtime.model_view();
     assert_eq!(
@@ -976,8 +985,8 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
         .expect("snapshot");
     assert_eq!(snapshot.context.compaction_count, 2);
 
-    assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 3);
-    assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 3);
+    assert_eq!(status_seam.capture_count(AgentStatusModuleId::Time), 4);
+    assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 4);
     assert_eq!(
         status_seam.capture_count(AgentStatusModuleId::Background),
         3
@@ -1098,17 +1107,18 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     .await;
     assert_eq!(
         ledger.len(),
-        10,
-        "three inbounds, one status, three permission reminders, and three outputs"
+        11,
+        "three inbounds, two status records, three permission reminders, and three outputs"
     );
     for index in [0, 4, 7] {
         assert!(matches!(&ledger[index], MessageBlock::User(u) if u.kind == InboundKind::Message));
     }
     assert!(is_agent_status(&ledger[1]));
-    for index in [2, 5, 8] {
+    assert!(is_agent_status(&ledger[8]));
+    for index in [2, 5, 9] {
         assert!(is_permission_reminder(&ledger[index]));
     }
-    for index in [3, 6, 9] {
+    for index in [3, 6, 10] {
         assert!(matches!(&ledger[index], MessageBlock::Assistant(_)));
     }
     let checkpoint = host.checkpoint().expect("bounded checkpoint");

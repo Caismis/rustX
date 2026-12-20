@@ -1,7 +1,9 @@
 #![allow(clippy::similar_names)]
 
 use super::super::{common, support};
-use support::context_runtime as runtime;
+fn runtime(model: &std::sync::Arc<FakeModel>) -> rustx::context::ContextRuntime {
+    support::context_runtime_with_status(model, Some(rustx::context::AgentStatusEngine::default()))
+}
 use support::request;
 
 use std::sync::Arc;
@@ -1109,11 +1111,13 @@ fn agent_status_background_section_rendering() {
         },
     ];
     let status = AgentStatus {
+        compaction_generation: 0,
         generated_at: utc("2026-08-09T12:00:00Z"),
         sections: vec![
             AgentStatusSection {
                 id: AgentStatusSectionId::new("temporal"),
                 data: AgentStatusSectionData::Temporal {
+                    reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
                     current_time: utc("2026-08-09T12:00:00Z"),
                     timezone: None,
                 },
@@ -1394,8 +1398,8 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
                     if matches!(
                         &user.kind,
                         rustx::message::types::InboundKind::Context(
-                            rustx::message::types::ContextKind::AgentStatus(_)
-                        )
+                            rustx::message::types::ContextKind::AgentStatus(metadata)
+                        ) if metadata.contains(rustx::context::AgentStatusModuleId::Background)
                     )
             )
         }));
@@ -1409,8 +1413,8 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
                 if matches!(
                     &user.kind,
                     rustx::message::types::InboundKind::Context(
-                        rustx::message::types::ContextKind::AgentStatus(_)
-                    )
+                        rustx::message::types::ContextKind::AgentStatus(metadata)
+                    ) if metadata.contains(rustx::context::AgentStatusModuleId::Background)
                 ) =>
             {
                 user.content.first().and_then(|content| match content {
@@ -1437,10 +1441,15 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
         "the terminal task is excluded"
     );
     assert!(
-        status.find("Current time:").expect("Time section")
-            < status.find("Background jobs:").expect("Background section"),
-        "semantic module order is Time then Background"
+        !status.contains("Current time:"),
+        "the initial Time is still visible"
     );
+    let initial = requests[0]
+        .messages
+        .iter()
+        .find_map(|message| message.as_canonical()?.agent_status_metadata())
+        .unwrap();
+    assert!(initial.contains(rustx::context::AgentStatusModuleId::Time));
     assert!(
         terminal_inbound
             .messages
@@ -1457,7 +1466,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreground_tool_continuation_has_no_agent_status() {
+async fn foreground_tool_continuation_reuses_initial_time() {
     let dir = tempfile::tempdir().expect("temp dir");
     let workspace_root = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace_root).expect("workspace");
@@ -1500,21 +1509,21 @@ async fn foreground_tool_continuation_has_no_agent_status() {
     .expect("run terminates");
     let requests = model.requests();
     assert_eq!(requests.len(), 2);
-    assert!(
-        !requests[1].messages.iter().any(|message| {
-            matches!(
-                message.as_canonical(),
-                Some(MessageBlock::User(user))
-                if matches!(
-                    &user.kind,
-                    rustx::message::types::InboundKind::Context(
-                        rustx::message::types::ContextKind::AgentStatus(_)
-                    )
-                )
-            )
-        }),
-        "foreground tool-result continuation carries no Agent Status"
-    );
+    let status_ids = requests
+        .iter()
+        .map(|request| {
+            request
+                .messages
+                .iter()
+                .filter_map(|message| {
+                    let block = message.as_canonical()?;
+                    block.is_agent_status().then(|| block.id().clone())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(status_ids[0].len(), 1);
+    assert_eq!(status_ids[0], status_ids[1]);
 }
 
 #[test]
@@ -1537,11 +1546,13 @@ fn background_status_accounting() {
     )
     .expect("engine");
     let rendered = render_agent_status(&AgentStatus {
+        compaction_generation: 0,
         generated_at: utc("2026-08-09T12:00:00Z"),
         sections: vec![
             AgentStatusSection {
                 id: AgentStatusSectionId::new("temporal"),
                 data: AgentStatusSectionData::Temporal {
+                    reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
                     current_time: utc("2026-08-09T12:00:00Z"),
                     timezone: None,
                 },

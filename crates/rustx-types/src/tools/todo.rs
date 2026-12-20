@@ -97,6 +97,19 @@ impl core::fmt::Display for TodoSnapshotError {
 impl std::error::Error for TodoSnapshotError {}
 
 impl TodoSnapshot {
+    /// Includes tasks outside the bounded status presentation.
+    #[must_use]
+    pub fn progress_key(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for task in &self.todos {
+            digest.update([task.status as u8]);
+            digest.update((task.content.len() as u64).to_le_bytes());
+            digest.update(task.content.as_bytes());
+        }
+        digest.finalize().into()
+    }
+
     #[must_use]
     pub fn empty() -> Self {
         Self::default()
@@ -162,6 +175,7 @@ impl TodoSnapshot {
             .collect();
         let active_count = self.counts.pending + self.counts.in_progress;
         TodoStatusPresentation {
+            progress_key: self.progress_key(),
             current: current.map(|index| bounded_task(&self.todos[index])),
             omitted_count: active_count
                 .saturating_sub(tasks.len() + usize::from(current.is_some())),
@@ -191,6 +205,7 @@ fn bounded_task(task: &TodoTask) -> TodoTask {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TodoStatusPresentation {
+    pub progress_key: [u8; 32],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<TodoTask>,
     pub tasks: Vec<TodoTask>,

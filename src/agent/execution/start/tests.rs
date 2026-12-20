@@ -101,6 +101,58 @@ fn idempotent_start_receipt_does_not_republish_live_facts() {
 }
 
 #[tokio::test]
+async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity() {
+    let adapter = Arc::new(ScriptedAdapter::new(Vec::new()));
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let tool_runtime = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
+    let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
+        .await
+        .into_lease();
+    let mut execution = AgentExecution::new(
+        request(&adapter),
+        lease,
+        &cancellation,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(&adapter),
+        &tool_runtime,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .expect("execution construction");
+
+    let mailbox = tool_runtime.mailbox();
+    execution.turn = 1;
+    let message = inbound_message("steering", "original", UserSource::Human);
+    let sequence = mailbox.enqueue(message).unwrap();
+    execution.stage_step(mailbox.select_steering_batch().unwrap().unwrap());
+    execution.pending_post_tool_batch =
+        Some(crate::agent::execution::tools::PendingPostToolBatch {
+            opportunity: crate::context::PostToolBatchOpportunity {},
+            transcript_anchor: None,
+        });
+    let Ok(prepared) = execution.prepare_model_turn(0).await else {
+        panic!("prepare selected steering input");
+    };
+    mailbox
+        .edit_pending(
+            &crate::durable::PendingInboundRef {
+                sequence,
+                revision: 0,
+            },
+            "updated",
+            None,
+        )
+        .unwrap();
+    let mut ordinal = 0;
+    assert!(matches!(
+        execution.start_actual_model_request(prepared, &mut ordinal),
+        Ok(None)
+    ));
+    assert_eq!(ordinal, 0);
+    assert_eq!(request_snapshot_history(execution.store.as_ref()).len(), 0);
+    assert!(execution.pending_post_tool_batch.is_some());
+}
+
+#[tokio::test]
 async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
     use crate::context::ProviderObservedInput;
     use crate::scripted_suites::support::model::scripted_continuation;
@@ -1018,7 +1070,11 @@ fn assert_context_observation_order(
             .unwrap();
         assert_eq!(
             witness.canonical_ledger_position,
-            Some(position),
+            Some(if sequence == start_sequence {
+                store.load_canonical().unwrap().len() as u64
+            } else {
+                position
+            }),
             "Trace cannot publish {} before its frozen Context is installed",
             witness.event_kind
         );
@@ -1096,4 +1152,82 @@ async fn issue383_native_start_transaction_failure_rolls_back_receipts() {
             Some(RuntimeEvent::AttemptFailed { .. })
         ));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn midnight_before_start_reassembles_time_without_consuming_a_request() {
+    struct Clock(std::sync::atomic::AtomicBool);
+    impl crate::context::AgentStatusClock for Clock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                "2026-12-21T00:01:00Z"
+            } else {
+                "2026-12-20T23:59:00Z"
+            }
+            .parse()
+            .unwrap()
+        }
+    }
+    let adapter = Arc::new(ScriptedAdapter::new(vec![vec![ModelEvent::Completed {
+        finish_reason: ModelFinishReason::Stop,
+        usage: None,
+    }]]));
+    let clock = Arc::new(Clock(std::sync::atomic::AtomicBool::new(false)));
+    let request = request(&adapter);
+    let runtime = ContextRuntime::for_attempt(
+        Arc::new(crate::context::DefaultTokenEstimator),
+        Some(crate::context::AgentStatusEngine::new(
+            crate::context::AgentStatusConfig::default(),
+            clock.clone(),
+        )),
+        &request.model,
+        crate::model::ModelTimeoutPolicy::default(),
+        crate::scripted_suites::support::default_monotonic_clock(),
+    )
+    .unwrap();
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
+    let mut pre_start = pre_start.expect("pre-start phase installed");
+
+    let controller = tokio::spawn(async move {
+        pre_start.await_park(1).await;
+        clock.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        pre_start.release();
+    });
+    let tool_runtime = tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
+    let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
+        .await
+        .into_lease();
+    let mut execution = AgentExecution::new(
+        request,
+        lease,
+        &cancellation,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime,
+        &tool_runtime,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .expect("conversation identity matches the tool runtime");
+    execution.install_start_boundary_pause(pause);
+    let result = execution.run().await;
+    controller.await.expect("clock controller");
+    let store = tool_runtime.durable_store();
+    let snapshots = request_snapshot_history(store.as_ref());
+    assert_eq!(snapshots.len(), 1);
+    let status = result
+        .messages()
+        .into_iter()
+        .find(MessageBlock::is_agent_status)
+        .unwrap();
+    let MessageBlock::User(user) = status else {
+        panic!()
+    };
+    let [UserContentBlock::Text(text)] = &user.content[..] else {
+        panic!()
+    };
+    assert!(
+        text.text.contains("2026-12-21"),
+        "committed stale status: {}",
+        text.text
+    );
 }

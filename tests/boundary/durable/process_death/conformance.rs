@@ -252,12 +252,13 @@ fn committed_todo_suppression_survives_process_death() {
     let mut process = lab.spawn_nth(
         child::TODO_STATUS_TURN,
         Some("after:commit_model_turn_start"),
-        2,
+        10,
     );
     process.wait_reached("after:commit_model_turn_start");
     process.sigkill();
 
     let durable = lab.durable();
+    assert_eq!(model_request_start_count(&durable), 10);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
     let head_before = durable
@@ -290,6 +291,7 @@ fn committed_todo_suppression_survives_process_death() {
     resumed.sigkill();
 
     let durable = lab.durable();
+    assert_eq!(model_request_start_count(&durable), 11);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
     let head_after = durable
@@ -318,12 +320,13 @@ fn uncommitted_todo_emission_does_not_survive_process_death() {
     let mut process = lab.spawn_nth(
         child::TODO_STATUS_TURN,
         Some("before:commit_model_turn_start"),
-        2,
+        10,
     );
     process.wait_reached("before:commit_model_turn_start");
     process.sigkill();
 
     let durable = lab.durable();
+    assert_eq!(model_request_start_count(&durable), 9);
     assert_eq!(todo_status_count(&durable), 0);
     assert_eq!(todo_emission_count(&durable), 0);
     assert!(
@@ -344,11 +347,16 @@ fn uncommitted_todo_emission_does_not_survive_process_death() {
     recovered.wait_note("idle");
     recovered.sigkill();
 
+    let durable = lab.durable();
+    assert_eq!(model_request_start_count(&durable), 9);
+    assert_eq!(todo_emission_count(&durable), 0);
+
     let mut resumed = lab.spawn(child::COLD_RESUME, None);
     resumed.resume_until("settled");
     resumed.sigkill();
 
     let durable = lab.durable();
+    assert_eq!(model_request_start_count(&durable), 10);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
     assert!(
@@ -362,7 +370,7 @@ fn uncommitted_todo_emission_does_not_survive_process_death() {
             )
             .expect("Todo suppression head lookup")
             .is_some(),
-        "the later committed FreshInbound reminder establishes suppression"
+        "the next admitted request commits the outstanding reminder"
     );
 }
 

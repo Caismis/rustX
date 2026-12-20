@@ -3,6 +3,7 @@
 use super::super::{common, support};
 use rustx::durable::{JournalStore, RequestStore};
 
+use rustx_types::context::status::{TimeReminderReason, TodoReminderReason};
 use std::sync::{Arc, Mutex};
 
 use chrono::TimeZone;
@@ -32,15 +33,15 @@ use support::fake::{
     tool_call_events,
 };
 
-#[derive(Debug, Clone, Copy)]
-struct FixedStatusClock;
+struct ToolLoopClock(Arc<FakeModel>);
 
-impl AgentStatusClock for FixedStatusClock {
+impl AgentStatusClock for ToolLoopClock {
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
         chrono::Utc
             .with_ymd_and_hms(2026, 8, 27, 12, 0, 0)
             .single()
             .expect("fixed status timestamp")
+            + chrono::Duration::minutes(if self.0.requests().is_empty() { 0 } else { 30 })
     }
 }
 
@@ -208,6 +209,9 @@ fn logical_step_progress_script() -> Vec<Vec<FakeStep>> {
         scripted("progress-noop-3", "tool-progress-noop", "progress-noop"),
         scripted("progress-noop-4", "tool-progress-noop", "progress-noop"),
         scripted("progress-noop-5", "tool-progress-noop", "progress-noop"),
+        scripted("progress-noop-6", "tool-progress-noop", "progress-noop"),
+        scripted("progress-noop-7", "tool-progress-noop", "progress-noop"),
+        scripted("progress-noop-8", "tool-progress-noop", "progress-noop"),
     ];
     let mut script = vec![tool_turn(std::slice::from_ref(&todo))];
     script.extend(
@@ -225,7 +229,7 @@ fn context_runtime(model: &Arc<FakeModel>) -> ContextRuntime {
         Arc::new(DefaultTokenEstimator),
         Some(AgentStatusEngine::new(
             AgentStatusConfig::default(),
-            Arc::new(FixedStatusClock),
+            Arc::new(ToolLoopClock(model.clone())),
         )),
         &snapshot,
         rustx::model::ModelTimeoutPolicy::default(),
@@ -326,15 +330,23 @@ async fn one_settled_tool_batch_creates_one_post_tool_opportunity() {
     let observations = recorder.observations();
     assert_eq!(
         observations.len(),
-        1,
+        2,
         "one primary step owns one status generation"
     );
-    assert!(observations[0].opportunities.fresh_inbound.is_none());
-    assert!(observations[0].opportunities.post_tool_batch.is_some());
+    assert_eq!(
+        observations[0].status.generation_metadata().time_reasons(),
+        &[TimeReminderReason::FirstRequest]
+    );
+    assert_eq!(
+        observations[1].status.generation_metadata().time_reasons(),
+        &[TimeReminderReason::Refresh]
+    );
+    assert!(observations[1].opportunities.fresh_inbound.is_none());
+    assert!(observations[1].opportunities.post_tool_batch.is_some());
 
     let statuses = status_messages(&result);
-    assert_eq!(statuses.len(), 1);
-    assert_eq!(statuses[0].id, observations[0].status_message_id);
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(statuses[1].id, observations[1].status_message_id);
     let tool_index = result
         .messages()
         .iter()
@@ -343,7 +355,7 @@ async fn one_settled_tool_batch_creates_one_post_tool_opportunity() {
     let status_index = result
         .messages()
         .iter()
-        .position(|message| message.id() == &observations[0].status_message_id)
+        .position(|message| message.id() == &observations[1].status_message_id)
         .expect("canonical Agent Status");
     assert!(
         tool_index < status_index,
@@ -357,8 +369,8 @@ async fn one_settled_tool_batch_creates_one_post_tool_opportunity() {
             .iter()
             .filter(|event| matches!(event.event, RuntimeEvent::ContextContributionEmitted { .. }))
             .count(),
-        1,
-        "the Todo status has one suppression fact"
+        0,
+        "the visible Todo result needs no reminder"
     );
 
     let durable_start_facts = store
@@ -395,7 +407,6 @@ async fn one_settled_tool_batch_creates_one_post_tool_opportunity() {
         [
             RuntimeEvent::ModelRequestStarted { .. },
             RuntimeEvent::ModelRequestStarted { .. },
-            RuntimeEvent::ContextContributionEmitted { .. },
         ]
     ));
 }
@@ -465,14 +476,14 @@ async fn sibling_completion_order_cannot_split_post_tool_opportunity() {
     let observations = recorder.observations();
     assert_eq!(
         observations.len(),
-        1,
+        2,
         "the complete sibling batch is one opportunity"
     );
-    assert!(observations[0].opportunities.post_tool_batch.is_some());
+    assert!(observations[1].opportunities.post_tool_batch.is_some());
     let status_index = result
         .messages()
         .iter()
-        .position(|message| message.id() == &observations[0].status_message_id)
+        .position(|message| message.id() == &observations[1].status_message_id)
         .expect("canonical Agent Status");
     let tool_indices = result
         .messages()
@@ -524,11 +535,11 @@ async fn fresh_inbound_and_post_tool_batch_are_one_combined_set() {
     let observations = recorder.observations();
     assert_eq!(
         observations.len(),
-        1,
+        2,
         "simultaneous opportunities compose once"
     );
     assert_eq!(
-        observations[0]
+        observations[1]
             .opportunities
             .fresh_inbound
             .as_ref()
@@ -536,30 +547,44 @@ async fn fresh_inbound_and_post_tool_batch_are_one_combined_set() {
             .target_message_id,
         MessageId::new("fresh-inbound")
     );
-    assert!(observations[0].opportunities.post_tool_batch.is_some());
-    assert_eq!(status_messages(&result).len(), 1);
+    assert!(observations[1].opportunities.post_tool_batch.is_some());
+    assert_eq!(status_messages(&result).len(), 2);
     assert!(result.messages().iter().any(|message| {
         matches!(message, MessageBlock::User(user) if user.id == MessageId::new("fresh-inbound"))
     }));
 }
 
 #[tokio::test]
-async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
+async fn completed_todo_cleanup_waits_for_the_next_natural_opportunity() {
     let call = ScriptedCall {
         id: "call-todo",
         tool_id: TODO_TOOL_ID,
         name: "todo_write",
         arguments: serde_json::json!({
-            "todos": [{"content": "Write the parser", "status": "pending"}]
+            "todos": [{"content": "Write the parser", "status": "completed"}]
         }),
     };
-    let model = fake_model(tool_turn_then_stop(std::slice::from_ref(&call)));
+    let model = fake_model(vec![
+        tool_turn(std::slice::from_ref(&call)),
+        tool_turn(&[ScriptedCall {
+            id: "repeat-completion",
+            ..call
+        }]),
+        tool_turn(&[scripted("cleanup-noop", "tool-noop", "noop")]),
+        stop_turn(),
+    ]);
     let fixture = common::native_fixture();
+    let mut tools = fixture.ordinary_registry.clone();
+    FakeTool::new(
+        common::tool_policies("noop", "tool-noop", ToolExecutionPolicy::ForegroundOnly),
+        success_result("noop"),
+    )
+    .register(&mut tools);
     let (result, recorder) = run_attempt(
         "conv_161360a8-58d1-7c90-8acb-24a22e5d6832",
         "attempt-todo-status",
         model.clone(),
-        fixture.ordinary_registry.clone(),
+        tools,
         vec![MessageBlock::User(inbound("bootstrap", "plan the work"))],
         InitialTurnTrigger::Continuation,
         &fixture.runtime,
@@ -567,7 +592,7 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
     .await;
 
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
-    assert_eq!(model.requests().len(), 2);
+    assert_eq!(model.requests().len(), 4);
     assert_eq!(
         fixture
             .runtime
@@ -578,21 +603,15 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
         1
     );
     let observations = recorder.observations();
-    assert_eq!(observations.len(), 1);
-    assert!(observations[0].opportunities.post_tool_batch.is_some());
-    let todo = observations[0]
-        .status
-        .sections
-        .iter()
-        .find_map(|section| match &section.data {
-            rustx::context::AgentStatusSectionData::Todo { presentation } => Some(presentation),
-            _ => None,
-        })
-        .expect("committed Todo status section");
-    assert_eq!(todo.active_count, 1);
-    assert_eq!(todo.tasks.len(), 1);
-    assert_eq!(todo.tasks[0].content, "Write the parser");
-
+    assert_eq!(observations.len(), 3);
+    assert_eq!(
+        observations[1].status.generation_metadata().todo_reason(),
+        None
+    );
+    assert_eq!(
+        observations[2].status.generation_metadata().todo_reason(),
+        Some(TodoReminderReason::Cleanup)
+    );
     let head = fixture
         .store
         .latest_contribution_emission(
@@ -601,29 +620,17 @@ async fn committed_todo_state_emits_one_bounded_post_tool_reminder() {
             ),
             TODO_STATUS_EMISSION_KEY,
         )
-        .expect("latest Todo emission lookup")
-        .expect("Todo emission committed with model start");
-    assert_eq!(head.canonical_message_id, observations[0].status_message_id);
-    assert_eq!(
-        head.producer,
-        crate::runtime::identity::ContextContributorIdentity::Native(
-            crate::runtime::identity::NativeContextContributor::AgentStatus
-        )
-    );
-    assert_eq!(head.key, TODO_STATUS_EMISSION_KEY);
-    assert_ne!(head.fingerprint, "");
-    assert_eq!(
-        common::read_event_history(fixture.store.as_ref(), &result.attempt_id)
-            .iter()
-            .filter(|event| matches!(event, RuntimeEvent::ContextContributionEmitted { .. }))
-            .count(),
-        1,
-        "one Todo emission fact settles with the one status message"
+        .expect("Todo head")
+        .expect("cleanup emitted");
+    assert_eq!(head.logical_step_origin, 4);
+    assert_eq!(head.canonical_message_id, observations[2].status_message_id);
+    assert!(
+        matches!(&status_messages(&result)[2].content[..], [UserContentBlock::Text(text)] if text.text.contains("Clear the list or revise it"))
     );
 }
 
 #[tokio::test]
-async fn todo_cooldown_uses_later_primary_starts_and_repeats_at_four() {
+async fn todo_reminder_follows_eight_committed_tool_call_messages() {
     let model = fake_model(logical_step_progress_script());
     let fixture = common::native_fixture();
     let noop = FakeTool::new(
@@ -651,28 +658,24 @@ async fn todo_cooldown_uses_later_primary_starts_and_repeats_at_four() {
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(
         model.requests().len(),
-        7,
+        10,
         "the cooldown threshold never creates an extra model request"
     );
     let observations = recorder.observations();
+    assert_eq!(observations.len(), 3);
+    assert_eq!(status_messages(&result).len(), 3);
+    let reminder = &observations[2];
     assert_eq!(
-        observations
-            .iter()
-            .filter(
-                |observation| observation.status.sections.iter().any(|section| matches!(
-                    &section.data,
-                    rustx::context::AgentStatusSectionData::Todo { .. }
-                ))
-            )
-            .count(),
-        2,
-        "the first and threshold-boundary opportunities are the only Todo generations"
+        reminder.status.generation_metadata().todo_reason(),
+        Some(TodoReminderReason::Stale)
     );
-    assert_eq!(
-        status_messages(&result).len(),
-        2,
-        "one canonical status message per accepted Todo generation"
-    );
+    let rustx::context::AgentStatusSectionData::Todo { presentation, .. } =
+        &reminder.status.sections[0].data
+    else {
+        panic!("expected Todo section");
+    };
+    assert_eq!(presentation.active_count, 1);
+    assert_eq!(presentation.tasks[0].content, "Keep the plan visible");
 
     let emission_origins = fixture
         .store
@@ -693,8 +696,8 @@ async fn todo_cooldown_uses_later_primary_starts_and_repeats_at_four() {
         .collect::<Vec<_>>();
     assert_eq!(
         emission_origins,
-        vec![2, 7],
-        "the first origin is after request 2; the repeat is after four later starts"
+        vec![10],
+        "one reminder after eight later assistant messages"
     );
     let head = fixture
         .store
@@ -706,12 +709,13 @@ async fn todo_cooldown_uses_later_primary_starts_and_repeats_at_four() {
         )
         .expect("latest Todo head")
         .expect("threshold-boundary Todo emission");
-    assert_eq!(head.logical_step_origin, 7);
+    assert_eq!(head.logical_step_origin, 10);
+    assert_eq!(head.canonical_message_id, reminder.status_message_id);
     assert_eq!(
         fixture
             .store
             .current_logical_step_progress()
             .expect("Todo progress"),
-        7
+        10
     );
 }

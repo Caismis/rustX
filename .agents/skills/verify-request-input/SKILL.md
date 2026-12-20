@@ -7,6 +7,12 @@ description: Verify summary previews, fragment coverage, installation and frozen
 
 A Trace entry belongs to the primary request that committed its start. Its complete logical input must reconstruct the visible header and every ordered occurrence in that request's frozen Snapshot. The contract ends at the local start boundary. Provider continuation, remote receipt and consumption have separate evidence.
 
+## Passive Agent Status
+
+[AgentStatus.tla](model/AgentStatus.tla) explores one natural admission at a time, cancellation and readmission, up to two compactions, one committed logical start and a frozen retry. Clearing Todo, changing the clock or replacing the window can invalidate a prepared snapshot. Only commit advances the emission head. A pair of flags represents the sections in one group. The check covers first and recent time, elapsed time, date and zone changes, visible Todo suppression, restoration and both sides of the 8 and 16 message thresholds.
+
+[AgentStatus.lean](model/AgentStatus.lean) counts arbitrary lists of committed events, including one credit per assistant tool-call message. Equal nonempty lists preserve history. Changes and clearing reset it. The proofs cover the first cleanup opportunity, subsequent cadence and the 30-minute boundary for arbitrary clock values. The checks assume accurate visibility, content equality and event classification. They do not verify rendering, clock conversion, storage atomicity or eventual admission.
+
 ## Mailbox adoption
 
 [Mailbox.tla](model/Mailbox.tla) checks admission in `src/runtime/conversation_runtime/admission.rs` and durable ownership in `crates/rustx-durable/src/sqlite/inbox.rs`. Two queued humans, one passive input, one direct input and one required result can race closing, promotion, Stop and resumption. Claim freezes a batch. Restart discards a claim and retains the durable lanes and committed request IDs. Commit transfers ownership atomically. Retry of a frozen request stutters here and is checked separately in RequestInput.

@@ -56,9 +56,9 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     chatFlowFixture(server, current);
     current.statuses = [
       { attempt_id: 'flow-attempt', turn: 1, status_message_id: 'spacing-inbound-status', opportunities: { fresh_inbound: { target_message_id: 'flow-user' } },
-        sections: [{ type: 'temporal', current_time: '2026-11-03T06:43:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation' },
+        sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:43:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation' },
       { attempt_id: 'flow-attempt', turn: 1, status_message_id: 'spacing-tool-status', opportunities: { post_tool_batch: { transcript_anchor: '2' } },
-        sections: [{ type: 'temporal', current_time: '2026-11-03T06:44:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation after tools' },
+        sections: [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-11-03T06:44:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation after tools' },
     ];
     return;
   }

@@ -88,16 +88,9 @@ pub fn strip_code_mode(
     if !metadata.contains(AgentStatusModuleId::CodeMode) {
         return true;
     }
-    let Ok(retained) = AgentStatusGenerationMetadata::new(
-        metadata.generated_at(),
-        metadata
-            .modules()
-            .iter()
-            .copied()
-            .filter(|module| *module != AgentStatusModuleId::CodeMode),
-    ) else {
+    if metadata.modules().len() == 1 {
         return false;
-    };
+    }
     let [UserContentBlock::Text(block)] = content else {
         return false;
     };
@@ -108,8 +101,28 @@ pub fn strip_code_mode(
         return false;
     };
     block.text = format!("{prefix}\n</system-reminder>");
-    *metadata = retained;
+    metadata.remove_code_mode();
     true
+}
+
+/// Independent triggers combined in one Time section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeReminderReason {
+    FirstRequest,
+    AfterCompaction,
+    DateChanged,
+    TimezoneChanged,
+    Refresh,
+}
+
+/// Why the current Todo list was presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoReminderReason {
+    Restore,
+    Stale,
+    Cleanup,
 }
 
 /// The structured data of one accepted Agent Status section.
@@ -121,6 +134,7 @@ pub enum AgentStatusSectionData {
         current_time: DateTime<Utc>,
         /// The configured IANA timezone, when known.
         timezone: Option<Tz>,
+        reasons: Vec<TimeReminderReason>,
     },
     /// The Background module's typed presentation payload.
     BackgroundExecution {
@@ -133,6 +147,7 @@ pub enum AgentStatusSectionData {
     Todo {
         /// The bounded semantic Todo presentation.
         presentation: TodoStatusPresentation,
+        reason: TodoReminderReason,
     },
     /// Only edits admitted within the global status budget.
     CodeMode { changes: Vec<CodeModeChange> },
@@ -186,6 +201,7 @@ pub struct AgentStatusSection {
 pub struct AgentStatus {
     /// The one Agent Status clock instant used for this generation.
     pub generated_at: DateTime<Utc>,
+    pub compaction_generation: u64,
     /// Sections in rustX semantic source order.
     pub sections: Vec<AgentStatusSection>,
 }
@@ -222,18 +238,39 @@ impl AgentStatus {
     }
 
     pub fn checked_generation_metadata(&self) -> Result<AgentStatusGenerationMetadata, String> {
+        let mut timezone = None;
+        let mut time_reasons = Vec::new();
+        let mut todo_reason = None;
+        let mut todo_progress_key = None;
         let modules =
             self.sections
                 .iter()
                 .map(|section| match (section.id.as_str(), &section.data) {
-                    (AgentStatusSectionId::TEMPORAL, AgentStatusSectionData::Temporal { .. }) => {
+                    (
+                        AgentStatusSectionId::TEMPORAL,
+                        AgentStatusSectionData::Temporal {
+                            current_time,
+                            timezone: zone,
+                            reasons,
+                        },
+                    ) if *current_time == self.generated_at => {
+                        timezone = Some(effective_status_timezone(*zone));
+                        time_reasons.clone_from(reasons);
                         Ok(AgentStatusModuleId::Time)
                     }
                     (
                         AgentStatusSectionId::BACKGROUND_EXECUTION,
                         AgentStatusSectionData::BackgroundExecution { .. },
                     ) => Ok(AgentStatusModuleId::Background),
-                    (AgentStatusSectionId::TODO, AgentStatusSectionData::Todo { .. }) => {
+                    (
+                        AgentStatusSectionId::TODO,
+                        AgentStatusSectionData::Todo {
+                            reason,
+                            presentation,
+                        },
+                    ) => {
+                        todo_progress_key = Some(presentation.progress_key);
+                        todo_reason = Some(*reason);
                         Ok(AgentStatusModuleId::Todo)
                     }
                     (
@@ -243,8 +280,16 @@ impl AgentStatus {
                     _ => Err("unknown or inconsistent typed status section".to_owned()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-        AgentStatusGenerationMetadata::new(self.generated_at, modules)
-            .map_err(|error| error.to_string())
+        AgentStatusGenerationMetadata::from_sections(
+            self.generated_at,
+            modules,
+            self.compaction_generation,
+            timezone,
+            time_reasons,
+            todo_reason,
+            todo_progress_key,
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -303,6 +348,7 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
             AgentStatusSectionData::Temporal {
                 current_time,
                 timezone,
+                ..
             } => {
                 lines.push(format!(
                     "Timezone: {}",
@@ -351,12 +397,16 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                 lines.push(CODE_MODE_HEADING.to_owned());
                 lines.extend(changes.iter().map(ToString::to_string));
             }
-            AgentStatusSectionData::Todo { presentation } => {
-                if presentation.active_count == 0 {
-                    continue;
-                }
+            AgentStatusSectionData::Todo { presentation, .. } => {
                 if !lines.is_empty() {
                     lines.push(String::new());
+                }
+                if presentation.active_count == 0 {
+                    lines.push(format!(
+                        "Todo: {} completed, none remaining. Clear the list or revise it if work remains.",
+                        presentation.completed_count
+                    ));
+                    continue;
                 }
                 lines.push(format!(
                     "Todo: {} active ({} completed)",
@@ -412,5 +462,52 @@ pub const fn effective_status_timezone(timezone: Option<Tz>) -> Tz {
     match timezone {
         Some(zone) => zone,
         None => chrono_tz::UTC,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::content::TextBlock;
+
+    #[test]
+    fn replacement_history_preserves_typed_reminder_evidence() {
+        let mut metadata = AgentStatusGenerationMetadata::from_sections(
+            DateTime::from_timestamp(1_754_000_000, 0).unwrap(),
+            vec![
+                AgentStatusModuleId::Time,
+                AgentStatusModuleId::Todo,
+                AgentStatusModuleId::CodeMode,
+            ],
+            2,
+            Some(chrono_tz::Asia::Tokyo),
+            vec![
+                TimeReminderReason::AfterCompaction,
+                TimeReminderReason::Refresh,
+            ],
+            Some(TodoReminderReason::Cleanup),
+            Some([9; 32]),
+        )
+        .unwrap();
+        let mut content = [UserContentBlock::Text(TextBlock {
+            text: "<system-reminder>\nTime and Todo\n\nCode Mode\n- Added script tool read\n</system-reminder>".to_owned(),
+        })];
+        assert!(strip_code_mode(&mut content, &mut metadata));
+        let restored: AgentStatusGenerationMetadata =
+            serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+        assert_eq!(
+            restored.modules(),
+            &[AgentStatusModuleId::Time, AgentStatusModuleId::Todo]
+        );
+        assert_eq!(restored.compaction_generation(), 2);
+        assert_eq!(restored.timezone(), Some(chrono_tz::Asia::Tokyo));
+        assert_eq!(
+            restored.time_reasons(),
+            &[
+                TimeReminderReason::AfterCompaction,
+                TimeReminderReason::Refresh
+            ]
+        );
+        assert_eq!(restored.todo_reason(), Some(TodoReminderReason::Cleanup));
     }
 }

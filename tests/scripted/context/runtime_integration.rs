@@ -365,6 +365,21 @@ fn runtime_with(
     ContextRuntime::with_scripted_summarizer(
         engine(window, reserve, keep_recent, estimator),
         Arc::new(summarizer),
+        None,
+        CompactionBudgets::new(1, 1, 1_000_000),
+    )
+}
+
+fn runtime_with_status(
+    window: u64,
+    reserve: u64,
+    keep_recent: u64,
+    estimator: Arc<dyn TokenEstimator>,
+    summarizer: FakeContextSummarizer,
+) -> ContextRuntime {
+    ContextRuntime::with_scripted_summarizer(
+        engine(window, reserve, keep_recent, estimator),
+        Arc::new(summarizer),
         Some(rustx::context::AgentStatusEngine::new(
             rustx::context::AgentStatusConfig::default(),
             Arc::new(FixedClock(fixed_time())),
@@ -380,14 +395,12 @@ fn runtime_with_assembly(
     estimator: Arc<dyn TokenEstimator>,
     summarizer: FakeContextSummarizer,
     assembly: ContextAssembly,
+    status: Option<rustx::context::AgentStatusEngine>,
 ) -> ContextRuntime {
     ContextRuntime::with_scripted_summarizer_and_assembly(
         engine(window, reserve, keep_recent, estimator),
         Arc::new(summarizer),
-        Some(rustx::context::AgentStatusEngine::new(
-            rustx::context::AgentStatusConfig::default(),
-            Arc::new(FixedClock(fixed_time())),
-        )),
+        status,
         assembly,
         CompactionBudgets::new(1, 1, 1_000_000),
     )
@@ -762,7 +775,7 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
     let runtime = ContextRuntime::with_scripted_summarizer_and_assembly(
         engine(310, 0, 100, weighted(100, 10, 0)),
         summarizer.clone(),
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         assembly,
         CompactionBudgets::new(1, 1, 1_000_000),
     );
@@ -1471,7 +1484,7 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
     let summarizer =
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]);
     let estimator = Arc::new(ScriptedEstimator::new(100, 10, 0).with_override("msg-user-1", 120));
-    let runtime = runtime_with_assembly(310, 0, 5, estimator, summarizer, assembly);
+    let runtime = runtime_with_assembly(310, 0, 5, estimator, summarizer, assembly, None);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let capability = common::capability_lease(tools, &tool_runtime).await;
     let (pause, pre_start, _) = StartBoundaryPause::install(true, false);
@@ -1600,6 +1613,7 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
         weighted(100, 10, 0),
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]),
         assembly,
+        None,
     );
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -1792,6 +1806,10 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
         weighted(100, 10, 0),
         FakeContextSummarizer::new(vec![FakeSummaryStep::Return("summary-1".to_owned())]),
         assembly,
+        Some(rustx::context::AgentStatusEngine::new(
+            rustx::context::AgentStatusConfig::default(),
+            Arc::new(FixedClock(fixed_time())),
+        )),
     );
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -2448,6 +2466,7 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
                 weighted(100, 10, 0),
                 summarizer.clone(),
                 assembly,
+                None,
             ),
             &tool_runtime,
             rustx::agent::AttemptLifecycle::inert(),
@@ -2519,7 +2538,7 @@ async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
             Arc::new(ScriptedEstimator::new(10, 10, 0).with_override("msg-user-1", 150)),
         ),
         summarizer.clone(),
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         CompactionBudgets::new(1, 1, 9),
     );
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -2590,7 +2609,7 @@ async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
     let runtime = ContextRuntime::with_scripted_summarizer(
         engine(500, 0, 5, weighted(100, 10, 0)),
         summarizer.clone(),
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         CompactionBudgets::new(1, 1, 1_000_000),
     );
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
@@ -3370,7 +3389,7 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
     let snapshot = support::attempt_model_with_window(model.clone(), "fake-model", 100_000, 1_024);
     let runtime = ContextRuntime::for_attempt(
         weighted(100, 10, 0),
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         &snapshot,
         rustx::model::ModelTimeoutPolicy::default(),
         support::default_monotonic_clock(),
@@ -3423,7 +3442,7 @@ async fn m4_projection_contains_drained_batch_before_request() {
     let model = parked_two_turn_model(parked.clone());
     let tools = tool_registry_with_alpha();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
-    let runtime = runtime_with(
+    let runtime = runtime_with_status(
         10_000,
         0,
         0,
@@ -3470,10 +3489,10 @@ async fn m4_projection_contains_drained_batch_before_request() {
         ids,
         vec![
             "msg-u0".to_owned(),
+            "rustx-context-attempt-1-turn-1-1".to_owned(),
             assistant_message_id(1).to_string(),
             "msg-inbound-a".to_owned(),
             "msg-inbound-b".to_owned(),
-            "rustx-context-attempt-1-turn-2-4".to_owned(),
             assistant_message_id(2).to_string(),
         ]
     );
@@ -3489,10 +3508,10 @@ async fn m4_projection_contains_drained_batch_before_request() {
         request_ids,
         vec![
             "msg-u0".to_owned(),
+            "rustx-context-attempt-1-turn-1-1".to_owned(),
             assistant_message_id(1).to_string(),
             "msg-inbound-a".to_owned(),
             "msg-inbound-b".to_owned(),
-            "rustx-context-attempt-1-turn-2-4".to_owned(),
         ],
         "the projection was built after the batch drain, never before"
     );
@@ -3506,7 +3525,7 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
     let tools = tool_registry_with_alpha();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let summarizer = FakeContextSummarizer::new(vec![FakeSummaryStep::Return("S".to_owned())]);
-    let runtime = runtime_with(410, 0, 0, weighted(100, 10, 0), summarizer);
+    let runtime = runtime_with_status(410, 0, 0, weighted(100, 10, 0), summarizer);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let mailbox = tool_runtime.mailbox().clone();
     let controller = controller_enqueue_a_and_b(&model, &mailbox, release);
@@ -3549,11 +3568,12 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         ids,
         vec![
             "msg-u0".to_owned(),
+            "rustx-context-attempt-1-turn-1-1".to_owned(),
             assistant_message_id(1).to_string(),
             "msg-inbound-a".to_owned(),
             "msg-inbound-b".to_owned(),
-            "rustx-context-attempt-1-turn-2-4".to_owned(),
             "rustx-context-attempt-1-turn-2-5".to_owned(),
+            "rustx-context-attempt-1-turn-2-6".to_owned(),
             assistant_message_id(2).to_string(),
         ],
         "the ledger preserves the drained inbound messages without a Summary message"
@@ -3571,8 +3591,8 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
         vec![
             "msg-inbound-a".to_owned(),
             "msg-inbound-b".to_owned(),
-            "rustx-context-attempt-1-turn-2-4".to_owned(),
             "rustx-context-attempt-1-turn-2-5".to_owned(),
+            "rustx-context-attempt-1-turn-2-6".to_owned(),
         ],
         "the continuation request uses the compacted projection with the \
          unobserved fresh inbound preserved literally"
