@@ -130,6 +130,7 @@ fn kind(message: &MessageBlock) -> (&'static str, &'static str, usize) {
             let kind = match &value.kind {
                 InboundKind::Message
                 | InboundKind::Inject
+                | InboundKind::Actionable
                 | InboundKind::RequiredResult
                 | InboundKind::QueuedMessage => "message",
                 InboundKind::GoalContinuation(_) => "goal_continuation",
@@ -1184,6 +1185,7 @@ pub fn pending_page(
                 sequence: item.sequence.get(),
                 revision: item.revision,
                 message: index::pending_message_header(connection, conversation, item.message)?,
+                delivery: item.delivery,
                 input_id: crate::observation::app_server_input_id(item.correlation.as_deref()),
             })
         })

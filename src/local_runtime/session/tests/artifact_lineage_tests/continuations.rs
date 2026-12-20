@@ -2,7 +2,7 @@ use super::*;
 use crate::local_runtime::session::{LineageSide, deletion::SessionDeleteResult};
 use crate::runtime::identity::{AgentId, SubagentId};
 use crate::tools::{capture, types::ManagedOutputContinuation};
-use rustx_types::runtime::subagent::{ChildReport, ChildReportSource, ReportArchive, SubagentName};
+use rustx_types::runtime::subagent::{ChildReport, ChildReportSource, ReportArchive};
 use std::io::{Read, Write};
 
 fn nested_copy(
@@ -95,14 +95,6 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
             let child = SubagentId::for_conversation(parent.conversation_id(), 1);
             let agent = AgentId::new(format!("agent-{id}"));
             let now = Utc::now();
-            let notice = crate::durable::subagent_facts::terminal_notice(
-                &rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
-                source.conversation_id(),
-                &child,
-                &SubagentName::parse("explore").unwrap(),
-                Some(&report),
-                now,
-            );
             let (draft, event) = crate::durable::subagent_facts::terminal_publication(
                 source.conversation_id(),
                 &child,
@@ -115,9 +107,7 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
                 true,
                 now,
             );
-            let (_, accepted, _) = parent
-                .accept_subagent_terminal(Some(notice), draft, event)
-                .unwrap();
+            let (accepted, _) = parent.accept_subagent_terminal(draft, event).unwrap();
             parent
                 .adopt_pending_batch(accepted.sequence, Some(AttemptId::new("adopt")))
                 .unwrap();

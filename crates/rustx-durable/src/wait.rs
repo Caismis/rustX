@@ -50,13 +50,19 @@ pub struct ObservationWait {
     pub result: Option<Box<ToolExecutionResult>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ObservationClaim {
+    Job,
+    Agent(SubagentId),
     Message(u64),
     HumanInput(u64),
 }
 
 pub trait NativeWaitStore {
+    fn pending_agent_report(
+        &self,
+        activation: &SubagentId,
+    ) -> Result<Option<String>, ConversationStoreError>;
     fn published_job(
         &self,
         job: rustx_types::runtime::identity::JobId,
@@ -83,12 +89,11 @@ pub trait NativeWaitStore {
         timeout: std::time::Duration,
     ) -> Result<ObservationWait, ConversationStoreError>;
     fn observation_claims(&self) -> Result<ObservationClaims, ConversationStoreError>;
-    /// False means another wait already claimed this wake. The caller keeps
-    /// observing, without modifying or adopting the queued message.
+    /// Keep observing on `None`. Another wait or request already consumed the input.
     fn settle_observation(
         &self,
         owner: &WaitOwner,
         result: &ToolExecutionResult,
         claim: Option<ObservationClaim>,
-    ) -> Result<bool, ConversationStoreError>;
+    ) -> Result<Option<crate::PendingMutationOutcome>, ConversationStoreError>;
 }

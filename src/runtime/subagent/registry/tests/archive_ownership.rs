@@ -624,11 +624,11 @@ async fn assert_report_delivery(
     let archive = report.archive.as_ref().unwrap();
     let id = &archive.artifact_id;
     let pending = parent.select_pending_batch().unwrap().unwrap();
-    assert_eq!(pending.items.len(), 2);
-    let notice = &pending.items[0].message;
-    assert_eq!(notice.source, UserSource::Runtime);
-    let [UserContentBlock::Text(text)] = &notice.content[..] else {
-        panic!("missing report notice")
+    assert_eq!(pending.items.len(), 1);
+    let preview = &pending.items[0].message;
+    let [UserContentBlock::Text(prefix), UserContentBlock::Text(text)] = &preview.content[..]
+    else {
+        panic!("missing report preview or archive guidance")
     };
     assert!(text.text.contains(&report.source.sha256));
     assert!(!text.text.contains(id.as_str()));
@@ -677,13 +677,10 @@ async fn assert_report_delivery(
     assert!(pages.len() > 1);
     assert_eq!(pages.join("\n"), answer);
     execution.settle().await;
-    let preview = &pending.items[1].message;
     assert!(
         matches!(&preview.source, UserSource::Agent { agent_id } if agent_id == child_agent_id)
     );
-    assert!(
-        matches!(&preview.content[..], [UserContentBlock::Text(text)] if text.text == answer[..REPORT_INLINE_BYTES - 1])
-    );
+    assert_eq!(prefix.text, answer[..REPORT_INLINE_BYTES - 1]);
 }
 
 #[tokio::test]

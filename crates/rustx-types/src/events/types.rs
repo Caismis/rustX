@@ -697,6 +697,8 @@ pub enum RuntimeEvent {
     /// The fact opens the `background:{execution_id}` durable lifecycle;
     /// [`RuntimeEvent::BackgroundTerminalPublished`] closes it exactly once.
     BackgroundExecutionCommitted {
+        /// Completion intent frozen at the ownership transfer.
+        intent: crate::tools::background::JobIntent,
         /// The detached execution identity allocated by the registry.
         execution_id: ToolExecutionId,
         /// The model-facing Session-wide Job handle allocated by the durable

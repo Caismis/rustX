@@ -174,6 +174,7 @@ pub struct InboundAcceptance {
 /// One accepted-but-not-yet-adopted durable pending item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingInboundItem {
+    pub delivery: Option<rustx_types::message::types::ProducerDelivery>,
     /// Monotonic compare-and-set content revision.
     pub revision: u64,
     /// The durable inbound sequence.
@@ -430,24 +431,9 @@ fn commit_background_ownership_through(
 
 fn accept_subagent_terminal_through(
     store: &(impl ConversationStore + ?Sized),
-    notice: Option<InboundDraft>,
     draft: InboundDraft,
     event: RuntimeEventEnvelope,
-) -> Result<
-    (
-        Option<AcceptedInbound>,
-        AcceptedInbound,
-        RuntimeEventEnvelope,
-    ),
-    ConversationStoreError,
-> {
-    let success = matches!(
-        &event.event,
-        rustx_types::events::types::RuntimeEvent::SubagentTerminalPublished {
-            state: rustx_types::events::types::SubagentTerminalState::Succeeded,
-            ..
-        }
-    );
+) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
     if !matches!(
         event.event,
         rustx_types::events::types::RuntimeEvent::SubagentTerminalPublished { .. }
@@ -456,21 +442,7 @@ fn accept_subagent_terminal_through(
             "the subagent terminal transition requires a subagent terminal fact".to_owned(),
         ));
     }
-    if success != notice.is_some() {
-        return Err(ConversationStoreError::InvalidReference(
-            "exactly a successful subagent terminal carries the runtime-authored terminal notice"
-                .to_owned(),
-        ));
-    }
-    if let Some(notice) = &notice
-        && (notice.source != rustx_types::message::types::UserSource::Runtime
-            || notice.kind != rustx_types::message::types::InboundKind::Message)
-    {
-        return Err(ConversationStoreError::InvalidReference(
-            "a subagent terminal notice is runtime-authored only".to_owned(),
-        ));
-    }
-    store.accept_subagent_terminal(notice, draft, event)
+    store.accept_subagent_terminal(draft, event)
 }
 
 fn commit_agent_activation_admission_through(
@@ -699,37 +671,12 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
 
-    /// Atomically accepts one subagent terminal publication — the one
-    /// durable authority for every normal `SubagentTerminalPublished` fact
-    /// (Issue #192): on success, the runtime-authored terminal notice
-    /// (the parent-model correlation projection naming the exact typed
-    /// execution handle), ordered first; then the terminal report; then
-    /// the dependent terminal fact — one transaction.
-    ///
-    /// Exactly a successful terminal carries the notice. The notice must be
-    /// `UserSource::Runtime`-authored with `InboundKind::Message`: it
-    /// states runtime-observed facts and must never be attributed to the
-    /// child. The event references the report's accepted `MessageId`, so
-    /// the terminal result remains the last item of the publication. The
-    /// payload must be a
-    /// [`RuntimeEvent::SubagentTerminalPublished`];
-    /// every other event is rejected, and the store enforces the complete
-    /// legal state — canonical identities and correlations, ownership-
-    /// authorized provenance, and notice/workspace consistency — before
-    /// accepting anything.
+    /// Commits the correlated terminal report and its ownership-validated fact atomically.
     fn accept_subagent_terminal(
         &self,
-        notice: Option<InboundDraft>,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
-    ) -> Result<
-        (
-            Option<AcceptedInbound>,
-            AcceptedInbound,
-            RuntimeEventEnvelope,
-        ),
-        ConversationStoreError,
-    >;
+    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
 
     /// Commits the durable background-ownership fact of one detached
     /// execution (Issue #12, M9a).
@@ -809,6 +756,10 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         text: &str,
         submission_key: Option<&str>,
     ) -> Result<PendingMutationOutcome, ConversationStoreError>;
+    fn consume_job(
+        &self,
+        job: rustx_types::runtime::identity::JobId,
+    ) -> Result<PendingMutationOutcome, ConversationStoreError>;
     /// Removes exactly one pending occurrence without cancelling execution.
     fn remove_pending(
         &self,
@@ -862,18 +813,10 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
 
     fn accept_subagent_terminal(
         &self,
-        notice: Option<InboundDraft>,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
-    ) -> Result<
-        (
-            Option<AcceptedInbound>,
-            AcceptedInbound,
-            RuntimeEventEnvelope,
-        ),
-        ConversationStoreError,
-    > {
-        InboxStore::accept_subagent_terminal(self, notice, draft, event)
+    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
+        InboxStore::accept_subagent_terminal(self, draft, event)
     }
 
     fn commit_background_ownership(
@@ -939,6 +882,12 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
         submission_key: Option<&str>,
     ) -> Result<PendingMutationOutcome, ConversationStoreError> {
         InboxStore::edit_pending_correlated(self, expected, text, submission_key)
+    }
+    fn consume_job(
+        &self,
+        job: rustx_types::runtime::identity::JobId,
+    ) -> Result<PendingMutationOutcome, ConversationStoreError> {
+        InboxStore::consume_job(self, job)
     }
     fn remove_pending(
         &self,
@@ -1072,18 +1021,10 @@ impl ConversationInboundCapability for StoreInboundCapability {
 
     fn accept_subagent_terminal(
         &self,
-        notice: Option<InboundDraft>,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
-    ) -> Result<
-        (
-            Option<AcceptedInbound>,
-            AcceptedInbound,
-            RuntimeEventEnvelope,
-        ),
-        ConversationStoreError,
-    > {
-        accept_subagent_terminal_through(self.store.as_ref(), notice, draft, event)
+    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
+        accept_subagent_terminal_through(self.store.as_ref(), draft, event)
     }
 
     fn commit_background_ownership(
@@ -1150,6 +1091,12 @@ impl ConversationInboundCapability for StoreInboundCapability {
     ) -> Result<PendingMutationOutcome, ConversationStoreError> {
         self.store
             .edit_pending_correlated(expected, text, submission_key)
+    }
+    fn consume_job(
+        &self,
+        job: rustx_types::runtime::identity::JobId,
+    ) -> Result<PendingMutationOutcome, ConversationStoreError> {
+        self.store.consume_job(job)
     }
     fn remove_pending(
         &self,
@@ -1271,42 +1218,12 @@ pub trait InboxStore: Send + Sync + 'static {
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
-    /// Atomically accepts one subagent terminal publication — the one
-    /// durable authority for every normal `SubagentTerminalPublished` fact
-    /// (Issue #192). On success: the runtime-authored terminal notice first
-    /// (the parent-model correlation projection naming the exact typed
-    /// execution handle), then the child-authored terminal report, then
-    /// the dependent terminal fact — one transaction, so a crash can never
-    /// observe the report without its notice or the fact without either.
-    /// A failed/cancelled/interrupted terminal carries no notice: its
-    /// report is already the one runtime-authored terminal message.
-    ///
-    /// The transition is semantically closed. Before accepting anything it
-    /// validates, against the committed ownership fact: the canonical event
-    /// identity, the canonical report message identity and producer
-    /// correlation, the state/provenance pairing (a successful report is
-    /// authored by the committed child agent; every other terminal is
-    /// runtime-authored), the notice rules (exactly a success carries it,
-    /// with the canonical runtime-authored identity, correlation, and
-    /// text), and the workspace-resource consistency (the retained semantic
-    /// fact exactly when the terminal resource is `Retained`, and never a
-    /// success over an unresolved resource). Both drafts carry their
-    /// deterministic producer correlations, so an ambiguous commit retries
-    /// idempotently and a pair retry with only one side durable is
-    /// rejected.
+    /// Commits the correlated terminal report and its ownership-validated fact atomically.
     fn accept_subagent_terminal(
         &self,
-        notice: Option<InboundDraft>,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
-    ) -> Result<
-        (
-            Option<AcceptedInbound>,
-            AcceptedInbound,
-            RuntimeEventEnvelope,
-        ),
-        ConversationStoreError,
-    >;
+    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
     /// Selects the currently pending items as one finite watermark-bounded
     /// batch, without consuming them.
     ///
@@ -1341,6 +1258,10 @@ pub trait InboxStore: Send + Sync + 'static {
         expected: &PendingInboundRef,
         text: &str,
         submission_key: Option<&str>,
+    ) -> Result<PendingMutationOutcome, ConversationStoreError>;
+    fn consume_job(
+        &self,
+        job: rustx_types::runtime::identity::JobId,
     ) -> Result<PendingMutationOutcome, ConversationStoreError>;
     /// Removes exactly one pending occurrence without cancelling execution.
     fn remove_pending(

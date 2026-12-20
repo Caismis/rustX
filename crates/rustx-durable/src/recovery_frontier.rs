@@ -515,6 +515,7 @@ impl RecoveryFrontier {
                 }
             }
             RuntimeEvent::BackgroundExecutionCommitted {
+                intent,
                 execution_id,
                 job_id,
                 invocation_id,
@@ -524,6 +525,7 @@ impl RecoveryFrontier {
                 self.background.insert(
                     execution_id.clone(),
                     BackgroundEvidence {
+                        intent: *intent,
                         sequence: envelope.sequence,
                         execution_id: execution_id.clone(),
                         job_id: *job_id,
@@ -735,6 +737,7 @@ pub struct ToolRepairEvidence {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackgroundEvidence {
+    pub intent: rustx_types::tools::background::JobIntent,
     /// Durable event sequence is the semantic acceptance order.
     pub sequence: u64,
     /// The detached execution identity.

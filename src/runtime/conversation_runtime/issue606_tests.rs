@@ -397,7 +397,11 @@ async fn workflow_agent_run_cannot_submit_parent_guidance() {
     runtime
         .child_control()
         .expect("workflow child control")
-        .submit_parent_guidance(UserSource::Runtime, test_support::text_content("steer"))
+        .submit_parent_guidance(
+            "guidance:test:1".into(),
+            UserSource::Runtime,
+            test_support::text_content("steer"),
+        )
         .expect("unreachable");
 }
 

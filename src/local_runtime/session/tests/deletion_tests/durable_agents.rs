@@ -64,9 +64,7 @@ fn resumed_agent_is_one_session_ownership_edge() {
         true,
         Utc::now(),
     );
-    parent
-        .accept_subagent_terminal(None, draft, terminal)
-        .unwrap();
+    parent.accept_subagent_terminal(draft, terminal).unwrap();
     let resumed = DeletionTargetSnapshot::inspect(root.path(), &session).unwrap();
     assert_eq!(resumed.conversations().len(), 2);
     assert_eq!(
@@ -204,9 +202,7 @@ fn publish_unproven_terminal(
         "sha256:definition",
         Utc::now(),
     );
-    parent
-        .accept_subagent_terminal(None, draft, terminal)
-        .unwrap();
+    parent.accept_subagent_terminal(draft, terminal).unwrap();
 }
 
 #[test]

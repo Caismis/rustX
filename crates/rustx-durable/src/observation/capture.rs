@@ -67,6 +67,7 @@ fn bounded_inbound_kind(
         ),
         InboundKind::Message
         | InboundKind::Inject
+        | InboundKind::Actionable
         | InboundKind::RequiredResult
         | InboundKind::QueuedMessage
         | InboundKind::GoalContinuation(_)

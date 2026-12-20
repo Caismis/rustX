@@ -2360,11 +2360,7 @@ before restart.
   `subagent-terminal:{id}`. A success is authored by the child agent; a
   failure, cancellation, or interruption is a Runtime-authored notice —
   the durable authority enforces this provenance when the terminal fact
-  commits. A successful report is always preceded — in the same durable
-  transaction — by exactly one Runtime-authored terminal notice
-  (`subagent-{id}-terminal-notice`, correlation
-  `subagent-terminal-notice:{id}`) naming the stable AgentId and exact
-  activation ID, plus the named profile. Repeated activations of one Agent
+  commits. Repeated activations of one Agent
   publish distinct report correlations while retaining the same child
   conversation and canonical history. No model-facing generic execution handle
   is involved.
@@ -2380,22 +2376,11 @@ before restart.
   provider adapter learns it. Workflow-owned children are exempt: their
   terminal protocol is the structured schema-validated `workflow_output`
   commit, which a free-form final-report instruction would contradict.
-  Because the report body is byte-for-byte child-authored, the runtime
-  never annotates it: every successful terminal instead commits one
-  adjacent Runtime-authored terminal notice
-  (`subagent-{id}-terminal-notice`, correlation
-  `subagent-terminal-notice:{id}`) in the same durable transaction,
-  ordered before the report, so the terminal report remains the last item
-  of the publication. The notice carries exactly the model-actionable
-  runtime facts of the publication — the durable Agent ID, finite activation
-  correlation and the named agent — and, when terminal settlement retained
-  changed isolated work, that retained semantic fact is folded into the
-  same one notice rather than spawning a second message; a
-  failed/cancelled/interrupted terminal folds the retained semantic fact
-  into its existing Runtime-authored notice and carries no adjacent
-  notice. The retained fact is semantic only: retained changes are not
-  applied to the parent workspace, and no physical path or ref is
-  model-facing.
+  The first text block contains the exact answer or its bounded UTF-8
+  prefix. Archived reports include a separate block of read instructions
+  validated against the durable archive record. A completed native wait
+  collects the pending report in the same transaction as its wait result.
+  A timeout leaves the report eligible for asynchronous delivery.
 - **The terminal publication is exactly once, through one durable
   authority.** The driver proves the direct
   child is reaped before it returns a physical outcome. The registry then
@@ -2404,8 +2389,8 @@ before restart.
   draft and an ambiguous commit resolves as the idempotent correlation
   retry, never a duplicate or a conflict. Every normal
   `SubagentTerminalPublished` fact commits through
-  `accept_subagent_terminal` — the terminal notice (on success), the
-  terminal report, and the terminal event in one SQLite transaction — and
+  `accept_subagent_terminal` — the terminal report and the terminal event
+  in one SQLite transaction — and
   the generic `accept_inbound_with_event` transition rejects the payload,
   so no second path can publish a subagent terminal and bypass the
   contract; startup recovery interruption publishes through the same
@@ -2454,13 +2439,8 @@ before restart.
   pair with `UserSource::Runtime`. The transition is semantically closed
   (Issue #192): before accepting anything, the durable authority binds the
   canonical event identity, the canonical report message identity and
-  producer correlation, the state/provenance pairing, and the notice rules
-  — exactly a success carries the runtime-authored terminal notice, with
-  its canonical identity, correlation, and exact text, including the
-  retained-workspace semantic fact precisely when the terminal resource is
-  `Retained`, and never a success over an unresolved resource — and a pair
-  retry must find both sides durable or neither. The SQLite compound
-  transaction
+  producer correlation, state, provenance and archive guidance to the
+  committed ownership and report facts. The SQLite compound transaction
   rejects mismatches before accepting either side. The ownership fact is resolved
   through its deterministic event identity (`subagent-committed-event:{id}`)
   and the unique `event_id` index — bounded time, never a journal scan —
@@ -4842,8 +4822,9 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   A terminal Job retains its outcome. A child's activation can end while its
   Jobs continue. See [Job and Agent ownership](jobs-and-agents.md).
 - A targeted `wait_agent` captures one current or latest Activation. A later
-  Activation cannot change its result. An untargeted wait observes the inbox
-  without consuming canonical messages. User input can interrupt either wait.
+  Activation cannot change its result. Either wait can collect a complete pending
+  report once, atomically with the wait result. An oversized report stays pending.
+  Ordinary messages remain in the inbox. User input can interrupt either wait.
 - Test infrastructure owns every `ConversationToolRuntime` storage root by
   RAII: `common::tool_runtime`/`tool_runtime_with_store` (integration and
   scripted suites alike) return a fixture that holds the runtime and a

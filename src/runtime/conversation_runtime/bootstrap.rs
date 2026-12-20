@@ -361,6 +361,7 @@ impl RuntimeInner {
                                     header.revision,
                                     header.sequence,
                                     message,
+                                    header.delivery,
                                     input_id,
                                 ))
                             }

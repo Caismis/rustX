@@ -78,10 +78,15 @@ the inbox notice. After restart the authorized owner can read this snapshot
 again. A Job interrupted by restart reports `outcome_unknown` and an output
 diagnostic. Reattaching an observation never launches another process.
 
-`job_list({})` gives one finite snapshot. Completion reaches the owning inbox
-once. A notification can contain just the ID and status after a wait. An
-inactive child's completion also reaches authorized Root supervision without
-starting another Activation. Turn completion, script failure, frontend detach,
+`job_list({})` gives one finite snapshot. Bash records `job_intent` at handoff.
+The default `continue` resumes work on success. Use `failure_only` to wake the
+owner only for failures, denials, execution timeouts or unknown outcomes.
+`record_only` and confirmed cancellations stay passive. A terminal `job_output`
+or `job_kill` result consumes the caller's pending notice. A wait timeout
+leaves it available. Root receives a passive summary for a supervised Job.
+Collecting that summary leaves the child's own result intact.
+
+Turn completion, script failure, frontend detach,
 and Profile removal leave transferred Jobs intact. Actual Conversation
 destruction or Server shutdown drains the owner.
 
@@ -160,9 +165,12 @@ becomes Inactive and can resume. It never deletes the durable Agent.
 With `agent_id`, `wait_agent` captures the current or latest Activation. A
 committed result returns immediately even if the Agent is now inactive. A new
 Activation cannot extend or redirect the wait. Without an ID, it waits for an
-inbox message, completion notice, or user input. A pending unreported message
-wakes it immediately. Repeated waits in one script remember reported events
-without consuming the canonical inbox.
+inbox message, completion, or user input. A pending unreported message
+wakes it immediately. A completed wait collects the pending terminal message
+in `report` and suppresses its asynchronous delivery if the complete JSON fits
+the model’s tool result budget. Otherwise the wait returns the status and
+leaves the full message and any archive locator in the inbox. A later targeted wait
+still returns the status. Ordinary messages remain in the inbox.
 
 The observation records its target, captured Activation IDs, original
 deadline and independent message and human-input watermarks. A targeted
@@ -211,16 +219,14 @@ has no ToolCall. Finite Workflow AgentRuns carry their real Workflow node
 origin and remain under WorkflowRuntime ownership.
 
 Canonical child conversation history is authoritative after commit. Each
-activation's final report reaches the parent exactly once through canonical
-inbound/history, correlated by stable Agent identity and activation identity.
-Activity snapshots, control acknowledgements and wait results are not parallel
-report/history channels. The Event Journal records ownership and execution facts;
-it does not replace canonical child content.
+activation publishes one report, correlated by Agent and activation identity.
+The parent receives it through the collecting wait or the ordinary inbox.
+The Event Journal records ownership and execution facts.
 
-For a final report over 64 KiB, the parent receives a UTF-8 prefix and a
-completion notice. The notice includes the original byte count and SHA-256.
-When the Execution Client confirms publication, the notice gives the file path
-and the parent's available `read` route. If publication fails, the notice says so.
+For a final report over 64 KiB, the message contains a UTF-8 prefix followed
+by archive guidance with the original byte count and SHA-256. When the
+Execution Client confirms publication, the guidance includes the file path
+and the parent's available `read` route. It also identifies publication failures.
 The complete report remains in the child's history.
 
 A resumed activation first reserves an exact generation under the registry mutex.

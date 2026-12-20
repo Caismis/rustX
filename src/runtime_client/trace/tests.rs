@@ -2714,6 +2714,7 @@ fn older_records_are_repaired_and_settle_by_identity() {
     append(
         &store,
         E::BackgroundExecutionCommitted {
+            intent: rustx_types::tools::background::JobIntent::Continue,
             execution_id: execution.clone(),
             job_id: crate::runtime::identity::JobId::FIRST,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
@@ -3924,6 +3925,7 @@ fn tool_owned_domains_carry_their_exact_originating_tool_call() {
     append(
         &store,
         E::BackgroundExecutionCommitted {
+            intent: rustx_types::tools::background::JobIntent::Continue,
             job_id: crate::runtime::identity::JobId::FIRST,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_6600d36f-a2f9-7057-8735-85a8c316b8af",
@@ -4155,6 +4157,7 @@ fn tool_correlation_survives_paging_and_lifecycle_refresh() {
     append(
         &store,
         E::BackgroundExecutionCommitted {
+            intent: rustx_types::tools::background::JobIntent::Continue,
             job_id: crate::runtime::identity::JobId::FIRST,
             execution_id: crate::runtime::identity::ToolExecutionId::new(
                 "exec_6600d36f-a2f9-7057-8735-85a8c316b8af",

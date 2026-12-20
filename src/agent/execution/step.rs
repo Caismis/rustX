@@ -1042,7 +1042,7 @@ impl<'a> AgentExecution<'a> {
                 }
             }
         }
-        if batch.has_passive_input() {
+        if batch.requires_request_commit() {
             self.stage_step(batch);
             return Ok(true);
         }

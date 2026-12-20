@@ -1650,3 +1650,48 @@ fn uncommitted_result_survives_interrupted_attempt_and_repeated_recovery() {
     let later = reopened.accept_inbound(result).unwrap();
     assert_eq!(later.message.kind, InboundKind::QueuedMessage);
 }
+
+#[test]
+fn producer_lanes_survive_settlement_stop_and_recovery() {
+    use rustx_types::message::types::{InboundKind, ProducerTrigger as Trigger, UserSource};
+    for (trigger, active_kind) in [
+        (Trigger::Actionable, InboundKind::Message),
+        (Trigger::Continuation, InboundKind::RequiredResult),
+        (Trigger::Information, InboundKind::Inject),
+        (Trigger::ScheduledPrompt, InboundKind::QueuedMessage),
+    ] {
+        for close in [false, true] {
+            let store = store();
+            let attempt = AttemptId::new("producer-attempt");
+            let event = |id: &str, event| envelope(store.conversation_id(), id, Some(attempt.clone()), event);
+            store.append_event(event("start",RuntimeEvent::AttemptStarted {attempt_id: attempt.clone()})).unwrap();
+            let mut input = draft("producer");
+            input.kind = trigger.inbound_kind();
+            input.source = UserSource::Runtime;
+            input.correlation = Some("result:1".into());
+            let accepted = store.accept_inbound(input.clone()).unwrap();
+            assert_eq!(accepted.message.kind, active_kind);
+            let batch = store.select_pending_batch().unwrap().unwrap();
+            assert_eq!(batch.for_step().is_some(), trigger != Trigger::ScheduledPrompt);
+            store.stop_admission().unwrap();
+            if close {
+                store.append_event(event("timeout",RuntimeEvent::AttemptTimedOut {attempt_id: attempt.clone()})).unwrap();
+            } else {
+                store.reconcile_inbound().unwrap();
+            }
+            let retried = store.accept_inbound(input).unwrap();
+            assert!(retried.retried);
+            assert_eq!(retried.message_id, accepted.message_id);
+            assert!(store.admission_stopped().unwrap());
+            let batch = store.select_pending_batch().unwrap().unwrap();
+            assert_eq!(batch.items.len(), 1);
+            assert_eq!(batch.items[0].delivery.as_ref().unwrap().trigger, trigger);
+            assert_eq!(batch.for_idle().is_some(), trigger != Trigger::Information);
+            assert_eq!(retried.message.kind, if trigger == Trigger::Information {
+                InboundKind::Inject
+            } else {
+                InboundKind::QueuedMessage
+            });
+        }
+    }
+}

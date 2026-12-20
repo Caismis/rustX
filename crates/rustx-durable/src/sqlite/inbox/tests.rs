@@ -839,3 +839,49 @@ fn stop_survives_recovery_and_correlation_retry_until_new_human_input() {
     assert!(!reopened.admission_stopped().unwrap());
     assert_eq!(reopened.load_pending().unwrap().len(), 4);
 }
+
+#[test]
+fn passive_result_does_not_block_an_armed_goal() {
+    use rustx_types::tools::background::{BackgroundLifecycle, JobIntent};
+    let store = store();
+    let (goal, _) = store
+        .write_goal(rustx_types::goal_lifecycle::GoalWrite::Create {
+            objective: "continue".into(),
+            budget: 1,
+            origin: rustx_types::goal::GoalOrigin::RuntimeControl,
+        })
+        .unwrap();
+    let mut info = draft("monitor succeeded");
+    info.kind = JobIntent::FailureOnly
+        .trigger(BackgroundLifecycle::Succeeded)
+        .inbound_kind();
+    info.source = UserSource::Runtime;
+    let info = store.accept_inbound(info).unwrap();
+    assert!(
+        store
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .for_idle()
+            .is_none()
+    );
+    let reference = goal.unwrap().reference;
+    let mut round = draft("continue");
+    round.source = UserSource::Runtime;
+    round.kind = InboundKind::GoalContinuation(reference.clone());
+    let accepted = store.accept_goal_round(&reference, round).unwrap().unwrap();
+    let batch = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_idle()
+        .unwrap();
+    assert_eq!(
+        batch
+            .items
+            .iter()
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [info.sequence, accepted.sequence]
+    );
+}

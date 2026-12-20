@@ -248,7 +248,10 @@ impl RuntimeInner {
         }
         if matches!(probe, IdleProbe::Durable)
             && admissible
-            && self.mailbox.has_pending().map_err(|_| Busy::Durability)?
+            && self
+                .mailbox
+                .has_admissible_input()
+                .map_err(|_| Busy::Durability)?
         {
             return Err(Busy::Inbound);
         }
@@ -568,7 +571,7 @@ impl RuntimeInner {
                 }
             }
         }
-        if batch.has_passive_input()
+        if batch.requires_request_commit()
             || batch
                 .items()
                 .iter()
@@ -770,7 +773,7 @@ impl RuntimeInner {
             && (submitting
                 || state.foreground.recovered_continuation.is_some()
                 || self.goal_owns_future_work(state).unwrap_or(true)
-                || self.mailbox.has_pending().unwrap_or(true))
+                || self.mailbox.has_admissible_input().unwrap_or(true))
         {
             if submitting
                 && gate.failed.swap(0, std::sync::atomic::Ordering::AcqRel) == gate.desired()
@@ -1071,7 +1074,7 @@ impl ConversationRuntime {
         source: UserSource,
         content: Vec<UserContentBlock>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
-        self.admit_sourced_inbound(source, content, SemanticInboundClass::Ordinary)
+        self.admit_sourced_inbound(source, content, SemanticInboundClass::Ordinary, None)
     }
 
     pub(super) fn admit_sourced_inbound(
@@ -1079,6 +1082,7 @@ impl ConversationRuntime {
         source: UserSource,
         content: Vec<UserContentBlock>,
         class: SemanticInboundClass,
+        correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
         if content.is_empty() {
             return Err(InboundAdmissionError::EmptyContent);
@@ -1095,7 +1099,7 @@ impl ConversationRuntime {
         if let Some(arrival) = submit_arrival {
             arrival.notify_one();
         }
-        self.submit_or_queue(source, content, class, None)
+        self.submit_or_queue(source, content, class, correlation)
     }
 
     fn submit_or_queue(
@@ -1126,6 +1130,15 @@ impl ConversationRuntime {
         #[cfg(not(test))]
         let admission_parked = false;
         let permission = self.allow_inbound(&state, class, &content)?;
+        if matches!(source, UserSource::Agent { .. }) {
+            return self.accept_permitted_inbound_locked(
+                source,
+                content,
+                rustx_types::message::types::ProducerTrigger::Actionable.inbound_kind(),
+                correlation,
+                permission,
+            );
+        }
         if admission_parked
             || state.foreground.retained_inbox.is_some()
             || state.config.staged_configuration.is_some()

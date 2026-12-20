@@ -100,42 +100,42 @@ impl ConversationBackgroundRegistry {
 
     pub(super) fn notify_supervisor(
         &self,
-        mailbox: &super::ConversationInboundMailbox,
-        snapshot: &super::BackgroundExecutionSnapshot,
-    ) {
-        let id = &snapshot.execution_id;
-        let (agent, job) = {
-            let state = self.state();
-            let agent = state
-                .job_owner
-                .as_ref()
-                .expect("supervised Job owner")
-                .model_name
-                .clone();
-            (
-                agent,
-                state.records[state.index[id]]
-                    .job_id
-                    .expect("a settled Job committed its handle"),
-            )
+        state: &super::BackgroundRegistryState,
+        record: &super::BackgroundRecord,
+    ) -> Result<(), crate::runtime::inbound::MailboxError> {
+        let Some(mailbox) = &state.supervisor else {
+            return Ok(());
         };
+        let agent = &state
+            .job_owner
+            .as_ref()
+            .expect("supervised Job owner")
+            .model_name;
+        let job = record.job_id.expect("a settled Job committed its handle");
         let notice = crate::durable::InboundDraft {
             message_id: None,
-            correlation: Some(format!("child-job-terminal:{id}")),
+            correlation: Some(format!("child-job-terminal:{job}")),
             content: vec![super::UserContentBlock::Text(super::TextBlock {
                 text: format!(
                     "Job {job} owned by Agent {agent} settled: {}",
-                    snapshot.state.name()
+                    record.lifecycle.name()
                 ),
             })],
             source: super::UserSource::Runtime,
-            kind: super::InboundKind::Message,
+            kind: rustx_types::message::types::ProducerTrigger::Information.inbound_kind(),
             timestamp: self.resources.clock.now(),
         };
-        if let Err(error) = mailbox
+        mailbox
             .accept_child_job_notice(notice.clone())
             .or_else(|_| mailbox.accept_child_job_notice(notice))
-        {
+    }
+
+    pub(super) fn report_supervisor_error(
+        &self,
+        id: &ToolExecutionId,
+        error: Option<crate::runtime::inbound::MailboxError>,
+    ) {
+        if let Some(error) = error {
             let sink = self.state().failure_sink.clone();
             if let Some(sink) = sink {
                 sink.terminal_publication_failed(
@@ -243,6 +243,24 @@ impl ConversationBackgroundRegistry {
             .map(|owner| owner.descendants.clone())
             .ok_or_else(|| JobControlError::Unavailable("Job supervision is unavailable".into()))?;
         Ok(std::iter::once(self.clone()).chain(descendants()))
+    }
+
+    pub(crate) fn settle_job_observation(
+        &self,
+        wait: &crate::runtime::wait::NativeWait,
+        result: &crate::tools::types::ToolExecutionResult,
+        claim: Option<crate::durable::wait::ObservationClaim>,
+    ) -> Result<bool, crate::runtime::inbound::MailboxError> {
+        self.resources
+            .mailbox
+            .settle_observation(wait, result, claim)
+    }
+
+    pub(crate) fn consume_job(&self, job: JobId) -> Result<(), JobControlError> {
+        self.resources
+            .mailbox
+            .consume_job(job)
+            .map_err(|error| JobControlError::Unavailable(error.to_string()))
     }
 
     fn owner_of(&self, job: JobId) -> Result<(Self, ToolExecutionId), JobControlError> {
@@ -358,11 +376,7 @@ impl ConversationBackgroundRegistry {
     ) -> Result<JobOutput, JobControlError> {
         let (owner, id) = match self.owner_of(job) {
             Ok(owner) => owner,
-            Err(JobControlError::UnknownJob) => {
-                let mut output = self.published_job(job)?;
-                output.timed_out = deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                return Ok(output);
-            }
+            Err(JobControlError::UnknownJob) => return self.published_job(job),
             Err(error) => return Err(error),
         };
         let timed_out = if let Some(deadline) = deadline {
@@ -385,7 +399,7 @@ impl ConversationBackgroundRegistry {
         };
         let (job, result) = owner.job_read(&id)?;
         if let Some(result) = result {
-            return Ok(terminal_output(job, &result, timed_out));
+            return Ok(terminal_output(job, &result));
         }
         let registry = owner.clone();
         let execution = id.clone();
@@ -395,7 +409,7 @@ impl ConversationBackgroundRegistry {
             .and_then(std::convert::identity);
         let (mut job, result) = owner.job_read(&id)?;
         if let Some(result) = result {
-            return Ok(terminal_output(job, &result, timed_out));
+            return Ok(terminal_output(job, &result));
         }
         let (output, truncated, full_output_error) = match tail {
             Ok((output, truncated)) => (output, truncated, None),
@@ -553,7 +567,7 @@ pub(super) fn published_output(
     let mut job = job_snapshot(record, &owner.agent_id, Some(result));
     job.status = lifecycle.into();
     job.finished_at = Some(finished_at);
-    terminal_output(job, result, false)
+    terminal_output(job, result)
 }
 
 fn job_snapshot(
@@ -617,7 +631,7 @@ fn bash_value(result: &ToolExecutionResult) -> Option<&serde_json::Value> {
     }
 }
 
-fn terminal_output(job: JobSnapshot, result: &ToolExecutionResult, timed_out: bool) -> JobOutput {
+fn terminal_output(job: JobSnapshot, result: &ToolExecutionResult) -> JobOutput {
     let full_output_error = match result.managed_output.as_deref() {
         Some(
             ManagedOutputContinuation::Partial { diagnostic, .. }
@@ -644,7 +658,7 @@ fn terminal_output(job: JobSnapshot, result: &ToolExecutionResult, timed_out: bo
                 .truncation
                 .as_ref()
                 .is_some_and(|state| state.truncated),
-        timed_out,
+        timed_out: false,
         full_output_error,
     }
 }

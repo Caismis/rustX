@@ -222,7 +222,7 @@ async fn a_real_child_executes_native_tools_in_the_frozen_nested_workspace() {
     let handoff = std::sync::Mutex::new(Some(handoff));
     let server = crate::common::FixtureServer::start_with_body(move |_, _, body| {
         let reply = route_native_tools(body);
-        if body.contains("completed; the message that follows") {
+        if body.contains("CHILD-ANSWER: three files") {
             handoff
                 .lock()
                 .unwrap()
@@ -458,7 +458,7 @@ with socket.socket(socket.AF_UNIX) as peer:
     assert_eq!(
         requests
             .iter()
-            .filter(|body| body.contains("completed; the message that follows"))
+            .filter(|body| body.contains("CHILD-ANSWER: three files"))
             .count(),
         1
     );

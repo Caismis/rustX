@@ -152,6 +152,7 @@ impl BashCaptureOwner {
 }
 
 pub(crate) struct PreparedBash {
+    pub(crate) intent: rustx_types::tools::background::JobIntent,
     operation: std::sync::Mutex<Option<RemoteBash>>,
     output: PathBuf,
     capture: Arc<BashCaptureOwner>,
@@ -176,6 +177,7 @@ impl PreparedBash {
         )
         .await?;
         Ok(Self {
+            intent: operation.intent,
             output: operation.capture.output_path(conversation, None).await?,
             capture: operation.capture.clone(),
             operation: std::sync::Mutex::new(Some(operation)),
@@ -251,6 +253,7 @@ pub(super) async fn run(
 type StartGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 struct RemoteBash {
+    intent: rustx_types::tools::background::JobIntent,
     capture: Arc<BashCaptureOwner>,
     live_output: bool,
     programmatic: bool,
@@ -339,6 +342,7 @@ impl RemoteBash {
         spec.validate()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let mut operation = Self {
+            intent: input.job_intent,
             capture: Arc::new(BashCaptureOwner {
                 endpoint,
                 key,

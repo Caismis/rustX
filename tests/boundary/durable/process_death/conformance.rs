@@ -75,6 +75,7 @@ fn shapes(messages: &[MessageBlock]) -> Vec<&'static str> {
             MessageBlock::User(user) => match user.kind {
                 InboundKind::Context(_) => "context",
                 InboundKind::Message
+                | InboundKind::Actionable
                 | InboundKind::QueuedMessage
                 | InboundKind::Inject
                 | InboundKind::RequiredResult => "user",

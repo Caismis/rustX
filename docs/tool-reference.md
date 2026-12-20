@@ -91,7 +91,7 @@ failure does not undo the operation.
 
 | Tool | Fields | Result |
 | --- | --- | --- |
-| `bash` | `command, description?, timeout_seconds?, run_in_background?` | Foreground result or background receipt below |
+| `bash` | `command, description?, timeout_seconds?, run_in_background?, job_intent?` | Foreground result or background receipt below |
 | `job_list` | `{}` | `{jobs: JobSnapshot[]}` for this Agent and supervised descendants |
 | `job_output` | `job_id, wait?, timeout_seconds?` | `{job,output,truncated,timed_out,full_output_path?,full_output_error?}` |
 | `job_kill` | `job_id, reason?` | `{job,outcome}` where `outcome` is `stopped` or `already_finished` |
@@ -101,7 +101,9 @@ characters. `timeout_seconds` sets the foreground wait in seconds, default 120.
 Use a positive number with millisecond precision, such as `0.001`, `0.5` or `30`.
 If the wait expires, the same running process becomes a Job.
 `run_in_background: true` requests immediate handoff and ignores the wait.
-Background Bash has no default deadline.
+Background Bash has no default deadline. Set `job_intent` to `continue`
+(the default), `failure_only` or `record_only`. The choice applies to either
+kind of handoff. A terminal read or stop collects the pending notice once.
 
 Both results contain `status`, `output`, `truncated`, `wall_time_seconds`, and
 optional `full_output_path`, `full_output_error`, and `signal`. The script
@@ -126,7 +128,9 @@ reads the first Job of a fresh Session. The handle is independent of the OS PID.
 
 `job_output` takes a repeatable, finite snapshot. `wait` defaults to false.
 With `wait: true`, the observation waits up to `timeout_seconds` (default 30 seconds).
-`timed_out: true` releases the waiter and leaves the Job alone. `job_kill`
+A live snapshot with `timed_out: true` leaves the Job and its notification alone.
+A terminal snapshot consumes the pending notice, even if the waiter recovered
+after its deadline. The snapshot remains available for later reads. `job_kill`
 records the optional stop reason and waits for physical settlement. An
 unconfirmed stop returns a control error. See [Job handoff](jobs-and-agents.md).
 
@@ -195,11 +199,13 @@ can be null. Transferred Jobs remain under their Conversation owner.
 With an ID, `wait_agent` captures the current or latest Activation. A later
 Activation cannot change that target. Without an ID it waits for new inbox
 input or completion. Both waits default to 30 seconds. Positive timeouts affect
-only the waiter.
+only the waiter. A completed wait collects the pending `report` once. If the
+encoded result would exceed the model limit, the summary says that the full
+report remains in the inbox for the next request.
 
 | `reason` | Details |
 | --- | --- |
-| `agent_completed` | `agent_id`, `activation_id`, terminal `status` (`completed`, `cancelled`, `timed_out`, `limit_exceeded`, or `failed`), optional `summary` and `result_path` |
+| `agent_completed` | `agent_id`, `activation_id`, terminal `status` (`completed`, `cancelled`, `timed_out`, `limit_exceeded`, or `failed`), optional `summary`, `report` and `result_path` |
 | `message` | Short summary and available `agent_id` and `message_id` |
 | `user_input` or `timed_out` | Targeted waits include `agent_id`, `activation_id`, and observed `state`. User input can end either wait early |
 | `no_activation` | The specified `agent_id` has no waitable Activation |

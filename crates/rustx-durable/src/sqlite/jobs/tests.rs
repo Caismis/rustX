@@ -14,6 +14,7 @@ fn open(id: &ConversationId, path: &std::path::Path) -> SqliteConversationStore 
 
 fn fact(execution: &ToolExecutionId, job_id: JobId) -> RuntimeEvent {
     RuntimeEvent::BackgroundExecutionCommitted {
+        intent: rustx_types::tools::background::JobIntent::Continue,
         execution_id: execution.clone(),
         job_id,
         invocation_id: ToolInvocationId::Agent {

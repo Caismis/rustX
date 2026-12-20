@@ -85,3 +85,31 @@ pub(crate) fn failure_message(result: &rustx::tools::types::ToolExecutionResult)
         other => panic!("expected failure, got {other:?}"),
     }
 }
+
+pub(crate) fn adopt_job_followup(
+    runtime: &rustx::tools::runtime::ConversationToolRuntime,
+) -> (
+    rustx::conversation::ConversationState,
+    rustx::agent::InitialTurnTrigger,
+) {
+    use rustx::runtime::inbound::FreshInboundTurn;
+    let mailbox = runtime.mailbox();
+    let batch = mailbox
+        .select_idle_batch()
+        .unwrap()
+        .expect("queued Job followup");
+    assert_eq!(batch.items().len(), 1);
+    let message = batch.items()[0].message();
+    assert_eq!(
+        message.kind,
+        rustx::message::types::InboundKind::QueuedMessage
+    );
+    let turn = FreshInboundTurn::new(vec![message.id.clone()]).unwrap();
+    let adopted = mailbox.adopt_pending_batch(&batch, None).unwrap();
+    assert_eq!(adopted.items.len(), 1);
+    let history = runtime.durable_store().load_canonical().unwrap();
+    (
+        rustx::conversation::ConversationState::from_messages(history).unwrap(),
+        rustx::agent::InitialTurnTrigger::FreshInbound(turn),
+    )
+}

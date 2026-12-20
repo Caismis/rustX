@@ -26,8 +26,9 @@ return await tools.schedule_create({
 })
 ```
 
-Choose a nonempty title and one payload. A prompt enters ordinary target
-Session admission. A `workflow_id` selects a prepared Workflow and its pinned
+Choose a nonempty title and one payload. Each admitted prompt reserves one independent
+turn in the target Session’s FIFO queue. It cannot steer a running task or
+resume a stopped Session. Schedule status updates do not start turns. A `workflow_id` selects a prepared Workflow and its pinned
 dependencies. Optional `workflow_arguments` default to `{}` and can be any JSON
 value its business schema accepts. Each execution gets its own permissions.
 Approval of a management script cannot answer a future human interaction.
@@ -169,7 +170,7 @@ retains its payload, pin, occurrence ID and target Session ID across later edits
 or deletion. Each script child has its own command identity. Technical retries
 reuse the original identity and committed timing decision.
 
-The destination commits a separate admission receipt with ordinary inbound or
+The destination commits a separate admission receipt with a queued prompt or
 a scheduled Workflow start. A lost acknowledgement requires checking that same
 receipt before completing admission. Only confirmed admission records
 `lastDelivery`. It says nothing about eventual execution success. Recovery never

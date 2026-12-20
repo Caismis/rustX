@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, params};
 use rustx_types::message::{
     content::TextBlock,
-    types::{InboundKind, UserContentBlock, UserSource},
+    types::{ProducerTrigger, UserContentBlock, UserSource},
 };
 use rustx_types::runtime::identity::ConversationId;
 
@@ -349,7 +349,7 @@ impl SqliteConversationStore {
                     InboundDraft {
                         message_id: Some(claim.trigger.message_id()),
                         source: UserSource::Runtime,
-                        kind: InboundKind::Message,
+                        kind: ProducerTrigger::ScheduledPrompt.inbound_kind(),
                         content: vec![UserContentBlock::Text(TextBlock {
                             text: prompt.clone(),
                         })],

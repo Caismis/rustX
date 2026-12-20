@@ -4,7 +4,9 @@ use rustx_types::events::types::{
     RuntimeEvent, RuntimeEventEnvelope, SubagentOwnershipKind, SubagentTerminalState,
 };
 use rustx_types::message::content::TextBlock;
-use rustx_types::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
+use rustx_types::message::types::{
+    ProducerTrigger, UserContentBlock, UserMessageBlock, UserSource,
+};
 use rustx_types::runtime::identity::{AgentId, ConversationId, EventId, MessageId, SubagentId};
 use rustx_types::runtime::subagent::{
     AgentActivationOrigin, AgentTaskName, ChildReport, SubagentName,
@@ -110,89 +112,21 @@ pub fn terminal_message_id(subagent_id: &SubagentId) -> MessageId {
     MessageId::new(format!("subagent-{subagent_id}-terminal"))
 }
 
-/// The deterministic message identity of the runtime-authored terminal
-/// notice accompanying a successful terminal publication (Issue #192).
-#[must_use]
-pub fn terminal_notice_message_id(subagent_id: &SubagentId) -> MessageId {
-    MessageId::new(format!("subagent-{subagent_id}-terminal-notice"))
-}
-
-/// The one producer correlation of a successful terminal's runtime-authored
-/// notice. It shares the terminal publication's exactly-once durable
-/// transaction, so the bounded retry rebuilds it byte-identically and an
-/// ambiguous commit resolves as the idempotent correlation retry.
-#[must_use]
-pub fn terminal_notice_correlation(subagent_id: &SubagentId) -> String {
-    format!("subagent-terminal-notice:{subagent_id}")
-}
-
-/// Runtime-owned correlation for one final report. The Agent's task name and
-/// the short activation reference are explicit and never supplied by child
-/// content. The store validates this exact notice in the same transaction as
-/// the report.
-#[must_use]
-pub fn terminal_notice_text(
-    task_name: &AgentTaskName,
-    activation: &str,
-    agent: &str,
-    report: Option<&ChildReport>,
-) -> String {
-    if let Some(ChildReport {
-        source,
-        archive: Some(archive),
-    }) = report
-    {
-        let continuation = archive.client_path.as_ref().map_or_else(
-            || "The full report was archived, but the Execution Client did not confirm a readable file.".to_owned(),
-            |path| {
-                let output = rustx_types::tools::types::ManagedOutputContinuation::Complete { locator: path.clone() };
-                format!("{} {}", output.render(), output.read_guidance(archive.reader).unwrap_or_default())
-            },
-        );
-        return format!(
-            r#"Agent {task_name} activation {activation} (profile "{agent}") completed. The next message is a UTF-8 prefix of its final report ({} bytes total, SHA-256 {}). {continuation}"#,
-            source.bytes, source.sha256,
-        );
-    }
-    format!(
-        "Agent {task_name} activation {activation} (profile \"{agent}\") completed; the message that follows \
-         is its final report."
-    )
-}
-
-/// The runtime-authored adjacent notice of a successful normal child
-/// terminal (Issue #192).
-///
-/// The success report itself is child-authored, so the runtime correlation
-/// metadata must not be concatenated into it — that would falsely attribute
-/// runtime statements to the child. The notice is a separate
-/// `UserSource::Runtime` inbound item committed in the **same** durable
-/// transaction as the terminal publication, ordered strictly before the
-/// report: the terminal result remains the last item of the publication.
-#[must_use]
-pub fn terminal_notice(
-    task_name: &AgentTaskName,
-    conversation_id: &ConversationId,
-    subagent_id: &SubagentId,
-    agent: &SubagentName,
-    report: Option<&ChildReport>,
-    timestamp: DateTime<Utc>,
-) -> InboundDraft {
-    InboundDraft {
-        message_id: Some(terminal_notice_message_id(subagent_id)),
-        source: UserSource::Runtime,
-        kind: InboundKind::Message,
-        content: vec![UserContentBlock::Text(TextBlock {
-            text: terminal_notice_text(
-                task_name,
-                &subagent_id.activation_ref(conversation_id),
-                agent.as_str(),
-                report,
-            ),
-        })],
-        timestamp,
-        correlation: Some(terminal_notice_correlation(subagent_id)),
-    }
+pub(crate) fn archive_guidance(report: &ChildReport) -> Option<UserContentBlock> {
+    let archive = report.archive.as_ref()?;
+    let continuation = archive.client_path.as_ref().map_or_else(
+        || "The full report was archived, but the Execution Client did not confirm a readable file.".to_owned(),
+        |path| {
+            let output = rustx_types::tools::types::ManagedOutputContinuation::Complete { locator: path.clone() };
+            format!("{} {}", output.render(), output.read_guidance(archive.reader).unwrap_or_default())
+        },
+    );
+    Some(UserContentBlock::Text(TextBlock {
+        text: format!(
+            "Runtime archive for this UTF-8 preview ({} bytes total, SHA-256 {}). {continuation}",
+            report.source.bytes, report.source.sha256
+        ),
+    }))
 }
 
 /// The deterministic event identity of a subagent terminal publication.
@@ -378,11 +312,13 @@ pub fn terminal_publication(
             ),
         "a successful terminal is authored by the child agent; every other terminal is a runtime notice"
     );
+    let mut content = content;
+    content.extend(report.as_ref().and_then(archive_guidance));
     let message = UserMessageBlock {
         id: terminal_message_id(subagent_id),
         content,
         source: content_source(state, child_agent_id),
-        kind: InboundKind::Message,
+        kind: ProducerTrigger::Actionable.inbound_kind(),
         timestamp: Some(timestamp),
     };
     let event = RuntimeEventEnvelope {

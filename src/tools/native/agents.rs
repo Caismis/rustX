@@ -1,7 +1,7 @@
 use super::input::{decode, default_observation_timeout, positive_timeout};
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, success_json};
-use crate::runtime::identity::AgentId;
+use crate::runtime::identity::{AgentId, SubagentId};
 use crate::runtime::subagent::{
     AgentControlError, AgentState, AgentWaitEvent, AgentWaitResult, SubagentRegistry,
     SubagentSnapshot, SubagentState,
@@ -162,7 +162,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                 },
                 "required": ["agent_id", "activation_id", "activation_started"]
             })),
-        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completion notices. New user input can end either wait. On user_input, return promptly to process the user's request. timeout_seconds defaults to 30 seconds. Expiry leaves the child running.", input_schema::<WaitInput>(),
+        (NAMES[2], "Wait for the target's exact current or latest activation, or omit agent_id to await inbox messages and completions. A completed wait collects the pending report once. New user input can end either wait. On user_input, return promptly to process the user's request. timeout_seconds defaults to 30 seconds. Expiry leaves the child running.", input_schema::<WaitInput>(),
             json!({
                 "type": "object",
                 "properties": {
@@ -172,6 +172,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                     "agent_id": {"type": "string"},
                     "activation_id": {"type": "string"},
                     "summary": {"type": "string"},
+                    "report": {"type": "string"},
                     "state": {"type": "string"},
                     "status": {"type": "string"}
                 },
@@ -353,7 +354,7 @@ async fn observe_agent(
     tokio::select! {
         biased;
         () = cancellation.cancelled() => cancelled_result(cancellation.reason()),
-        result = registry.wait_bound(target, timeout) => wait_outcome(registry, result),
+        result = registry.wait_bound(target, timeout) => wait_outcome(registry, result, None).0,
     }
 }
 
@@ -398,12 +399,13 @@ fn confirmed_result(registry: &SubagentRegistry, snapshot: &SubagentSnapshot) ->
 pub(crate) fn wait_outcome(
     registry: &SubagentRegistry,
     event: Result<AgentWaitEvent, AgentControlError>,
-) -> ToolExecutionResult {
+    report: Option<(SubagentId, String)>,
+) -> (ToolExecutionResult, Option<SubagentId>) {
     let event = match event {
         Ok(event) => event,
-        Err(error) => return failed_result(error.to_string()),
+        Err(error) => return (failed_result(error.to_string()), None),
     };
-    let value = match event {
+    let mut value = match event {
         AgentWaitEvent::Completed(snapshot) if snapshot.state == SubagentState::Interrupted => {
             json!({
                 "reason":"agent_completed", "status":"interrupted",
@@ -413,7 +415,10 @@ pub(crate) fn wait_outcome(
         }
         AgentWaitEvent::Completed(snapshot) => {
             let Some(mut result) = confirmed_result(registry, &snapshot) else {
-                return failed_result(AgentControlError::Settlement.to_string());
+                return (
+                    failed_result(AgentControlError::Settlement.to_string()),
+                    None,
+                );
             };
             result["reason"] = "agent_completed".into();
             result["agent_id"] = agent_ref(registry, &snapshot.child_agent_id);
@@ -432,7 +437,19 @@ pub(crate) fn wait_outcome(
         AgentWaitEvent::UserInput(target) => early_wait_result(registry, "user_input", target),
         AgentWaitEvent::TimedOut(target) => early_wait_result(registry, "timed_out", target),
     };
-    success_json(value)
+    if let Some((activation, report)) = report {
+        value["report"] = report.into();
+        if value.to_string().len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
+            return (success_json(value), Some(activation));
+        }
+        value
+            .as_object_mut()
+            .expect("wait outcome")
+            .remove("report");
+        value["summary"] =
+            "The full report remains in the inbox for the next model request.".into();
+    }
+    (success_json(value), None)
 }
 
 fn early_wait_result(

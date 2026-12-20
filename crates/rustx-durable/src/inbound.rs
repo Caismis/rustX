@@ -76,6 +76,7 @@ impl fmt::Display for InboundSequence {
 /// item cannot be fabricated with an arbitrary sequence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboundItem {
+    pub delivery: Option<rustx_types::message::types::ProducerDelivery>,
     pub revision: u64,
     pub sequence: InboundSequence,
     pub message: UserMessageBlock,
@@ -95,6 +96,7 @@ impl InboundItem {
         revision: u64,
         sequence: u64,
         message: UserMessageBlock,
+        delivery: Option<rustx_types::message::types::ProducerDelivery>,
         input_id: Option<String>,
     ) -> Self {
         Self {
@@ -102,6 +104,7 @@ impl InboundItem {
             sequence: InboundSequence::new(sequence),
             message,
             transcript_cursor: None,
+            delivery,
             input_id,
         }
     }
@@ -144,15 +147,10 @@ pub struct InboundBatch {
 }
 
 impl InboundBatch {
-    /// Passive inputs stay pending until a model request commits.
+    /// Native producers retain their pending row until the consuming request commits.
     #[must_use]
-    pub fn has_passive_input(&self) -> bool {
-        self.items.iter().any(|item| {
-            matches!(
-                item.message.kind,
-                InboundKind::Inject | InboundKind::RequiredResult
-            )
-        })
+    pub fn requires_request_commit(&self) -> bool {
+        self.items.iter().any(|item| item.delivery.is_some())
     }
 
     /// The conversation the batch belongs to.

@@ -16,13 +16,14 @@ pub fn recovery_terminal_publication(
     execution_id: &ToolExecutionId,
     job_id: rustx_types::runtime::identity::JobId,
     tool_name: &str,
+    intent: rustx_types::tools::background::JobIntent,
     timestamp: chrono::DateTime<chrono::Utc>,
 ) -> (crate::inbox::InboundDraft, RuntimeEventEnvelope) {
     use rustx_types::{
         events::types::BackgroundTerminalState,
         message::{
             content::TextBlock,
-            types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource},
+            types::{UserContentBlock, UserMessageBlock, UserSource},
         },
         runtime::identity::EventId,
     };
@@ -36,7 +37,9 @@ pub fn recovery_terminal_publication(
             ),
         })],
         source: UserSource::Runtime,
-        kind: InboundKind::Message,
+        kind: intent
+            .trigger(BackgroundLifecycle::OutcomeUnknown)
+            .inbound_kind(),
         timestamp: Some(timestamp),
     };
     let event = background_publication_event(

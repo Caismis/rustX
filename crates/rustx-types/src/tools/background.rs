@@ -9,6 +9,37 @@ use serde::{Deserialize, Serialize};
 use crate::runtime::identity::{AgentId, JobId, ToolExecutionId, ToolId};
 use crate::tools::types::{BashPresentation, ToolExecutionResult, ToolProgress};
 
+/// What the caller needs when a command becomes a background Job.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum JobIntent {
+    #[default]
+    Continue,
+    FailureOnly,
+    RecordOnly,
+}
+
+impl JobIntent {
+    #[must_use]
+    pub fn trigger(self, state: BackgroundLifecycle) -> crate::message::types::ProducerTrigger {
+        use crate::message::types::ProducerTrigger;
+        match (self, state) {
+            (Self::RecordOnly, _) => ProducerTrigger::Information,
+            (Self::Continue, BackgroundLifecycle::Succeeded) => ProducerTrigger::Continuation,
+            (
+                _,
+                BackgroundLifecycle::Failed
+                | BackgroundLifecycle::Denied
+                | BackgroundLifecycle::TimedOut
+                | BackgroundLifecycle::OutcomeUnknown,
+            ) => ProducerTrigger::Actionable,
+            _ => ProducerTrigger::Information,
+        }
+    }
+}
+
 /// The public lifecycle of one background execution.
 ///
 /// Terminal states are absorbing. The allowed public transitions are:

@@ -107,9 +107,8 @@ fn validate_workflow_text_size(answer: &str) -> Result<(), String> {
 
 /// Builds the bounded content blocks of a terminal publication.
 ///
-/// Success carries the exact answer or an exact UTF-8 prefix. Its adjacent
-/// runtime notice identifies the complete sealed body for a preview. Every
-/// other terminal is a runtime-authored notice.
+/// Success carries the exact answer or an exact UTF-8 prefix. Every other
+/// terminal is a runtime-authored notice.
 fn terminal_blocks(
     conversation_id: &crate::runtime::identity::ConversationId,
     record: &SubagentRecord,
@@ -150,26 +149,6 @@ fn terminal_blocks(
             },
         },
     )]
-}
-
-fn success_terminal_notice(
-    conversation_id: &crate::runtime::identity::ConversationId,
-    record: &SubagentRecord,
-    candidate: &TerminalCandidate,
-) -> Option<crate::durable::InboundDraft> {
-    (candidate.state == TerminalState::Succeeded).then(|| {
-        super::super::terminal_notice(
-            record
-                .task_name
-                .as_ref()
-                .expect("a normal terminal publication belongs to a named Agent"),
-            conversation_id,
-            &record.subagent_id,
-            &record.agent,
-            candidate.report.as_ref(),
-            candidate.timestamp,
-        )
-    })
 }
 
 pub(super) fn abort_deadline_task(task: Option<tokio::task::JoinHandle<()>>) {
@@ -565,7 +544,6 @@ impl SubagentRegistry {
         enum Append {
             Normal(
                 Box<(
-                    Option<crate::durable::InboundDraft>,
                     crate::durable::InboundDraft,
                     crate::events::types::RuntimeEventEnvelope,
                 )>,
@@ -646,11 +624,7 @@ impl SubagentRegistry {
                     candidate.physical_settlement_proven,
                     candidate.timestamp,
                 );
-                Append::Normal(Box::new((
-                    success_terminal_notice(&self.config.conversation_id, record, &candidate),
-                    draft,
-                    event,
-                )))
+                Append::Normal(Box::new((draft, event)))
             };
             // PublishingTerminal pins the immutable candidate; cancellation
             // cannot rewrite it. This explicit claim excludes another append
@@ -665,10 +639,10 @@ impl SubagentRegistry {
         crate::runtime::process_death::reach("after:subagent_physical_settlement");
         let result = match append {
             Append::Normal(payload) => {
-                let (notice, draft, event) = *payload;
+                let (draft, event) = *payload;
                 self.config
                     .mailbox
-                    .accept_subagent_terminal(notice, draft, event)
+                    .accept_subagent_terminal(draft, event)
                     .map_err(|error| error.to_string())
             }
             Append::Workflow(payload) => {

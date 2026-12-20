@@ -250,10 +250,7 @@ impl SqliteConversationStore {
         }
         if !at_request_start
             && items.iter().any(|item| {
-                matches!(
-                    item.message.kind,
-                    InboundKind::Inject | InboundKind::RequiredResult
-                )
+                item.delivery.is_some() && item.message.kind != InboundKind::QueuedMessage
             })
         {
             items.clear();

@@ -18718,6 +18718,11 @@
       "description": "Typed kind of inbound information.",
       "oneOf": [
         {
+          "description": "A producer result that steers a busy receiver or queues an independent turn.",
+          "type": "string",
+          "const": "actionable"
+        },
+        {
           "description": "Passive input for the next request. Never starts a turn by itself.",
           "type": "string",
           "const": "inject"
@@ -21804,6 +21809,16 @@
       "description": "One pending inbound item of the diagnostics view.",
       "type": "object",
       "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProducerDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "revision": {
           "description": "Native compare-and-set revision.",
           "type": "string",
@@ -21835,6 +21850,35 @@
         "revision",
         "sequence",
         "message"
+      ]
+    },
+    "ProducerDelivery": {
+      "description": "Durable native trigger and its producer-local retry identity.",
+      "type": "object",
+      "properties": {
+        "trigger": {
+          "$ref": "#/$defs/ProducerTrigger"
+        },
+        "correlation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trigger"
+      ]
+    },
+    "ProducerTrigger": {
+      "description": "Why a native producer submitted an input, independent of the receiver's lane.",
+      "type": "string",
+      "enum": [
+        "continuation",
+        "actionable",
+        "information",
+        "scheduled_prompt"
       ]
     },
     "InboundDrainView": {

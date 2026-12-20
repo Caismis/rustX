@@ -84,7 +84,7 @@ impl From<&ProjectedUserKind> for SummarySourceKind {
 impl From<&InboundKind> for SummarySourceKind {
     fn from(kind: &InboundKind) -> Self {
         match kind {
-            InboundKind::Message => Self::Message,
+            InboundKind::Actionable | InboundKind::Message => Self::Message,
             InboundKind::QueuedMessage => Self::QueuedMessage,
             InboundKind::Inject => Self::Inject,
             InboundKind::RequiredResult => Self::RequiredResult,

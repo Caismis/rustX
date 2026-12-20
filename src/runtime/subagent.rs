@@ -18,8 +18,7 @@
 //! supervision primitives without becoming native durable Agents.
 //!
 //! Canonical child history owns content. Each final report enters parent canonical
-//! inbound exactly once for its activation, adjacent to runtime-authored Agent
-//! and activation correlation. The Event Journal owns execution/admission facts;
+//! inbound once under its activation correlation. The Event Journal owns execution/admission facts;
 //! it is not a second child transcript or result channel.
 
 #[derive(Debug)]
@@ -153,7 +152,7 @@ use std::sync::Arc;
 use crate::events::types::RuntimeEvent;
 use crate::events::types::SubagentTerminalState;
 #[cfg(test)]
-use crate::message::types::{InboundKind, UserContentBlock, UserSource};
+use crate::message::types::{UserContentBlock, UserSource};
 #[cfg(test)]
 use crate::runtime::identity::AgentId;
 use crate::runtime::identity::{ConversationId, SubagentId};
@@ -695,50 +694,6 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[test]
-    fn the_terminal_notice_correlates_the_exact_execution_handle() {
-        let name = rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap();
-        let conversation = crate::runtime::identity::ConversationId::generate();
-        let subagent_id = SubagentId::for_conversation(&conversation, 2);
-        let plain = super::terminal_notice_text(&name, "a2", "explore", None);
-        assert_eq!(
-            plain,
-            "Agent explore_1 activation a2 \
-             (profile \"explore\") completed; the message that follows is its final report."
-        );
-
-        let agent = SubagentName::parse("explore").expect("name");
-        let timestamp = chrono::Utc::now();
-        let draft =
-            super::terminal_notice(&name, &conversation, &subagent_id, &agent, None, timestamp);
-        assert_eq!(draft.source, UserSource::Runtime);
-        assert_eq!(draft.kind, InboundKind::Message);
-        assert_eq!(
-            draft.message_id,
-            Some(super::terminal_notice_message_id(&subagent_id))
-        );
-        assert_eq!(
-            draft.correlation,
-            Some(super::terminal_notice_correlation(&subagent_id))
-        );
-        let text = match &draft.content[0] {
-            UserContentBlock::Text(text) => text.text.clone(),
-            other => panic!("the notice is text: {other:?}"),
-        };
-        for internal in [
-            "child_agent_id",
-            "child_conversation_id",
-            "definition_digest",
-            "tool_call_id",
-            "sha256:",
-        ] {
-            assert!(
-                !text.contains(internal),
-                "no internal child identity crosses into the notice: {internal} in {text}"
-            );
-        }
     }
 
     #[test]

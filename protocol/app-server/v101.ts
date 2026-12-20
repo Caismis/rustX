@@ -5612,6 +5612,13 @@ export type InFlightBlock =
       type: 'tool_call';
     };
 /**
+ * Why a native producer submitted an input, independent of the receiver's lane.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProducerTrigger".
+ */
+export type ProducerTrigger = 'continuation' | 'actionable' | 'information' | 'scheduled_prompt';
+/**
  * Presentation metadata for the root interaction surface.
  *
  * This is projection data only. It grants no authority to the root router,
@@ -9749,6 +9756,7 @@ export type ToolCancellationPhase = 'before_start' | 'during_execution';
  * via the `definition` "InboundKind".
  */
 export type InboundKind =
+  | 'actionable'
   | 'inject'
   | 'required_result'
   | 'queued_message'
@@ -14956,6 +14964,7 @@ export interface UserMessageBlock {
    * Typed kind of inbound information.
    */
   kind?:
+    | 'actionable'
     | 'inject'
     | 'required_result'
     | 'queued_message'
@@ -17048,6 +17057,7 @@ export interface InboundDiagnostics {
  * via the `definition` "InboundItemView".
  */
 export interface InboundItemView {
+  delivery?: ProducerDelivery | null;
   /**
    * Native compare-and-set revision.
    */
@@ -17073,6 +17083,16 @@ export interface InboundItemView {
    */
   input_id?: string | null;
   message: UserMessageBlock1;
+}
+/**
+ * Durable native trigger and its producer-local retry identity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProducerDelivery".
+ */
+export interface ProducerDelivery {
+  trigger: ProducerTrigger;
+  correlation?: string | null;
 }
 /**
  * Inbound information supplied to the current agent.
@@ -17127,6 +17147,7 @@ export interface UserMessageBlock1 {
    * Typed kind of inbound information.
    */
   kind?:
+    | 'actionable'
     | 'inject'
     | 'required_result'
     | 'queued_message'
@@ -21021,6 +21042,7 @@ export interface UserMessageBlock2 {
    * Typed kind of inbound information.
    */
   kind?:
+    | 'actionable'
     | 'inject'
     | 'required_result'
     | 'queued_message'

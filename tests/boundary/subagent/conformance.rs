@@ -859,7 +859,7 @@ async fn launch_wired_child_full(
             result = rustx::local_runtime::subagent_child::serve_child_delegation(
                 &mut dispatcher,
                 &handle,
-                parent_agent_id,
+                crate::local_runtime::subagent_child::ParentTask::fixture(parent_agent_id),
                 &child_root,
                 child_runtime,
                 None,
@@ -1143,30 +1143,12 @@ fn assert_parent_terminal_publication(plane: &ParentPlane, answer: &str) {
         .select_pending_batch()
         .expect("pending batch")
         .expect("one pending batch");
-    assert_eq!(
-        batch.items.len(),
-        2,
-        "the correlation notice and the report, exactly once each"
-    );
-    let notice = &batch.items[0];
-    let report = &batch.items[1];
-    assert!(
-        matches!(notice.message.source, UserSource::Runtime)
-            && matches!(notice.message.kind, InboundKind::Message),
-        "the correlation notice is runtime-authored"
-    );
-    assert!(
-        notice.message.id.as_str().ends_with("-terminal-notice")
-            && notice.message.id.as_str().strip_suffix("-terminal-notice")
-                == report.message.id.as_str().strip_suffix("-terminal"),
-        "the notice and the report belong to one execution: {} / {}",
-        notice.message.id,
-        report.message.id
-    );
-    let notice_text = parent_pending_texts(plane)[0].clone();
-    let UserSource::Agent { agent_id } = &report.message.source else {
-        panic!("the report is child-authored");
-    };
+    assert_eq!(batch.items.len(), 1, "one child report");
+    let report = &batch.items[0];
+    assert!(matches!(
+        report.message.kind,
+        InboundKind::Message | InboundKind::QueuedMessage
+    ));
     let activation_id = report
         .message
         .id
@@ -1175,22 +1157,16 @@ fn assert_parent_terminal_publication(plane: &ParentPlane, answer: &str) {
         .expect("activation report prefix")
         .strip_suffix("-terminal")
         .expect("activation report suffix");
-    assert!(
-        notice_text.starts_with("Agent conformance_1 activation a1 ")
-            && !notice_text.contains(agent_id.as_str())
-            && !notice_text.contains(activation_id),
-        "the notice names the exact durable Agent and finite activation: {notice_text}"
-    );
-    assert!(
-        !notice_text.contains(answer),
-        "the notice carries no result content: {notice_text}"
+    assert_eq!(
+        report.correlation,
+        Some(format!("subagent-terminal:{activation_id}"))
     );
     assert!(
         matches!(report.message.source, UserSource::Agent { .. }),
         "the report is child-authored"
     );
     assert_eq!(
-        parent_pending_texts(plane)[1],
+        parent_pending_texts(plane)[0],
         answer,
         "the report is byte-for-byte the child's final answer"
     );
@@ -1458,8 +1434,9 @@ async fn child_transient_retries_settle_one_parent_success() {
         .select_pending_batch()
         .expect("pending")
         .expect("one batch");
+    assert_eq!(batch.items.len(), 1);
     assert!(matches!(
-        batch.items[1].message.source,
+        batch.items[0].message.source,
         UserSource::Agent { ref agent_id } if *agent_id == wired.accepted.child_agent_id
     ));
     child

@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-REQUEST_MODELS = ("RequestInput", "Summary", "Mailbox")
+REQUEST_MODELS = ("RequestInput", "Summary", "Mailbox", "ProducerPolicy")
 DURABLE_MODELS = ("FinalSettlement", "CodeModeReplay")
 
 ROOT = Path(__file__).resolve().parents[1]

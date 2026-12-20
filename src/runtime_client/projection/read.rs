@@ -280,6 +280,7 @@ impl RuntimeClientProjection {
                     revision: header.revision,
                     sequence: crate::runtime::inbound::InboundSequence::new(header.sequence),
                     deferred: header.message.deferred,
+                    delivery: header.delivery.clone(),
                     input_id: header.input_id.clone(),
                     message: message.clone(),
                 });

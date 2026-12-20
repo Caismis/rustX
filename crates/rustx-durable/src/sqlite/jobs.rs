@@ -62,6 +62,15 @@ pub(super) fn execution_of(
         .transpose()
 }
 
+/// A supervisor reading a descendant's output cannot discharge its owner's obligation.
+pub(super) fn consume_terminal(connection: &Connection, job: JobId) -> Result<bool, Error> {
+    let correlation = match execution_of(connection, job)? {
+        Some(execution) => format!("background-terminal:{execution}"),
+        None => format!("child-job-terminal:{job}"),
+    };
+    super::inbox::consume_pending(connection, &correlation)
+}
+
 pub(super) fn published_child(
     connection: &Connection,
     job: JobId,

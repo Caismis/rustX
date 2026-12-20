@@ -2199,6 +2199,18 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
 }
 
 fn commit_background_ownership(store: &SqliteConversationStore, execution: &ToolExecutionId) {
+    commit_job(
+        store,
+        execution,
+        rustx_types::tools::background::JobIntent::Continue,
+    );
+}
+
+fn commit_job(
+    store: &SqliteConversationStore,
+    execution: &ToolExecutionId,
+    intent: rustx_types::tools::background::JobIntent,
+) {
     let execution = execution.clone();
     store
         .append_background_ownership(Box::new(move |job_id| {
@@ -2207,6 +2219,7 @@ fn commit_background_ownership(store: &SqliteConversationStore, execution: &Tool
                 None,
                 None,
                 RuntimeEvent::BackgroundExecutionCommitted {
+                    intent,
                     execution_id: execution,
                     job_id,
                     invocation_id: rustx::tools::types::ToolInvocationId::Agent {
@@ -2218,6 +2231,29 @@ fn commit_background_ownership(store: &SqliteConversationStore, execution: &Tool
             )
         }))
         .expect("background ownership");
+}
+
+#[test]
+fn recovery_respects_the_original_job_intent() {
+    use rustx_types::tools::background::JobIntent;
+    for (intent, kind) in [
+        (JobIntent::RecordOnly, InboundKind::Inject),
+        (JobIntent::FailureOnly, InboundKind::QueuedMessage),
+        (JobIntent::Continue, InboundKind::QueuedMessage),
+    ] {
+        let durable = Durable::new();
+        let execution = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000001");
+        {
+            let store = durable.open();
+            store.initialize(&[]).unwrap();
+            commit_job(&store, &execution, intent);
+        }
+        let report = recover_reopened(&durable);
+        assert_eq!(report.background_classes()[0].evidence.intent, intent);
+        let pending = durable.open().load_pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].message.kind, kind);
+    }
 }
 
 #[test]
@@ -3220,7 +3256,7 @@ fn a_durably_settled_subagent_needs_no_recovery() {
             fixed_time(),
         );
         store
-            .accept_subagent_terminal(None, draft, event)
+            .accept_subagent_terminal(draft, event)
             .expect("terminal publication");
     }
 

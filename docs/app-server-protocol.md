@@ -1048,6 +1048,21 @@ which can differ from delivery order. Clients use the native kind and receipt
 to distinguish steering from queueing even if the Attempt changes during send.
 After Stop, direct human input resumes automatic admission.
 
+For native producers, `snapshot.inbound.pending[].delivery` keeps the original
+`trigger` and the producer’s `correlation` when supplied. The receiving Session
+owns the queue. `message.source` identifies the sender independently of timing.
+
+| Trigger | During an attempt | While idle |
+| --- | --- | --- |
+| `continuation` | Join the next request | Queue one turn |
+| `actionable` | Steer at the next safe step | Queue one turn |
+| `information` | Join the next request | Wait for other work |
+| `scheduled_prompt` | Wait for an independent turn | Queue one turn |
+
+Unconsumed actionable and continuation results move to the queue tail when
+the attempt closes. A terminal result collected by an owning tool leaves the
+queue. A wait timeout leaves delivery eligible.
+
 `turn/interrupt` requires exact `turnId`; the native coordinator checks and cancels
 that Attempt under one guard. A stale ID cannot cancel its successor. The receipt
 identifies the accepted cancellation independently of later settlement.

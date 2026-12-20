@@ -59,10 +59,9 @@ The driver runs synchronously there, under the coordinator lock, and enters
 the mailbox lifecycle commit guard. The Goal publication mutex covers the
 revision observation and durable commit; it is commit/publication ordering
 only and holds no lifecycle value. The transaction checks the current
-GoalRef and that Pending Inbound is empty before accepting anything. Human
-acceptance and this transaction are serialized by the existing durable
-connection/SQLite write lock: previously accepted Human input always wins.
-All pending native result inbound also takes precedence.
+GoalRef and gives previously accepted human input and independently runnable
+mailbox work priority. Passive updates can join the next Goal request without
+starting or blocking a round.
 An atomic acceptance storage error seals runtime admission through the existing
 non-transient `goal_round_admission` durability failure owner and leaves the
 durable phase truthfully `Active`. Runtime health and Goal intent are separate

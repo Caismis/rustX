@@ -465,15 +465,13 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     ));
     store.append_agent_admission(creation, &authority).unwrap();
     let settle = |sequence| {
-        let (notice, report, event) = success_publication(
+        let (report, event) = success_publication(
             &store,
             &SubagentId::for_conversation(&conversation, sequence),
             &agent,
             "done",
         );
-        store
-            .accept_subagent_terminal(Some(notice), report, event)
-            .unwrap();
+        store.accept_subagent_terminal(report, event).unwrap();
     };
     settle(1);
     store
@@ -588,20 +586,15 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
         "the rejected generic transition accepted nothing"
     );
 
-    let (notice, accepted, persisted) = store
-        .accept_subagent_terminal(None, report.clone(), event.clone())
+    let (accepted, persisted) = store
+        .accept_subagent_terminal(report.clone(), event.clone())
         .unwrap();
-    assert!(
-        notice.is_none(),
-        "a non-success terminal carries no successful-terminal notice"
-    );
     assert!(!accepted.retried);
     assert_eq!(persisted.sequence, 2, "the ownership commit is sequence 1");
 
-    let (notice, retried, persisted_retry) = store
-        .accept_subagent_terminal(None, report.clone(), event.clone())
+    let (retried, persisted_retry) = store
+        .accept_subagent_terminal(report.clone(), event.clone())
         .unwrap();
-    assert!(notice.is_none());
     assert!(retried.retried);
     assert_eq!(persisted_retry.sequence, persisted.sequence);
 
@@ -613,7 +606,7 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
         "a different diagnostic",
     );
     assert!(matches!(
-        store.accept_subagent_terminal(None, conflicting_report, event),
+        store.accept_subagent_terminal(conflicting_report, event),
         Err(ConversationStoreError::CorrelationConflict { .. })
     ));
     assert_eq!(store.load_pending().unwrap().len(), 1, "exactly once");
@@ -632,7 +625,7 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
         agent_id: other_child,
     };
     assert!(matches!(
-        store.accept_subagent_terminal(None, wrong_report, wrong_event),
+        store.accept_subagent_terminal(wrong_report, wrong_event),
         Err(ConversationStoreError::InvalidReference(_))
     ));
     assert_eq!(store.load_pending().unwrap().len(), 1);
@@ -640,7 +633,7 @@ fn subagent_terminal_publication_is_idempotent_and_terminal_unique() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
+fn subagent_terminal_publication_is_atomic_idempotent_and_ordered() {
     let store = store();
     let conversation_id = store.conversation_id().clone();
     let subagent_id =
@@ -648,59 +641,37 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
     let child_agent_id =
         rustx_types::runtime::identity::AgentId::new(format!("agent-{subagent_id}"));
     own_normal_subagent(&store, &subagent_id, &child_agent_id);
-    let notice_id = crate::subagent_facts::terminal_notice_message_id(&subagent_id);
     let report_id = crate::subagent_facts::terminal_message_id(&subagent_id);
-    let (notice, report, event) =
+    let (report, event) =
         success_publication(&store, &subagent_id, &child_agent_id, "the final report");
 
-    let (notice, report, persisted) = store
-        .accept_subagent_terminal(Some(notice), report, event)
-        .unwrap();
-    let notice = notice.expect("the notice was accepted");
-    assert!(!notice.retried && !report.retried);
-    assert!(
-        notice.sequence < report.sequence,
-        "the notice is ordered strictly before the terminal report"
-    );
+    let (report, persisted) = store.accept_subagent_terminal(report, event).unwrap();
+    assert!(!report.retried);
     let pending = store.load_pending().unwrap();
-    assert_eq!(pending.len(), 2);
-    assert_eq!(pending[0].message.id, notice_id);
-    assert_eq!(pending[1].message.id, report_id);
-    let notice_text = match &pending[0].message.content[0] {
-        UserContentBlock::Text(text) => text.text.clone(),
-        other => panic!("the notice is text: {other:?}"),
-    };
-    assert!(
-        notice_text.contains("Agent explore_1 activation a1")
-            && !notice_text.contains(child_agent_id.as_str())
-            && !notice_text.contains(subagent_id.as_str()),
-        "the notice identifies the task and run without internal IDs: {notice_text}"
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message.id, report_id);
+    assert_eq!(
+        pending[0].message.source,
+        UserSource::Agent {
+            agent_id: child_agent_id.clone()
+        }
     );
 
-    let (notice, report, event) =
+    let (report, event) =
         success_publication(&store, &subagent_id, &child_agent_id, "the final report");
-    let (notice_retry, report_retry, persisted_retry) = store
-        .accept_subagent_terminal(Some(notice), report, event)
-        .unwrap();
-    assert!(notice_retry.expect("notice").retried);
+    let (report_retry, persisted_retry) = store.accept_subagent_terminal(report, event).unwrap();
     assert!(report_retry.retried);
     assert_eq!(persisted_retry.sequence, persisted.sequence);
-    assert_eq!(store.load_pending().unwrap().len(), 2);
+    assert_eq!(store.load_pending().unwrap().len(), 1);
 
     let other = rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
     let other_child = rustx_types::runtime::identity::AgentId::new("agent-other");
     own_normal_subagent(&store, &other, &other_child);
-    let (mut child_authored_notice, other_report, other_event) =
+    let (mut other_report, other_event) =
         success_publication(&store, &other, &other_child, "the other report");
-    child_authored_notice.source = UserSource::Agent {
-        agent_id: other_child.clone(),
-    };
+    other_report.source = UserSource::Runtime;
     assert!(matches!(
-        store.accept_subagent_terminal(
-            Some(child_authored_notice),
-            other_report.clone(),
-            other_event.clone()
-        ),
+        store.accept_subagent_terminal(other_report.clone(), other_event),
         Err(ConversationStoreError::InvalidReference(_))
     ));
     let wrong_event = envelope(
@@ -731,18 +702,18 @@ fn subagent_terminal_pair_publication_is_atomic_idempotent_and_ordered() {
         },
     );
     assert!(matches!(
-        store.accept_subagent_terminal(None, other_report, wrong_event),
+        store.accept_subagent_terminal(other_report, wrong_event),
         Err(ConversationStoreError::InvalidReference(_))
     ));
     assert_eq!(
         store.load_pending().unwrap().len(),
-        2,
+        1,
         "rejections accept nothing"
     );
 }
 
 #[test]
-fn subagent_terminal_pair_publication_retries_atomically_after_a_fault() {
+fn subagent_terminal_publication_retries_atomically_after_a_fault() {
     let store = store();
     let conversation_id = store.conversation_id().clone();
     let subagent_id =
@@ -754,27 +725,24 @@ fn subagent_terminal_pair_publication_retries_atomically_after_a_fault() {
         || success_publication(&store, &subagent_id, &child_agent_id, "the final report");
 
     store.arm_fail_event_times(1);
-    let (notice, report, event) = publication();
+    let (report, event) = publication();
     assert!(
-        store
-            .accept_subagent_terminal(Some(notice), report, event)
-            .is_err(),
+        store.accept_subagent_terminal(report, event).is_err(),
         "the injected journal fault fails the publication"
     );
     assert_eq!(
         store.load_pending().unwrap().len(),
         0,
-        "the failed transaction committed neither the notice nor the report"
+        "the failed transaction did not commit the report"
     );
 
-    let (notice, report, event) = publication();
-    let (notice, report, persisted) = store
-        .accept_subagent_terminal(Some(notice), report, event)
-        .expect("the bounded retry commits the pair");
-    assert!(!notice.expect("notice").retried);
+    let (report, event) = publication();
+    let (report, persisted) = store
+        .accept_subagent_terminal(report, event)
+        .expect("the bounded retry commits the report");
     assert!(!report.retried);
     assert_eq!(persisted.sequence, 2);
-    assert_eq!(store.load_pending().unwrap().len(), 2);
+    assert_eq!(store.load_pending().unwrap().len(), 1);
 }
 
 #[test]
@@ -803,7 +771,7 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
     };
 
     let (subagent_id, child) = owned(30);
-    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    let (report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     let RuntimeEvent::SubagentTerminalPublished {
         report: delivery, ..
     } = &mut event.event
@@ -811,11 +779,8 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         panic!("terminal event")
     };
     *delivery = None;
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
-    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    reject(store.accept_subagent_terminal(report, event), 0);
+    let (report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     let RuntimeEvent::SubagentTerminalPublished {
         report: Some(delivery),
         ..
@@ -824,68 +789,31 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         panic!("terminal event")
     };
     delivery.source.bytes += 1;
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
-
-    let (subagent_id, child) = owned(1);
-    let (_, report, event) = success_publication(&store, &subagent_id, &child, "report");
-    reject(store.accept_subagent_terminal(None, report, event), 0);
-
-    let (subagent_id, child) = owned(2);
-    let (other_id, other_child) = owned(22);
-    let (wrong_notice, _, _) = success_publication(&store, &other_id, &other_child, "other");
-    let (_, report, event) = success_publication(&store, &subagent_id, &child, "report");
-    reject(
-        store.accept_subagent_terminal(Some(wrong_notice), report, event),
-        0,
-    );
-    let _ = other_child;
+    reject(store.accept_subagent_terminal(report, event), 0);
 
     let (subagent_id, child) = owned(3);
-    let (notice, mut report, event) = success_publication(&store, &subagent_id, &child, "report");
+    let (mut report, event) = success_publication(&store, &subagent_id, &child, "report");
     report.message_id = Some(MessageId::new("subagent-3-not-the-terminal"));
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
+    reject(store.accept_subagent_terminal(report, event), 0);
 
     let (subagent_id, child) = owned(4);
-    let (notice, mut report, event) = success_publication(&store, &subagent_id, &child, "report");
+    let (mut report, event) = success_publication(&store, &subagent_id, &child, "report");
     report.correlation = Some("subagent-terminal:someone-else".to_owned());
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
-
-    let (subagent_id, child) = owned(5);
-    let (mut notice, report, event) = success_publication(&store, &subagent_id, &child, "report");
-    notice.correlation = Some("subagent-terminal-notice:someone-else".to_owned());
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
+    reject(store.accept_subagent_terminal(report, event), 0);
 
     let (subagent_id, child) = owned(6);
-    let (mut notice, report, event) = success_publication(&store, &subagent_id, &child, "report");
-    notice.kind =
+    let (mut report, event) = success_publication(&store, &subagent_id, &child, "report");
+    report.kind =
         InboundKind::Context(rustx_types::message::types::ContextKind::RuntimeToolObservation);
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
+    reject(store.accept_subagent_terminal(report, event), 0);
 
     let (subagent_id, child) = owned(7);
-    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    let (report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     let RuntimeEvent::SubagentTerminalPublished { message_id, .. } = &mut event.event else {
         panic!("terminal event");
     };
     *message_id = MessageId::new("some-other-message");
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
+    reject(store.accept_subagent_terminal(report, event), 0);
 
     for (ordinal, state) in [
         (9, SubagentTerminalState::Failed),
@@ -895,105 +823,68 @@ fn subagent_terminal_transition_rejects_semantically_unreachable_states() {
         let (subagent_id, child) = owned(ordinal);
         let (report, event) =
             non_success_publication(&store, &subagent_id, &child, state, "runtime terminal");
-        let notice = crate::subagent_facts::terminal_notice(
-            &rustx_types::runtime::subagent::AgentTaskName::parse("explore_1").unwrap(),
-            store.conversation_id(),
-            &subagent_id,
-            &rustx_types::runtime::subagent::SubagentName::parse("explore")
-                .expect("canonical name"),
-            None,
-            Utc.with_ymd_and_hms(2026, 8, 7, 12, 0, 0).unwrap(),
-        );
-        reject(
-            store.accept_subagent_terminal(Some(notice), report, event),
-            0,
-        );
+        let mut report = report;
+        report.source = UserSource::Agent { agent_id: child };
+        reject(store.accept_subagent_terminal(report, event), 0);
     }
 
     let (subagent_id, child) = owned(12);
-    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    let (report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     event.event_id = EventId::new("not-the-canonical-terminal-event");
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
+    reject(store.accept_subagent_terminal(report, event), 0);
 
     let (subagent_id, child) = owned(13);
-    let (notice, report, mut event) = success_publication(&store, &subagent_id, &child, "report");
+    let (report, mut event) = success_publication(&store, &subagent_id, &child, "report");
     event.attempt_id = Some(AttemptId::new("attempt-13"));
-    reject(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        0,
-    );
+    reject(store.accept_subagent_terminal(report, event), 0);
 }
 
 #[test]
-fn subagent_terminal_pair_retry_must_be_unambiguous() {
+fn subagent_terminal_retry_must_be_unambiguous() {
     let store = store();
     let conversation_id = store.conversation_id().clone();
-
-    let subagent_id =
-        rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 1);
-    let child_agent_id =
-        rustx_types::runtime::identity::AgentId::new(format!("agent-{subagent_id}"));
-    own_normal_subagent(&store, &subagent_id, &child_agent_id);
-    let (notice, report, event) =
-        success_publication(&store, &subagent_id, &child_agent_id, "report");
-    store.accept_inbound(notice.clone()).expect("notice alone");
-    assert!(matches!(
-        store.accept_subagent_terminal(Some(notice), report, event),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
-    assert_eq!(
-        store.load_pending().unwrap().len(),
-        1,
-        "the mismatched pair retry accepted nothing further"
-    );
 
     let subagent_id =
         rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 2);
     let child_agent_id =
         rustx_types::runtime::identity::AgentId::new(format!("agent-{subagent_id}"));
     own_normal_subagent(&store, &subagent_id, &child_agent_id);
-    let (notice, report, event) =
-        success_publication(&store, &subagent_id, &child_agent_id, "report");
+    let (report, event) = success_publication(&store, &subagent_id, &child_agent_id, "report");
     store.accept_inbound(report.clone()).expect("report alone");
     assert!(matches!(
-        store.accept_subagent_terminal(Some(notice), report, event),
+        store.accept_subagent_terminal(report, event),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    assert_eq!(store.load_pending().unwrap().len(), 2);
+    assert_eq!(store.load_pending().unwrap().len(), 1);
 
     let subagent_id =
         rustx_types::runtime::identity::SubagentId::for_conversation(&conversation_id, 3);
     let child_agent_id =
         rustx_types::runtime::identity::AgentId::new(format!("agent-{subagent_id}"));
     own_normal_subagent(&store, &subagent_id, &child_agent_id);
-    let (notice, report, event) =
-        success_publication(&store, &subagent_id, &child_agent_id, "report");
+    let (report, event) = success_publication(&store, &subagent_id, &child_agent_id, "report");
     store
-        .accept_subagent_terminal(Some(notice), report, event)
-        .expect("pair commits");
-    let (notice, mut report, event) =
-        success_publication(&store, &subagent_id, &child_agent_id, "report");
+        .accept_subagent_terminal(report, event)
+        .expect("report commits");
+    let (mut report, event) = success_publication(&store, &subagent_id, &child_agent_id, "report");
     report.content = vec![UserContentBlock::Text(TextBlock {
         text: "a conflicting report body".to_owned(),
     })];
     assert!(matches!(
-        store.accept_subagent_terminal(Some(notice), report, event),
+        store.accept_subagent_terminal(report, event),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    let (notice, report, event) = success_publication(
+    let (report, event) = success_publication(
         &store,
         &subagent_id,
         &child_agent_id,
         "a conflicting report body",
     );
     assert!(matches!(
-        store.accept_subagent_terminal(Some(notice), report, event),
+        store.accept_subagent_terminal(report, event),
         Err(ConversationStoreError::CorrelationConflict { .. })
     ));
-    assert_eq!(store.load_pending().unwrap().len(), 4, "exactly once");
+    assert_eq!(store.load_pending().unwrap().len(), 2, "exactly once");
 }
 
 #[test]
@@ -1154,15 +1045,11 @@ fn normal_agent_creation_and_resume_ownership_keep_their_native_admission_paths(
         rustx_types::runtime::identity::SubagentId::for_conversation(store.conversation_id(), 2);
     let child = AgentId::new("durable-ordinary-agent");
     own_normal_subagent(&store, &first, &child);
-    let (notice, report, event) = success_publication(&store, &first, &child, "first result");
-    store
-        .accept_subagent_terminal(Some(notice), report, event)
-        .unwrap();
+    let (report, event) = success_publication(&store, &first, &child, "first result");
+    store.accept_subagent_terminal(report, event).unwrap();
     own_normal_subagent(&store, &second, &child);
-    let (notice, report, event) = success_publication(&store, &second, &child, "resumed result");
-    store
-        .accept_subagent_terminal(Some(notice), report, event)
-        .unwrap();
+    let (report, event) = success_publication(&store, &second, &child, "resumed result");
+    store.accept_subagent_terminal(report, event).unwrap();
     assert!(store.load_agent_authority(&child).is_ok());
     let events = store.read_events(None, 10).unwrap().events;
     assert_eq!(
@@ -1492,11 +1379,10 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
         transaction.commit().expect("commit raw row");
     }
 
-    let (notice, report, event) =
-        success_publication(&store, &s1, &AgentId::new("agent-b"), "terminal");
+    let (report, event) = success_publication(&store, &s1, &AgentId::new("agent-b"), "terminal");
     assert!(
         matches!(
-            store.accept_subagent_terminal(Some(notice), report, event),
+            store.accept_subagent_terminal(report, event),
             Err(ConversationStoreError::InvalidReference(_))
         ),
         "the ownership fact located by S1's canonical EventId belongs to S2 and must be rejected"

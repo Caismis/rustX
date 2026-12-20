@@ -59,7 +59,7 @@ impl AgentExecution<'_> {
                 }
                 Some(ModelTurnBoundary {
                     pending: batch.map(|batch| {
-                        if batch.has_passive_input() {
+                        if batch.requires_request_commit() {
                             staged = Some(batch);
                             crate::durable::BoundaryInput::StageForRequest
                         } else {

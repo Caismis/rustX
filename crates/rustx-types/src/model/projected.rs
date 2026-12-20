@@ -95,6 +95,7 @@ impl From<&InboundKind> for ProjectedUserKind {
         match kind {
             InboundKind::Message
             | InboundKind::Inject
+            | InboundKind::Actionable
             | InboundKind::RequiredResult
             | InboundKind::QueuedMessage => Self::Message,
             InboundKind::Context(context) => Self::Context(context.clone()),
