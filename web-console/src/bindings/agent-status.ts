@@ -2,7 +2,7 @@ import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
-import type { AgentStatusView, RuntimeClientStatusSection } from '../../../protocol/app-server/v101';
+import type { AgentStatusView, RuntimeClientStatusSection, RuntimeClientProjectionHeadView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v101';
 
 /** Where one composed Agent Status belongs, per the runtime's own published facts.
  *
@@ -32,8 +32,23 @@ export function agentStatusAnchor(status: AgentStatusView): AgentStatusAnchor {
  * is always `status.status_message_id`, never this number and never an index. */
 export interface AnchoredStatus { status: AgentStatusView; order: number }
 export interface AgentStatusPlacement {
+  byCompaction: Map<string, AnchoredStatus[]>;
   byMessageId: Map<string, AnchoredStatus[]>;
   byCursor: Map<string, AnchoredStatus[]>;
+}
+
+function restored(section: RuntimeClientStatusSection) {
+  return section.type === 'temporal' && section.reasons.includes('after_compaction')
+    || section.type === 'todo' && section.reason === 'restore'
+    || section.type === 'background_executions' && (section.evidence.delegates.length > 0 || section.evidence.jobs.some(job => job.reasons.includes('restore')));
+}
+
+export function isRoutineStatus(status: AgentStatusView) {
+  return status.sections.every(section => section.type === 'temporal'
+    || section.type === 'background_executions'
+      && section.evidence.delegates.every(child => !child.waiting_for)
+      && section.evidence.jobs.every(job => job.reasons.length === 0)
+      && section.executions.every(job => job.state === 'running' || job.state === 'starting'));
 }
 
 /** Groups the authoritative bounded window by single anchor, in composition order.
@@ -43,8 +58,12 @@ export interface AgentStatusPlacement {
  * restates it, and a render key alone would not prevent a second annotation.
  * An unplaced composition enters no bucket, so it is never drawn in ordinary
  * transcript UI; the runtime still owns it. */
-export function agentStatusPlacement(statuses?: readonly AgentStatusView[]): AgentStatusPlacement {
-  const placement: AgentStatusPlacement = { byMessageId: new Map(), byCursor: new Map() };
+export function agentStatusPlacement(
+  statuses?: readonly AgentStatusView[],
+  compactionsInActivationOrder: readonly { head: Pick<RuntimeClientProjectionHeadView, 'activation_id' | 'transcript_anchor'> }[] = [],
+  entries: readonly RuntimeClientTranscriptEntry[] = [],
+): AgentStatusPlacement {
+  const placement: AgentStatusPlacement = { byCompaction: new Map(), byMessageId: new Map(), byCursor: new Map() };
   const seen = new Set<string>();
   let order = 0;
   for (const status of statuses ?? []) {
@@ -53,6 +72,15 @@ export function agentStatusPlacement(statuses?: readonly AgentStatusView[]): Age
     seen.add(identity);
     const anchor = agentStatusAnchor(status);
     const anchored = { status, order: order++ };
+    if (compactionsInActivationOrder.length && status.sections.some(restored)) {
+      const cursor = anchor.kind === 'transcript_position' ? anchor.cursor
+        : anchor.kind === 'inbound_message' ? entries.find(({ item }) => item.type === 'message' && item.message.id === anchor.messageId)?.cursor : undefined;
+      const checkpoint = cursor == null ? undefined : compactionsInActivationOrder.filter(({ head }) => BigInt(head.transcript_anchor) <= BigInt(cursor)).at(-1);
+      if (checkpoint) {
+        append(placement.byCompaction, checkpoint.head.activation_id, anchored);
+        continue;
+      }
+    }
     if (anchor.kind === 'inbound_message') append(placement.byMessageId, anchor.messageId, anchored);
     else if (anchor.kind === 'transcript_position') append(placement.byCursor, anchor.cursor, anchored);
   }
@@ -103,23 +131,17 @@ export function isRuntimeStatusContext(message: { role: string; kind?: unknown }
  * section identity so a caller styles by section without re-deciding which it is. */
 export interface AgentStatusFacet {
   kind: RuntimeClientStatusSection['type'];
-  /** The one-line compact form: `10:42 CST`, `todo 3`, `background 2`. */
+  /** The one-line compact form: `10:42 CST`, `todo 1/3`, `background 2`. */
   compact: string;
   label: string;
   /** Detail lines, already bounded. Never empty. */
   values: string[];
+  tasks?: ReturnType<typeof backgroundWork>['visible'];
 }
 
 const VALUE_LIMIT = 64;
 const DETAIL_LIMIT = 160;
 
-/** The typed facets of one composition, in the runtime's own section order.
- *
- * Read from `sections` only. `AgentStatusView.rendered` is the exact text the
- * model saw and stays diagnostics: recovering structure from a model-facing
- * string would make this client a second interpreter of a composition it already
- * receives structurally. A section the runtime published with nothing to say
- * contributes no facet rather than an `0` nobody asked about. */
 export function agentStatusFacets(tx: Translate, status: AgentStatusView): AgentStatusFacet[] {
   return status.sections.flatMap(section => { const facet = facetOf(tx, section); return facet ? [facet] : []; });
 }
@@ -127,10 +149,10 @@ export function agentStatusFacets(tx: Translate, status: AgentStatusView): Agent
 function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatusFacet | undefined {
   if (section.type === 'temporal') {
     const time = formatStatusTime(tx, section.current_time, section.timezone ?? undefined);
-    return { kind: 'temporal', compact: time, label: tx('agent:agent-status.time'), values: [time] };
+    return { kind: 'temporal', compact: time, label: tx('agent:agent-status.time'), values: [time, ...section.reasons.map(reason => tx(`agent:agent-status.${reason}`))] };
   }
   if (section.type === 'background_executions') {
-    const { total, visible, hidden } = backgroundWork(section);
+    const { total, visible, hidden } = backgroundWork(section, Infinity);
     if (!total) return undefined;
     const values = visible.map(row => {
       if (row.kind === 'child') {
@@ -144,20 +166,20 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
       return parts.join(' · ');
     });
     if (hidden > 0) values.push(tx('agent:copy.and-value-more', { p0: hidden }));
-    return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), values };
+    return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), tasks: visible, values };
   }
-  if (section.type !== 'todo' || !section.active_count) return undefined;
-  const values: string[] = [];
+  if (section.type !== 'todo') return undefined;
+  const values = [tx(`agent:agent-status.todo-${section.reason}`)];
   if (section.current) values.push(clip(section.current.content, DETAIL_LIMIT));
   const counts = [tx('agent:copy.value-active', { p0: section.active_count })];
   if (section.completed_count > 0) counts.push(tx('agent:copy.value-completed', { p0: section.completed_count }));
   values.push(counts.join(' · '));
-  return { kind: 'todo', compact: tx('agent:status.todo', { n: section.active_count }), label: tx('agent:agent-status.todo'), values };
+  return { kind: 'todo', compact: tx('agent:status.todo', { done: section.completed_count, total: section.completed_count + section.active_count }), label: tx('agent:agent-status.todo'), values };
 }
 
 /** The compact one-line annotation body, without styling. */
-export function agentStatusSummary(tx: Translate, status: AgentStatusView): string {
-  return agentStatusFacets(tx, status).map(facet => clip(facet.compact, VALUE_LIMIT)).join(' · ');
+export function agentStatusSummary(facets: AgentStatusFacet[]): string {
+  return facets.map(facet => clip(facet.compact, VALUE_LIMIT)).join(' · ');
 }
 
 /** The sampled runtime clock, in the timezone the runtime configured. Both the

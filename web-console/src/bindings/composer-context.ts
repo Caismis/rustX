@@ -21,9 +21,23 @@ export function goalDock(snapshot?: RuntimeClientSnapshot): GoalDockState | unde
 }
 
 export type InboundRow = NonNullable<RuntimeClientSnapshot['inbound']['pending']>[number];
-/** Only independent tasks and pending goal continuations appear in the queue. */
-export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow[] => snapshot?.inbound.pending?.filter(({ message: { kind } }) =>
-  kind === 'queued_message' || (kind && typeof kind === 'object' && 'goal_continuation' in kind)) ?? [];
+type MailboxWindow = Pick<RuntimeClientSnapshot, 'transcript'> & Partial<Pick<RuntimeClientSnapshot, 'inbound' | 'message_descriptors'>>;
+
+export function pendingInbound(snapshot?: MailboxWindow): readonly InboundRow[] {
+  const pending = snapshot?.inbound?.pending;
+  if (!snapshot || !pending?.length) return [];
+  const adopted = new Set<string>();
+  for (const entry of snapshot.transcript.entries ?? []) {
+    if (entry.item.type === 'message' && (entry.inbound || entry.input_id)) adopted.add(entry.item.message.id);
+  }
+  for (const row of snapshot.message_descriptors ?? []) {
+    if (row.identity && (row.inbound || row.input_id)) adopted.add(row.identity);
+  }
+  return pending.filter(row => !adopted.has(row.message.id));
+}
+
+export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow[] =>
+  pendingInbound(snapshot).filter(row => row.message.kind === 'queued_message');
 
 /** Presentation-only one-line summary of submitted content. Native inbound rows
  * carry canonical `UserContentBlock`s; an accepted submission carries the
@@ -32,15 +46,4 @@ export function contentPreview(tx: Translate, content: readonly (UserContentBloc
   const text = content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').replace(/\s+/g, ' ').trim();
   const other = content.length - content.filter(block => block.type === 'text' || block.type === 'runtime_archive').length;
   return [text, other ? tx(other === 1 ? 'agent:attachments.one' : 'agent:attachments.other', { n: other }) : ''].filter(Boolean).join(' · ') || tx('agent:copy.empty-content');
-}
-
-/** Non-Human inbound provenance label; Human input carries none. */
-export function inboundOrigin(tx: Translate, message: InboundRow['message']): string | undefined {
-  if (message.kind && typeof message.kind === 'object' && 'goal_continuation' in message.kind) return tx('agent:copy.goal-continuation');
-  const source = message.source;
-  if (source === 'human') return undefined;
-  if (typeof source === 'string') return tx(`agent:source.${source}`);
-  if ('agent' in source) return tx('agent:copy.agent-value', { p0: source.agent.agent_id });
-  if ('extension' in source) return source.extension.contributor;
-  return undefined;
 }

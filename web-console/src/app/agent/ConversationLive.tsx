@@ -306,7 +306,8 @@ export function ConversationDocks({ client, sessionId, disabled }: { client: App
   };
   const view = useClientSelector(client, state => state.views[sessionId], (a, b) => a === b || !!a && !!b &&
     a.target === b.target && a.attachmentObservation === b.attachmentObservation && a.submissions === b.submissions && a.sendingSubmissions === b.sendingSubmissions && a.snapshot?.goal === b.snapshot?.goal && a.snapshot?.todos === b.snapshot?.todos &&
-    a.snapshot?.inbound === b.snapshot?.inbound && a.checkpoint?.read_cut.source_cut?.read.mutation_revision === b.checkpoint?.read_cut.source_cut?.read.mutation_revision &&
+    a.snapshot?.inbound === b.snapshot?.inbound && a.snapshot?.transcript === b.snapshot?.transcript &&
+    a.snapshot?.message_descriptors === b.snapshot?.message_descriptors && a.checkpoint?.read_cut.source_cut?.read.mutation_revision === b.checkpoint?.read_cut.source_cut?.read.mutation_revision &&
     activeAttempt(a.snapshot) === activeAttempt(b.snapshot) && todoEvidence(a) === todoEvidence(b));
   const content = useComposerContent(client, view);
   if (!view) return null;

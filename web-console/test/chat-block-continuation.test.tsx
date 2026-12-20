@@ -7,35 +7,40 @@ import { Server, checkpoint, snapshot, readingWindow } from './fixture';
 let server: Server;
 afterEach(()=>{cleanup();server?.client.disconnect();});
 
-it.each(['live','history','child','descriptor'] as const)('%s Chat reads the text after 32 attachments into the normal message view',async mode=>{
+it.each(['live','history','child','descriptor','agent'] as const)('%s Chat reads the text after 32 attachments into the normal message view',async mode=>{
+ const deferred=mode==='descriptor'||mode==='agent';
  server=new Server();await server.attached('A');
  const base=snapshot(),native=readingWindow({}).page.source_cut ?? { read:readingWindow({}).cut,ledger_through:'70',transcript_total:'70',surface_revision:'0',inherited_through:'0' };
  const cut={...checkpoint(base).read_cut,source_cut:native};
  const blocks:UserContentBlock[]=[...Array.from({length:32},(_,n)=>({type:'uploaded_file' as const,batch_id:`batch-${n}`,name:`file-${n}.txt`})),{type:'text',text:'The actual instruction after all attachments'}];
  const message:MessageBlock={role:'user',source:'human',kind:'message',id:'upload-message',content:blocks.slice(0,32)};
  const frontier={domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'};
- const descriptor:RuntimeClientMessageDescriptor={identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[frontier]};
- const page={source_cut:native,entries:mode==='descriptor'?[]:[{cursor:'17',item:{type:'message' as const,message}}],collections:[frontier],deferred_entries:mode==='descriptor'?[{offset:'17',identity:message.id,value:descriptor,deferred:true,content:[]}]:[]};
+ const descriptor:RuntimeClientMessageDescriptor={...(mode==='agent'?{source_label:'agent',agent_id:'reviewer',inbound:{trigger:'continuation' as const,followup:true}}:{}),identity:message.id,locator:{type:'by_ledger_position',position:17},role:'user',kind:'message',block_count:'33',tool_call_count:'0',tool_calls:[],content:[],collections:[frontier]};
+ const page={source_cut:native,entries:deferred?[]:[{cursor:'17',item:{type:'message' as const,message}}],collections:[frontier],deferred_entries:deferred?[{offset:'17',identity:message.id,value:descriptor,deferred:true,content:[]}]:[]};
  const method=mode==='history'?'session/historyPage':'conversation/checkpointPage';
  server.handlers.set(method,request=>{
   if(request.method!=='session/historyPage'&&request.method!=='conversation/checkpointPage')throw Error('page');
   const offset=request.params.offset;
-  expect(request.params.domain).toBe(mode==='descriptor'?'messages.ledger:17.blocks':'messages.message:upload-message.blocks');
+  expect(request.params.domain).toBe(deferred?'messages.ledger:17.blocks':'messages.message:upload-message.blocks');
   if(mode==='child')expect(request.params).toMatchObject({agent_id:'worker'});
   const items=blocks.slice(offset,offset+32).map((value,index)=>({offset:String(offset+index),identity:value.type,value,content:[],deferred:false}));
   return {type:'checkpoint_page',page:{read_cut:cut,cursor:cut.revision,domain:request.params.domain,total:'33',items,next_offset:offset+items.length<33?String(offset+items.length):null,collections:[]}};
  });
- const current={...base,messages:mode==='descriptor'?[]:[message],message_descriptors:mode==='history'?[]:[descriptor],transcript:page};
+ const current={...base,messages:deferred?[]:[message],message_descriptors:mode==='history'?[]:[descriptor],transcript:page};
  const ui=render(<JournalSourceProvider source={mode==='history'?{client:server.client,sessionId:'A',historyCut:native,cut:()=>undefined,owned:()=>true}:{client:server.client,target:server.target('A'),agentId:mode==='child'?'worker':undefined,cut:()=>cut,owned:()=>true}} messages={current.messages} transcript={page} history={page}><AgentTranscript snapshot={current} history={mode==='history'?{epoch:1,page}:undefined}/></JournalSourceProvider>);
- if(mode==='descriptor') {
+ if(deferred) {
    const {fireEvent}=await import('@testing-library/react');
+   if(mode==='agent') {
+     fireEvent.click(await ui.findByText(/Turn started by .*reviewer/));
+     await ui.findByText('file-0.txt');
+   }
    fireEvent.click(await ui.findByText('→'));
  }
  await ui.findByText('The actual instruction after all attachments');
- expect(ui.queryAllByText(/file-\d+\.txt/)).toHaveLength(mode==='descriptor'?0:32);
+ expect(ui.queryAllByText(/file-\d+\.txt/)).toHaveLength(deferred?0:32);
  expect(ui.queryByRole('alert')).toBeNull();
  const reads=server.requests.filter(row=>row.request.method===method);
- expect(reads.map(row=>('offset' in row.request.params?row.request.params.offset:undefined))).toEqual(mode==='descriptor'?[0,32]:[32]);
+ expect(reads.map(row=>('offset' in row.request.params?row.request.params.offset:undefined))).toEqual(deferred?[0,32]:[32]);
 });
 
 it.each(['live','history'] as const)('%s assistant blocks after the header continue across multiple native pages in original order',async mode=>{

@@ -402,6 +402,7 @@ object_delta!(ToolDelta,crate::observation::tool::ForegroundToolExecution,|a:&cr
     tool_id:Option<crate::runtime::identity::ToolId>,name:String,state:crate::observation::tool::ForegroundToolState,
 } lists {});
 object_delta!(DescriptorDelta,crate::observation::transcript::RuntimeClientMessageDescriptor,|a:&crate::observation::transcript::RuntimeClientMessageDescriptor,b:&crate::observation::transcript::RuntimeClientMessageDescriptor|a.locator==b.locator,scalars {
+    source_label:Option<String>,agent_id:Option<crate::runtime::identity::AgentId>,input_id:Option<String>,inbound:Option<crate::observation::transcript::RuntimeClientInboundReceipt>,
     deliveries:Option<crate::observation::delivery::RuntimeClientDeliveryHead>,identity:Option<crate::runtime::identity::MessageId>,locator:crate::observation::content::CanonicalContentLocator,
     role:String,kind:String,block_count:u64,tool_call_count:u64,
     turn_process:Option<crate::observation::turn::TurnProcessView>,completed_response:Option<crate::observation::turn::CompletedResponseView>,
@@ -411,6 +412,7 @@ arc_delta!(
     crate::observation::transcript::RuntimeClientMessageDescriptor
 );
 object_delta!(EntryDelta,RuntimeClientTranscriptEntry,|a:&RuntimeClientTranscriptEntry,b:&RuntimeClientTranscriptEntry|a.cursor==b.cursor,scalars {
+    input_id:Option<String>,inbound:Option<crate::observation::transcript::RuntimeClientInboundReceipt>,
     turn_process:Option<crate::observation::turn::TurnProcessView>,response_pending:bool,completed_response:Option<crate::observation::turn::CompletedResponseView>,
     cursor:crate::observation::transcript::RuntimeClientTranscriptCursor,item:crate::observation::transcript::RuntimeClientTranscriptItem,
 } lists {tool_calls:crate::observation::tool::ForegroundToolExecution=>ToolDelta});
@@ -831,6 +833,10 @@ mod tests {
     #[test]
     fn descriptor_refinement_keeps_unchanged_content_and_distinguishes_clear() {
         let base = vec![Arc::new(RuntimeClientMessageDescriptor {
+            input_id: None,
+            inbound: None,
+            source_label: None,
+            agent_id: None,
             deliveries: None,
             identity: Some(MessageId::new("message")),
             locator: CanonicalContentLocator::ByMessageId {

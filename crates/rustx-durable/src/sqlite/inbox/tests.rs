@@ -903,3 +903,83 @@ fn passive_result_does_not_block_an_armed_goal() {
         [info.sequence, accepted.sequence]
     );
 }
+
+#[test]
+fn adopted_producer_receipts_match_live_descriptors_and_reopened_history() {
+    use crate::ObservationStore;
+    use crate::observation::transcript::{
+        RuntimeClientInboundReceipt, RuntimeClientMessageDescriptor, transcript_header_view,
+    };
+    use rustx_types::message::types::ProducerTrigger;
+    use rustx_types::runtime::identity::MessageId;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("receipts.db");
+    let id = store().conversation_id().clone();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let mut human = draft("steer");
+    human.correlation = Some("app-server:steer-1".into());
+    let accepted = store.accept_inbound(human).unwrap();
+    let human = store.adopt_pending_batch(accepted.sequence, None).unwrap();
+    let header = &human.canonical_receipts[0].observation.head[0];
+    assert_eq!(header.input_id.as_deref(), Some("steer-1"));
+    assert_eq!(header.inbound, None);
+    let mut passive = draft("information");
+    passive.correlation = Some("app-server:nonhuman".into());
+    passive.source = UserSource::Runtime;
+    passive.kind = InboundKind::Inject;
+    store.accept_inbound(passive).unwrap();
+    let mut followup = draft("result after close");
+    let agent_id = rustx_types::runtime::identity::AgentId::new("child");
+    followup.source = UserSource::Agent {
+        agent_id: agent_id.clone(),
+    };
+    followup.kind = InboundKind::RequiredResult;
+    followup.message_id = Some(MessageId::new("x".repeat(300)));
+    let accepted = store.accept_inbound(followup).unwrap();
+    assert_eq!(accepted.message.kind, InboundKind::QueuedMessage);
+    let writer = store.clone();
+    let adopted = store
+        .write_batch(move |tx| {
+            let mut validation = append_validation::Batch::begin(&writer.conn.append_validation);
+            writer.adopt_pending_tx(tx, &mut validation, accepted.sequence, None, true)
+        })
+        .unwrap();
+    let live = &adopted.canonical_receipts[0].observation.head;
+    assert_eq!(live.len(), 3);
+    let information = RuntimeClientInboundReceipt {
+        trigger: ProducerTrigger::Information,
+        followup: false,
+    };
+    assert_eq!(live[1].inbound, Some(information));
+    assert_eq!(live[1].input_id, None);
+    let deferred = RuntimeClientMessageDescriptor::from_header(&live[2]).unwrap();
+    assert_eq!(
+        deferred.inbound,
+        Some(RuntimeClientInboundReceipt {
+            trigger: ProducerTrigger::Continuation,
+            followup: true,
+        })
+    );
+    assert_eq!(deferred.source_label.as_deref(), Some("agent"));
+    assert_eq!(deferred.agent_id, Some(agent_id));
+    drop(store);
+
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    let cut = reopened.observation_read_cut().unwrap();
+    let replay = transcript_header_view(reopened.transcript_header_page(&cut, None, 8).unwrap());
+    assert_eq!(replay.entries.len(), 2);
+    assert_eq!(replay.entries[0].input_id, header.input_id);
+    assert_eq!(replay.entries[1].inbound, Some(information));
+    assert_eq!(replay.deferred_entries.len(), 1);
+    let replayed =
+        crate::observation::bounded::decode_domain_value::<RuntimeClientMessageDescriptor>(
+            replay.deferred_entries[0].value.clone().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(replayed, deferred);
+    assert_eq!(
+        reopened.load_pending().unwrap(),
+        [] as [crate::PendingInboundItem; 0]
+    );
+}

@@ -149,6 +149,19 @@ describe('Todo dock binds only the composed native Todo projection', () => {
     await update(withTodos([]));
     expect(region('To-dos')).toBeNull();
   });
+  it('collapses when all tasks finish and lets the user reopen the completed list', async () => {
+    await mount(withTodos([task('1', 'in_progress')]));
+    const header = within(dock('To-dos')).getByRole('button');
+    header.focus();
+    fireEvent.click(header);
+    await update(withTodos([task('1', 'completed')]));
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(header);
+    expect(header.textContent).toContain('1 completed');
+    fireEvent.click(header);
+    await update(withTodos([task('1', 'completed')]));
+    expect(within(dock('To-dos')).getByRole('listitem').textContent).toContain('Task 1');
+  });
   it('R11: disclosure resets when the visible list disappears and never on ordinary non-empty updates', async () => {
     await mount(withTodos([task('1', 'pending'), task('2', 'pending')]));
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
@@ -524,18 +537,30 @@ describe('Queue dock binds the native inbound mailbox', () => {
       inbound('3', 'Steering', { kind: 'message' }),
       queued,
     ]))).toEqual([queued]);
-    await mount(running(withQueue([inbound('7', 'First queued'), inbound('8', 'Continue', { source: 'runtime', kind: { goal_continuation: { id: 'goal-1', revision: '2' } } })])));
+    const scheduled = { deferred: true, ...inbound('8', 'Review the release', { source: 'runtime' }), delivery: { trigger: 'scheduled_prompt' as const, correlation: 'scheduler:release' } };
+    await mount(running(withQueue([
+      inbound('1', 'Continue', { source: 'runtime', kind: { goal_continuation: { id: 'goal-1', revision: '2' } } }),
+      inbound('2', 'Steer', { kind: 'message' }),
+      ...['3', '4', '5'].map(sequence => inbound(sequence, 'Passive', { source: 'runtime', kind: 'inject' })),
+      inbound('7', 'First queued'), scheduled,
+    ], withStatusHistory())));
+    expect(screen.getByRole('note', { name: 'Agent Status' })).toBeTruthy();
     const header = within(dock('Queue')).getByRole('button', { expanded: false });
     expect(header.textContent).toContain('2 queued');
     fireEvent.click(header);
     const rows = within(dock('Queue')).getAllByRole('listitem');
     expect(rows.map(row => row.getAttribute('data-inbound-sequence'))).toEqual(['7', '8']);
-    expect(rows[1].textContent).toContain('Goal continuation');
-    expect(within(dock('Queue')).getAllByRole('button')).toHaveLength(4);
+    expect(rows[1].textContent).toContain('Scheduled prompt');
     expect(within(rows[0]).getByRole('button', { name: 'Edit' })).toBeTruthy();
     expect(within(rows[0]).getByRole('button', { name: 'Remove' })).toBeTruthy();
     expect(within(rows[0]).getByRole('button', { name: 'Steer queued message' })).toBeTruthy();
-    expect(within(rows[1]).queryAllByRole('button')).toHaveLength(0);
+    expect(within(rows[1]).getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(within(rows[1]).getByRole('button', { name: 'Inspect Scheduled prompt' }));
+    const details = screen.getByRole('dialog', { name: 'Scheduled prompt' });
+    expect(details.textContent).toContain('Review the release');
+    expect(details.textContent).toContain('scheduler:release');
+    expect(details.textContent).toContain('Only a preview is available.');
+    fireEvent.click(within(details).getByRole('button', { name: 'Close' }));
     expect(Object.getOwnPropertyNames(AppServerClient.prototype).filter(name => /queue|inbox/i.test(name))).toEqual([]);
     await update(running(withQueue([inbound('8', 'Continue')])));
     expect(within(dock('Queue')).queryByRole('button', { expanded: false })).toBeNull();
@@ -545,6 +570,47 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(region('Queue')).toBeNull();
     expect(JSON.stringify(localStorage)).not.toContain('First queued');
     expect(JSON.stringify(server.client.getSnapshot().views.A.settings)).not.toContain('First queued');
+  });
+  it('withdraws controls on adoption even when pending rows have not refreshed', async () => {
+    const first = inbound('1', 'Now adopted');
+    await mount(running(withQueue([first, inbound('2', 'Second')])));
+    expect(dock('Queue').textContent).toContain('2 queued');
+    const before = server.client.getSnapshot().views.A.snapshot!;
+    const entry = { cursor: '1', input_id: 'human-input', item: { type: 'message' as const, message: { ...first.message, role: 'user' as const } } };
+    act(() => server.client['setSession']('A', { snapshot: { ...before, transcript: { entries: [entry] } } }));
+    expect(dock('Queue').textContent).toBe('Second');
+  });
+  it('does not restore a provisional Followup after promotion, adoption or a late acknowledgment', async () => {
+    await mount(running());
+    server.held.add('inbound/queue');
+    await sendQueued('Promoted before acknowledgment');
+    const request = await server.waitFor('inbound/queue', 1);
+    if (request.method !== 'inbound/queue') throw Error('Expected queue');
+    const row = { ...inbound('1', 'Promoted before acknowledgment', { id: 'accepted-user', kind: 'message' }), input_id: request.params.inputId };
+    await update(running(withQueue([row])));
+    expect(region('Queue')).toBeNull();
+    const message = { ...row.message, role: 'user' as const };
+    await update({ ...running(), messages: [message], transcript: { entries: [{ cursor: '2', item: { type: 'message', message } }] } });
+    expect(region('Queue')).toBeNull();
+    expect(within(screen.getByLabelText('Canonical conversation')).getAllByText('Promoted before acknowledgment')).toHaveLength(1);
+    await act(async () => { server.reply(request); });
+    expect(region('Queue')).toBeNull();
+    expect(within(screen.getByLabelText('Canonical conversation')).getAllByText('Promoted before acknowledgment')).toHaveLength(1);
+  });
+  it('keeps job and agent Followups read-only with independent source details', () => {
+    const job = inbound('1', 'Job 1000 (bash) settled: failed\n\nResult:\nBuild failed', { source: 'runtime', id: 'background-exec_01900000-0000-7000-8000-000000000001-terminal' });
+    const child = inbound('2', 'Review ready');
+    render(<QueueDock rows={[
+      { ...job, delivery: { trigger: 'actionable' } },
+      { ...child, message: { ...child.message, source: { agent: { agent_id: 'reviewer' } } }, delivery: { trigger: 'continuation' } },
+    ]} submissions={[]} running edit={vi.fn()} steer={vi.fn()} remove={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(screen.getAllByRole('button')).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'Inspect Agent reviewer' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect Job 1000' }));
+    const details = screen.getByRole('dialog', { name: 'Job 1000' });
+    expect(details.textContent).toContain('Action required');
+    expect(details.textContent).toContain('Build failed');
   });
   it('composer delivery follows the authoritative attempt and labels the shared inbound semantics', async () => {
     await mount(snapshot());
@@ -580,7 +646,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(screen.queryByText('Awaiting acknowledgement…')).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message' }).closest('[data-composer-card]')?.getAttribute('aria-busy')).toBe('true');
     const sendingHeader = within(dock('Queue')).getByRole('button', { expanded: false });
-    expect(sendingHeader.textContent).toContain('2 queued');
+    expect(sendingHeader.textContent).toContain('1 queued message');
     expect(within(sendingHeader).getByRole('status').textContent).toBe('Sending…');
     fireEvent.click(sendingHeader);
     const sendingEcho = dock('Queue').querySelector('[data-sending-input-id]')!;
@@ -598,14 +664,13 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(echo.textContent).toContain('Sending…');
     expect(server.client.getSnapshot().views.A.submissions?.map(item => item.messageId)).toEqual(['accepted-user']);
   });
-  it('keeps an acknowledged steer out of the chat until the provider-adopted row arrives', async () => {
+  it('reconciles an acknowledged steer with its adopted row', async () => {
     const state = running(withQueue([inbound('1', 'Next turn')]));
     state.attempt!.in_flight = { message_id: 'reply', blocks: [{ type: 'text', block_index: 0, text: 'Still answering' }] };
     const ui = await mount(state);
     await act(async () => { await server.client.send('A', 'Change direction', [], 'steer'); });
-    expect(ui.container.querySelector('[data-provisional-message-id]')).toBeNull();
-    expect(ui.container.querySelector('[data-chat-flow-kind="user"]')).toBeNull();
-    expect(screen.queryByText('Change direction')).toBeNull();
+    expect(ui.container.querySelector('[data-pending-steering]')?.textContent).toContain('Waiting for the next step');
+    expect(screen.getAllByText('Change direction')).toHaveLength(1);
     expect(dock('Queue').textContent).not.toContain('Change direction');
     const message = { ...inbound('2', 'Change direction', { id: 'accepted-user' }).message, role: 'user' as const };
     await update({ ...state, messages: [message], transcript: { entries: [{ cursor: '2', item: { type: 'message', message } }] } });
@@ -613,7 +678,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(ui.container.querySelector('[data-provisional-message-id]')).toBeNull();
     expect(ui.container.querySelector('[data-chat-flow-kind="user"]')?.textContent).toContain('Change direction');
   });
-  it('does not paint a direct steer at enqueue or mailbox admission', async () => {
+  it('shows a single steer from dispatch through admission and adoption', async () => {
     const state = running();
     const ui = await mount(state);
     server.held.add('turn/steer');
@@ -621,19 +686,52 @@ describe('Queue dock binds the native inbound mailbox', () => {
     await act(async () => { sending = server.client.send('A', 'Mid-turn note', [], 'steer'); });
     const request = await server.waitFor('turn/steer', 1);
     if (request.method !== 'turn/steer') throw Error('Expected steer');
-    expect(ui.container.querySelector('[data-pending-steering]')).toBeNull();
-    expect(screen.queryByText('Mid-turn note')).toBeNull();
+    expect(ui.container.querySelectorAll('[data-pending-steering]')).toHaveLength(1);
+    expect(screen.getAllByText('Mid-turn note')).toHaveLength(1);
     await update({ ...state, inbound: { pending: [{ revision: '0', sequence: '1', input_id: request.params.inputId,
       message: { id: 'accepted-user', source: 'human', kind: 'message', content: [{ type: 'text', text: 'Mid-turn note' }] } }] },
       transcript: { entries: [{ cursor: '4', item: { type: 'message', message: { role: 'user', id: 'accepted-user', source: 'human', kind: 'message', content: [{ type: 'text', text: 'Mid-turn note' }] } } }] } });
-    expect(screen.queryByText('Mid-turn note')).toBeNull();
+    expect(screen.getAllByText('Mid-turn note')).toHaveLength(1);
     expect(region('Queue')).toBeNull();
     await act(async () => { server.reply(request); await sending; });
-    expect(screen.queryByText('Mid-turn note')).toBeNull();
+    expect(screen.getAllByText('Mid-turn note')).toHaveLength(1);
     const message = { role: 'user' as const, id: 'accepted-user', source: 'human' as const, kind: 'message' as const, content: [{ type: 'text' as const, text: 'Mid-turn note' }] };
     await update({ ...state, inbound: { pending: [] }, messages: [message], transcript: { entries: [{ cursor: '4', item: { type: 'message', message } }] } });
     expect(screen.getAllByText('Mid-turn note')).toHaveLength(1);
   });
+  it('reconciles a direct adoption that overtakes both the pending snapshot and RPC reply', async () => {
+    const state = running();
+    const ui = await mount(state);
+    server.held.add('turn/steer');
+    let sending!: Promise<unknown>;
+    await act(async () => { sending = server.client.send('A', 'Same words', [], 'steer'); });
+    const request = await server.waitFor('turn/steer', 1);
+    if (request.method !== 'turn/steer') throw Error('Expected steer');
+    const message = { role: 'user' as const, id: 'accepted-user', source: 'human' as const, kind: 'message' as const,
+      content: [{ type: 'text' as const, text: 'Same words' }] };
+    await update({ ...state, messages: [message], transcript: { entries: [
+      { cursor: '3', item: { type: 'message', message: { ...message, id: 'another' } } },
+      { cursor: '4', input_id: request.params.inputId, item: { type: 'message', message } },
+    ] } });
+    expect(screen.getAllByText('Same words')).toHaveLength(2);
+    expect(ui.container.querySelector('[data-pending-steering]')).toBeNull();
+    await act(async () => { server.reply(request); await sending; });
+    expect(screen.getAllByText('Same words')).toHaveLength(2);
+  });
+
+  it('uses a native receipt during queue overlap, keeping unrelated passive items hidden', async () => {
+    const schedule = inbound('1', 'Prepare report', { id: 'schedule', source: 'runtime' });
+    const state = withQueue([schedule, inbound('2', 'Passive note', { source: 'runtime', kind: 'inject' })]);
+    state.transcript.entries = [{ cursor: '1', inbound: { trigger: 'scheduled_prompt', followup: true },
+      item: { type: 'message', message: { ...schedule.message, role: 'user', kind: 'message' } } }];
+    const ui = await mount(state);
+    expect(region('Queue')).toBeNull();
+    expect(ui.container.querySelectorAll('[data-turn-trigger]')).toHaveLength(1);
+    expect(screen.getByText('Turn started by Scheduled prompt')).toBeTruthy();
+    expect(screen.queryByText('Passive note')).toBeNull();
+    expect(ui.container.querySelector('[data-chat-flow-kind="user"]')).toBeNull();
+  });
+
   it('places an adopted steer after job activity committed while it was waiting', async () => {
     const steer = 'Steer while answering';
     const notice = 'Job 1000 (bash) settled: outcome_unknown\n\nResult:\nExternal outcome was not proven';
@@ -646,11 +744,12 @@ describe('Queue dock binds the native inbound mailbox', () => {
     const ui = await mount(state);
     const background = ui.container.querySelector('[data-inbound-source="job"]');
     expect(background).toBeTruthy();
-    expect(screen.queryByText(steer)).toBeNull();
-    expect(ui.container.querySelector('[data-pending-steering]')).toBeNull();
+    expect(screen.getAllByText(steer)).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[data-pending-steering]')).toHaveLength(1);
     const status = ui.container.querySelector('[data-chat-running]')!;
     expect(background!.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await update({ ...state, inbound: { pending: [] }, transcript: { entries: [...state.transcript.entries!, { cursor: '4', item: { type: 'message', message: { role: 'user', id: 'steer-1', source: 'human', kind: 'message', content: [{ type: 'text', text: steer }] } } }] } });
+    expect(ui.container.querySelector('[data-pending-steering]')).toBeNull();
     expect(background!.compareDocumentPosition(screen.getByText(steer)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it('keeps a reserved queue seat in the dock until adoption, not as a chat bubble', async () => {

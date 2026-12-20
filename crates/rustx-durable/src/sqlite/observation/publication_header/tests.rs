@@ -27,7 +27,7 @@ fn captured(message: &MessageBlock) -> (SqliteConversationStore, PublicationHead
                 ],
             )
             .unwrap();
-        index_message_capture(&connection, message, Some(1), true, None, false, false)
+        index_message_capture(&connection, message, Some(1), true, None, None, false)
             .unwrap()
             .unwrap()
     };
@@ -110,7 +110,7 @@ fn publication_header_recapture_admits_the_permanent_transcript_cursor_before_re
         Some(1),
         true,
         Some(cursor),
-        false,
+        None,
         false,
     )
     .unwrap()

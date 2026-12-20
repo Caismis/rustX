@@ -150,14 +150,16 @@ const toolFields = {
 } satisfies Record<keyof ToolDelta, FieldCodec>;
 const applyTool: ItemCodec = (base, edit) => applyObjectDelta(base, edit, toolFields, ['result_source', 'result_metadata_ref', 'committed_result', 'code_mode']);
 const descriptorFields = {
+  source_label: 'scalar', agent_id: 'scalar', input_id: 'scalar', inbound: 'scalar',
   deliveries: 'scalar', identity: 'scalar', locator: 'scalar', role: 'scalar', kind: 'scalar', block_count: 'scalar',
   tool_call_count: 'scalar', turn_process: 'scalar', completed_response: 'scalar', tool_calls: applyTool, content: applyBinding, collections: applyFrontier,
 } satisfies Record<keyof DescriptorDelta, FieldCodec>;
-const applyDescriptor: ItemCodec = (base, edit) => applyObjectDelta(base, edit, descriptorFields);
+const applyDescriptor: ItemCodec = (base, edit) => applyObjectDelta(base, edit, descriptorFields, ['source_label', 'agent_id', 'input_id', 'inbound']);
 const entryFields = {
+  input_id: 'scalar', inbound: 'scalar',
   turn_process: 'scalar', response_pending: 'scalar', completed_response: 'scalar', cursor: 'scalar', item: 'scalar', tool_calls: applyTool,
 } satisfies Record<keyof EntryDelta, FieldCodec>;
-const applyEntry: ItemCodec = (base, edit) => applyObjectDelta(base, edit, entryFields, ['turn_process', 'completed_response']);
+const applyEntry: ItemCodec = (base, edit) => applyObjectDelta(base, edit, entryFields, ['input_id', 'inbound', 'turn_process', 'completed_response']);
 
 const readEvidenceFields = {
   through: 'scalar', journal: 'scalar', transcript: 'scalar', mutation_revision: 'scalar', ledger_through: 'scalar',

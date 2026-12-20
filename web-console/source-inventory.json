@@ -341,10 +341,15 @@
         "../../presentation/agent/blockCss",
         "../../presentation/primitives/DisclosureRow",
         "../../presentation/primitives/icons",
+        "./LinkedJob",
+        "./ObservationSource",
+        "./SourceContent",
+        "./subagent-context",
+        "@/components/ui/button",
         "react"
       ],
       "upstream_sha256": "bb87019d9291d93af6e69ed02ca4f47f040272244af0d023112ec565be9e3427",
-      "local_sha256": "d24010bcca8993942489ca52c9129531c58ad5a1ca804b6772d46fbc03987b59"
+      "local_sha256": "7c02e40292e1355b8e01e4f2fd83568a5c07b252ee79e4190a2b6e0bfcfc84b5"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -1837,19 +1842,22 @@
       "treatment": "adapted: collapsible queue, inline text editing, remove, busy controls and preserved drafts; native exact pending CAS and authoritative readback; WEB-12 removes ordinary diagnostic counters/lifecycle labels while preserving native controls and authoritative refs; WEB-12 review repair: Use latest version conflict copy; exact expected revision remains native. Native authority unchanged. Issue #394: generated App Server v20 type import only. Issue #402: generated App Server v21 import. Issue #406: current App Server v24 type imports / TurnTail owner imports; upstream presentation otherwise retained. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Issue #419: client-owned startup handoff/pending presentation and mandatory App Server v24 imports; upstream reference unchanged. Issue #420: mandatory protocol import and/or incremental Chat ownership adaptation; upstream pin unchanged. Issue #421: mandatory v26 import and/or semantic ledger convergence. PR #424: mandatory App Server v28 imports. PR #425: mandatory App Server v29 imports. Issue #430: native conversation reading/width ownership; existing upstream baseline unchanged. Issue #434: mandatory App Server v35 imports and native attachment intake/recovery integration; upstream source baseline unchanged. Session configuration observation (App Server v35 / Runtime Client v58): generated protocol import only; upstream reference unchanged. Trace input ownership repair: current App Server v39 imports and protocol display; upstream source unchanged. Native Tool Trace location: App Server v44 imports and exact occurrence navigation; existing upstream baseline unchanged. Main integration #456: general Model Profiles and JSON-object request parameter authoring; existing upstream baseline unchanged. Issue #467: native sequence/revision cancellation and edit ownership; deferred partial previews cannot be submitted as complete editor content. #464: App Server v47 generated-protocol import path. #467: App Server v48 current generated-protocol import path. PR #477 final contract repair: mandatory App Server v49 import for nullable native-covered Tool wire correlation; upstream reference unchanged. PR #478: reconciled bounded observation with immutable model-context projections under App Server v50. App Server v51: mandatory current generated-protocol import; upstream presentation and native ownership remain unchanged. Issue #487: client contract, error and first-submission owner import paths only; upstream reference unchanged. Main #494 integration: current App Server v54 imports and native auxiliary delivery integration; retained branch presentation and upstream source baseline. Issue #499: mandatory App Server v57 imports and native submission-intent/readiness integration; upstream baseline and licenses unchanged. Issue #504: mandatory App Server v58 imports and selected-Workspace MCP preparation integration; upstream baseline and licenses unchanged. Combined App Server v62 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Issue #510: mandatory App Server v62 type imports; upstream source pin unchanged. Scheduler UI alignment: mandatory App Server v62 imports and native task navigation; original upstream baseline retained. Workflow data nodes: mandatory App Server v69 generated-protocol imports; retained presentation and upstream baseline unchanged. PR #521 revision: mandatory App Server v69 imports and reviewed presentation corrections; upstream baseline unchanged.ream baseline retained. Issue #518: mandatory App Server v72 imports and automatic Session configuration commit; upstream source pin unchanged. UI experience: retain accepted queue echoes until exact native observation, including after the running attempt ends. Combined App Server v80 imports; upstream pin and licenses retained. Issue #641: mandatory App Server protocol imports; upstream reference unchanged.",
       "upstream_sha256": "682d5bb4aa11478acbac0f2e21ed1e129baddd18cbff732c64ae5bdb95fb738e",
       "retained_dependencies": [
-        "../../../../protocol/app-server/message-kind",
         "../../../../protocol/app-server/v101",
         "../../bindings/composer-context",
+        "../../bindings/inbound-labels",
         "../../client/contracts",
         "../../client/session-uploads",
         "../../locale/react",
         "../../locale/translation",
         "../../presentation/primitives/FileTypeIcon",
+        "../../presentation/primitives/Modal",
         "../../presentation/primitives/Tooltip",
         "../../presentation/primitives/clipboard",
         "../../presentation/primitives/file-size",
         "../../presentation/primitives/icons",
+        "../agent/subagent-context",
         "../components/Artifact",
+        "@/components/ui/button",
         "@/components/ui/textarea",
         "react"
       ],
@@ -1861,7 +1869,7 @@
         "Harness per-row steer/reclassification and queue storage"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "fb677da8913f0d87276f9daf251d125020815bcd388f132fdf8f5d6f8f2593f7"
+      "local_sha256": "26e0658cba1dbebad4014efbf728b486e8c01949324c6670df48a1312ada32f5"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/skeleton/TodoPanel.tsx",
@@ -1885,7 +1893,7 @@
         "Harness locale runtime"
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "a7b5e8238eb9fdd84d3fb5023114d81bc5e2b26bee0acc8fd97d1d1fb74bf61a"
+      "local_sha256": "da8d2e21469dc50d2ca0692787788c9311ff74f988b36952039bd2cfab507a04"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -3158,7 +3166,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "28742c0001629f026c5d66a22c7e25744d1bfed0abd206d586bf7df4d95541dd"
+      "local_sha256": "39d3c965a0ba74c0fab15de553bb7bf345a2dfe3226659cfd4c8a4735f7119fe"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

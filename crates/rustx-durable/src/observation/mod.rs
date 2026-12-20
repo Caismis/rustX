@@ -145,6 +145,10 @@ pub struct ObservationReadCut {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MessageHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<transcript::RuntimeClientInboundReceipt>,
     pub deliveries: Option<crate::observation::delivery::RuntimeClientDeliveryHead>,
     pub tool_calls: Vec<crate::observation::tool::ForegroundToolExecution>,
     pub transcript_cursor: Option<super::TranscriptCursor>,
@@ -155,6 +159,8 @@ pub struct MessageHeader {
     pub ledger_position: Option<u64>,
     pub role: String,
     pub source_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<rustx_types::runtime::identity::AgentId>,
     /// Native eligible opening input; derived at canonical commit, never from preview text.
     pub opening_prompt: bool,
     pub human_activity_at: Option<chrono::DateTime<chrono::Utc>>,

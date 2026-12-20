@@ -142,6 +142,8 @@ fn transcript_capture_seed() -> CheckpointSeed {
     seed.snapshot.transcript.entries = (1..=8)
         .map(
             |index| crate::observation::transcript::RuntimeClientTranscriptEntry {
+                input_id: None,
+                inbound: None,
                 cursor: crate::observation::transcript::RuntimeClientTranscriptCursor::new(index),
                 item: crate::observation::transcript::RuntimeClientTranscriptItem::Message {
                     message: compactable_user(&format!("transcript-{index}")),

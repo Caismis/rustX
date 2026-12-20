@@ -4,7 +4,7 @@ import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession } from './shell-actions';
 import { wireProbe } from './wire-probe';
 
-test('places promoted steers, direct steer and next-turn input at model adoption, including after reload', async ({ page }) => {
+test('reconciles promoted and direct steers with adopted messages and preserves replay order', async ({ page }) => {
   const fixture = await startDogfood('web_queue_steering');
   const wire = await wireProbe(page);
   let passed = false;
@@ -46,10 +46,12 @@ test('places promoted steers, direct steer and next-turn input at model adoption
     await input.press('Control+Enter');
     await expect(input).toHaveValue('');
     const direct = chat.getByText('Direct steer', { exact: true });
-    await expect(direct).toHaveCount(0);
-    await expect(revisionBubbles).toHaveCount(0);
+    await expect(direct).toHaveCount(1);
+    await expect(revisionBubbles).toHaveCount(3);
+    await expect(chat.locator('[data-pending-steering]')).toHaveCount(4);
     await fixture.release('queue-review');
     await fixture.gate('queue-revisions-received');
+    await expect(chat.locator('[data-pending-steering]')).toHaveCount(0);
     await expect(revisionBubbles).toHaveText([revisions[1], revisions[0], revisions[2]]);
     await expect(direct).toHaveCount(1);
     await input.fill('Separate follow-up');

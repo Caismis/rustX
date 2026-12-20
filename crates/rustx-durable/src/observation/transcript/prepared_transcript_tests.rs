@@ -10,6 +10,8 @@ fn conversation() -> ConversationId {
 }
 fn entry(cursor: u64, bytes: usize) -> RuntimeClientTranscriptEntry {
     RuntimeClientTranscriptEntry {
+        input_id: None,
+        inbound: None,
         cursor: RuntimeClientTranscriptCursor::new(cursor),
         item: RuntimeClientTranscriptItem::Message {
             message: MessageBlock::Assistant(AssistantMessageBlock {
@@ -77,6 +79,8 @@ fn fallback_row(
         other => crate::observation::bounded::bounded_clone(other, body::FALLBACK_BODY_BYTES)?,
     };
     Some(RuntimeClientTranscriptEntry {
+        input_id: entry.input_id.clone(),
+        inbound: entry.inbound,
         cursor: entry.cursor,
         item,
         response_pending: entry.response_pending,
@@ -195,6 +199,41 @@ fn transcript_body_owner_reuses_normalization_with_current_running_decoration() 
             CHECKPOINT_TARGET_BYTES / 8,
             1,
         );
+    }
+}
+
+#[test]
+fn adopted_producer_receipts_survive_inline_and_deferred_capture() {
+    use crate::observation::transcript::RuntimeClientInboundReceipt;
+    use rustx_types::message::types::{ProducerTrigger, UserSource};
+    for bytes in [128, CHECKPOINT_ITEM_BYTES * 2] {
+        let user = |cursor, source| {
+            let mut row = entry(cursor, 0);
+            let mut message = crate::sqlite::test_support::user_message(
+                &format!("user-{cursor}"),
+                &"x".repeat(bytes),
+            );
+            if let MessageBlock::User(user) = &mut message {
+                user.source = source;
+            }
+            row.item = RuntimeClientTranscriptItem::Message { message };
+            row
+        };
+        let mut human = user(1, UserSource::Human);
+        human.input_id = Some("steer-1".into());
+        let mut producer = user(2, UserSource::Runtime);
+        producer.inbound = Some(RuntimeClientInboundReceipt {
+            trigger: ProducerTrigger::ScheduledPrompt,
+            followup: true,
+        });
+        let entries = [human, producer];
+        let head = PreparedTranscriptHead::new(
+            entries
+                .iter()
+                .map(|row| PreparedTranscriptRow::new(conversation(), Arc::new(row.clone())))
+                .collect(),
+        );
+        compare(&head, &entries, CHECKPOINT_TARGET_BYTES / 8, 1);
     }
 }
 

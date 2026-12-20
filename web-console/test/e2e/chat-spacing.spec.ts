@@ -69,9 +69,9 @@ for (const width of [1440, 390]) test(`steer preserves workflow and background j
   const reply = page.getByText('Current reply', { exact: true });
   const job = page.locator('[data-inbound-source="job"]');
   await expect(job).toBeVisible();
-  await expect(page.getByText('Change direction', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('One more instruction', { exact: true })).toHaveCount(0);
-  await expect(page.locator('[data-pending-steering]')).toHaveCount(0);
+  await expect(page.getByText('Change direction', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('One more instruction', { exact: true })).toHaveCount(1);
+  await expect(page.locator('[data-pending-steering]')).toHaveCount(2);
   for (const [before, after] of [[card, job], [job, reply], [reply, page.locator('[data-chat-running]')]]) {
     expect(await gap(before, after)).toBeGreaterThanOrEqual(0);
   }
@@ -173,4 +173,30 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark'] as const)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
   });
+});
+
+for (const width of [390, 1280]) test(`mailbox receipts and exact status input survive replay at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: width === 390 ? 'dark' : 'light' });
+  await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-spacing&case=mailbox`);
+  const chat = page.getByLabel('Canonical conversation');
+  for (const replay of [false, true]) {
+    if (replay) await page.reload();
+    await expect(chat.locator('[data-turn-trigger]')).toHaveCount(2);
+    await expect(chat.locator('[data-inbound-trigger=scheduled_prompt]')).toContainText('Turn started by Scheduled prompt');
+    await expect(chat.locator('[data-inbound-source=agent]')).toContainText('Message from reviewer');
+    await expect(chat.locator('[data-inbound-source=job]')).toContainText('Turn started by Job 1000');
+    await expect(chat.locator('[data-chat-flow-kind=user]')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Queue' })).toHaveCount(0);
+    const status = chat.getByRole('note', { name: 'Agent Status' });
+    const toggle = status.getByRole('button', { expanded: false });
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(status.getByText('Job 1001 · no output for 5 min', { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const job = chat.locator('[data-inbound-source=job]');
+    await job.getByRole('button', { expanded: false }).click();
+    await expect(job.getByText('Action required', { exact: true })).toBeVisible();
+    if (replay) await test.info().attach('mailbox', { body: await page.screenshot(), contentType: 'image/png' });
+  }
 });

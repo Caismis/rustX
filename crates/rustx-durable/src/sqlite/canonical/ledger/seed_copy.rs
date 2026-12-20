@@ -278,7 +278,7 @@ pub(in crate::sqlite::canonical) fn copy(
                 Some(index as u64 + 1),
                 false,
                 cursor,
-                false,
+                None,
                 true,
             )
         })?;

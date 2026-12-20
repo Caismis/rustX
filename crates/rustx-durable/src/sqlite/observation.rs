@@ -550,6 +550,8 @@ fn transcript_message_header(
             reference_id: id,
             message: None,
             display: Some(RuntimeClientTranscriptEntry {
+                input_id: message.input_id,
+                inbound: message.inbound,
                 cursor: cursor.into(),
                 item: crate::observation::transcript::RuntimeClientTranscriptItem::Message {
                     message: display_message,
@@ -1548,6 +1550,8 @@ mod tool_owner_work_tests {
         cut.ledger_through = 1;
         cut.read.journal = 1;
         let header = MessageHeader {
+            input_id: None,
+            inbound: None,
             deliveries: None,
             tool_calls: Vec::new(),
             transcript_cursor: None,
@@ -1556,6 +1560,7 @@ mod tool_owner_work_tests {
             ledger_position: Some(1),
             role: "assistant".into(),
             source_label: None,
+            agent_id: None,
             opening_prompt: false,
             human_activity_at: None,
             opening_preview: Some("escaped \" text".into()),

@@ -28,7 +28,7 @@ function details(job: JobReminder): Detail[] {
   return result;
 }
 
-export function backgroundWork({ executions, evidence, omitted_count }: Background) {
+export function backgroundWork({ executions, evidence, omitted_count }: Background, limit = 6) {
   const children = evidence.delegates.map(child => ({
     kind: 'child' as const,
     id: child.agent_id,
@@ -52,6 +52,6 @@ export function backgroundWork({ executions, evidence, omitted_count }: Backgrou
     ...children.filter(child => child.state === 'active'),
   ];
   const total = rows.length + omitted_count;
-  const visible = rows.slice(0, 6);
+  const visible = rows.slice(0, limit);
   return { total, visible, hidden: total - visible.length };
 }

@@ -186,7 +186,7 @@ pub fn index_message_capture(
     position: Option<u64>,
     retain_publication: bool,
     transcript_cursor: Option<crate::TranscriptCursor>,
-    adopting: bool,
+    adopting: Option<&crate::PendingInboundItem>,
     preserve_admission: bool,
 ) -> Result<Option<PublicationHeader>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -208,6 +208,7 @@ pub fn index_message_capture(
         message,
         position,
         transcript_cursor,
+        adopting,
     )?;
     let (bytes, prepared) = match retain_publication {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -265,7 +266,7 @@ pub fn index_message_capture(
     };
     connection.execute_cached(
         "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT (record->>'$.event_seq')+?4 FROM conversations WHERE rowid=rustx_conversation_row())) ELSE header_journal END WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
-        params![message.id().as_str(), bytes, result, adopting],
+        params![message.id().as_str(), bytes, result, adopting.is_some()],
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(prepared)
 }
@@ -276,6 +277,7 @@ fn capture_message_header(
     message: &MessageBlock,
     position: Option<u64>,
     transcript_cursor: Option<crate::TranscriptCursor>,
+    adopting: Option<&crate::PendingInboundItem>,
 ) -> Result<CapturedMessageHeader, ConversationStoreError> {
     let captured = captured_message_header(
         connection,
@@ -283,6 +285,7 @@ fn capture_message_header(
         message,
         position,
         transcript_cursor,
+        adopting,
         false,
     )?;
     if captured.inline && captured.bytes.is_none() {
@@ -292,6 +295,7 @@ fn capture_message_header(
             message,
             position,
             transcript_cursor,
+            adopting,
             true,
         );
     }
@@ -305,6 +309,7 @@ fn captured_message_header(
     message: &MessageBlock,
     position: Option<u64>,
     transcript_cursor: Option<crate::TranscriptCursor>,
+    adopting: Option<&crate::PendingInboundItem>,
     out_of_line: bool,
 ) -> Result<CapturedMessageHeader, ConversationStoreError> {
     let (role, kind, count) = kind(message);
@@ -369,6 +374,17 @@ fn captured_message_header(
         || metadata_deferred
         || message.id().as_str().len() > 256;
     let mut header = MessageHeader {
+        input_id: adopting
+            .filter(|item| item.message.source == rustx_types::message::types::UserSource::Human)
+            .and_then(|item| crate::observation::app_server_input_id(item.correlation.as_deref())),
+        inbound: adopting.and_then(|item| {
+            item.delivery.as_ref().map(|delivery| {
+                crate::observation::transcript::RuntimeClientInboundReceipt {
+                    trigger: delivery.trigger,
+                    followup: item.message.kind == InboundKind::QueuedMessage,
+                }
+            })
+        }),
         deliveries: if let (Some(position), MessageBlock::Tool(tool)) = (position, message) {
             crate::sqlite::observation_delivery::committed(tool)
                 .then(|| crate::sqlite::observation_delivery::head(connection, position, 0, 8))
@@ -387,6 +403,17 @@ fn captured_message_header(
         ledger_position: position,
         role: role.into(),
         source_label: message_source_label(message),
+        agent_id: match message {
+            MessageBlock::User(user) => match &user.source {
+                rustx_types::message::types::UserSource::Agent { agent_id }
+                    if agent_id.as_str().len() <= 256 =>
+                {
+                    Some(agent_id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        },
         human_activity_at: match message {
             MessageBlock::User(user)
                 if user.kind == InboundKind::Message
@@ -446,6 +473,7 @@ pub(super) fn pending_message_header(
         &MessageBlock::User(message),
         None,
         None,
+        None,
     )?;
     if bytes.is_none() {
         message_header_bytes(&mut header)?;
@@ -465,7 +493,7 @@ pub fn index_message(
         "message",
         message.id().as_str(),
     )?;
-    index_message_capture(connection, message, position, false, cursor, false, false).map(|_| ())
+    index_message_capture(connection, message, position, false, cursor, None, false).map(|_| ())
 }
 
 fn message_blocks_domain(header: &MessageHeader) -> String {
@@ -723,6 +751,8 @@ fn terminal_header(
         message: None,
         display: Some(
             crate::observation::transcript::RuntimeClientTranscriptEntry {
+                input_id: None,
+                inbound: None,
                 cursor: crate::observation::transcript::RuntimeClientTranscriptCursor::new(
                     cursor.get(),
                 ),
@@ -855,7 +885,7 @@ pub fn index_item(
         .ok_or_else(|| storage("inherited terminal process unavailable"))?;
         return store_transcript_header(transaction,kind,TranscriptHeader {
             tool_calls:Vec::new(),cursor,reference_kind:kind.into(),reference_id:id.into(),message:None,
-            display:Some(crate::observation::transcript::RuntimeClientTranscriptEntry { cursor:crate::observation::transcript::RuntimeClientTranscriptCursor::new(cursor.get()), item:crate::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal{turn:process}, tool_calls:Vec::new(),turn_process:None,completed_response:None,response_pending:false }),
+            display:Some(crate::observation::transcript::RuntimeClientTranscriptEntry { input_id:None, inbound:None, cursor:crate::observation::transcript::RuntimeClientTranscriptCursor::new(cursor.get()), item:crate::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal{turn:process}, tool_calls:Vec::new(),turn_process:None,completed_response:None,response_pending:false }),
             content:Vec::new(),collections:Vec::new(),deferred:false,
         });
     }
