@@ -1162,24 +1162,35 @@ pub fn pending_page(
     connection: &Connection,
     conversation: &ConversationId,
     at: &crate::reading::ConversationReadCut,
-    after: Option<u64>,
+    position: crate::observation::PendingPosition,
     page_limit: usize,
 ) -> Result<crate::observation::PendingHeaderPage, ConversationStoreError> {
+    use crate::observation::PendingPosition;
     let page_limit = limit(page_limit)?;
     let actual = super::reading::cut(connection, conversation)?;
     if !at.reconstructible_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
-    let total = at.pending_total;
-    let mut rows = super::inbox::pending_observation_rows(
-        connection,
-        after.unwrap_or(0),
-        at.pending_through,
-        page_limit + 1,
-    )?;
-    let has_more = rows.len() > page_limit;
-    rows.truncate(page_limit);
-    let next_sequence = has_more.then(|| rows.last().expect("nonempty page").sequence.get());
+    let (total, rows, next_offset) = match position {
+        PendingPosition::AfterSequence(after) => {
+            let mut rows = super::inbox::pending_observation_rows(
+                connection,
+                after,
+                at.pending_through,
+                page_limit + 1,
+            )?;
+            let has_more = rows.len() > page_limit;
+            rows.truncate(page_limit);
+            let next = has_more.then(|| rows.last().expect("nonempty page").sequence.get());
+            (at.pending_total, rows, next)
+        }
+        PendingPosition::FollowupOffset(offset) => {
+            let (total, rows) =
+                super::inbox::followup_rows(connection, offset, at.pending_through, page_limit)?;
+            let end = offset + rows.len() as u64;
+            (total, rows, (end < total).then_some(end))
+        }
+    };
     let headers = rows
         .into_iter()
         .map(|item| {
@@ -1196,7 +1207,7 @@ pub fn pending_page(
         cut: at.clone(),
         total,
         headers,
-        next_sequence,
+        next_offset,
     })
 }
 pub fn pending_value(

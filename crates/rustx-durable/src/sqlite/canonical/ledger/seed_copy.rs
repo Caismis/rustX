@@ -278,7 +278,10 @@ pub(in crate::sqlite::canonical) fn copy(
                 Some(index as u64 + 1),
                 false,
                 cursor,
-                None,
+                seed.inbound_receipts()
+                    .get(&(index + 1))
+                    .copied()
+                    .map(observation::index::Adoption::Inherited),
                 true,
             )
         })?;

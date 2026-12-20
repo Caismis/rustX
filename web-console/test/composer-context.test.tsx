@@ -29,7 +29,10 @@ const withGoal = (current: RuntimeClientGoalSnapshot | null, base = snapshot()):
 const running = (base = snapshot()): RuntimeClientSnapshot => ({ ...base, attempt: { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 } });
 const inbound = (sequence: string, text: string, message: { id?: string; source?: 'human' | 'runtime'; kind?: 'message' | 'inject' | 'required_result' | { goal_continuation: { id: string; revision: string } } } = {}) =>
   ({ revision: "0", sequence, message: { id: `message-${sequence}`, source: 'human' as const, kind: 'queued_message' as const, content: [{ type: 'text' as const, text }], ...message } });
-const withQueue = (rows: ReturnType<typeof inbound>[], base = snapshot()): RuntimeClientSnapshot => ({ ...base, inbound: { pending: rows } });
+const withQueue = (rows: ReturnType<typeof inbound>[], base = snapshot()): RuntimeClientSnapshot => {
+  const followups = rows.filter(row => row.message.kind === 'queued_message');
+  return { ...base, inbound: { pending: rows, followups, followup_total: String(followups.length) } };
+};
 const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
   const history = withTodoHistory(base);
   const entries = [
@@ -528,6 +531,43 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
 });
 
 describe('Queue dock binds the native inbound mailbox', () => {
+  it.each(['scheduled_prompt', 'actionable'] as const)('reads a deferred %s only while its queue inspection is open', async trigger => {
+    const job = trigger === 'actionable';
+    const preview = job ? 'Job 1000 (bash) settled: outcome_unknown\n\nResult:\nPreview' : 'Prepare report';
+    const row = { ...inbound('37', preview, { source: 'runtime', id: job ? 'background-exec_01900000-0000-7000-8000-000000000001-terminal' : 'schedule' }),
+      deferred: true, delivery: { trigger, correlation: 'delivery-37' } };
+    const original = preview + 'x'.repeat(70000) + ' end of original';
+    const text = JSON.stringify({ ...row.message, content: [{ type: 'text', text: original }] });
+    const method = 'conversation/checkpointValueRead';
+    server.handlers.set(method, request => {
+      if (request.method !== method) throw Error('Expected pending message read');
+      const { cut, domain, item_offset, path, offset, max_bytes } = request.params;
+      const bytes = text.slice(offset, offset + max_bytes);
+      return { type: 'checkpoint_value_chunk', chunk: { cut, domain, item_offset, path, offset, readable_end: text.length,
+        representation: 'canonical_json_v1', bytes_base64: btoa(bytes), next_offset: offset + bytes.length < text.length ? offset + bytes.length : null } };
+    });
+    await mount(withQueue([row]));
+    expect(methods()).not.toContain(method);
+    const inspect = () => fireEvent.click(within(dock('Queue')).getByRole('button', { name: /^Inspect / }));
+    const start = methods().length;
+    inspect();
+    await waitFor(() => expect(screen.getByRole('dialog').textContent?.includes(original)).toBe(true));
+    expect(methods().slice(start).filter(value => value !== 'session/turns')).toEqual([method, method]);
+    expect(server.requests.at(-1)?.request.params).toMatchObject({ domain: 'inbound.pending', item_offset: 37, path: [], offset: 65536 });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+    server.held.add(method);
+    inspect();
+    const held = await server.waitFor(method, 3);
+    const adopted = withQueue([row]);
+    adopted.transcript.entries = [{ cursor: '1', inbound: { trigger, followup: true },
+      item: { type: 'message', message: { ...row.message, role: 'user', kind: 'message' } } }];
+    await update(adopted);
+    await act(async () => { server.reply(held); });
+    expect(region('Queue')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(methods().filter(value => value === method)).toHaveLength(3);
+  });
+
   it('rows come from authoritative pending inbound in native sequence order', async () => {
     expect(queueRows(snapshot())).toEqual([]);
     const queued = inbound('4', 'Next task', { source: 'runtime' });
@@ -555,11 +595,12 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(within(rows[0]).getByRole('button', { name: 'Remove' })).toBeTruthy();
     expect(within(rows[0]).getByRole('button', { name: 'Steer queued message' })).toBeTruthy();
     expect(within(rows[1]).getAllByRole('button')).toHaveLength(1);
+    server.held.add('conversation/checkpointValueRead');
     fireEvent.click(within(rows[1]).getByRole('button', { name: 'Inspect Scheduled prompt' }));
     const details = screen.getByRole('dialog', { name: 'Scheduled prompt' });
     expect(details.textContent).toContain('Review the release');
     expect(details.textContent).toContain('scheduler:release');
-    expect(details.textContent).toContain('Only a preview is available.');
+    expect(within(details).getByRole('status')).toBeTruthy();
     fireEvent.click(within(details).getByRole('button', { name: 'Close' }));
     expect(Object.getOwnPropertyNames(AppServerClient.prototype).filter(name => /queue|inbox/i.test(name))).toEqual([]);
     await update(running(withQueue([inbound('8', 'Continue')])));
@@ -570,6 +611,34 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(region('Queue')).toBeNull();
     expect(JSON.stringify(localStorage)).not.toContain('First queued');
     expect(JSON.stringify(server.client.getSnapshot().views.A.settings)).not.toContain('First queued');
+  });
+  it('uses native promotion order and pages beyond a passive acceptance head', async () => {
+    const result = inbound('1', 'Converted result', { source: 'runtime' });
+    const human = inbound('2', 'Human runs first');
+    const ordered = { pending: [result, human], followups: [human, result], followup_total: '2' };
+    await mount(running({ ...snapshot(), inbound: ordered }));
+    fireEvent.click(within(dock('Queue')).getByRole('button', { expanded: false }));
+    const ids = () => [...dock('Queue').querySelectorAll('[data-inbound-sequence]')].map(row => row.getAttribute('data-inbound-sequence'));
+    expect(ids()).toEqual(['2', '1']);
+    const pending = Array.from({ length: 32 }, (_, i) => inbound(String(i + 3), 'Passive', { kind: 'inject', source: 'runtime' }));
+    const followups = Array.from({ length: 32 }, (_, i) => inbound(String(i + 35), 'Next ' + i));
+    const last = inbound('67', 'Last scheduled task', { source: 'runtime' });
+    const state = running({ ...snapshot(), inbound: { pending, followups, followup_total: '33' } });
+    server.handlers.set('conversation/checkpointPage', request => {
+      if (request.method !== 'conversation/checkpointPage') throw Error('Unexpected read');
+      const { domain, offset, cut } = request.params;
+      expect([domain, offset]).toEqual(['inbound.followups', 32]);
+      return { type: 'checkpoint_page', page: { read_cut: cut, domain, total: '33', cursor: '1', next_offset: null, collections: [],
+        items: [{ offset: '32', identity: last.message.id, deferred: false, value: last, content: [] }] } };
+    });
+    await update(state);
+    expect(dock('Queue').textContent).toContain('33 queued');
+    expect(ids()).toEqual(followups.map(row => row.sequence));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more queued messages' }));
+    await waitFor(() => expect(ids().at(-1)).toBe('67'));
+    expect(screen.queryByRole('button', { name: 'Show more queued messages' })).toBeNull();
+    await update(running({ ...snapshot(), inbound: ordered }));
+    expect(ids()).toEqual(['2', '1']);
   });
   it('withdraws controls on adoption even when pending rows have not refreshed', async () => {
     const first = inbound('1', 'Now adopted');
@@ -757,7 +826,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
     const row = inbound('4', text, { id: 'queued-seat' });
     const message = { ...row.message, role: 'user' as const };
     const state = running();
-    state.inbound = { pending: [row] };
+    state.inbound = { pending: [row], followups: [row], followup_total: '1' };
     state.transcript = { entries: [{ cursor: '8', item: { type: 'message', message } }] };
     const ui = await mount(state);
     expect(screen.getByLabelText('Canonical conversation').textContent).not.toContain(text);
@@ -1262,7 +1331,7 @@ describe('exact pending QueueDock mutations', () => {
       };
       await act(async () => {
         server.socket.deliver({ jsonrpc: '2.0', id: queuedReq.request.id, result: { type: 'inbound_accepted', message_id: 'msg-durable-files', inbound_sequence: '10' } });
-        await server.update('A', running({ ...snapshot(), inbound: { pending: [durableRow] } }));
+        await server.update('A', running({ ...snapshot(), inbound: { pending: [durableRow], followups: [durableRow], followup_total: '1' } }));
       });
       await waitFor(() => {
         expect(within(dock('Queue')).queryByText('Sending…')).toBeNull();

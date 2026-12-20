@@ -265,6 +265,7 @@ pub struct LineageReadCut {
     /// Source-owned Journal bound captured with the selected structural prefix.
     pub source_journal_through: u64,
     pub raw_tool_arguments: Vec<super::CanonicalRawToolArguments>,
+    pub inbound_receipts: InboundReceipts,
     /// Archived child publications keyed by their one-based canonical report ordinal.
     pub child_reports: ChildReports,
     pub code_mode_history: crate::CodeModeStoreHistory,
@@ -278,6 +279,10 @@ pub struct LineageReadCut {
     pub completed_responses: Vec<super::response::CompletedResponseProvenance>,
     pub turns: Vec<TurnReadingProvenance>,
 }
+
+/// Producer receipts keyed by one-based canonical ordinal across ID remapping.
+pub type InboundReceipts =
+    std::collections::BTreeMap<usize, crate::observation::transcript::RuntimeClientInboundReceipt>;
 
 /// Full child reports attached to their canonical publication ordinals.
 pub type ChildReports =

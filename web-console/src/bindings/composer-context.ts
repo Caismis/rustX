@@ -23,8 +23,7 @@ export function goalDock(snapshot?: RuntimeClientSnapshot): GoalDockState | unde
 export type InboundRow = NonNullable<RuntimeClientSnapshot['inbound']['pending']>[number];
 type MailboxWindow = Pick<RuntimeClientSnapshot, 'transcript'> & Partial<Pick<RuntimeClientSnapshot, 'inbound' | 'message_descriptors'>>;
 
-export function pendingInbound(snapshot?: MailboxWindow): readonly InboundRow[] {
-  const pending = snapshot?.inbound?.pending;
+function unadopted(snapshot?: MailboxWindow, pending?: readonly InboundRow[]): readonly InboundRow[] {
   if (!snapshot || !pending?.length) return [];
   const adopted = new Set<string>();
   for (const entry of snapshot.transcript.entries ?? []) {
@@ -36,8 +35,10 @@ export function pendingInbound(snapshot?: MailboxWindow): readonly InboundRow[] 
   return pending.filter(row => !adopted.has(row.message.id));
 }
 
-export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow[] =>
-  pendingInbound(snapshot).filter(row => row.message.kind === 'queued_message');
+export const pendingInbound = (snapshot?: MailboxWindow) => unadopted(snapshot, snapshot?.inbound?.pending);
+
+export const queueRows = (snapshot?: MailboxWindow, more: readonly InboundRow[] = []) =>
+  unadopted(snapshot, [...snapshot?.inbound?.followups ?? [], ...more]);
 
 /** Presentation-only one-line summary of submitted content. Native inbound rows
  * carry canonical `UserContentBlock`s; an accepted submission carries the

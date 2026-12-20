@@ -711,7 +711,7 @@ pub(super) fn append_message_entry<T>(
             Some(ordinal),
             false,
             transcript_cursor,
-            adopting,
+            adopting.map(observation::index::Adoption::Live),
             !final_publication,
         )
     })?;

@@ -22,7 +22,7 @@ export function MessageTime({ time }: { time?: string | null }) {
   const tx = useTranslation();
   return time ? <time className={turnTailCss.time} dateTime={time} title={new Date(time).toLocaleString(tx.language)}>{new Date(time).toLocaleTimeString(tx.language, { hour: '2-digit', minute: '2-digit' })}</time> : null;
 }
-export function CopyMessage({ text, messageId, includeRefusals = false }: { text: string; messageId?: string | null; includeRefusals?: boolean }) {
+export function CopyMessage({ text, messageId, includeRefusals = false }: { text: string | ((current: () => boolean) => Promise<string>); messageId?: string | null; includeRefusals?: boolean }) {
   const tx = useTranslation();
   const { source, read } = useContentSource(), latest = useRef(source); latest.current = source;
   const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -39,7 +39,7 @@ export function CopyMessage({ text, messageId, includeRefusals = false }: { text
     const identity = JSON.stringify(observationSourceIdentity(source));
     const current = () => mounted.current && (!source || latest.current?.client === source.client && JSON.stringify(observationSourceIdentity(latest.current)) === identity && source.owned());
     void (async () => {
-      let value = text;
+      let value = typeof text === 'string' ? text : await text(current);
       const message = source?.messages?.find(message => message.id === messageId) ?? [source?.transcript, source?.history].flatMap(page => page?.entries?.flatMap(entry => entry.item.type === 'message' ? [entry.item.message] : []) ?? []).find(message => message.id === messageId);
       if (message && message.role !== 'tool' && source) {
         const cache = new ContentCache((ref, offset, _max, current) => read(ref, offset, current));

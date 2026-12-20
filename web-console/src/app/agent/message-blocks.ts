@@ -93,6 +93,24 @@ export async function readMessageBlocks(source: Source, request: Request, curren
   return blocks;
 }
 
+export async function originalMessageText(source: Source, request: Request, current: () => boolean) {
+  let offset: number | undefined = 0;
+  const text: string[] = [];
+  let bytes = 0;
+  while (offset !== undefined) {
+    const view = new CollectionView();
+    const blocks = await readMessageBlocks(source, { ...request, offset }, current, view);
+    if (view.originals.length) throw Error('Open the paged original to copy large text.');
+    for (const block of blocks) if (block.type === 'text') {
+      bytes += new TextEncoder().encode(block.text).length;
+      if (bytes > STRUCTURED_BYTES) throw Error('Message exceeds the clipboard preview limit.');
+      text.push(block.text);
+    }
+    offset = view.pages[0]?.next;
+  }
+  return text.join('');
+}
+
 /** Read immutable continuations behind the normal message seats and segmentation. */
 export function useMessageBlocks(requests: readonly Request[]) {
   const source = useObservationSource();

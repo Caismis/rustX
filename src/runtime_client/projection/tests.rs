@@ -6744,7 +6744,13 @@ fn app_server_input_id_projects_onto_pending_rows_from_durable_correlation_only(
             .collect::<Vec<_>>(),
         vec![Some("send-1"), None, None, None]
     );
-    let page = store.pending_header_page(&last.read_cut, None, 32).unwrap();
+    let page = store
+        .pending_header_page(
+            &last.read_cut,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            32,
+        )
+        .unwrap();
     assert_eq!(
         page.headers
             .iter()
@@ -6784,6 +6790,19 @@ fn producer_delivery_survives_idle_routing_and_projection() {
     projection.apply_pending_receipt(accepted.pending_observation.as_deref());
     let pending = &projection.snapshot_ref().inbound.pending;
     assert_eq!(pending.len(), 1);
+    assert_eq!(projection.snapshot_ref().inbound.followups, *pending);
+    assert_eq!(projection.snapshot_ref().inbound.followup_total, 1);
+    let checkpoint = projection.checkpoint_candidate().unwrap();
+    assert_eq!(checkpoint.snapshot.inbound.followups, *pending);
+    let frontier = checkpoint
+        .collections
+        .iter()
+        .find(|item| item.domain == "inbound.followups")
+        .unwrap();
+    assert_eq!(
+        (frontier.loaded, frontier.total, frontier.next_offset),
+        (1, 1, None)
+    );
     let row = &pending[0];
     assert_eq!(row.message.source, input.source);
     assert_eq!(row.message.kind, InboundKind::QueuedMessage);
@@ -6792,7 +6811,11 @@ fn producer_delivery_survives_idle_routing_and_projection() {
     assert_eq!(delivery.trigger, ProducerTrigger::Actionable);
     assert_eq!(delivery.correlation, input.correlation);
     let page = store
-        .pending_header_page(&accepted.read_cut, None, 32)
+        .pending_header_page(
+            &accepted.read_cut,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            32,
+        )
         .unwrap();
     assert_eq!(page.headers[0].delivery, row.delivery);
 }

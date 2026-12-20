@@ -1126,7 +1126,7 @@ export class AppServerClient {
         if (block.type === 'upload') activeReceipts.add(uploadReceiptKey(block));
       }
     }
-    for (const item of view.snapshot?.inbound.pending ?? []) {
+    for (const item of [...view.snapshot?.inbound.pending ?? [], ...view.snapshot?.inbound.followups ?? []]) {
       for (const block of item.message.content) {
         if (block.type === 'uploaded_file') activeFiles.add(uploadFileRefKey(block));
       }
@@ -1142,7 +1142,7 @@ export class AppServerClient {
     if (!view?.snapshot) return;
     if (view.sendingSubmissions?.length) {
       const admitted = new Map<string, string>();
-      for (const item of view.snapshot.inbound.pending ?? []) {
+      for (const item of [...view.snapshot.inbound.pending ?? [], ...view.snapshot.inbound.followups ?? []]) {
         if (item.input_id) admitted.set(item.input_id, item.message.id);
       }
       for (const entry of view.snapshot.transcript.entries ?? []) {
@@ -1159,6 +1159,7 @@ export class AppServerClient {
     if (!view.submissions?.length) return;
     const observed = new Set([
       ...(view.snapshot.inbound.pending ?? []).map(item => item.message.id),
+      ...(view.snapshot.inbound.followups ?? []).map(item => item.message.id),
       ...view.snapshot.messages.map(message => message.id),
       ...(view.snapshot.message_descriptors ?? []).map(row => row.identity),
       ...(view.snapshot.transcript.entries ?? []).flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []),

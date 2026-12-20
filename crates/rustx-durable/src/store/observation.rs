@@ -446,11 +446,11 @@ pub trait ObservationStore: Send + Sync + 'static {
         &self,
         through: u64,
     ) -> Result<crate::observation::statistics::AgentStatistics, ConversationStoreError>;
-    /// Mutable pending headers at one exact native mutation cut, by exclusive sequence.
+    /// Mutable pending headers at one exact native mutation cut, by acceptance sequence or Followup rank.
     fn pending_header_page(
         &self,
         cut: &crate::reading::ConversationReadCut,
-        after_sequence: Option<u64>,
+        position: crate::observation::PendingPosition,
         limit: usize,
     ) -> Result<crate::observation::PendingHeaderPage, ConversationStoreError>;
     /// Pure byte range over an exact still-pending `UserMessage` structural encoding.

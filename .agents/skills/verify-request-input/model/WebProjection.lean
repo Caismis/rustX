@@ -32,6 +32,15 @@ theorem replay (a : Nat → Bool) (xs : List Entry) :
     obtain ⟨id, l⟩ := e
     cases l <;> cases h : a id <;> simp [List.filter_cons, headRule, h, ih]
 
+theorem pageOrder (a : Nat → Bool) (earlier rows : List Entry) (limit : Nat)
+    (passive : queue a earlier = []) :
+    (queue a (earlier ++ rows)).take limit ++ (queue a rows).drop limit = queue a rows := by
+  have head : queue a (earlier ++ rows) = queue a rows := by
+    unfold queue at *
+    rw [List.filter_append, passive, List.nil_append]
+  rw [head]
+  exact List.take_append_drop limit (queue a rows)
+
 def steer (id : Nat) (pending adopted : Bool) :=
   (if pending && !adopted then [id] else []) ++ (if adopted then [id] else [])
 
@@ -42,5 +51,6 @@ theorem reconcile (id : Nat) (p : Bool) :
 #print axioms fifo
 #print axioms headRule
 #print axioms replay
+#print axioms pageOrder
 #print axioms reconcile
 end WebProjection

@@ -31,6 +31,7 @@ use rustx_types::message::types::{
 use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
 use std::sync::Arc;
 
+use crate::records::sql::{promotion_order, promotion_position};
 use crate::records::submissions;
 
 macro_rules! queued {
@@ -1028,7 +1029,10 @@ fn pending_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingInboundItem> 
 
 macro_rules! select_pending {
     () => {
-        concat!("SELECT inbound_sequence,record,correlation,coalesce(json_extract(record,'$.revision'),0), record->>'$.intent' FROM submissions INDEXED BY submissions_queued WHERE ", queued!())
+        select_pending!(" INDEXED BY submissions_queued")
+    };
+    ($index:literal) => {
+        concat!("SELECT inbound_sequence,record,correlation,coalesce(json_extract(record,'$.revision'),0), record->>'$.intent' FROM submissions", $index, " WHERE ", queued!())
     };
 }
 
@@ -1041,9 +1045,8 @@ fn load_pending_ordered(
         Some(_) => concat!(
             select_pending!(),
             " AND inbound_sequence<=?1
-             ORDER BY json_extract(record, '$.kind') IS 'queued_message',
-                      coalesce(json_extract(record, '$.promoted_after'), inbound_sequence),
-                      json_extract(record, '$.promotion_revision'), inbound_sequence"
+             ORDER BY json_extract(record, '$.kind') IS 'queued_message', ",
+            promotion_order!()
         ),
     };
     let mut statement = connection
@@ -1071,6 +1074,54 @@ pub fn load_pending_exact(
         )
         .optional()
         .map_err(|error| crate::sqlite::sqlite_error(&error, "pending item"))
+}
+
+pub fn followup_rows(
+    connection: &Connection,
+    offset: u64,
+    through: u64,
+    limit: usize,
+) -> Result<(u64, Vec<PendingInboundItem>), ConversationStoreError> {
+    // Promotion only moves work later. A conversion also expires earlier cuts,
+    // so the effective position is bounded by this cut's acceptance watermark.
+    macro_rules! followups {
+        () => {
+            concat!(
+                " AND record->>'$.kind'='queued_message' AND ",
+                promotion_position!(),
+                "<=?1"
+            )
+        };
+    }
+    let total = connection
+        .query_row_cached(
+            concat!(
+                "SELECT count(*) FROM submissions WHERE ",
+                queued!(),
+                followups!()
+            ),
+            [through],
+            |row| row.get(0),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup count"))?;
+    if offset >= total {
+        return Ok((total, Vec::new()));
+    }
+    let mut statement = connection
+        .prepare_cached(concat!(
+            select_pending!(""),
+            followups!(),
+            " ORDER BY ",
+            promotion_order!(),
+            " LIMIT ?2 OFFSET ?3"
+        ))
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup page"))?;
+    let rows = statement
+        .query_map(params![through, limit, offset], pending_row)
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup query"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "followup row"))?;
+    Ok((total, rows))
 }
 
 pub fn pending_observation_rows(
@@ -1309,7 +1360,7 @@ fn reclassify_queued_row(
 pub(super) fn queue_unconsumed_results(
     transaction: &Transaction<'_>,
 ) -> Result<(), ConversationStoreError> {
-    transaction
+    let converted = transaction
         .execute_cached(
             concat!(
                 "UPDATE submissions SET record=(SELECT json_set(submissions.record,
@@ -1323,5 +1374,12 @@ pub(super) fn queue_unconsumed_results(
             [],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, "queue unconsumed results"))?;
+    // Conversion changes both page membership and rank at the same acceptance watermark.
+    if converted > 0 {
+        transaction.execute_cached(
+            "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",
+            [],
+        ).map_err(|error| crate::sqlite::sqlite_error(&error, "advance converted result revision"))?;
+    }
     Ok(())
 }

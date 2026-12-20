@@ -131,8 +131,14 @@ an entire sequence prefix. Acceptance fixes durable message identity, inbound
 sequence, and correlation. Adoption assigns canonical transcript positions in
 actual adoption order. Queue edits/removals use existing pending-item CAS.
 
-The Web queue counts pending Followups in native order. Only human rows offer
-edit, removal and steering controls. A Steer appears in the conversation while
+The Web queue uses `inbound.followups` and `followup_total` in native admission
+order. A result converted at settlement can follow a task accepted later.
+The first page holds up to 32 Followups. Additional pages use the zero-based
+rank at the same checkpoint. `inbound.pending` keeps acceptance order and uses
+the inbound sequence for original payload reads. A new observation invalidates
+pages and inspection reads from the previous queue.
+
+Only human rows offer edit, removal and steering controls. A Steer appears in the conversation while
 it waits for adoption. The public `input_id` connects an in-flight submission
 to its native message even when a checkpoint skips the pending state. The
 canonical message ID keeps that same seat through replay.
@@ -142,7 +148,9 @@ For producer messages, transcript entries and message descriptors carry an
 records whether the receiver adopted it as a queued turn. An inline result
 stays in the process history. A scheduled prompt or other automatic turn
 names its source. Passive observations create no queue item. Reading a
-receipt never submits work or acknowledges delivery.
+receipt never submits work or acknowledges delivery. Forks preserve the trigger
+and lane on inherited messages. In a child conversation, a delegated turn
+identifies its parent and keeps the task copy action.
 
 Agent Status shows recorded input and reasons at its native anchor. Routine
 observations stay in step details. Restored context appears with its visible

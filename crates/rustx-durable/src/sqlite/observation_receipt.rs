@@ -593,20 +593,43 @@ pub fn pending(
     removed_sequence: Option<u64>,
     adopted: Option<(u64, u64)>,
 ) -> Option<Arc<crate::PendingObservationReceipt>> {
+    use crate::observation::{HEADER_PAGE_MAX, PendingPosition};
     let read_cut = super::reading::cut(connection, conversation).ok()?;
-    let mut page =
-        super::observation::pending_page(connection, conversation, &read_cut, None, 32).ok()?;
-    for header in &mut page.headers {
+    let read = |position| {
+        super::observation::pending_page(
+            connection,
+            conversation,
+            &read_cut,
+            position,
+            HEADER_PAGE_MAX,
+        )
+        .ok()
+    };
+    let mut page = read(PendingPosition::AfterSequence(0))?;
+    let empty_lane = page.next_offset.is_none() && page.headers.iter().all(|header| {
+        matches!(&header.message.display, Some(rustx_types::message::types::MessageBlock::User(message))
+            if message.kind != rustx_types::message::types::InboundKind::QueuedMessage)
+    });
+    let (followup_total, mut followups) = if empty_lane {
+        (0, Vec::new())
+    } else {
+        let lane = read(PendingPosition::FollowupOffset(0))?;
+        (lane.total, lane.headers)
+    };
+    for header in page.headers.iter_mut().chain(&mut followups) {
         header.message.content.clear();
         header.message.collections.clear();
         header.message.locator = None;
     }
     let mut selected = selected.and_then(|sequence| {
+        if let Some(item) = page.headers.iter().find(|item| item.sequence == sequence) {
+            return Some(item.clone());
+        }
         super::observation::pending_page(
             connection,
             conversation,
             &read_cut,
-            Some(sequence.checked_sub(1)?),
+            PendingPosition::AfterSequence(sequence.checked_sub(1)?),
             1,
         )
         .ok()?
@@ -626,6 +649,8 @@ pub fn pending(
         pending_through: read_cut.pending_through,
         read_cut,
         head: page.headers,
+        followup_total,
+        followups,
         selected,
         removed_sequence,
         adopted_through: adopted.map(|(through, _)| through),

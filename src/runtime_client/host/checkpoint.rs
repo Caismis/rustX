@@ -204,8 +204,8 @@ impl ClientInner {
         limit: usize,
     ) -> Option<Result<super::super::checkpoint::CheckpointPage, RuntimeClientError>> {
         let source_cut = cut.source_cut.as_ref()?;
-        if domain == "inbound.pending" {
-            return Some(self.pending_checkpoint_page(cut, source_cut, offset, limit));
+        if matches!(domain, "inbound.pending" | "inbound.followups") {
+            return Some(self.pending_checkpoint_page(cut, source_cut, domain, offset, limit));
         }
         if domain == "messages"
             || domain == "transcript.entries"
@@ -268,26 +268,41 @@ impl ClientInner {
         &self,
         cut: &crate::observation::cut::CheckpointReadCut,
         source_cut: &crate::durable::observation::ObservationReadCut,
+        domain: &str,
         offset: u64,
         limit: usize,
     ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
+        use crate::durable::observation::PendingPosition;
+        let followups = domain == "inbound.followups";
+        let position = if followups {
+            PendingPosition::FollowupOffset(offset)
+        } else {
+            PendingPosition::AfterSequence(offset)
+        };
         let source = self
             .store
-            .pending_header_page(&source_cut.read, (offset > 0).then_some(offset), limit)
+            .pending_header_page(&source_cut.read, position, limit)
             .map_err(RuntimeClientError::observation_store_error)?;
         let items = source
             .headers
             .into_iter()
-            .map(pending_checkpoint_item)
-            .collect();
+            .enumerate()
+            .map(|(index, header)| {
+                if followups {
+                    followup_checkpoint_item(&header, offset + index as u64)
+                } else {
+                    Ok(pending_checkpoint_item(header))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(super::super::checkpoint::CheckpointPage {
             collections: Vec::new(),
             cursor: RuntimeClientCursor::new(cut.revision),
             read_cut: cut.clone(),
-            domain: "inbound.pending".into(),
+            domain: domain.into(),
             total: source.total,
             items,
-            next_offset: source.next_sequence,
+            next_offset: source.next_offset,
         })
     }
 
@@ -766,6 +781,33 @@ impl ClientInner {
     }
 }
 
+fn followup_checkpoint_item(
+    header: &crate::durable::observation::PendingHeader,
+    offset: u64,
+) -> Result<crate::observation::cut::CheckpointPageItem, RuntimeClientError> {
+    let unavailable = || RuntimeClientError::ObservationUnavailable {
+        message: "Followup identity exceeds the checkpoint item limit".into(),
+    };
+    let mut row =
+        crate::runtime_client::InboundItemView::from_header(header).ok_or_else(unavailable)?;
+    let value = crate::observation::bounded::structural_value(&row)
+        .or_else(|| {
+            row.message.content.clear();
+            row.deferred = true;
+            crate::observation::bounded::structural_value(&row)
+        })
+        .ok_or_else(unavailable)?;
+    Ok(crate::observation::cut::CheckpointPageItem {
+        body_complete: None,
+        key: None,
+        offset,
+        identity: row.message.id.to_string(),
+        deferred: row.deferred,
+        value: Some(value),
+        content: Vec::new(),
+    })
+}
+
 fn pending_checkpoint_item(
     header: crate::durable::observation::PendingHeader,
 ) -> crate::observation::cut::CheckpointPageItem {
@@ -850,7 +892,11 @@ mod tests {
         accept(&store, Some("background:execution-1"), "not a public input");
         let deferred = accept(&store, Some("app-server:big-1"), &"x".repeat(20_000));
         let page = store
-            .pending_header_page(&deferred.read_cut, None, 32)
+            .pending_header_page(
+                &deferred.read_cut,
+                crate::durable::observation::PendingPosition::AfterSequence(0),
+                32,
+            )
             .unwrap();
         assert_eq!(page.headers.len(), 3);
         assert_eq!(page.headers[0].input_id.as_deref(), Some("send-1"));
@@ -896,6 +942,15 @@ mod tests {
         message.content = vec![UserContentBlock::Text(TextBlock {
             text: "y".repeat(20_000),
         })];
+        let lane_item = super::followup_checkpoint_item(&overflow, 42).unwrap();
+        let lane_value = lane_item.value.unwrap();
+        assert_eq!(lane_item.offset, 42);
+        assert!(lane_item.deferred);
+        assert_eq!(lane_value["deferred"], true);
+        assert_eq!(lane_value["sequence"], overflow.sequence.to_string());
+        assert_eq!(lane_value["revision"], "0");
+        assert_eq!(lane_value["message"]["id"], lane_item.identity);
+        assert_eq!(lane_value["message"]["content"], serde_json::json!([]));
         let overflow_item = pending_checkpoint_item(overflow);
         assert!(overflow_item.deferred);
         let overflow_value = overflow_item

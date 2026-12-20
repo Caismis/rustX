@@ -983,3 +983,124 @@ fn adopted_producer_receipts_match_live_descriptors_and_reopened_history() {
         [] as [crate::PendingInboundItem; 0]
     );
 }
+
+#[test]
+fn followup_page_matches_admission_after_result_conversion_and_reopen() {
+    use crate::ObservationStore;
+    use crate::observation::{NativeObservationBatch, PendingPosition};
+    use rustx_types::events::types::RuntimeEvent;
+    use rustx_types::model::finish::ModelFinishReason;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("followups.db");
+    let id = store().conversation_id().clone();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let attempt = response_start(&store, "conversion");
+    let mut result = draft("result");
+    result.source = UserSource::Runtime;
+    result.kind = InboundKind::Actionable;
+    let result = store.accept_inbound(result).unwrap();
+    let human = store.accept_inbound(queued("human")).unwrap();
+    let before = human.pending_observation.as_ref().unwrap();
+    assert_eq!(before.followup_total, 1);
+    let terminal = store
+        .append_event(envelope(
+            &id,
+            "end",
+            Some(attempt.clone()),
+            RuntimeEvent::AttemptCompleted {
+                attempt_id: attempt,
+                finish_reason: ModelFinishReason::Stop,
+            },
+        ))
+        .unwrap();
+    let batch = terminal
+        .observation
+        .as_ref()
+        .unwrap()
+        .get::<NativeObservationBatch>()
+        .unwrap();
+    let live = batch.pending.as_ref().unwrap();
+    assert_eq!(live.followup_total, 2);
+    assert_eq!(live.head[0].sequence, result.sequence.get());
+    assert_eq!(live.followups[0].sequence, human.sequence.get());
+    assert_eq!(live.followups[1].sequence, result.sequence.get());
+    assert!(matches!(
+        store.pending_header_page(&before.read_cut, PendingPosition::FollowupOffset(0), 1),
+        Err(ConversationStoreError::ObservationCutExpired)
+    ));
+    drop(store);
+    let store = SqliteConversationStore::open(id, &path).unwrap();
+    let page = store
+        .pending_header_page(&live.read_cut, PendingPosition::FollowupOffset(0), 1)
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.next_offset, Some(1));
+    assert_eq!(page.headers[0].sequence, human.sequence.get());
+    assert_eq!(
+        store
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .for_idle()
+            .unwrap()
+            .items[0]
+            .sequence,
+        human.sequence
+    );
+    let next = store
+        .pending_header_page(&live.read_cut, PendingPosition::FollowupOffset(1), 1)
+        .unwrap();
+    assert_eq!(next.headers[0].sequence, result.sequence.get());
+    assert_eq!(next.next_offset, None);
+}
+
+#[test]
+fn followup_head_and_total_survive_a_full_passive_prefix_and_reopen() {
+    use crate::ObservationStore;
+    use crate::observation::{HEADER_PAGE_MAX, PendingPosition};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("prefix.db");
+    let id = store().conversation_id().clone();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    for _ in 0..=HEADER_PAGE_MAX {
+        let mut input = draft("information");
+        input.kind = InboundKind::Inject;
+        input.source = UserSource::Runtime;
+        store.accept_inbound(input).unwrap();
+    }
+    let first = store.accept_inbound(queued("first")).unwrap();
+    for _ in 1..HEADER_PAGE_MAX {
+        store.accept_inbound(queued("later")).unwrap();
+    }
+    let last = store.accept_inbound(queued("last")).unwrap();
+    let live = last.pending_observation.unwrap();
+    assert_eq!(live.followup_total, HEADER_PAGE_MAX as u64 + 1);
+    assert_eq!(live.followups.len(), HEADER_PAGE_MAX);
+    assert!(
+        live.head
+            .iter()
+            .all(|row| row.sequence < first.sequence.get())
+    );
+    assert_eq!(live.followups[0].sequence, first.sequence.get());
+    drop(store);
+    let store = SqliteConversationStore::open(id, &path).unwrap();
+    let cut = store.observation_read_cut().unwrap();
+    let page = store
+        .pending_header_page(
+            &cut.read,
+            PendingPosition::FollowupOffset(0),
+            HEADER_PAGE_MAX,
+        )
+        .unwrap();
+    assert_eq!(page.total, live.followup_total);
+    assert_eq!(page.headers[0].sequence, first.sequence.get());
+    let next = store
+        .pending_header_page(
+            &cut.read,
+            PendingPosition::FollowupOffset(page.next_offset.unwrap()),
+            HEADER_PAGE_MAX,
+        )
+        .unwrap();
+    assert_eq!(next.headers[0].sequence, last.sequence.get());
+    assert_eq!(next.next_offset, None);
+}

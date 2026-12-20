@@ -1,4 +1,4 @@
-import { useComposerContent } from './useComposerContent';
+import { useComposerContent, useFollowups } from './useComposerContent';
 import { JournalSourceProvider } from './ObservationSource';
 import { contentBindings } from '../../../../protocol/app-server/projection';
 import { useSubagents } from './subagent-context';
@@ -19,7 +19,7 @@ import { GoalDock } from '../composer/GoalDock';
 import { QueueDock } from '../composer/QueueDock';
 import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';
 import { deriveSessionProductState } from '../../bindings/session-product';
-import { todoDock, goalDock, queueRows } from '../../bindings/composer-context';
+import { todoDock, goalDock } from '../../bindings/composer-context';
 import { ChatViewport } from '../../presentation/layout/ChatViewport';
 import { Trajectory } from '../trajectory/Trajectory';
 import { TraceErrorNotice } from '../trajectory/TraceErrorNotice';
@@ -310,6 +310,7 @@ export function ConversationDocks({ client, sessionId, disabled }: { client: App
     a.snapshot?.message_descriptors === b.snapshot?.message_descriptors && a.checkpoint?.read_cut.source_cut?.read.mutation_revision === b.checkpoint?.read_cut.source_cut?.read.mutation_revision &&
     activeAttempt(a.snapshot) === activeAttempt(b.snapshot) && todoEvidence(a) === todoEvidence(b));
   const content = useComposerContent(client, view);
+  const queue = useFollowups(client, view);
   if (!view) return null;
   const queuedSubmissions = [
     ...(view.submissions ?? []).filter(value => value.messageId !== first?.acceptedMessageId && value.placement === 'queued'),
@@ -319,7 +320,7 @@ export function ConversationDocks({ client, sessionId, disabled }: { client: App
     {content.error && <p role="alert">{content.error}</p>}
     <TodoDock state={todoDock(content.snapshot, content.todoLoaded ? undefined : view.checkpoint?.collections.find(value => value.domain === 'todos.todos'))}/>
     <GoalDock state={goalDock(content.snapshot)} observation={view.snapshot?.goal ?? undefined} disabled={disabled} mutate={(expected, mutation) => client.controlGoal(view.id, expected, mutation)} loadObjective={expected => client.goalObjective(view.id, expected)}/>
-    <QueueDock disabled={disabled} observation={view.snapshot?.inbound} readCut={view.checkpoint?.read_cut.source_cut?.read} edit={(expected, text) => client.editInbound(view.id, expected, text)} remove={expected => client.removeInbound(view.id, expected)} steer={expected => client.steerInbound(view.id, expected)} attachmentMetadata={key => client.uploadAttachmentMetadata(view.id, key)} rows={queueRows(view.snapshot)} submissions={queuedSubmissions} running={activeAttempt(view.snapshot)}/>
+    <QueueDock inspection={{ client, view }} disabled={disabled} observation={view.snapshot?.inbound} readCut={view.checkpoint?.read_cut.source_cut?.read} edit={(expected, text) => client.editInbound(view.id, expected, text)} remove={expected => client.removeInbound(view.id, expected)} steer={expected => client.steerInbound(view.id, expected)} attachmentMetadata={key => client.uploadAttachmentMetadata(view.id, key)} {...queue} submissions={queuedSubmissions} running={activeAttempt(view.snapshot)}/>
   </>;
 }
 

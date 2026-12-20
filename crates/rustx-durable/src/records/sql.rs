@@ -7,6 +7,23 @@
 
 pub(crate) mod journal;
 
+macro_rules! promotion_position {
+    () => {
+        "coalesce(json_extract(record, '$.promoted_after'), inbound_sequence)"
+    };
+}
+pub(crate) use promotion_position;
+
+macro_rules! promotion_order {
+    () => {
+        concat!(
+            $crate::records::sql::promotion_position!(),
+            ", json_extract(record, '$.promotion_revision'), inbound_sequence"
+        )
+    };
+}
+pub(crate) use promotion_order;
+
 pub const SCHEMA: &str = concat!("
 CREATE TABLE IF NOT EXISTS conversations (
     id                    INTEGER PRIMARY KEY,
@@ -168,6 +185,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS submissions_by_correlation
     ON submissions(conversation_id, channel, correlation) WHERE correlation IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS submissions_queued
     ON submissions(conversation_id, inbound_sequence) WHERE channel = 'inbound' AND status = 'queued';
+CREATE INDEX IF NOT EXISTS submissions_followups
+    ON submissions(conversation_id, ", promotion_order!(), ")
+    WHERE channel = 'inbound' AND status = 'queued' AND record->>'$.kind'='queued_message';
 CREATE UNIQUE INDEX IF NOT EXISTS inbound_submission_message
     ON submissions(conversation_id, json_extract(record, '$.id'))
     WHERE channel = 'inbound' AND (status = 'queued' OR correlation IS NOT NULL);

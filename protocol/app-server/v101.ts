@@ -6915,6 +6915,14 @@ export type RuntimeClientEvent =
        * Complete committed pending projection, in durable sequence order.
        */
       pending: InboundItemView[];
+      /**
+       * Bounded Followup head in native admission order.
+       */
+      followups?: InboundItemView[];
+      /**
+       * Total pending Followups, including those outside the head.
+       */
+      followup_total?: string;
       type: 'pending_inbound_changed';
     }
   | {
@@ -17188,6 +17196,14 @@ export interface InboundDiagnostics {
    */
   pending?: InboundItemView[];
   /**
+   * Bounded Followup head in native admission order.
+   */
+  followups?: InboundItemView[];
+  /**
+   * Total pending Followups, including those outside the head.
+   */
+  followup_total?: string;
+  /**
    * The latest observed finite drain boundary, when any drain occurred.
    */
   last_drain?: InboundDrainView | null;
@@ -19498,6 +19514,14 @@ export interface RuntimeClientProtocolEvent {
          * Complete committed pending projection, in durable sequence order.
          */
         pending: InboundItemView[];
+        /**
+         * Bounded Followup head in native admission order.
+         */
+        followups?: InboundItemView[];
+        /**
+         * Total pending Followups, including those outside the head.
+         */
+        followup_total?: string;
         type: 'pending_inbound_changed';
       }
     | {
@@ -20235,6 +20259,14 @@ export interface InboundDiagnostics1 {
    * sequence order.
    */
   pending?: InboundItemView[];
+  /**
+   * Bounded Followup head in native admission order.
+   */
+  followups?: InboundItemView[];
+  /**
+   * Total pending Followups, including those outside the head.
+   */
+  followup_total?: string;
   /**
    * The latest observed finite drain boundary, when any drain occurred.
    */

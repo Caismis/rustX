@@ -2,6 +2,7 @@
 EXTENDS Naturals, Sequences
 
 Native == <<"schedule", "steer", "job", "human", "agent", "notice", "status">>
+Accepted == <<"human", "steer", "job", "schedule", "agent", "notice", "status">>
 Ids == {Native[i] : i \in DOMAIN Native}
 Followups == {"schedule", "human"}
 Source(id) == CASE id \in {"steer", "human"} -> "user"

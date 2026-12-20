@@ -65,6 +65,8 @@ pub struct PendingObservationReceipt {
     pub total: u64,
     pub pending_through: u64,
     pub head: Vec<super::observation::PendingHeader>,
+    pub followups: Vec<super::observation::PendingHeader>,
+    pub followup_total: u64,
     pub selected: Option<super::observation::PendingHeader>,
     pub removed_sequence: Option<u64>,
     pub adopted_through: Option<u64>,

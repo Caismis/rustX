@@ -410,7 +410,10 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'context_compaction_failed': return { ...state, context: event.context };
     case 'context_compacted': return { ...state, context: event.context };
     case 'agent_status_composed': return { ...state, statuses: upsert((state.statuses ?? []).filter(status => !(event.evicted_status_message_id != null && status.status_message_id === event.evicted_status_message_id) && !(event.evicted_status_locator != null && status.source_locator != null && sameCanonicalLocator(status.source_locator, event.evicted_status_locator))), event.status, statusIdentity) };
-    case 'pending_inbound_changed': return { ...state, inbound: { ...state.inbound, pending: event.pending } };
+    case 'pending_inbound_changed': return { ...state, inbound: {
+      last_drain: state.inbound.last_drain, pending: event.pending,
+      followups: event.followups, followup_total: event.followup_total,
+    } };
     case 'inbound_enqueued': {
       const existing = state.inbound.pending?.find(item => item.sequence === event.sequence);
       if (existing) {
@@ -419,7 +422,14 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
       }
       return { ...state, inbound: { ...state.inbound, pending: [...state.inbound.pending ?? [], { sequence: event.sequence, revision: "0", message: event.message }] } };
     }
-    case 'inbound_drained': return { ...state, inbound: { pending: (state.inbound.pending ?? []).filter(item => !event.message_ids.includes(item.message.id)), last_drain: { watermark: event.watermark, count: event.count } } };
+    case 'inbound_drained': {
+      const keep = (item: NonNullable<typeof state.inbound.pending>[number]) => !event.message_ids.includes(item.message.id);
+      const followups = state.inbound.followups?.filter(keep);
+      const removed = (state.inbound.followups?.length ?? 0) - (followups?.length ?? 0);
+      return { ...state, inbound: { ...state.inbound, followups,
+        followup_total: removed ? String(BigInt(state.inbound.followup_total!) - BigInt(removed)) : state.inbound.followup_total,
+        pending: (state.inbound.pending ?? []).filter(item => !event.message_ids.includes(item.message.id)), last_drain: { watermark: event.watermark, count: event.count } } };
+    }
     case 'job_updated': {
       if(Number(event.position)>=32)return state;
       const head=(state.jobs??[]).filter(row=>row.job_id!==event.evicted_job_id);

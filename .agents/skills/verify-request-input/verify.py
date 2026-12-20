@@ -114,6 +114,7 @@ def tlc_checks(directory, name):
     if name == "WebProjection":
         mutations = [
             ("count passive activity", r" /\ id \in Followups", "", "FIFO"),
+            ("use acceptance order", "queue |-> SelectSeq(Native", "queue |-> SelectSeq(Accepted", "FIFO"),
             ("sort by source", "queue |-> SelectSeq(Native", 'queue |-> SelectSeq(<<"human", "schedule">>', "FIFO"),
             ("retain adopted steer", 'id = "steer" /\\ id \\in live', 'id = "steer" /\\ id \\in p', "Replay"),
             ("attribute schedule to human", '"schedule" -> "trigger"', '"schedule" -> "user"', "Attribution"),
@@ -146,6 +147,7 @@ def lean_checks(directory, name):
             ("xs.filter (queued a)", "(xs.filter (queued a)).reverse", "fifo"),
             ("| .followup => !adopted", "| .followup | .passive => !adopted", "headRule"),
             ("fun e => !a e.id", "fun e => a e.id", "replay"),
+            ("(queue a rows).drop limit", "(queue a rows).drop (limit + 1)", "pageOrder"),
             ("pending && !adopted", "pending", "reconcile"),
         ]:
             check_lean(directory, name, changed(source, before, after), theorem)

@@ -166,6 +166,7 @@ Model checking completed. No error has been found.
 7291 states generated, 2187 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 9.
 TLC rejected count passive activity (FIFO) at Initial
+TLC rejected use acceptance order (FIFO) at Initial
 TLC rejected sort by source (FIFO) at Initial
 TLC rejected retain adopted steer (Replay) at Initial -> Adopt
 TLC rejected attribute schedule to human (Attribution) at Initial -> Adopt
@@ -175,8 +176,10 @@ Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
 'WebProjection.fifo' depends on axioms: [propext]
 'WebProjection.headRule' depends on axioms: [propext]
 'WebProjection.replay' depends on axioms: [propext]
+'WebProjection.pageOrder' depends on axioms: [propext]
 'WebProjection.reconcile' does not depend on any axioms
 Rejected lean:fifo
 Rejected lean:headRule
 Rejected lean:replay
+Rejected lean:pageOrder
 Rejected lean:reconcile

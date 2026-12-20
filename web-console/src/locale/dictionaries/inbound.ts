@@ -1,4 +1,5 @@
 export const en = {
+  more: 'Show more queued messages',
   parent: 'Parent agent',
   preview: 'Only a preview is available.',
   pending: 'Waiting for the next step',
@@ -13,6 +14,7 @@ export const en = {
 };
 
 export const zh = {
+  more: '显示更多排队消息',
   parent: '父智能体',
   preview: '仅显示部分内容。',
   pending: '等待下一步采纳',

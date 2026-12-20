@@ -29,9 +29,9 @@ The runner disables wake conversion to reproduce `BeginClosing → Accept → Se
 
 ## Web mailbox projection
 
-[WebProjection.tla](model/WebProjection.tla) starts with a scheduled Followup before a human Followup, one human Steer, three informational events and a status group. Adoption may precede pending removal. Reconnect rebuilds from the native snapshot. The checks compare order, bubble identity and source attribution across both paths and reject work sent on reconnect.
+[WebProjection.tla](model/WebProjection.tla) starts with a scheduled Followup before a human Followup, one human Steer, three informational events and a status group. Acceptance order differs from native admission order. Adoption may precede pending removal. Reconnect rebuilds from the native snapshot. The checks compare order, bubble identity and source attribution across both paths and reject work sent on reconnect.
 
-[WebProjection.lean](model/WebProjection.lean) proves filtering preserves order and removes exactly the ineligible entries for arbitrary lists. Removing adopted IDs before replay preserves the queue. A Steer retains one bubble across adoption. These checks assume stable unique IDs, native order and correct classification. They cover the projection contract. Browser tests exercise rendering and actual client calls.
+[WebProjection.lean](model/WebProjection.lean) proves filtering preserves order and removes exactly the ineligible entries for arbitrary lists. Removing adopted IDs before replay preserves the queue. Positioning a page after filtering preserves the full lane even with an arbitrary passive prefix. A Steer retains one bubble across adoption. These checks assume stable unique IDs, native order and correct classification. They cover the projection contract. Browser tests exercise rendering and actual client calls.
 
 ## Producer policy and wait ownership
 

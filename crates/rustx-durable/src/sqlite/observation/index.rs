@@ -10,7 +10,7 @@ use super::PUBLICATION_CAPTURE_WORK;
 thread_local! { static DESCRIPTOR_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 use super::{cut, has_text_preview, identity, kind, message_locator};
 use crate::observation::capture::Capture;
-use crate::observation::transcript::RuntimeClientTranscriptEntry;
+use crate::observation::transcript::{RuntimeClientInboundReceipt, RuntimeClientTranscriptEntry};
 use crate::observation::{HEADER_ENCODED_MAX, HEADER_PAGE_MAX, MessageHeader, TranscriptHeader};
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{Connection, ConversationStoreError, Transaction, params, storage};
@@ -179,6 +179,12 @@ struct CapturedMessageHeader {
     bytes: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Adoption<'a> {
+    Live(&'a crate::PendingInboundItem),
+    Inherited(RuntimeClientInboundReceipt),
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn index_message_capture(
     connection: &Connection,
@@ -186,7 +192,7 @@ pub fn index_message_capture(
     position: Option<u64>,
     retain_publication: bool,
     transcript_cursor: Option<crate::TranscriptCursor>,
-    adopting: Option<&crate::PendingInboundItem>,
+    adopting: Option<Adoption<'_>>,
     preserve_admission: bool,
 ) -> Result<Option<PublicationHeader>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -266,7 +272,7 @@ pub fn index_message_capture(
     };
     connection.execute_cached(
         "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT (record->>'$.event_seq')+?4 FROM conversations WHERE rowid=rustx_conversation_row())) ELSE header_journal END WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
-        params![message.id().as_str(), bytes, result, adopting.is_some()],
+        params![message.id().as_str(), bytes, result, matches!(adopting, Some(Adoption::Live(_)))],
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(prepared)
 }
@@ -277,7 +283,7 @@ fn capture_message_header(
     message: &MessageBlock,
     position: Option<u64>,
     transcript_cursor: Option<crate::TranscriptCursor>,
-    adopting: Option<&crate::PendingInboundItem>,
+    adopting: Option<Adoption<'_>>,
 ) -> Result<CapturedMessageHeader, ConversationStoreError> {
     let captured = captured_message_header(
         connection,
@@ -309,7 +315,7 @@ fn captured_message_header(
     message: &MessageBlock,
     position: Option<u64>,
     transcript_cursor: Option<crate::TranscriptCursor>,
-    adopting: Option<&crate::PendingInboundItem>,
+    adopting: Option<Adoption<'_>>,
     out_of_line: bool,
 ) -> Result<CapturedMessageHeader, ConversationStoreError> {
     let (role, kind, count) = kind(message);
@@ -374,17 +380,26 @@ fn captured_message_header(
         || metadata_deferred
         || message.id().as_str().len() > 256;
     let mut header = MessageHeader {
-        input_id: adopting
-            .filter(|item| item.message.source == rustx_types::message::types::UserSource::Human)
-            .and_then(|item| crate::observation::app_server_input_id(item.correlation.as_deref())),
-        inbound: adopting.and_then(|item| {
-            item.delivery.as_ref().map(|delivery| {
-                crate::observation::transcript::RuntimeClientInboundReceipt {
-                    trigger: delivery.trigger,
-                    followup: item.message.kind == InboundKind::QueuedMessage,
-                }
-            })
-        }),
+        input_id: match adopting {
+            Some(Adoption::Live(item))
+                if item.message.source == rustx_types::message::types::UserSource::Human =>
+            {
+                crate::observation::app_server_input_id(item.correlation.as_deref())
+            }
+            _ => None,
+        },
+        inbound: match adopting {
+            Some(Adoption::Inherited(receipt)) => Some(receipt),
+            Some(Adoption::Live(item)) => {
+                item.delivery
+                    .as_ref()
+                    .map(|delivery| RuntimeClientInboundReceipt {
+                        trigger: delivery.trigger,
+                        followup: item.message.kind == InboundKind::QueuedMessage,
+                    })
+            }
+            None => None,
+        },
         deliveries: if let (Some(position), MessageBlock::Tool(tool)) = (position, message) {
             crate::sqlite::observation_delivery::committed(tool)
                 .then(|| crate::sqlite::observation_delivery::head(connection, position, 0, 8))
@@ -465,20 +480,25 @@ pub(super) fn pending_message_header(
     conversation: &ConversationId,
     message: rustx_types::message::types::UserMessageBlock,
 ) -> Result<MessageHeader, ConversationStoreError> {
+    let mut source = MessageBlock::User(message);
     let CapturedMessageHeader {
         mut header, bytes, ..
-    } = capture_message_header(
-        connection,
-        conversation,
-        &MessageBlock::User(message),
-        None,
-        None,
-        None,
-    )?;
+    } = capture_message_header(connection, conversation, &source, None, None, None)?;
     if bytes.is_none() {
         message_header_bytes(&mut header)?;
     } else {
         ensure_message_header_renderable(&header)?;
+    }
+    // Pending reads use the sequence for full content. Keep a compact, actionable
+    // envelope when the canonical display budget omitted the entire message.
+    if header.display.is_none()
+        && let MessageBlock::User(user) = &mut source
+    {
+        user.content.clear();
+        if bounded_bytes(&source, crate::observation::bounded::CHECKPOINT_ITEM_BYTES).is_some() {
+            header.display = Some(source);
+            header.deferred = true;
+        }
     }
     Ok(header)
 }

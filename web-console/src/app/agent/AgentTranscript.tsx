@@ -8,7 +8,7 @@ import { InteractionAudit, RecordedQuestionReply } from './InteractionAudit';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity';
 import { sameToolOccurrence } from '../../../../protocol/app-server/projection';
 import { statusIdentity } from '../../../../protocol/app-server/projection';
-import { pendingInbound } from '../../bindings/composer-context';
+import { pendingInbound, queueRows } from '../../bindings/composer-context';
 import { InboundDisclosure, isUserBubble } from './InboundMessage';
 import { AgentConversationContext } from './subagent-context';
 import { toolCard } from '../../bindings/tools';
@@ -34,7 +34,7 @@ import { AgentStatusAnnotation } from './AgentStatus';
 import { Message, Content } from './Message';
 import { Button } from '@/components/ui/button';
 import { OriginalViewer } from './OriginalViewer';
-import { messageContinuation, useMessageBlocks } from './message-blocks';
+import { messageContinuation, originalMessageText, useMessageBlocks } from './message-blocks';
 import { AssistantMessage, UserMessage, MessageFile } from '../../presentation/agent/Message';
 import type { Submission } from '../../client/contracts';
 import { TurnDeliveries } from './TurnDeliveries';
@@ -169,7 +169,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     headOwners.current = { scope: toolScope, client: presentationClient.current, presentation: presentation?.owner, values: new Map(), display: new Map() };
   const canonical = conversation(snapshot);
   const mailbox = pendingInbound(snapshot);
-  const waitingIds = new Set(mailbox.map(row => row.message.id));
+  const waitingIds = new Set([...mailbox, ...queueRows(snapshot)].map(row => row.message.id));
   const transcript = transcriptPresentation(history, snapshot.transcript);
   const page = history?.page ?? snapshot.transcript;
   const recovery = modelRecovery(page, snapshot.transcript);
@@ -804,6 +804,7 @@ function BlockPages({ pages }: Pick<ReturnType<typeof useMessageBlocks>, 'pages'
 
 function DescriptorContent({ descriptor, stopped, editor, actions }: { descriptor: RuntimeClientMessageDescriptor; stopped: boolean; editor?: ReactNode; actions?: ReactNode }) {
   const { source, read, presentation } = useContentSource(), tx = useTranslation();
+  const receiver = useContext(AgentConversationContext);
   const aborted = descriptor.kind === 'aborted_assistant';
   const assistantLabel = tx(aborted ? 'agent:message.incomplete-response' : 'agent:message.assistant-response');
   const stoppedLabel = stopped ? tx('agent:turn-process.stopped') : undefined;
@@ -814,11 +815,18 @@ function DescriptorContent({ descriptor, stopped, editor, actions }: { descripto
   if (!source && !presentation?.owner || !hasBlocks && !bindings.length) return null;
   if (native.errors.length) return <p role="alert">{native.errors.join("\n")} <button type="button" onClick={native.retry}>{tx('agent:message.retry-content')}</button></p>;
   if (descriptor.role === 'user' && descriptor.source_label && descriptor.source_label !== 'human') {
-    return <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound}
-      label={descriptor.agent_id ? tx('common:subagents.message', { name: descriptor.agent_id }) : undefined}>
-      {blocks ? <Content blocks={blocks} markdown/> : <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => <MarkdownText text={text}/>}</SourceContent>}
+    const parent = !!descriptor.agent_id && descriptor.agent_id === receiver?.parent_agent_id;
+    const label = parent ? tx('inbound:parent') : descriptor.agent_id ? tx('common:subagents.message', { name: descriptor.agent_id }) : undefined;
+    const disclosure = <InboundDisclosure source={descriptor.source_label} inbound={descriptor.inbound} label={label}>
+      {blocks ? <Content blocks={blocks} markdown/> : <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>
+        {text => <><MarkdownText text={text}/>{parent && !hasBlocks && <CopyMessage text={text}/>}</>}
+      </SourceContent>}
       <BlockPages pages={native.pages}/>
     </InboundDisclosure>;
+    return parent ? <article aria-label={tx('common:subagents.parent-message')}>
+      {disclosure}
+      {source && hasBlocks && <CopyMessage text={current => originalMessageText(source, request, current)}/>}
+    </article> : disclosure;
   }
   if (blocks) {
     const attachments = blocks.flatMap((block,index) => ['uploaded_file','image','file'].includes(block.type) ? [index] : []);
