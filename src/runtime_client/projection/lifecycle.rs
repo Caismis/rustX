@@ -39,6 +39,8 @@ pub(super) fn initial_client_snapshot(
         trace_updates: Vec::new(),
         attempt: None,
         inbound: InboundDiagnostics {
+            followups: Vec::new(),
+            followup_total: 0,
             pending: Vec::new(),
             last_drain: None,
         },
@@ -229,6 +231,10 @@ impl RuntimeClientProjection {
         self.snapshot.effective_approval_mode = seed.approval_mode;
         self.snapshot.inbound.pending =
             seed.inbound_pending.iter().map(inbound_item_view).collect();
+        if let Some(page) = &seed.followups {
+            self.snapshot.inbound.followups = Self::followup_views(&page.headers);
+            self.snapshot.inbound.followup_total = page.total;
+        }
         self.collection_cuts
             .insert("pending_primary".into(), seed.pending_primary_cut);
         self.collection_cuts

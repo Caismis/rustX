@@ -27,6 +27,12 @@ The model takes eligibility, expiry and change classification as inputs. It assu
 
 The runner disables wake conversion to reproduce `BeginClosing → Accept → Settle`. Wake requires an unconsumed result at idle to be queued even when Stop prevents admission. [Mailbox.lean](model/Mailbox.lean) proves the FIFO partition for arbitrary queue lengths and a single wake for a fresh result. These safety checks assume serialized transitions and omit storage failures, scheduling fairness, payload edits and tool pairing.
 
+## Web mailbox projection
+
+[WebProjection.tla](model/WebProjection.tla) starts with a scheduled Followup before a human Followup, one human Steer, three informational events and a status group. Acceptance order differs from native admission order. Adoption may precede pending removal. Reconnect rebuilds from the native snapshot. The checks compare order, bubble identity and source attribution across both paths and reject work sent on reconnect.
+
+[WebProjection.lean](model/WebProjection.lean) proves filtering preserves order and removes exactly the ineligible entries for arbitrary lists. Removing adopted IDs before replay preserves the queue. Positioning a page after filtering preserves the full lane even with an arbitrary passive prefix. A Steer retains one bubble across adoption. These checks assume stable unique IDs, native order and correct classification. They cover the projection contract. Browser tests exercise rendering and actual client calls.
+
 ## Producer policy and wait ownership
 
 [ProducerPolicy.tla](model/ProducerPolicy.tla) follows one stable result or occurrence ID. Notify produces one pending row except for successful failure-only Jobs, which retain a terminal receipt without model input. An owning wait and mailbox adoption then compete to consume it, as in `sqlite/inbox.rs` and `sqlite/jobs.rs` under `crates/rustx-durable/src`. Timeout ends the wait without consuming the row. Stop freezes the adoption count even if publication or recovery follows. The model checks the lane at notification and after settlement or recovery. Passive means no independent start. External means the dedicated Workflow executor retains ownership.

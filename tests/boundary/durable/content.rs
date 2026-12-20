@@ -635,7 +635,13 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
         [] as [crate::durable::observation::TranscriptHeader; 0]
     );
     assert_eq!(before.read.pending_total, 1);
-    let heads = store.pending_header_page(&before.read, None, 32).unwrap();
+    let heads = store
+        .pending_header_page(
+            &before.read,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            32,
+        )
+        .unwrap();
     assert_eq!(heads.headers.len(), 1);
     assert_eq!(heads.headers[0].sequence, accepted.sequence.get());
     assert_eq!(heads.headers[0].revision, 0);
@@ -684,7 +690,13 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
     );
     let edited = store.observation_read_cut().unwrap();
     assert_eq!(edited.transcript_total, 0);
-    let pending = store.pending_header_page(&edited.read, None, 32).unwrap();
+    let pending = store
+        .pending_header_page(
+            &edited.read,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            32,
+        )
+        .unwrap();
     assert_eq!(pending.headers.len(), 1);
     assert_eq!(pending.headers[0].sequence, accepted.sequence.get());
     assert_eq!(pending.headers[0].revision, 1);

@@ -322,6 +322,7 @@ impl CanonicalStore for SqliteConversationStore {
             let addresses =
                 super::lineage::inherited_addresses(&connection, &self.conversation_id)?;
             LineageSeed::replayed(messages.to_vec(), history)?
+                .with_inbound_receipts(&super::lineage::inbound_receipts(&connection, count)?)?
                 .with_adopted_batches(batches)?
                 .with_addresses(&addresses)
         } else {
@@ -361,6 +362,7 @@ impl CanonicalStore for SqliteConversationStore {
                 .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(seed.projections().clone())?
                 .with_addresses(seed.addresses())
+                .with_inbound_receipts(seed.inbound_receipts())?
                 .with_child_reports(seed.child_reports())?
                 .with_code_mode_history(seed.code_mode_history())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
@@ -392,6 +394,7 @@ impl CanonicalStore for SqliteConversationStore {
                     || provenance::responses(transaction)? != seed.completed_responses()
                     || provenance::turns(transaction)? != seed.turns()
                     || super::lineage::inherited_addresses(transaction, &store.conversation_id)? != *seed.addresses()
+                    || super::lineage::inbound_receipts(transaction, count)? != *seed.inbound_receipts()
                     || super::lineage::child_reports(transaction, count)? != *seed.child_reports()
                     || super::lineage::inherited_adopted_batches(transaction)?
                         != seed.adopted_batches()

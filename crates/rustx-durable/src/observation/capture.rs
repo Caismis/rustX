@@ -813,6 +813,8 @@ impl Capture {
             other => bounded_clone(other, CHECKPOINT_ITEM_BYTES)?,
         };
         Some(super::transcript::RuntimeClientTranscriptEntry {
+            input_id: entry.input_id.clone(),
+            inbound: entry.inbound,
             cursor: entry.cursor,
             item,
             response_pending: entry.response_pending,

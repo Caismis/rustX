@@ -31,3 +31,16 @@ it('a standalone enqueue adds its occurrence once and a conflicting identity can
  expect(()=>foldRuntimeEvent(next,{...enqueued,message:{...message,id:'different-original'}})).toThrow('identity changed');
  expect(next.inbound.pending).toEqual([{sequence:'4',revision:'0',message}]);
 });
+
+it('preserves the native Followup head and replaces it independently of the acceptance prefix', () => {
+  const initial = checkpointSnapshot(checkpoint(snapshot()));
+  const row = { sequence: '45', revision: '1', message: { ...message, kind: 'queued_message' as const } };
+  const passive = { sequence: '1', revision: '0', message: { ...message, id: 'passive', source: 'runtime' as const, kind: 'inject' as const } };
+  const received = foldRuntimeEvent(initial, { type: 'pending_inbound_changed', pending: [passive], followups: [row], followup_total: '47' });
+  expect(received.inbound.followups).toEqual([row]);
+  expect(received.inbound.followup_total).toBe('47');
+  const adopted = foldRuntimeEvent(received, { type: 'pending_inbound_changed', pending: [passive] });
+  expect(adopted.inbound.followups).toBeUndefined();
+  expect(adopted.inbound.followup_total).toBeUndefined();
+  expect(adopted.inbound.pending).toEqual([passive]);
+});

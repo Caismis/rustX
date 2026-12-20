@@ -273,7 +273,7 @@ impl SqliteConversationStore {
                 item.message.kind,
                 rustx_types::message::types::InboundKind::Context(_)
             );
-            let cursor = validation.append(transaction, &block, Some(&item.message_id))?;
+            let cursor = validation.append(transaction, &block, Some(item))?;
             if cursor.is_some() != expected_visible {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "adopted inbound {} transcript visibility mismatch: {:?}",

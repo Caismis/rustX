@@ -512,7 +512,7 @@ pub fn append_message_and_surface(
 pub fn append_message_with_head<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
-    allowed_pending_message_id: Option<&MessageId>,
+    adopting: Option<&crate::PendingInboundItem>,
     (head_revision, generation): (SurfaceRevision, u64),
     final_publication: bool,
     insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
@@ -523,7 +523,7 @@ pub fn append_message_with_head<T>(
         transaction,
         message,
         revision,
-        allowed_pending_message_id,
+        adopting,
         final_publication,
         insert,
     )?;
@@ -632,12 +632,14 @@ pub(super) fn append_message_entry<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
     revision: SurfaceRevision,
-    allowed_pending_message_id: Option<&MessageId>,
+    adopting: Option<&crate::PendingInboundItem>,
     final_publication: bool,
     insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
 ) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
     let id = rustx_conversation::message_id_of(message);
-    if pending_message_exists(transaction, &id)? && allowed_pending_message_id != Some(&id) {
+    if pending_message_exists(transaction, &id)?
+        && adopting.map(|item| &item.message_id) != Some(&id)
+    {
         return Err(ConversationStoreError::DuplicateMessageId(id));
     }
     if ledger_message_exists(transaction, &id)? {
@@ -709,7 +711,7 @@ pub(super) fn append_message_entry<T>(
             Some(ordinal),
             false,
             transcript_cursor,
-            allowed_pending_message_id.is_some(),
+            adopting.map(observation::index::Adoption::Live),
             !final_publication,
         )
     })?;

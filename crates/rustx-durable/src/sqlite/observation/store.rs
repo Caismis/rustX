@@ -958,20 +958,15 @@ impl ObservationStore for SqliteConversationStore {
     fn pending_header_page(
         &self,
         cut: &crate::reading::ConversationReadCut,
-        after_sequence: Option<u64>,
+        position: crate::observation::PendingPosition,
         limit: usize,
     ) -> Result<crate::observation::PendingHeaderPage, ConversationStoreError> {
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = observation::pending_page(
-            &transaction,
-            &self.conversation_id,
-            cut,
-            after_sequence,
-            limit,
-        )?;
+        let result =
+            observation::pending_page(&transaction, &self.conversation_id, cut, position, limit)?;
         transaction
             .commit()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

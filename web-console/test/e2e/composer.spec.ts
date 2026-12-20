@@ -135,8 +135,13 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     const placed = await placement();
     expect(new Set(placed.map(([id]) => id)).size).toBe(placed.length);
     expect(placed.every(([, anchor]) => anchor !== null)).toBe(true);
-    await notes.first().getByRole('button').click();
+    const statusId = await notes.first().getAttribute('data-agent-status');
+    const recorded = (await checkpoint()).checkpoint.snapshot.statuses?.find(status => statusIdentity(status) === statusId);
+    if (!recorded?.rendered) throw new Error('Missing recorded Agent Status input');
+    await notes.first().getByRole('button', { expanded: false }).click();
+    await expect(notes.first().getByText(recorded.rendered, { exact: true })).toBeVisible();
     await page.screenshot({ path: 'test-results/agent-status-annotation.png', fullPage: true });
+    await notes.first().getByRole('button', { expanded: true }).click();
     const conversation = page.getByLabel('Canonical conversation');
     await expect(conversation).not.toContainText('Timezone:');
     await expect(conversation).not.toContainText('<system-reminder>');

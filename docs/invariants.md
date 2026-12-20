@@ -746,10 +746,11 @@ owning fact. Page reads resolve the referenced body on demand. Durable
 acceptance commits a User delivery into Pending Inbound without allocating a
 positive transcript cursor; adopting it into the Message Ledger preserves its
 identity and appends its transcript reference in adoption order (with steering
-and promoted inputs ordered ahead of queued follow-ups). Therefore a client
-never shows unaccepted semantic user input, pending queue rows stay distinct
-from canonical transcript history until adopted for model input, and a client
-detach cannot lose accepted or adopted history.
+and promoted inputs ordered ahead of queued follow-ups). The Web Console labels a
+dispatched Steer as sending, then shows it as pending until adoption. Neither
+preview creates a transcript reference. Native input and message identities
+reconcile these previews and pending queue rows with canonical history.
+Detaching a client cannot lose accepted or adopted history.
 
 Historical projections select model context independently of the canonical
 transcript. Normal transcript pages contain real User, Assistant and Tool facts;

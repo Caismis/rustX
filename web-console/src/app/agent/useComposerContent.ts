@@ -5,9 +5,10 @@ import { parseObservedValue } from '../../../../protocol/app-server/domain-obser
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
 import type { TraceFieldReader } from '../../client/trace';
-import { readTraceCollection, readTraceValue } from '../../client/trace-content';
+import { queueRows, type InboundRow } from '../../bindings/composer-context';
+import { CollectionView, readTraceCollection, readTraceValue } from '../../client/trace-content';
 
-function readerFor(client: AppServerClient, target: NonNullable<SessionView['target']>): TraceFieldReader {
+export function readerFor(client: AppServerClient, target: NonNullable<SessionView['target']>): TraceFieldReader {
   return {
     page: async (cut, domain, offset, current) => (await client.request({method:'conversation/checkpointPage',params:{target,agent_id:null,cut,domain,offset,limit:32}},'checkpoint_page',undefined,current)).page,
     value: async (cut, field, offset, current) => (await client.request({method:'conversation/checkpointValueRead',params:{target,agent_id:null,cut,...field,offset,max_bytes:65536}},'checkpoint_value_chunk',undefined,current)).chunk,
@@ -85,5 +86,42 @@ export function useComposerContent(client: AppServerClient, view: SessionView | 
     // ready during refresh; only an initial deferred read needs Loading.
     todoLoaded: retainedTodos !== undefined || currentTodos?.value !== undefined && !currentTodos.error,
     error: currentTodos?.error ?? currentGoal?.error,
+  };
+}
+
+
+export function useFollowups(client: AppServerClient, view?: SessionView) {
+  const inbound = view?.snapshot?.inbound;
+  const head = inbound?.followups ?? [];
+  const total = inbound?.followup_total ?? '0';
+  const cut = view?.checkpoint?.read_cut, target = view?.target, admission = view?.attachmentObservation;
+  const [request, setRequest] = useState<{ owner: typeof inbound; offset: number; attempt: number }>();
+  type Page = { extra: InboundRow[]; attempt: number; error?: string };
+  const reading = !!request && request.owner === inbound;
+  const page = useReadSnapshot<Page>((signal, publish, previous) => {
+    if (!request || !target || !cut || !view || previous?.attempt === request.attempt) return;
+    const current = () => !signal.aborted && client.isAttachmentObservationCurrent(view.id, admission);
+    const extra = previous?.extra ?? [];
+    if (request.offset !== head.length + extra.length) return;
+    const collection = { domain: 'inbound.followups', total };
+    void readTraceCollection(readerFor(client, target), cut, collection, current, undefined, request.offset, new CollectionView())
+      .then(items => {
+        const rows = items.map(item => {
+          const row = item.value as InboundRow;
+          if (!row?.message || row.message.kind !== 'queued_message' || row.message.id !== item.identity) throw Error('Invalid Followup page.');
+          return { ...row, deferred: item.deferred || row.deferred };
+        });
+        if (current()) publish({ extra: [...extra, ...rows], attempt: request.attempt });
+      }).catch(error => {
+        if (current()) publish({ extra, attempt: request.attempt, error: String(error).slice(0, 512) });
+      });
+  }, [client, target, admission, inbound, cut?.source_cut?.read.mutation_revision], reading, String(request?.attempt));
+  const offset = head.length + (page?.extra.length ?? 0);
+  const rows = queueRows(view?.snapshot, page?.extra);
+  const remaining = Number(total) - offset;
+  return {
+    rows, remaining, pageError: page?.error,
+    loadingMore: reading && request?.attempt !== page?.attempt && request?.offset === offset,
+    loadMore: remaining > 0 && target && cut ? () => setRequest({ owner: inbound, offset, attempt: (request?.attempt ?? 0) + 1 }) : undefined,
   };
 }

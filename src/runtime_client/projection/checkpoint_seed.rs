@@ -375,6 +375,8 @@ impl CheckpointSeed {
         let trace_updates = cached!(trace_updates, |capture| capture
             .page("trace_updates", &source.trace_updates));
         let inbound = cached!(inbound, |capture| super::snapshot::InboundDiagnostics {
+            followups: capture.page("inbound.followups", &source.inbound.followups),
+            followup_total: source.inbound.followup_total,
             pending: capture.page("inbound.pending", &source.inbound.pending),
             last_drain: capture
                 .item("inbound.last_drain", &source.inbound.last_drain)
@@ -544,6 +546,8 @@ impl CheckpointSeed {
             trace_updates: capture.page("trace_updates", &source.trace_updates),
             attempt,
             inbound: super::super::snapshot::InboundDiagnostics {
+                followups: capture.page("inbound.followups", &source.inbound.followups),
+                followup_total: source.inbound.followup_total,
                 pending: capture.page("inbound.pending", &source.inbound.pending),
                 last_drain: capture
                     .item("inbound.last_drain", &source.inbound.last_drain)
@@ -734,6 +738,11 @@ impl CheckpointSeed {
                     "messages" => {
                         frontier.total = cut.ledger_through;
                         frontier.next_offset = (frontier.total > frontier.loaded).then_some(0);
+                    }
+                    "inbound.followups" => {
+                        frontier.total = self.snapshot.inbound.followup_total;
+                        frontier.next_offset =
+                            (frontier.total > frontier.loaded).then_some(frontier.loaded);
                     }
                     "inbound.pending" => {
                         frontier.total = cut.read.pending_total;

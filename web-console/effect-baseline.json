@@ -624,12 +624,6 @@
         "hash": "0ef484e500ab"
       }
     ],
-    "src/app/composer/TodoDock.tsx": [
-      {
-        "owner": "TodoDock",
-        "hash": "72f2a6e7b66e"
-      }
-    ],
     "src/app/new-conversation/ConversationComposer.tsx": [
       {
         "owner": "ConversationComposer",

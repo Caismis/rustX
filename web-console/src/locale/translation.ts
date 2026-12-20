@@ -1,5 +1,6 @@
 import * as common from './dictionaries/common';
 import * as agent from './dictionaries/agent';
+import * as inbound from './dictionaries/inbound';
 import * as workspace from './dictionaries/workspace';
 import * as interactions from './dictionaries/interactions';
 import * as commands from './dictionaries/commands';
@@ -13,7 +14,7 @@ import * as resources from './dictionaries/resources';
 import * as scheduler from './dictionaries/scheduler';
 import * as playground from './dictionaries/playground';
 import { documentLanguage, type LocaleId } from './controller';
-const dictionaries = { common, agent, workspace, interactions, commands, artifacts, settings, trajectory, tools, sidebar, workflows, scheduler, resources, playground };
+const dictionaries = { common, agent, inbound, workspace, interactions, commands, artifacts, settings, trajectory, tools, sidebar, workflows, scheduler, resources, playground };
 export type Namespace = keyof typeof dictionaries;
 export type TranslationKey = { [N in Namespace]: `${N}:${keyof typeof dictionaries[N]['en'] & string}` }[Namespace];
 export type Translate = ((key: TranslationKey, params?: Readonly<Record<string, string | number>>) => string) & { readonly locale: LocaleId; readonly language: string };

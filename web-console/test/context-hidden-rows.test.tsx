@@ -34,5 +34,5 @@ it.each(['compact', 'standard', 'detailed', 'verbose'] as const)('ordinary Conte
   expect(text).toContain('Ask the question');
   for (const hidden of ['Durable environment context', 'Native environment context', 'Pending environment context', 'extension_environment', 'native_environment'])
     expect(text).not.toContain(hidden);
-  expect(text).toContain('goal_continuation');
+  expect(text).toContain('Goal continuation');
 });

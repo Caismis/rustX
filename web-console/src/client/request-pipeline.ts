@@ -15,6 +15,7 @@ interface Pending {
   sessionId?: string;
   mutation: boolean;
   sent: boolean;
+  observedMessageId?: string;
   expected: readonly MethodResult['type'][];
   resolve: (result: MethodResult) => void;
   reject: (error: Error) => void;
@@ -72,11 +73,22 @@ export class RequestPipeline {
     return [...this.pending.values()].filter(item =>
       (item.request.method === 'turn/start' || item.request.method === 'turn/steer' || item.request.method === 'inbound/queue') && item.sessionId === id).length;
   }
+  rememberAdmissions(id: string, admitted: ReadonlyMap<string, string>) {
+    const target = this.port.state().views[id]?.target;
+    for (const pending of this.pending.values()) {
+      const { request } = pending;
+      if (pending.sent && (request.method === 'inbound/queue' || request.method === 'turn/steer') && sameTarget(target, request.params.target)) {
+        pending.observedMessageId ??= admitted.get(request.params.inputId);
+      }
+    }
+  }
   sendingSubmissions(id: string): Submission[] {
     const target = this.port.state().views[id]?.target;
-    return [...this.pending.values()].flatMap(({ request, sent }) => {
+    return [...this.pending.values()].flatMap(pending => {
+      const { request, sent } = pending;
       if (!sent || (request.method !== 'inbound/queue' && request.method !== 'turn/steer') || !sameTarget(target, request.params.target)) return [];
       const { inputId, content } = request.params;
+      if (pending.observedMessageId) return [];
       return [{ messageId: `sending:${inputId}`, sendingInputId: inputId, content, placement: request.method === 'turn/steer' ? 'steering' : 'queued' }];
     });
   }
@@ -303,7 +315,7 @@ export class RequestPipeline {
         const target = operation.params.target;
         const accepted: Submission | undefined = 'result' in value && (value.result.type === 'inbound_accepted' || value.result.type === 'turn_input_accepted') && sameTarget(this.port.state().views[target.session_id]?.target, target)
           ? { messageId: value.result.message_id, content: operation.params.content, placement: value.result.type === 'turn_input_accepted' ? (value.result.disposition === 'steered' ? 'steering' : 'transcript') : 'queued' } : undefined;
-        this.port.inboundAnswered(target.session_id, accepted);
+        this.port.inboundAnswered(target.session_id, accepted?.messageId === pending.observedMessageId ? undefined : accepted);
       }
     } catch (error) {
       console.error('App Server response presentation failed', error);

@@ -16904,6 +16904,22 @@
       "description": "One derived transcript item and its stable durable cursor.",
       "type": "object",
       "properties": {
+        "input_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeClientInboundReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "turn_process": {
           "description": "Exact native Attempt process membership, derived by native owners.\nAbsence is not permission for a client to infer a process boundary.",
           "anyOf": [
@@ -16951,6 +16967,32 @@
       "required": [
         "cursor",
         "item"
+      ]
+    },
+    "RuntimeClientInboundReceipt": {
+      "type": "object",
+      "properties": {
+        "trigger": {
+          "$ref": "#/$defs/ProducerTrigger"
+        },
+        "followup": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trigger",
+        "followup"
+      ]
+    },
+    "ProducerTrigger": {
+      "description": "Why a native producer submitted an input, independent of the receiver's lane.",
+      "type": "string",
+      "enum": [
+        "continuation",
+        "actionable",
+        "information",
+        "scheduled_prompt"
       ]
     },
     "TurnProcessView": {
@@ -21145,6 +21187,38 @@
     "RuntimeClientMessageDescriptor": {
       "type": "object",
       "properties": {
+        "source_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeClientInboundReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "deliveries": {
           "anyOf": [
             {
@@ -22062,6 +22136,18 @@
           },
           "default": []
         },
+        "followups": {
+          "description": "Bounded Followup head in native admission order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InboundItemView"
+          }
+        },
+        "followup_total": {
+          "description": "Total pending Followups, including those outside the head.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
         "last_drain": {
           "description": "The latest observed finite drain boundary, when any drain occurred.",
           "anyOf": [
@@ -22140,16 +22226,6 @@
       "additionalProperties": false,
       "required": [
         "trigger"
-      ]
-    },
-    "ProducerTrigger": {
-      "description": "Why a native producer submitted an input, independent of the receiver's lane.",
-      "type": "string",
-      "enum": [
-        "continuation",
-        "actionable",
-        "information",
-        "scheduled_prompt"
       ]
     },
     "InboundDrainView": {
@@ -26530,6 +26606,18 @@
                 "$ref": "#/$defs/InboundItemView"
               }
             },
+            "followups": {
+              "description": "Bounded Followup head in native admission order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InboundItemView"
+              }
+            },
+            "followup_total": {
+              "description": "Total pending Followups, including those outside the head.",
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+            },
             "type": {
               "type": "string",
               "const": "pending_inbound_changed"
@@ -27652,10 +27740,30 @@
     "EntryDelta": {
       "type": "object",
       "properties": {
-        "turn_process": {
+        "input_id": {
           "anyOf": [
             {
               "$ref": "#/$defs/Changed9"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed10"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "turn_process": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed11"
             },
             {
               "type": "null"
@@ -27675,7 +27783,7 @@
         "completed_response": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed10"
+              "$ref": "#/$defs/Changed12"
             },
             {
               "type": "null"
@@ -27685,7 +27793,7 @@
         "cursor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed11"
+              "$ref": "#/$defs/Changed13"
             },
             {
               "type": "null"
@@ -27695,7 +27803,7 @@
         "item": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed12"
+              "$ref": "#/$defs/Changed14"
             },
             {
               "type": "null"
@@ -27719,6 +27827,34 @@
       "type": "object",
       "properties": {
         "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Changed10": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeClientInboundReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Changed11": {
+      "type": "object",
+      "properties": {
+        "value": {
           "anyOf": [
             {
               "$ref": "#/$defs/TurnProcessView"
@@ -27731,7 +27867,7 @@
       },
       "additionalProperties": false
     },
-    "Changed10": {
+    "Changed12": {
       "type": "object",
       "properties": {
         "value": {
@@ -27747,7 +27883,7 @@
       },
       "additionalProperties": false
     },
-    "Changed11": {
+    "Changed13": {
       "type": "object",
       "properties": {
         "value": {
@@ -27759,7 +27895,7 @@
         "value"
       ]
     },
-    "Changed12": {
+    "Changed14": {
       "type": "object",
       "properties": {
         "value": {
@@ -27827,7 +27963,7 @@
         "occurrence": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed13"
+              "$ref": "#/$defs/Changed15"
             },
             {
               "type": "null"
@@ -27837,7 +27973,7 @@
         "message_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed14"
+              "$ref": "#/$defs/Changed16"
             },
             {
               "type": "null"
@@ -27847,7 +27983,7 @@
         "block_index": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed15"
+              "$ref": "#/$defs/Changed17"
             },
             {
               "type": "null"
@@ -27857,7 +27993,7 @@
         "call_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed16"
+              "$ref": "#/$defs/Changed18"
             },
             {
               "type": "null"
@@ -27867,7 +28003,7 @@
         "metadata_ref": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed17"
+              "$ref": "#/$defs/Changed19"
             },
             {
               "type": "null"
@@ -27887,7 +28023,7 @@
         "result_source": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed18"
+              "$ref": "#/$defs/Changed20"
             },
             {
               "type": "null"
@@ -27897,7 +28033,7 @@
         "result_metadata_ref": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed17"
+              "$ref": "#/$defs/Changed19"
             },
             {
               "type": "null"
@@ -27907,7 +28043,7 @@
         "committed_result": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed19"
+              "$ref": "#/$defs/Changed21"
             },
             {
               "type": "null"
@@ -27927,7 +28063,7 @@
         "code_mode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed20"
+              "$ref": "#/$defs/Changed22"
             },
             {
               "type": "null"
@@ -27937,7 +28073,7 @@
         "tool_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed21"
+              "$ref": "#/$defs/Changed23"
             },
             {
               "type": "null"
@@ -27947,7 +28083,7 @@
         "name": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed22"
+              "$ref": "#/$defs/Changed24"
             },
             {
               "type": "null"
@@ -27957,7 +28093,7 @@
         "state": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed23"
+              "$ref": "#/$defs/Changed25"
             },
             {
               "type": "null"
@@ -27967,7 +28103,7 @@
       },
       "additionalProperties": false
     },
-    "Changed13": {
+    "Changed15": {
       "type": "object",
       "properties": {
         "value": {
@@ -27979,7 +28115,7 @@
         "value"
       ]
     },
-    "Changed14": {
+    "Changed16": {
       "type": "object",
       "properties": {
         "value": {
@@ -27995,7 +28131,7 @@
       },
       "additionalProperties": false
     },
-    "Changed15": {
+    "Changed17": {
       "type": "object",
       "properties": {
         "value": {
@@ -28007,7 +28143,7 @@
         "value"
       ]
     },
-    "Changed16": {
+    "Changed18": {
       "type": "object",
       "properties": {
         "value": {
@@ -28023,7 +28159,7 @@
       },
       "additionalProperties": false
     },
-    "Changed17": {
+    "Changed19": {
       "type": "object",
       "properties": {
         "value": {
@@ -28039,7 +28175,7 @@
       },
       "additionalProperties": false
     },
-    "Changed18": {
+    "Changed20": {
       "type": "object",
       "properties": {
         "value": {
@@ -28055,7 +28191,7 @@
       },
       "additionalProperties": false
     },
-    "Changed19": {
+    "Changed21": {
       "type": "object",
       "properties": {
         "value": {
@@ -28071,7 +28207,7 @@
       },
       "additionalProperties": false
     },
-    "Changed20": {
+    "Changed22": {
       "type": "object",
       "properties": {
         "value": {
@@ -28087,7 +28223,7 @@
       },
       "additionalProperties": false
     },
-    "Changed21": {
+    "Changed23": {
       "type": "object",
       "properties": {
         "value": {
@@ -28103,7 +28239,7 @@
       },
       "additionalProperties": false
     },
-    "Changed22": {
+    "Changed24": {
       "type": "object",
       "properties": {
         "value": {
@@ -28115,7 +28251,7 @@
         "value"
       ]
     },
-    "Changed23": {
+    "Changed25": {
       "type": "object",
       "properties": {
         "value": {
@@ -28180,10 +28316,50 @@
     "DescriptorDelta": {
       "type": "object",
       "properties": {
+        "source_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed9"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed26"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed9"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Changed10"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "deliveries": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed24"
+              "$ref": "#/$defs/Changed27"
             },
             {
               "type": "null"
@@ -28193,7 +28369,7 @@
         "identity": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed14"
+              "$ref": "#/$defs/Changed16"
             },
             {
               "type": "null"
@@ -28203,7 +28379,7 @@
         "locator": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed25"
+              "$ref": "#/$defs/Changed28"
             },
             {
               "type": "null"
@@ -28213,7 +28389,7 @@
         "role": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed22"
+              "$ref": "#/$defs/Changed24"
             },
             {
               "type": "null"
@@ -28223,7 +28399,7 @@
         "kind": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed22"
+              "$ref": "#/$defs/Changed24"
             },
             {
               "type": "null"
@@ -28253,7 +28429,7 @@
         "turn_process": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed9"
+              "$ref": "#/$defs/Changed11"
             },
             {
               "type": "null"
@@ -28263,7 +28439,7 @@
         "completed_response": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed10"
+              "$ref": "#/$defs/Changed12"
             },
             {
               "type": "null"
@@ -28303,7 +28479,23 @@
       },
       "additionalProperties": false
     },
-    "Changed24": {
+    "Changed26": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Changed27": {
       "type": "object",
       "properties": {
         "value": {
@@ -28319,7 +28511,7 @@
       },
       "additionalProperties": false
     },
-    "Changed25": {
+    "Changed28": {
       "type": "object",
       "properties": {
         "value": {
@@ -28371,7 +28563,7 @@
         "settings_evidence": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed26"
+              "$ref": "#/$defs/Changed29"
             },
             {
               "type": "null"
@@ -28381,7 +28573,7 @@
         "effective_plugins": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed27"
+              "$ref": "#/$defs/Changed30"
             },
             {
               "type": "null"
@@ -28391,7 +28583,7 @@
         "workflows": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed28"
+              "$ref": "#/$defs/Changed31"
             },
             {
               "type": "null"
@@ -28401,7 +28593,7 @@
         "conversation_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed29"
+              "$ref": "#/$defs/Changed32"
             },
             {
               "type": "null"
@@ -28421,7 +28613,7 @@
         "effective_approval_mode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed30"
+              "$ref": "#/$defs/Changed33"
             },
             {
               "type": "null"
@@ -28431,7 +28623,7 @@
         "durability_failure": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed31"
+              "$ref": "#/$defs/Changed34"
             },
             {
               "type": "null"
@@ -28441,7 +28633,7 @@
         "trace": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed32"
+              "$ref": "#/$defs/Changed35"
             },
             {
               "type": "null"
@@ -28451,7 +28643,7 @@
         "attempt": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed33"
+              "$ref": "#/$defs/Changed36"
             },
             {
               "type": "null"
@@ -28461,7 +28653,7 @@
         "inbound": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed34"
+              "$ref": "#/$defs/Changed37"
             },
             {
               "type": "null"
@@ -28471,7 +28663,7 @@
         "context": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed35"
+              "$ref": "#/$defs/Changed38"
             },
             {
               "type": "null"
@@ -28481,7 +28673,7 @@
         "capabilities": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed36"
+              "$ref": "#/$defs/Changed39"
             },
             {
               "type": "null"
@@ -28491,7 +28683,7 @@
         "resources": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed37"
+              "$ref": "#/$defs/Changed40"
             },
             {
               "type": "null"
@@ -28501,7 +28693,7 @@
         "model": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed38"
+              "$ref": "#/$defs/Changed41"
             },
             {
               "type": "null"
@@ -28511,7 +28703,7 @@
         "model_status": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed39"
+              "$ref": "#/$defs/Changed42"
             },
             {
               "type": "null"
@@ -28521,7 +28713,7 @@
         "todos": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed40"
+              "$ref": "#/$defs/Changed43"
             },
             {
               "type": "null"
@@ -28531,7 +28723,7 @@
         "goal": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed41"
+              "$ref": "#/$defs/Changed44"
             },
             {
               "type": "null"
@@ -28621,7 +28813,7 @@
       },
       "additionalProperties": false
     },
-    "Changed26": {
+    "Changed29": {
       "type": "object",
       "properties": {
         "value": {
@@ -28633,7 +28825,7 @@
         "value"
       ]
     },
-    "Changed27": {
+    "Changed30": {
       "type": "object",
       "properties": {
         "value": {
@@ -28649,7 +28841,7 @@
       },
       "additionalProperties": false
     },
-    "Changed28": {
+    "Changed31": {
       "type": "object",
       "properties": {
         "value": {
@@ -28661,7 +28853,7 @@
         "value"
       ]
     },
-    "Changed29": {
+    "Changed32": {
       "type": "object",
       "properties": {
         "value": {
@@ -28673,7 +28865,7 @@
         "value"
       ]
     },
-    "Changed30": {
+    "Changed33": {
       "type": "object",
       "properties": {
         "value": {
@@ -28685,7 +28877,7 @@
         "value"
       ]
     },
-    "Changed31": {
+    "Changed34": {
       "type": "object",
       "properties": {
         "value": {
@@ -28701,7 +28893,7 @@
       },
       "additionalProperties": false
     },
-    "Changed32": {
+    "Changed35": {
       "type": "object",
       "properties": {
         "value": {
@@ -28713,7 +28905,7 @@
         "value"
       ]
     },
-    "Changed33": {
+    "Changed36": {
       "type": "object",
       "properties": {
         "value": {
@@ -28729,7 +28921,7 @@
       },
       "additionalProperties": false
     },
-    "Changed34": {
+    "Changed37": {
       "type": "object",
       "properties": {
         "value": {
@@ -28741,7 +28933,7 @@
         "value"
       ]
     },
-    "Changed35": {
+    "Changed38": {
       "type": "object",
       "properties": {
         "value": {
@@ -28753,7 +28945,7 @@
         "value"
       ]
     },
-    "Changed36": {
+    "Changed39": {
       "type": "object",
       "properties": {
         "value": {
@@ -28765,7 +28957,7 @@
         "value"
       ]
     },
-    "Changed37": {
+    "Changed40": {
       "type": "object",
       "properties": {
         "value": {
@@ -28777,7 +28969,7 @@
         "value"
       ]
     },
-    "Changed38": {
+    "Changed41": {
       "type": "object",
       "properties": {
         "value": {
@@ -28793,7 +28985,7 @@
       },
       "additionalProperties": false
     },
-    "Changed39": {
+    "Changed42": {
       "type": "object",
       "properties": {
         "value": {
@@ -28809,7 +29001,7 @@
       },
       "additionalProperties": false
     },
-    "Changed40": {
+    "Changed43": {
       "type": "object",
       "properties": {
         "value": {
@@ -28825,7 +29017,7 @@
       },
       "additionalProperties": false
     },
-    "Changed41": {
+    "Changed44": {
       "type": "object",
       "properties": {
         "value": {
@@ -38813,7 +39005,7 @@
               "const": "fs/changed"
             },
             "params": {
-              "$ref": "#/$defs/Changed42"
+              "$ref": "#/$defs/Changed45"
             }
           },
           "required": [
@@ -39224,7 +39416,7 @@
         "stderr"
       ]
     },
-    "Changed42": {
+    "Changed45": {
       "type": "object",
       "properties": {
         "watchId": {

@@ -1126,7 +1126,7 @@ export class AppServerClient {
         if (block.type === 'upload') activeReceipts.add(uploadReceiptKey(block));
       }
     }
-    for (const item of view.snapshot?.inbound.pending ?? []) {
+    for (const item of [...view.snapshot?.inbound.pending ?? [], ...view.snapshot?.inbound.followups ?? []]) {
       for (const block of item.message.content) {
         if (block.type === 'uploaded_file') activeFiles.add(uploadFileRefKey(block));
       }
@@ -1139,10 +1139,29 @@ export class AppServerClient {
   private settleSubmissions(id: string) {
     if (!this.lifecycles.observe(id)) return;
     const view = this.state.views[id];
-    if (!view?.submissions?.length || !view.snapshot) return;
+    if (!view?.snapshot) return;
+    if (view.sendingSubmissions?.length) {
+      const admitted = new Map<string, string>();
+      for (const item of [...view.snapshot.inbound.pending ?? [], ...view.snapshot.inbound.followups ?? []]) {
+        if (item.input_id) admitted.set(item.input_id, item.message.id);
+      }
+      for (const entry of view.snapshot.transcript.entries ?? []) {
+        if (entry.input_id && entry.item.type === 'message') admitted.set(entry.input_id, entry.item.message.id);
+      }
+      for (const descriptor of view.snapshot.message_descriptors ?? []) {
+        if (descriptor.input_id && descriptor.identity) admitted.set(descriptor.input_id, descriptor.identity);
+      }
+      if (view.sendingSubmissions.some(item => item.sendingInputId && admitted.has(item.sendingInputId))) {
+        this.pipeline.rememberAdmissions(id, admitted);
+        this.setSession(id, { sendingSubmissions: this.pipeline.sendingSubmissions(id) });
+      }
+    }
+    if (!view.submissions?.length) return;
     const observed = new Set([
       ...(view.snapshot.inbound.pending ?? []).map(item => item.message.id),
+      ...(view.snapshot.inbound.followups ?? []).map(item => item.message.id),
       ...view.snapshot.messages.map(message => message.id),
+      ...(view.snapshot.message_descriptors ?? []).map(row => row.identity),
       ...(view.snapshot.transcript.entries ?? []).flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []),
     ]);
     const remaining = view.submissions.filter(item => !observed.has(item.messageId));

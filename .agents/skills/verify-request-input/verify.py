@@ -111,11 +111,21 @@ def tlc_checks(directory, name):
             ("ignore progress", r"~sent \/ f.changed", "~sent", "Cadence"),
             ("never expire backoff", r"f.changed \/ f.expired", "f.changed", "Cadence"),
         ]
+    if name == "WebProjection":
+        mutations = [
+            ("count passive activity", r" /\ id \in Followups", "", "FIFO"),
+            ("use acceptance order", "queue |-> SelectSeq(Native", "queue |-> SelectSeq(Accepted", "FIFO"),
+            ("sort by source", "queue |-> SelectSeq(Native", 'queue |-> SelectSeq(<<"human", "schedule">>', "FIFO"),
+            ("retain adopted steer", 'id = "steer" /\\ id \\in live', 'id = "steer" /\\ id \\in p', "Replay"),
+            ("attribute schedule to human", '"schedule" -> "trigger"', '"schedule" -> "user"', "Attribution"),
+            ("send on reconnect", "sent' = sent", "sent' = TRUE", "Passive"),
+            ("lose replayed history", "Project(pending', adopted)", "Project(pending', {})", "Replay"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
         path = re.findall(r"State \d+: <([^ >]+)", result)
-        print(f"TLC rejected {label} ({rule}) at {' -> '.join(path)}")
+        print(f"TLC rejected {label} ({rule}) at {' -> '.join(path) or 'Initial'}")
     if name != "RequestInput":
         return
     spec.write_text(changed(source, " /\\ WF_vars(Commit \\/ Cancel)", ""))
@@ -132,6 +142,16 @@ def lean_checks(directory, name):
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
+    if name == "WebProjection":
+        for before, after, theorem in [
+            ("xs.filter (queued a)", "(xs.filter (queued a)).reverse", "fifo"),
+            ("| .followup => !adopted", "| .followup | .passive => !adopted", "headRule"),
+            ("fun e => !a e.id", "fun e => a e.id", "replay"),
+            ("(queue a rows).drop limit", "(queue a rows).drop (limit + 1)", "pageOrder"),
+            ("pending && !adopted", "pending", "reconcile"),
+        ]:
+            check_lean(directory, name, changed(source, before, after), theorem)
+        return
     if name == "Monitoring":
         for before, after, theorem in [
             ("600 o.launch", "599 o.launch", "age"),

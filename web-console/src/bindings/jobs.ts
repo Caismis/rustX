@@ -78,8 +78,8 @@ export function jobDetails(items: readonly JobResultItem[], tx: Translate): Tool
   })), empty: tx('common:activity.no-jobs') };
 }
 /** Only the runtime's exact terminal-message identity authorizes this format. */
-export function backgroundNotice(message: UserMessageBlock): (JobResultItem & { output: string }) | undefined {
-  if (message.source !== 'runtime' || message.kind && message.kind !== 'message' || message.content[0]?.type !== 'text' || message.content.slice(1).some(block => block.type !== 'file')) return;
+export function backgroundNotice(message: Pick<UserMessageBlock, 'source' | 'id' | 'kind' | 'content'>): (JobResultItem & { output: string }) | undefined {
+  if (message.source !== 'runtime' || typeof message.kind === 'object' && message.kind != null || message.content[0]?.type !== 'text' || message.content.slice(1).some(block => block.type !== 'file')) return;
   const text = message.content[0].text;
   const match = /^Job ([1-9]\d{3,18}) \(([^\n]+)\) settled: (\w+)(?:\n\nResult:\n([\s\S]*))?$/.exec(text);
   if (!match || !/^background-exec_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-terminal$/.test(message.id)) return;

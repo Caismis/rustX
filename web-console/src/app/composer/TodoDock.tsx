@@ -1,7 +1,7 @@
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type { TodoTask } from '../../../../protocol/app-server/v101';
 import type { TodoDockState } from '../../bindings/composer-context';
 import { IconChecklistOutline14, IconChevronDownOutline14 } from '../../presentation/primitives/icons';
@@ -20,7 +20,10 @@ export function TodoDock({ state }: { state: TodoDockState }) {
  const [collapsed, setCollapsed] = useState(true);
  const listId = useId();
  const listed = state.kind === 'current' && (state.tasks.length > 0 || !!state.deferred);
- useEffect(() => { if (!listed) setCollapsed(true); }, [listed]);
+ const complete = listed && !state.deferred && state.tasks.every(task => task.status === 'completed');
+ const [wasComplete, setWasComplete] = useState(complete);
+ if (wasComplete !== complete) setWasComplete(complete);
+ if (!collapsed && (!listed || complete && !wasComplete)) setCollapsed(true);
  if (state.kind === 'absent' || !listed) return null;
  const { tasks } = state;
  return <section className="box-border flex-none overflow-hidden my-0 mx-auto w-[calc(100%-2*var(--dsh-composer-side-clearance)-4*var(--dsh-composer-dock-inset))] max-w-[calc(var(--dsh-composer-card-max-width)-4*var(--dsh-composer-dock-inset))] flex flex-col gap-[8px] px-[12px] py-[6px] border-0 rounded-lg bg-popover shadow-[var(--shadow-sm)] [--dsh-scrollbar-thumb:var(--scroll-thumb)] [--dsh-scrollbar-thumb-hover:var(--scroll-hover)]" aria-label={tx('agent:todo-dock.to-dos')} data-todo-state="current">

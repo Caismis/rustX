@@ -125,6 +125,8 @@ pub(crate) struct RuntimeBootstrapSnapshot {
     pub approval_mode: ApprovalMode,
     /// The currently pending inbound items, in mailbox sequence order.
     pub inbound_pending: Vec<InboundItem>,
+    /// Native admission order at the same cut as the mixed pending page.
+    pub followups: Option<crate::durable::observation::PendingHeaderPage>,
     /// The authoritative background execution records at the cut.
     ///
     /// Provably empty: a `ConversationRuntime` is constructed only over a
@@ -336,21 +338,26 @@ impl RuntimeInner {
             0
         };
         self.interaction.install_observer(observer.clone());
+        let mut followups = None;
         let inbound_pending = if client_projection {
-            let page = observation_cut.as_ref().and_then(|cut| {
-                match self.store.pending_header_page(
-                    &cut.read,
-                    None,
-                    crate::durable::observation::HEADER_PAGE_MAX,
-                ) {
-                    Ok(page) => Some(page),
-                    Err(error) => {
-                        source_failure.get_or_insert(error.to_string());
-                        None
+            use crate::durable::observation::PendingPosition;
+            let mut read = |position| {
+                observation_cut.as_ref().and_then(|cut| {
+                    match self.store.pending_header_page(
+                        &cut.read,
+                        position,
+                        crate::durable::observation::HEADER_PAGE_MAX,
+                    ) {
+                        Ok(page) => Some(page),
+                        Err(error) => {
+                            source_failure.get_or_insert(error.to_string());
+                            None
+                        }
                     }
-                }
-            });
-            let pending = page.map_or_else(Vec::new, |page| {
+                })
+            };
+            followups = read(PendingPosition::FollowupOffset(0));
+            let pending = read(PendingPosition::AfterSequence(0)).map_or_else(Vec::new, |page| {
                 page.headers
                     .into_iter()
                     .filter_map(|header| {
@@ -412,6 +419,7 @@ impl RuntimeInner {
             model,
             approval_mode,
             inbound_pending,
+            followups,
             background,
             background_cut,
             agents,
