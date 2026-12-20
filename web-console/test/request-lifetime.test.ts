@@ -2,7 +2,7 @@ import { nativeTool } from './native-tool-cases';
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MethodResult, Request1 } from '../../protocol/app-server/v101';
-import { OutcomeUncertain, RequestNotDispatched } from '../src/client/errors';
+import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
 const servers: Server[] = [];
@@ -36,6 +36,56 @@ it('a physically closing socket refuses an unsent mutation before its close even
   expect(s.client.getSnapshot().uncertain).toEqual([]);
   expect(s.client.getSnapshot().views.A.snapshot).toBe(before);
 });
+it.each([false, true])('bounds an unanswered child observation even after cancellation (cancelled %s)', async cancelled => {
+  const s = await connected();
+  s.held.add('agent/observe');
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const operation = { method: 'agent/observe', params: { target: s.client.target('A'), agent_id: 'child', after: null } } as const;
+  const read = s.client.request(operation, 'agent_observe', undefined, undefined, controller.signal);
+  const lost = expect(read).rejects.toBeInstanceOf(ConnectionClosedError);
+  await s.waitFor('agent/observe', 1);
+  if (cancelled) controller.abort();
+  const queued = expect(s.client.request(operation, 'agent_observe')).rejects.toBeInstanceOf(RequestNotDispatched);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(s.client.getSnapshot().connection).toBe('connected');
+  await vi.advanceTimersByTimeAsync(1);
+  await Promise.all([lost, queued]);
+  expect(s.requests.filter(row => row.request.method === 'agent/observe')).toHaveLength(1);
+  expect(s.client.getSnapshot().uncertain).toEqual([]);
+});
+
+it('bounds a missing observation cancellation acknowledgement after the read settles', async () => {
+  const s = await connected();
+  s.held.add('agent/observe');
+  s.held.add('agent/observeCancel');
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const read = s.client.request({ method: 'agent/observe', params: { target: s.client.target('A'), agent_id: 'child', after: null } },
+    'agent_observe', undefined, undefined, controller.signal);
+  const request = await s.waitFor('agent/observe', 1);
+  controller.abort();
+  await s.waitFor('agent/observeCancel', 1);
+  s.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'retired child observation' } });
+  await expect(read).rejects.toThrow('retired child observation');
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(s.client.getSnapshot().connection).not.toBe('connected');
+  expect(s.client.getSnapshot().uncertain).toEqual([]);
+});
+
+it('a flood of child reads leaves the trajectory and cancellation lanes available', async () => {
+  const s = await connected();
+  s.held.add('agent/observe');
+  const target = s.client.target('A');
+  const read = (index: number) => s.client.request({ method: 'agent/observe', params: { target, agent_id: String(index), after: null } }, 'agent_observe');
+  const pending = Promise.allSettled(Array.from({ length: 16 }, (_, index) => read(index)));
+  await expect(read(16)).rejects.toBeInstanceOf(RequestAdmissionDeferred);
+  await expect(s.client.projections('A')).resolves.toMatchObject({ records: [] });
+  await expect(s.client.request(operation(s, 'turn/interrupt'), 'cancellation_accepted')).resolves.toEqual(result('turn/interrupt'));
+  s.client.disconnect();
+  await pending;
+});
+
 it('retiring a child observation cancels its exact native read, while leaving Agent execution untouched', async () => {
   const s = await connected(); s.held.add('agent/observe');
   const controller = new AbortController();

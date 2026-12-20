@@ -23,7 +23,16 @@ export function WorkspaceControls({ client, host, workspaceId, visible, presenta
   const settled = useSelector(actor, s => s.matches({ authority: { attached: 'idle' } }));
   const diagnostic = settled && source?.target.kind === 'workspace' && !source.prospective_approval_mode
     ? source.prospective_diagnostic ?? tx('workspace:workspace-controls.permissions-unavailable') : undefined;
-  return <SettingsActorContext value={actor}><SourceContext value={source}>{<ApprovalScope source={source}>{children}</ApprovalScope>}{(error || diagnostic) && <span role="alert">{error || diagnostic}<Button variant="ghost" size="sm" onClick={() => actor.send({ type: 'REFRESH' })}>{tx('workspace:workspace-controls.reread-workspace')}</Button></span>}</SourceContext></SettingsActorContext>;
+  const failure = error || diagnostic;
+  const settling = failure?.includes('previous Session execution domain requires physical settlement')
+    || failure?.includes('previous Workspace execution owner requires physical settlement')
+    || failure?.includes('local execution Client has not reconnected or settled');
+  return <SettingsActorContext value={actor}><SourceContext value={source}>
+    <ApprovalScope source={source}>{children}</ApprovalScope>
+    {failure && <span role="alert">{settling
+      ? tx('workspace:workspace-controls.execution-settling')
+      : <>{failure}<Button variant="ghost" size="sm" onClick={() => actor.send({ type: 'REFRESH' })}>{tx('workspace:workspace-controls.reread-workspace')}</Button></>}</span>}
+  </SourceContext></SettingsActorContext>;
 }
 function useWorkspaceApproval(source?: SourceSettings) {
   const actor = useSettingsActor();

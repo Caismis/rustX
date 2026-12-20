@@ -23,6 +23,8 @@ interface Pending {
 }
 const mayCommit = (operation: Request1) => requestEffect(operation) === 'side_effecting';
 const DOMAIN_CAPACITY = { control: 2, observation: 8, metadata: 2, attachment: ATTACHMENT_REQUEST_CAPACITY } as const;
+const REQUEST_CAPACITY = 64;
+const READER_CAPACITY = REQUEST_CAPACITY / 4;
 const RPC_CAPACITY = 6;
 const VALIDATION_CAPACITY = 2;
 
@@ -85,7 +87,7 @@ export class RequestPipeline {
     this.admissionNotification = true;
     queueMicrotask(() => {
       this.admissionNotification = false;
-      if (this.port.socket() && this.port.initialized() && this.pending.size < 64) this.port.admissionAvailable(this.admissionRevision);
+      if (this.port.socket() && this.port.initialized() && this.pending.size < REQUEST_CAPACITY) this.port.admissionAvailable(this.admissionRevision);
     });
   }
   /** Correlation only. No call is ever retried. Every payload is a generated union. */
@@ -114,8 +116,14 @@ export class RequestPipeline {
     if (lane === 'attachment' && [...this.pending.values()].filter(item => requestLane(item.request.method) === lane).length >= DOMAIN_CAPACITY[lane]) {
       throw new RequestNotDispatched(`Client ${lane} capacity reached. Inspect current operations before issuing another.`, 'capacity');
     }
-    if (this.pending.size >= 64) throw new RequestAdmissionDeferred(this.admissionRevision);
-    if (mayCommit(operation) && this.port.state().uncertain.length + this.pending.size >= 64) throw new RequestNotDispatched('Uncertain-operation capacity reached. Inspect and acknowledge diagnostics first.', 'capacity');
+    if (requestEffect(operation) === 'read' && lane !== 'control') {
+      if (this.pending.size >= REQUEST_CAPACITY - DOMAIN_CAPACITY.control
+        || [...this.pending.values()].filter(item => item.request.method === operation.method && requestEffect(item.request) === 'read').length >= READER_CAPACITY) {
+        throw new RequestAdmissionDeferred(this.admissionRevision);
+      }
+    }
+    if (this.pending.size >= REQUEST_CAPACITY) throw new RequestAdmissionDeferred(this.admissionRevision);
+    if (mayCommit(operation) && this.port.state().uncertain.length + this.pending.size >= REQUEST_CAPACITY) throw new RequestNotDispatched('Uncertain-operation capacity reached. Inspect and acknowledge diagnostics first.', 'capacity');
     const generation = this.port.state().generation;
     const id = `${generation}:${++this.nextId}`;
     const request: Request = { jsonrpc: '2.0', id, ...operation };
@@ -260,7 +268,8 @@ export class RequestPipeline {
         pending.reject(new Error(office ? 'converter_timeout' : 'capacity'));
         this.pump();
       }, 65_000);
-    } else if (hasResponseDeadline(pending.request.method) && ['rpc', 'metadata'].includes(requestLane(pending.request.method))) {
+    } else if (hasResponseDeadline(pending.request.method) && (pending.request.method === 'agent/observeCancel'
+      || ['rpc', 'metadata', 'observation'].includes(requestLane(pending.request.method)))) {
       pending.timer = setTimeout(() => this.port.lose(generation), this.port.timeoutMs());
     }
     try { socket.send(raw); } catch { this.port.lose(generation); }

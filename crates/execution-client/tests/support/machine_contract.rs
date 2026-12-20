@@ -21,8 +21,9 @@ fn resuming_a_context_requires_retained_identity_and_never_opens_a_missing_conte
     let (mut old, _wire, mut child) = pair(&rig);
     let id = context_id();
     let proof = old.resolve_directory(&workspace).unwrap();
+    let deadline = Instant::now() + rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
     let denied = old
-        .resume_context(id.clone(), workspace.clone())
+        .resume_context(id.clone(), workspace.clone(), deadline)
         .unwrap_err();
     assert_eq!(denied.kind(), io::ErrorKind::NotConnected);
     old.open_context(id.clone(), workspace.clone(), Some(proof.identity))
@@ -40,18 +41,18 @@ fn resuming_a_context_requires_retained_identity_and_never_opens_a_missing_conte
     drop(old);
     assert!(recovered.select_context(&id).is_err());
     recovered
-        .resume_context(id.clone(), workspace.clone())
+        .resume_context(id.clone(), workspace.clone(), deadline)
         .unwrap();
 
     fs::rename(&workspace, workspace.with_extension("moved")).unwrap();
     fs::create_dir(&workspace).unwrap();
     assert!(
         recovered
-            .resume_context(id.clone(), workspace.clone())
+            .resume_context(id.clone(), workspace.clone(), deadline)
             .is_err()
     );
     recovered.close_context(&id).unwrap();
-    assert!(recovered.resume_context(id, workspace).is_err());
+    assert!(recovered.resume_context(id, workspace, deadline).is_err());
     drop(recovered);
     expect_success(&mut child);
 }
