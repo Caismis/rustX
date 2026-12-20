@@ -60,6 +60,15 @@ theorem localChange (last now : Clock) (change : last.date ≠ now.date ∨ last
     refresh last now = true := by
   exact decide_eq_true (Or.inr change)
 
+def retry (oldWindow newWindow : Nat) (hasTodo : Bool) (previous : Bool × Bool) :=
+  if oldWindow = newWindow then previous else (true, hasTodo)
+
+theorem replaceWindow (window : Nat) (hasTodo : Bool) (previous : Bool × Bool) :
+    retry window window hasTodo previous = previous ∧
+    retry window (window + 1) hasTodo previous = (true, hasTodo) := by
+  exact ⟨if_pos rfl, if_neg (Nat.ne_of_lt (Nat.lt_succ_self window))⟩
+
+#print axioms replaceWindow
 #print axioms countedOnce
 #print axioms substantive
 #print axioms rewrite

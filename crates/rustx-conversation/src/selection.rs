@@ -17,6 +17,7 @@ pub struct CanonicalSelection {
     positions: imbl::HashMap<MessageId, (usize, usize)>,
     non_status: usize,
     todo: TodoProgress,
+    todo_batch: Option<(MessageId, [u8; 32])>,
     latest_status: [Option<(MessageId, DateTime<Utc>)>; 4],
 }
 
@@ -38,35 +39,18 @@ impl TodoProgress {
     }
 
     fn observe(&mut self, body: &MessageBlock) {
-        if matches!(body, MessageBlock::Assistant(_)) {
+        if let MessageBlock::Assistant(message) = body {
             self.fresh_result = false;
-        }
-        match body {
-            MessageBlock::Assistant(message)
-                if !message.aborted
-                    && message.content.iter().any(|block| match block {
-                        AssistantContentBlock::Text(text) => !text.text.trim().is_empty(),
-                        AssistantContentBlock::Refusal(refusal) => !refusal.text.trim().is_empty(),
-                        AssistantContentBlock::ToolCall(_) | AssistantContentBlock::Image(_) => {
-                            true
-                        }
-                        AssistantContentBlock::Reasoning(_) => false,
-                    }) =>
+            if !message.aborted
+                && message.content.iter().any(|block| match block {
+                    AssistantContentBlock::Text(text) => !text.text.trim().is_empty(),
+                    AssistantContentBlock::Refusal(refusal) => !refusal.text.trim().is_empty(),
+                    AssistantContentBlock::ToolCall(_) | AssistantContentBlock::Image(_) => true,
+                    AssistantContentBlock::Reasoning(_) => false,
+                })
             {
                 self.messages += 1;
             }
-            MessageBlock::Tool(tool) => {
-                for effect in &tool.result.todo_effects {
-                    self.fresh_result = true;
-                    let key = effect.snapshot.progress_key();
-                    if self.publication != Some(key) {
-                        self.publication = Some(key);
-                        self.messages = 0;
-                        self.reminded = None;
-                    }
-                }
-            }
-            _ => {}
         }
         if let Some(metadata) = body.agent_status_metadata()
             && metadata.contains(AgentStatusModuleId::Todo)
@@ -81,8 +65,17 @@ impl TodoProgress {
 
 impl CanonicalSelection {
     #[must_use]
-    pub fn todo_progress(&self) -> &TodoProgress {
-        &self.todo
+    pub fn todo_progress(&self) -> TodoProgress {
+        let mut progress = self.todo.clone();
+        if let Some((_, key)) = &self.todo_batch {
+            progress.fresh_result = true;
+            if progress.publication != Some(*key) {
+                progress.publication = Some(*key);
+                progress.messages = 0;
+                progress.reminded = None;
+            }
+        }
+        progress
     }
 
     /// Number of selected canonical messages.
@@ -143,6 +136,22 @@ impl CanonicalSelection {
         self.records.push_back(message);
     }
     fn index(&mut self, body: &MessageBlock) {
+        // Sibling results settle together. Keep the pre-batch cadence until
+        // the final publishing sibling and its last child are known.
+        if let Some((owner, _)) = &self.todo_batch
+            && !matches!(body, MessageBlock::Tool(tool) if &tool.occurrence.assistant_message_id == owner)
+        {
+            self.todo = self.todo_progress();
+            self.todo_batch = None;
+        }
+        if let MessageBlock::Tool(tool) = body
+            && let Some(effect) = tool.result.todo_effects.last()
+        {
+            self.todo_batch = Some((
+                tool.occurrence.assistant_message_id.clone(),
+                effect.snapshot.progress_key(),
+            ));
+        }
         self.todo.observe(body);
         let id = body.id().clone();
         assert!(

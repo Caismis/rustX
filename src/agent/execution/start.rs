@@ -114,7 +114,10 @@ impl AgentExecution<'_> {
                 .iter()
                 .map(|commit| commit.message().clone())
                 .collect();
-            if prepared.snapshot.identity.retry_number == 0
+            if (prepared.snapshot.identity.retry_number == 0
+                || context
+                    .iter()
+                    .any(|message| message.agent_status_metadata().is_some()))
                 && self.context_runtime.assembly.time_expired(
                     &self.conversation,
                     &context,

@@ -7,6 +7,9 @@
 use super::code_mode::CodeModeDirectory;
 use chrono::{DateTime, Utc};
 
+/// The stable semantic identity of the active Todo reminder.
+pub const TODO_STATUS_EMISSION_KEY: &str = "active_actionable";
+
 /// Maximum rendered bytes for one Background job line in Agent Status.
 pub const MAX_BACKGROUND_STATUS_TEXT_BYTES: usize = 256;
 /// The global UTF-8 cap on one rendered Agent Status document.

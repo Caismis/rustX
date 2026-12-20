@@ -637,7 +637,7 @@ uses WAL, `synchronous=NORMAL`, foreign keys, and the explicit bounded writer
 busy handler. Successful commits survive process death with a healthy OS and
 filesystem. Machine/OS failure can lose recent commits without a fixed loss window.
 Ordinary accepted P/U/C facts share one final commit; observed I/O failures never become success. The
-store accepts only Session format 2, which freezes each request’s tool mode.
+store accepts only Session format 3, which freezes each request’s tool mode.
 Only an empty database can receive the format marker. There is no migration or
 legacy reader. Durable Admission binds admission-captured Workflow
 run definition documents atomically to `WorkflowStarted` events at their journal positions.

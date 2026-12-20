@@ -145,12 +145,21 @@ pub(super) fn assert_reminder_activation_refresh(
             .any(|entry| entry.identity == owner)
     );
     assert_eq!(
-        before.context_generation.contributors,
+        before
+            .context_generation
+            .contributors
+            .iter()
+            .filter(|entry| entry.identity
+                != ContextContributorIdentity::Native(NativeContextContributor::AgentStatus))
+            .cloned()
+            .collect::<Vec<_>>(),
         after
             .context_generation
             .contributors
             .iter()
-            .filter(|entry| entry.identity != owner)
+            .filter(|entry| entry.identity != owner
+                && entry.identity
+                    != ContextContributorIdentity::Native(NativeContextContributor::AgentStatus))
             .cloned()
             .collect::<Vec<_>>(),
         "activation preserves all originally accepted contributor metadata",
@@ -1800,7 +1809,7 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
         )
         .expect("register overflow contributor");
     let runtime = runtime_with_assembly(
-        550,
+        700,
         0,
         5,
         weighted(100, 10, 0),
@@ -1900,8 +1909,8 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
                 )
             })
             .count(),
-        1,
-        "Agent Status is sampled and committed once"
+        2,
+        "each window commits its own Agent Status"
     );
     assert_eq!(
         result

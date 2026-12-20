@@ -43,7 +43,14 @@ Commit ==
 Retry ==
     /\ phase = "started" /\ phase' = "retried" /\ delivered' = frozen.group
     /\ head' = head /\ UNCHANGED <<facts, draft, frozen, admissions>>
-Next == Admit \/ Prepare \/ Refresh \/ Cancel \/ Commit \/ Retry
+ReplaceWindow ==
+    /\ phase \in {"started", "retried"} /\ facts.window < 2
+    /\ facts' = [facts EXCEPT !.window = @ + 1, !.visible = FALSE]
+    /\ phase' = "started"
+    /\ frozen' = [snapshot |-> facts', group |-> Due(facts')]
+    /\ delivered' = frozen'.group
+    /\ UNCHANGED <<draft, head, admissions>>
+Next == ReplaceWindow \/ Admit \/ Prepare \/ Refresh \/ Cancel \/ Commit \/ Retry
 Spec == Init /\ [][Next]_vars
 
 Started == phase \in {"started", "retried"}

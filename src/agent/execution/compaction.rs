@@ -235,14 +235,10 @@ impl AgentExecution<'_> {
                 communicated: initial.clone(),
                 initial,
             });
-        if self.logical_step.current_input.is_none() {
-            self.context_runtime
-                .assembly
-                .refresh_compacted_status(&mut context, &self.conversation)
-                .map_err(|error| {
-                    ContextError::new(ContextErrorKind::CannotFit, error.to_string())
-                })?;
-        }
+        self.context_runtime
+            .assembly
+            .refresh_compacted_status(&mut context, &self.conversation)
+            .map_err(|error| ContextError::new(ContextErrorKind::CannotFit, error.to_string()))?;
         let owner = crate::runtime::identity::ContextContributorIdentity::Native(
             crate::runtime::identity::NativeContextContributor::PermissionReminder,
         );
@@ -294,7 +290,7 @@ impl AgentExecution<'_> {
         self.emit_envelope(envelope);
     }
 
-    fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
+    pub(super) fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
         self.logical_step.context_ids = context
             .user_messages
             .iter()

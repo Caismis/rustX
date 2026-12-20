@@ -100,7 +100,7 @@ its version. The current generated App Server pair is `v48.*`.
 
 | Boundary | Owner | Main before integration | PR before integration | Combined | Breaking format / rejection | Proof |
 | --- | --- | --- | --- | --- | --- | --- |
-| SQLite conversation store | `src/durable/sqlite.rs` | 55 | 51 | 57 | Shared path ownership and Candidate removal combined with canonical child history, input provenance and context checkpoints. The current store requires Session format 2. | Workflow ownership/output atomicity tests |
+| SQLite conversation store | `src/durable/sqlite.rs` | 55 | 51 | 57 | Shared path ownership and Candidate removal combined with canonical child history, input provenance and context checkpoints. The current store requires Session format 3. | Workflow ownership/output atomicity tests |
 | Parent/child IPC | `src/runtime/subagent/ipc.rs`, `SUBAGENT_IPC_VERSION` | 31 | 31 | 32 | Frozen workspace path plus attachment-bearing input and inherited provenance; either v31 Hello shape fails before composition | `both_version_31_hello_formats_are_rejected_before_runtime_composition`, real child attachment and native Tool suites |
 | Runtime Client | `src/runtime_client/types.rs`, `RUNTIME_CLIENT_PROTOCOL_VERSION` | 66 | 62 | 68 | Shared Agent workspace path, no disposal/Candidate, with child Turn/Trace/history and typed attachments; negotiation rejects other versions | `attachment_request_correlation_and_version_negotiation` |
 | App Server | `src/app_server/protocol.rs`, `APP_SERVER_PROTOCOL_VERSION` | 44 | 40 | 46 | Runtime Client changes reflected in RPC and generated schemas; initialize and WebSocket negotiation reject old peers | `current_app_server_documentation_matches_negotiated_version`, generated `v52.*`, `pnpm check` |

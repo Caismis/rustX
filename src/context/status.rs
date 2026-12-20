@@ -61,8 +61,7 @@ pub const MAX_BACKGROUND_STATUS_EXECUTIONS: usize = 8;
 pub use rustx_types::context::status::MAX_BACKGROUND_STATUS_TEXT_BYTES;
 pub(crate) use rustx_types::context::status::bound_background_snapshot;
 
-/// The stable semantic identity of the active Todo reminder.
-pub const TODO_STATUS_EMISSION_KEY: &str = "active_actionable";
+pub use rustx_types::context::status::TODO_STATUS_EMISSION_KEY;
 
 /// Substantive assistant messages between reminders for unfinished work.
 pub const TODO_STATUS_REMINDER_PROGRESS_INTERVAL: usize = 8;
@@ -1081,15 +1080,6 @@ impl StatusContextContributor {
         snapshot: ConversationSurfaceSnapshot,
     ) -> Result<Option<super::ContextProposal>, super::ContextAssemblyError> {
         let mut surface = AgentStatusSurfaceView::from_snapshot(snapshot);
-        surface.compaction_generation =
-            surface
-                .compaction_generation
-                .checked_add(1)
-                .ok_or_else(|| {
-                    super::ContextAssemblyError::InvalidProposal(
-                        "projection activation exhausted".into(),
-                    )
-                })?;
         surface.restoring = true;
         self.proposal(opportunities, &surface, true, None)
     }
@@ -3178,6 +3168,93 @@ mod tests {
         assert_eq!(todo_reason(&view, &list), None);
         append_answers(&mut view, 1);
         assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Stale));
+    }
+
+    #[test]
+    fn todo_cleanup_tracks_only_the_winning_batch_publication_after_reopen() {
+        let completed = |content: &str| {
+            TodoSnapshot::new(vec![TodoTask {
+                content: content.into(),
+                status: TodoStatus::Completed,
+            }])
+            .unwrap()
+        };
+        let a = completed("A");
+        let b = completed("B");
+        let mut initial = empty_surface();
+        append_todo(&mut initial, &a);
+        append_answers(&mut initial, 1);
+        let cleanup = engine(todo_only_config())
+            .prepare_captured(
+                &ContributionOpportunities::default(),
+                &initial,
+                vec![],
+                Some(a.status_presentation()),
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .status;
+        assert_eq!(
+            cleanup.generation_metadata().todo_reason(),
+            Some(TodoReminderReason::Cleanup)
+        );
+        let mut entry = status_surface_message(
+            "cleanup",
+            Utc::now(),
+            &[AgentStatusModuleId::Todo],
+            &render_agent_status(&cleanup),
+        )
+        .message;
+        let MessageBlock::User(user) = &mut entry else {
+            unreachable!()
+        };
+        user.kind = InboundKind::Context(ContextKind::AgentStatus(cleanup.generation_metadata()));
+        initial.selection.append(Arc::new(entry.into()));
+        append_answers(&mut initial, 7);
+
+        for (siblings, winner) in [(true, &a), (false, &a), (false, &b)] {
+            let mut view = initial.clone();
+            if siblings {
+                append_todo(&mut view, &b);
+            }
+            let mut block = todo_result(winner);
+            let MessageBlock::Tool(tool) = &mut block else {
+                unreachable!()
+            };
+            if siblings {
+                tool.occurrence.block_index = crate::message::types::ContentBlockIndex::new(1);
+            } else if winner == &a {
+                Arc::make_mut(&mut tool.result).todo_effects = [&b, &a]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, snapshot)| TodoEffect {
+                        child: Some(crate::tools::todo::TodoChild {
+                            attempt_id: crate::runtime::identity::AttemptId::new("attempt"),
+                            child_sequence: u32::try_from(index + 1).unwrap(),
+                        }),
+                        snapshot: snapshot.clone().into(),
+                    })
+                    .collect();
+            }
+            view.selection.append(Arc::new(block.into()));
+            let live = view.selection.todo_progress();
+            assert_eq!(todo_reason(&view, winner), None);
+            view.selection =
+                serde_json::from_slice(&serde_json::to_vec(&view.selection).unwrap()).unwrap();
+            assert_eq!(view.selection.todo_progress(), live);
+            append_answers(&mut view, 1);
+            if winner == &a {
+                assert_eq!(todo_reason(&view, winner), None);
+                append_answers(&mut view, 7);
+                assert_eq!(todo_reason(&view, winner), None);
+                append_answers(&mut view, 1);
+            }
+            assert_eq!(
+                todo_reason(&view, winner),
+                Some(TodoReminderReason::Cleanup)
+            );
+        }
     }
 
     #[test]

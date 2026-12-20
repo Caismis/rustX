@@ -1708,7 +1708,7 @@ removed entries cannot survive a historical-page merge. Recovery reconstructs
 only committed rows and revisions; no browser queue is persisted.
 
 The pending revision column was one of the earlier pre-1.0 schema changes; the
-current store requires [Session format 2](durable-sessions.md).
+current store requires [Session format 3](durable-sessions.md).
 
 Native Runtime Client version 37 introduced the mandatory pending revision and
 `pending_inbound_changed` event. Current version 68 retains both with no
@@ -2944,7 +2944,7 @@ after a lost carrier acknowledgment.
 
 Web and TUI negotiate only `rustx.app-server.v101`. Earlier peers are rejected
 explicitly. The current native contract is Runtime Client v99, with a
-versionless catalog and SQLite Session format 2. There are no old
+versionless catalog and SQLite Session format 3. There are no old
 policy fields, alternate upload paths or compatibility handlers. See [Shared workspace uploads](session-uploads.md).
 
 ## Workflow file authoring (Issue #491)

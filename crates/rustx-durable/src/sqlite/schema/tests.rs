@@ -479,3 +479,45 @@ fn reopen_rejects_millisecond_session_format_before_recovery() {
         );
     }
 }
+
+#[test]
+fn reopen_rejects_format_2_with_committed_time_before_history_paging() {
+    use rustx_types::message::types::AgentStatusModuleId;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let generated_at = "2026-08-27T06:00:00Z".parse().unwrap();
+    let time = agent_status_message("time", generated_at, &[AgentStatusModuleId::Time]);
+    store.initialize(&[]).unwrap();
+    store.append_canonical(&time).unwrap();
+    drop(store);
+
+    // Format 2 persisted only the generation timestamp and module membership.
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute(
+            r#"UPDATE entries SET record=json_replace(record, '$.message.kind.context.agent_status',
+                json('{"generated_at":"2026-08-27T06:00:00Z","modules":["time"]}'))
+               WHERE message_json->>'$.kind.context.agent_status.modules[0]'='time'"#,
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    db.pragma_update(None, "user_version", 2).unwrap();
+    drop(db);
+
+    for open in [
+        SqliteConversationStore::open_existing,
+        SqliteConversationStore::open,
+        SqliteConversationStore::open_for_archive,
+    ] {
+        let error = open(id.clone(), &path).err().unwrap().to_string();
+        assert!(
+            error.contains("Unsupported Session store format 2"),
+            "{error}"
+        );
+    }
+}

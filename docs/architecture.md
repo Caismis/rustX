@@ -404,9 +404,10 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-New Session databases record SQLite `user_version = 2` at creation. Format 2
-freezes the tool mode in every request snapshot. Opening an unmarked or unknown
-store fails before request reconstruction or observation. Use its original
+New Session databases record SQLite `user_version = 3` at creation. Format 3
+freezes the tool mode in every request snapshot and records the compaction
+generation and reminder evidence on Agent Status messages. Opening any other
+format fails before history paging, request reconstruction or observation. Use its original
 rustX build to read it, or start a new Session. Compatible databases recreate
 missing schema objects idempotently. The schema stores plugin provenance in MCP tool
 origins, lifecycle hook obligations, input-gate decisions, phase budgets, and

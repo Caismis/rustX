@@ -1174,12 +1174,13 @@ async fn midnight_before_start_reassembles_time_without_consuming_a_request() {
     }]]));
     let clock = Arc::new(Clock(std::sync::atomic::AtomicBool::new(false)));
     let request = request(&adapter);
-    let runtime = ContextRuntime::for_attempt(
+    let runtime = ContextRuntime::for_attempt_with_assembly(
         Arc::new(crate::context::DefaultTokenEstimator),
         Some(crate::context::AgentStatusEngine::new(
             crate::context::AgentStatusConfig::default(),
             clock.clone(),
         )),
+        crate::context::ContextAssembly::with_overflowing_optional_failures(),
         &request.model,
         crate::model::ModelTimeoutPolicy::default(),
         crate::scripted_suites::support::default_monotonic_clock(),
@@ -1214,11 +1215,12 @@ async fn midnight_before_start_reassembles_time_without_consuming_a_request() {
     let store = tool_runtime.durable_store();
     let snapshots = request_snapshot_history(store.as_ref());
     assert_eq!(snapshots.len(), 1);
-    let status = result
+    let mut statuses = result
         .messages()
         .into_iter()
-        .find(MessageBlock::is_agent_status)
-        .unwrap();
+        .filter(MessageBlock::is_agent_status);
+    let status = statuses.next().expect("rebuilt status");
+    assert!(statuses.next().is_none(), "only rebuilt evidence commits");
     let MessageBlock::User(user) = status else {
         panic!()
     };

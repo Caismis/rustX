@@ -166,6 +166,6 @@ Primary occupancy and separately attributed Auxiliary usage retain their
 measurement provenance; absent usage is unknown.
 
 The integrated contract uses App Server v101, Runtime Client v99, SQLite Session
-format 2 and Child IPC v45.
+format 3 and Child IPC v45.
 Web and TUI consume the same native facts; presentation owns no policy,
 retry decision or installation permission.

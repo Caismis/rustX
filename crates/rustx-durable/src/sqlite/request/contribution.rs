@@ -36,6 +36,44 @@ fn is_permission_reminder(
         && contribution.emissions.is_empty()
 }
 
+fn is_restored_status(
+    snapshot: &RequestSnapshot,
+    contribution: &rustx_types::context::contribution::ContributionStart,
+) -> bool {
+    use rustx_types::context::contribution::ContributionPresentation;
+    use rustx_types::context::status::{
+        AgentStatusSectionData, TODO_STATUS_EMISSION_KEY, TimeReminderReason, TodoReminderReason,
+    };
+    use rustx_types::message::types::AgentStatusModuleId;
+
+    let Some(metadata) = contribution.metadata.agent_status_metadata() else {
+        return false;
+    };
+    let Some(ContributionPresentation::AgentStatus(status)) = &contribution.presentation else {
+        return false;
+    };
+    let todo = status
+        .sections
+        .iter()
+        .find_map(|section| match &section.data {
+            AgentStatusSectionData::Todo { presentation, .. } => Some(ContributionEmission {
+                key: TODO_STATUS_EMISSION_KEY.to_owned(),
+                fingerprint: presentation.fingerprint(),
+            }),
+            _ => None,
+        });
+    metadata.compaction_generation() == snapshot.history_cut.activation.0
+        && !metadata.modules().contains(&AgentStatusModuleId::CodeMode)
+        && (!metadata.modules().contains(&AgentStatusModuleId::Time)
+            || metadata
+                .time_reasons()
+                .contains(&TimeReminderReason::AfterCompaction))
+        && metadata
+            .todo_reason()
+            .is_none_or(|reason| reason == TodoReminderReason::Restore)
+        && contribution.emissions == todo.as_slice()
+}
+
 fn validate_permission_reminder(
     snapshot: &RequestSnapshot,
     message: &MessageBlock,
@@ -63,6 +101,7 @@ pub fn validate_contribution_start(
 ) -> Result<(), ConversationStoreError> {
     let mut ids = BTreeSet::new();
     let mut keys = BTreeSet::new();
+    let mut staged_producers = BTreeSet::new();
     for contribution in &snapshot.contributions {
         if !ids.insert(&contribution.message_id) {
             return Err(ConversationStoreError::InvalidReference(
@@ -98,23 +137,24 @@ pub fn validate_contribution_start(
             })?;
             crate::contribution::validate_contribution_message(contribution, message)?;
             if snapshot.identity.retry_number != 0 {
-                if !is_permission_reminder(contribution) {
+                if !staged_producers.insert(&contribution.producer) {
                     return Err(ConversationStoreError::InvalidReference(
-                        "retry may introduce only a native permission reminder".to_owned(),
+                        "duplicate retry reminder".to_owned(),
                     ));
                 }
-                validate_permission_reminder(snapshot, message)?;
+                if is_permission_reminder(contribution) {
+                    validate_permission_reminder(snapshot, message)?;
+                } else if !is_restored_status(snapshot, contribution) {
+                    return Err(ConversationStoreError::InvalidReference(
+                        "retry may introduce only native replacement-window reminders".to_owned(),
+                    ));
+                }
             }
         }
     }
     if context.iter().any(|message| !ids.contains(message.id())) {
         return Err(ConversationStoreError::InvalidReference(
             "canonical context has no accepted contribution record".to_owned(),
-        ));
-    }
-    if snapshot.identity.retry_number != 0 && context.len() > 1 {
-        return Err(ConversationStoreError::InvalidReference(
-            "retry may stage only one native permission reminder".to_owned(),
         ));
     }
     Ok(())
@@ -127,7 +167,7 @@ fn verify_native_reminder_retry_tx(
     pending: Option<&MessageBlock>,
     preceding: &mut Option<super::snapshot::StoredRequestMetadata>,
 ) -> Result<(), ConversationStoreError> {
-    if !is_permission_reminder(contribution) {
+    if !is_permission_reminder(contribution) && !is_restored_status(snapshot, contribution) {
         return Err(ConversationStoreError::InvalidReference(
             "retry changed its frozen accepted contribution".to_owned(),
         ));
@@ -157,17 +197,17 @@ fn verify_native_reminder_retry_tx(
             "reminder refresh changed its logical context generation".to_owned(),
         ));
     }
-    if let Some(message) = pending {
-        validate_permission_reminder(snapshot, message)?;
+    if pending.is_some() {
         if previous
             .contributions
             .iter()
             .any(|entry| entry.message_id == contribution.message_id)
+            || previous.history_cut.activation >= snapshot.history_cut.activation
             || snapshot.history_cut.checkpoint_id.is_none()
             || previous.history_cut.checkpoint_id == snapshot.history_cut.checkpoint_id
         {
             return Err(ConversationStoreError::InvalidReference(
-                "new permission reminder requires a newly activated checkpoint".to_owned(),
+                "new native reminder requires a newly activated checkpoint".to_owned(),
             ));
         }
     } else if !previous.contributions.contains(contribution) {
@@ -292,11 +332,14 @@ pub fn verify_contribution_start_tx(
     validate_contribution_start(snapshot, context)?;
     if snapshot.identity.retry_number != 0 {
         verify_frozen_contributions_tx(transaction, snapshot, context)?;
-        return Ok(Vec::new());
     }
     let mut events = Vec::new();
     let mut sequence = started.sequence;
-    for contribution in &snapshot.contributions {
+    for contribution in snapshot
+        .contributions
+        .iter()
+        .filter(|entry| snapshot.request_context_ids.contains(&entry.message_id))
+    {
         for emission in &contribution.emissions {
             let event_id = contribution_emission_event_id(
                 &snapshot.request_id,
