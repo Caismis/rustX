@@ -108,9 +108,9 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
                 now,
             );
             let (accepted, _) = parent.accept_subagent_terminal(draft, event).unwrap();
-            parent
-                .adopt_pending_batch(accepted.sequence, Some(AttemptId::new("adopt")))
-                .unwrap();
+            let adopted = parent.adopt_pending_batch(accepted.sequence, None).unwrap();
+            assert_eq!(adopted.items.len(), 1);
+            assert_eq!(adopted.items[0].message_id, accepted.message_id);
             vec![user("boundary", "continue")]
         });
         assert_output(&store, path, answer.as_bytes(), true).await;

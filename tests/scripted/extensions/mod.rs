@@ -4018,7 +4018,25 @@ async fn goal350_background_terminal_publication_wakes_next_continuation() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(model.requests().len(), 2);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let terminal = MessageId::new(format!("background-{execution}-terminal"));
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .any(|m| m.canonical_id() == Some(&terminal))
+    );
+    for (index, request) in requests.iter().enumerate() {
+        let rounds = request.messages.iter().filter(|m| matches!(m.as_canonical(),
+            Some(MessageBlock::User(u)) if matches!(u.kind, InboundKind::GoalContinuation(_))
+        )).count();
+        assert_eq!(
+            rounds,
+            index + 1,
+            "a passive cancellation cannot own a turn"
+        );
+    }
     assert_eq!(
         tools
             .durable_store()
@@ -4026,9 +4044,8 @@ async fn goal350_background_terminal_publication_wakes_next_continuation() {
             .unwrap()
             .unwrap()
             .autonomous_rounds_consumed,
-        1
+        2
     );
-    assert!(model.requests()[1].messages.iter().any(|m| matches!(m.as_canonical(), Some(MessageBlock::User(u)) if matches!(u.kind, InboundKind::GoalContinuation(_)))));
     composed.runtime.shutdown().await.unwrap();
 }
 
