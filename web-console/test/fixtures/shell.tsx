@@ -196,7 +196,10 @@ window.sessionFixture = {
   async state(mode) {
     const next = structuredClone(server.snapshots.get('A')!);
     if (mode === 'idle' || mode === 'queued') next.attempt = null;
-    if (mode === 'queued') next.inbound = { pending: [{ sequence: '1', revision: '0', message: { id: 'queued-A', source: 'human', kind: 'queued_message', content: [{ type: 'text', text: 'Review the implementation' }] } }] };
+    if (mode === 'queued') {
+      const followups: NonNullable<typeof next.inbound.followups> = [{ sequence: '1', revision: '0', message: { id: 'queued-A', source: 'human', kind: 'queued_message', content: [{ type: 'text', text: 'Review the implementation' }] } }];
+      next.inbound = { pending: followups, followups, followup_total: '1' };
+    }
     await server.update('A', next);
     if (mode === 'stopping' || mode === 'uncertain') {
       server.held.add('turn/interrupt');
