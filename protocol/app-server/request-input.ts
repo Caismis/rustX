@@ -6,7 +6,7 @@ function object(value: unknown): value is Record<string, unknown> {
 function readableBlock(block: unknown): boolean {
   if (!object(block)) return false;
   switch (block.type) {
-    case 'text': case 'refusal': case 'reasoning': return object(block.text) && typeof block.text.text === 'string';
+    case 'text': case 'runtime_archive': case 'refusal': case 'reasoning': return object(block.text) && typeof block.text.text === 'string';
     case 'json': return object(block.value) && 'value' in block.value;
     case 'tool_call': return typeof block.name === 'string' && object(block.arguments) && 'value' in block.arguments;
     case 'tool_result': return Array.isArray(block.blocks) && block.blocks.every(readableBlock);

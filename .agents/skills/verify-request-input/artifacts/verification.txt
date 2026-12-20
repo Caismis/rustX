@@ -77,21 +77,24 @@ ProducerPolicy
 TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
 TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
 Model checking completed. No error has been found.
-1291 states generated, 388 distinct states found, 0 states left on queue.
+1207 states generated, 364 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 6.
 TLC rejected collect before publication (Unique) at Initial -> Collect
 TLC rejected leave collected row pending (Unique) at Initial -> Notify -> Collect
 TLC rejected consume on timeout (Unique) at Initial -> Timeout -> Notify
 TLC rejected replay a terminal fact (Unique) at Initial -> Notify -> Notify
 TLC rejected adopt after Stop (Stopped) at Initial -> Notify -> Stop -> Adopt
+TLC rejected deliver a monitored success (Unique) at Initial -> Notify
 TLC rejected wake on a notice (Policy) at Initial -> Notify
 TLC rejected steer a schedule (Policy) at Initial -> Notify
 TLC rejected lose a closing obligation (Policy) at Initial -> Notify -> Settle
 Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'ProducerPolicy.silent' does not depend on any axioms
 'ProducerPolicy.closing' does not depend on any axioms
 'ProducerPolicy.publication' does not depend on any axioms
 'ProducerPolicy.stable' does not depend on any axioms
 'ProducerPolicy.timeout' does not depend on any axioms
+Rejected lean:silent
 Rejected lean:closing
 Rejected lean:publication
 Rejected lean:stable

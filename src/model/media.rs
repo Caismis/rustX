@@ -408,7 +408,9 @@ impl MediaSnapshot {
                                 .and_then(|n| n.checked_add(128))
                                 .ok_or("upload rendering exceeds byte budget")?
                         }
-                        UserContentBlock::Text(text) => text.text.len(),
+                        UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                            text.text.len()
+                        }
                         _ => 0,
                     };
                     let Some(left) = budget.checked_sub(bytes) else {

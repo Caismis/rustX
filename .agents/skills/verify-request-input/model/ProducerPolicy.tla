@@ -3,7 +3,7 @@ EXTENDS Naturals, Sequences
 VARIABLES kind, phase, waiting, collected, notified, pending, adopted, stopAt
 vars == <<kind, phase, waiting, collected, notified, pending, adopted, stopAt>>
 Jobs == {"continue", "failure", "child", "monitorSuccess", "record"}
-Quiet == {"notice", "progress", "record", "monitorSuccess"}
+Quiet == {"notice", "progress", "record"}
 Action == {"failure", "child", "assistance"}
 Busy == {"active", "closing"}
 
@@ -25,7 +25,7 @@ Collect == /\ waiting /\ pending # <<>> /\ waiting' = FALSE
            /\ collected' = TRUE /\ pending' = <<>>
            /\ UNCHANGED <<kind, phase, notified, adopted, stopAt>>
 Notify == /\ notified' = TRUE
-          /\ pending' = IF notified THEN pending ELSE Append(pending, Route)
+          /\ pending' = IF notified THEN pending ELSE IF kind = "monitorSuccess" THEN <<>> ELSE Append(pending, Route)
           /\ UNCHANGED <<kind, phase, waiting, collected, adopted, stopAt>>
 Adopt == /\ stopAt = <<>> /\ pending # <<>> /\ phase # "closing"
          /\ IF phase = "active" THEN Head(pending) \in {"inject", "steer", "passive"}
@@ -42,7 +42,7 @@ Settle == /\ phase \in Busy /\ phase' \in {"idle", "recovered"}
           /\ UNCHANGED <<kind, waiting, collected, notified, adopted, stopAt>>
 Spec == Init /\ [][Timeout \/ Collect \/ Notify \/ Adopt \/ Stop \/ Close \/ Settle]_vars
 
-Unique == Len(pending) + adopted + (IF collected THEN 1 ELSE 0) = (IF notified THEN 1 ELSE 0)
+Unique == Len(pending) + adopted + (IF collected THEN 1 ELSE 0) = (IF notified /\ kind # "monitorSuccess" THEN 1 ELSE 0)
 Stopped == stopAt # <<>> => adopted = Head(stopAt)
 Policy == pending # <<>> =>
     /\ (kind \in Quiet => Head(pending) = "passive")

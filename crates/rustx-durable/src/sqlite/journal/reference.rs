@@ -267,7 +267,9 @@ fn validate_report_delivery(
     use rustx_types::runtime::subagent::REPORT_INLINE_BYTES;
     let success = state == rustx_types::events::types::SubagentTerminalState::Succeeded;
     let valid = match (success, report, content) {
-        (false, None, _) => true,
+        (false, None, _) => !content
+            .iter()
+            .any(|block| matches!(block, UserContentBlock::RuntimeArchive(_))),
         (true, Some(report), [UserContentBlock::Text(block), tail @ ..]) => {
             let guidance = crate::subagent_facts::archive_guidance(report);
             if tail != guidance.as_slice() {

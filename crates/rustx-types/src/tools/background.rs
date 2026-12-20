@@ -22,20 +22,34 @@ pub enum JobIntent {
 }
 
 impl JobIntent {
+    /// Silent receipts use a non-waking representation and are consumed in the
+    /// terminal transaction, before any reader can observe a pending message.
     #[must_use]
-    pub fn trigger(self, state: BackgroundLifecycle) -> crate::message::types::ProducerTrigger {
+    pub fn receipt_kind(self, state: BackgroundLifecycle) -> crate::message::types::InboundKind {
+        use crate::message::types::{InboundKind, ProducerTrigger};
+        self.trigger(state)
+            .map_or(InboundKind::Inject, ProducerTrigger::inbound_kind)
+    }
+
+    /// None keeps the terminal receipt available only through explicit Job reads.
+    #[must_use]
+    pub fn trigger(
+        self,
+        state: BackgroundLifecycle,
+    ) -> Option<crate::message::types::ProducerTrigger> {
         use crate::message::types::ProducerTrigger;
         match (self, state) {
-            (Self::RecordOnly, _) => ProducerTrigger::Information,
-            (Self::Continue, BackgroundLifecycle::Succeeded) => ProducerTrigger::Continuation,
+            (Self::FailureOnly, BackgroundLifecycle::Succeeded) => None,
+            (Self::RecordOnly, _) => Some(ProducerTrigger::Information),
+            (Self::Continue, BackgroundLifecycle::Succeeded) => Some(ProducerTrigger::Continuation),
             (
                 _,
                 BackgroundLifecycle::Failed
                 | BackgroundLifecycle::Denied
                 | BackgroundLifecycle::TimedOut
                 | BackgroundLifecycle::OutcomeUnknown,
-            ) => ProducerTrigger::Actionable,
-            _ => ProducerTrigger::Information,
+            ) => Some(ProducerTrigger::Actionable),
+            _ => Some(ProducerTrigger::Information),
         }
     }
 }

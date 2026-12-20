@@ -1957,7 +1957,8 @@ fn translate_message<'a>(
                 #[cfg(feature = "issue-387-profile")]
                 crate::model::adapter::profile::block();
                 match block {
-                    crate::message::types::UserContentBlock::Text(text) => {
+                    crate::message::types::UserContentBlock::Text(text)
+                    | crate::message::types::UserContentBlock::RuntimeArchive(text) => {
                         content.push(WirePart::Text {
                             text: Cow::Borrowed(&text.text),
                         });

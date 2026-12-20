@@ -751,6 +751,8 @@ pub enum UserContentBlock {
     UploadedFile(crate::message::content::UploadedFileRef),
     /// Plain text.
     Text(TextBlock),
+    /// Runtime-authored access instructions for the preceding child report.
+    RuntimeArchive(TextBlock),
     /// A Tool-generated managed image notification, never a human upload.
     Image(ImageReference),
     /// A Tool-generated managed file notification, never a human upload.

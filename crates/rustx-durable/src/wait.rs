@@ -58,11 +58,17 @@ pub enum ObservationClaim {
     HumanInput(u64),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PendingAgentReport {
+    Inline(String),
+    Archived { runtime_archive: String },
+}
+
 pub trait NativeWaitStore {
     fn pending_agent_report(
         &self,
         activation: &SubagentId,
-    ) -> Result<Option<String>, ConversationStoreError>;
+    ) -> Result<Option<PendingAgentReport>, ConversationStoreError>;
     fn published_job(
         &self,
         job: rustx_types::runtime::identity::JobId,

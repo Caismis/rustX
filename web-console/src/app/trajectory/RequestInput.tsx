@@ -153,6 +153,7 @@ function Block({ block }: { block: TraceContentBlock }) {
   const tx = useTranslation();
   switch (block.type) {
     case 'reasoning': return <><small>{tx('trajectory:usage.reasoning')}</small>{!block.text_absent && <Value value={block.text.text} />}</>;
+    case 'runtime_archive': return <><small>{tx('agent:message.runtime-archive')}</small><Value value={block.text.text} /></>;
     case 'text': case 'refusal': return <Value value={block.text.text} />;
     case 'json': return <Value value={block.value.value} />;
     case 'tool_call': return <><strong>{block.name}</strong><Value value={block.arguments.value} /><Disclosure label={tx('trajectory:input.details')}><Value value={{ call_id: block.call_id, tool_id: block.tool_id }} /></Disclosure></>;

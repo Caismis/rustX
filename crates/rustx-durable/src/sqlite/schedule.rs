@@ -343,7 +343,7 @@ impl SqliteConversationStore {
         let receipt;
         let result = match &claim.payload {
             SchedulePayload::Prompt { prompt } => {
-                let inbound = super::inbox::accept_scheduled_inbound_tx(
+                let inbound = super::inbox::insert_inbound_tx(
                     self,
                     tx,
                     InboundDraft {

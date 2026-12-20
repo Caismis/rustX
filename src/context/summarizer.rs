@@ -214,7 +214,8 @@ pub(super) fn write_summary_message(
             let mut first = true;
             for block in content {
                 if first {
-                    if matches!(block, UserContentBlock::Text(text) if text.text.is_empty()) {
+                    if matches!(block, UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) if text.text.is_empty())
+                    {
                         continue;
                     }
                     start(out)?;
@@ -225,7 +226,9 @@ pub(super) fn write_summary_message(
                     writeln!(out)?;
                 }
                 match block {
-                    UserContentBlock::Text(text) => out.write_all(text.text.as_bytes())?,
+                    UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                        out.write_all(text.text.as_bytes())?;
+                    }
                     UserContentBlock::UploadedFile(file) => {
                         write!(out, "[uploaded file {} · {}]", file.name, file.batch_id)?;
                     }

@@ -81,6 +81,8 @@ diagnostic. Reattaching an observation never launches another process.
 `job_list({})` gives one finite snapshot. Bash records `job_intent` at handoff.
 The default `continue` resumes work on success. Use `failure_only` to wake the
 owner only for failures, denials, execution timeouts or unknown outcomes.
+A successful `failure_only` Job is available through `job_output` but sends
+no notice to the owner or supervisor, even on later requests.
 `record_only` and confirmed cancellations stay passive. A terminal `job_output`
 or `job_kill` result consumes the caller's pending notice. A wait timeout
 leaves it available. Root receives a passive summary for a supervised Job.
@@ -224,7 +226,7 @@ The parent receives it through the collecting wait or the ordinary inbox.
 The Event Journal records ownership and execution facts.
 
 For a final report over 64 KiB, the message contains a UTF-8 prefix followed
-by archive guidance with the original byte count and SHA-256. When the
+by a separate runtime-authored `runtime_archive` block with the original byte count and SHA-256. When the
 Execution Client confirms publication, the guidance includes the file path
 and the parent's available `read` route. It also identifies publication failures.
 The complete report remains in the child's history.

@@ -128,16 +128,15 @@ fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
     }
 }
 
-async fn dispatch_big_background_bash(
+async fn dispatch_background_bash(
     fixture: &IssueFixture,
+    arguments: serde_json::Value,
 ) -> (rustx::runtime::identity::ToolExecutionId, String) {
     let call = ToolCall {
         id: ToolCallId::new("call-big"),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".to_owned(),
-        arguments: serde_json::json!({
-            "command": BIG_OUTPUT_COMMAND,
-        }),
+        arguments,
         arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
@@ -192,6 +191,81 @@ async fn dispatch_big_background_bash(
     (execution_id, advertised)
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn successful_failure_only_job_stays_out_of_an_unrelated_request() {
+    use rustx::model::{event::ModelEvent, finish::ModelFinishReason};
+    use support::fake::{FakeStep, fake_model};
+    let fixture = fixture();
+    let supervisor =
+        rustx::runtime::inbound::ConversationInboundMailbox::new(ConversationId::generate());
+    fixture
+        .runtime
+        .background()
+        .bind_supervisor(supervisor.clone(), "/root/worker".to_owned());
+    let (execution, path) = dispatch_background_bash(
+        &fixture,
+        serde_json::json!({"command":"echo quiet-job-output", "job_intent":"failure_only"}),
+    )
+    .await;
+    let model = fake_model(vec![vec![
+        FakeStep::Emit(ModelEvent::Started),
+        FakeStep::Emit(ModelEvent::TextDelta {
+            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            text: "unrelated reply".into(),
+        }),
+        FakeStep::Emit(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::Stop,
+            usage: None,
+        }),
+    ]]);
+    let mut request = support::request(&model);
+    request.conversation_id = fixture.runtime.conversation_id().clone();
+    let capability = common::capability_lease(fixture.registry.clone(), &fixture.runtime).await;
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let result = AgentExecution::new(
+        request,
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        support::context_runtime(&model),
+        &fixture.runtime,
+        support::full_access_lifecycle(),
+    )
+    .unwrap()
+    .run()
+    .await;
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "{:?}",
+        result.outcome
+    );
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let terminal = MessageId::new(format!("background-{execution}-terminal"));
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .all(|message| message.canonical_id() != Some(&terminal))
+    );
+    assert!(!fixture.runtime.mailbox().has_pending().unwrap());
+    assert!(!supervisor.has_pending().unwrap());
+    let store = fixture.runtime.durable_store();
+    let output = store
+        .published_job(
+            rustx::runtime::identity::JobId::FIRST,
+            &AgentId::new("agent-issue86-bg"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.output, "quiet-job-output\n");
+    assert_eq!(
+        output.full_output_path.as_deref(),
+        Some(std::path::Path::new(&path))
+    );
+}
+
 fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
     let batch = fixture
         .runtime
@@ -207,7 +281,8 @@ fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
     let fixture = fixture();
-    let (execution_id, advertised) = dispatch_big_background_bash(&fixture).await;
+    let (execution_id, advertised) =
+        dispatch_background_bash(&fixture, serde_json::json!({"command":BIG_OUTPUT_COMMAND})).await;
 
     let snapshot = fixture
         .runtime
@@ -315,7 +390,8 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         .durable_store()
         .initialize(&[support::user("msg-user-continue", "continue")])
         .unwrap();
-    let (execution_id, _) = dispatch_big_background_bash(&fixture).await;
+    let (execution_id, _) =
+        dispatch_background_bash(&fixture, serde_json::json!({"command":BIG_OUTPUT_COMMAND})).await;
     let snapshot = fixture
         .runtime
         .background()

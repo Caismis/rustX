@@ -2781,7 +2781,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "0496c7b13033a48a4fdd06f0d5f87ce58565f0166664e2199f9b3f5488d4b6c3"
+      "local_sha256": "8e31a7523c7c29afccbebd9fe0b53dce945b4dd3f2d64a284c0c6652174eed99"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -3158,7 +3158,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "f7135520e859d56e10f1b19f15c68aeeac179f40ef454b96b30eb80900a65c67"
+      "local_sha256": "4b13315762d807ebee509f0076a8f8a35b5775145438f921921214691d2b74d1"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

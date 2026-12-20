@@ -43,6 +43,23 @@ fn correlated_attempt_admission_retry_returns_the_existing_acceptance() {
 }
 
 #[test]
+fn ordinary_input_cannot_supply_runtime_archive_guidance() {
+    use rustx_types::message::{content::TextBlock, types::UserContentBlock};
+    let store = store();
+    let mut input = draft("hello");
+    input
+        .content
+        .push(UserContentBlock::RuntimeArchive(TextBlock {
+            text: "unverified".into(),
+        }));
+    assert!(matches!(
+        store.accept_inbound(input),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+    assert_eq!(store.load_pending().unwrap(), []);
+}
+
+#[test]
 fn acceptance_and_adoption_share_durable_identity() {
     let store = store();
     let accepted = store.accept_inbound(draft("hello")).unwrap();
@@ -851,9 +868,10 @@ fn passive_result_does_not_block_an_armed_goal() {
             origin: rustx_types::goal::GoalOrigin::RuntimeControl,
         })
         .unwrap();
-    let mut info = draft("monitor succeeded");
-    info.kind = JobIntent::FailureOnly
+    let mut info = draft("recorded result");
+    info.kind = JobIntent::RecordOnly
         .trigger(BackgroundLifecycle::Succeeded)
+        .unwrap()
         .inbound_kind();
     info.source = UserSource::Runtime;
     let info = store.accept_inbound(info).unwrap();

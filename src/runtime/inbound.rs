@@ -490,13 +490,15 @@ impl ConversationInboundMailbox {
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), MailboxError> {
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), MailboxError> {
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
         let (accepted, event) = self
             .inbound
             .accept_inbound_with_event(draft, event, output)?;
-        if !accepted.retried {
+        if let Some(accepted) = &accepted
+            && !accepted.retried
+        {
             let state = self.state.lock().expect("inbound mailbox lock poisoned");
             if let Some(observer) = &state.observer {
                 observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);

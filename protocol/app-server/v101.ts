@@ -5090,6 +5090,13 @@ export type UserContentBlock =
     }
   | {
       /**
+       * The text content.
+       */
+      text: string;
+      type: 'runtime_archive';
+    }
+  | {
+      /**
        * Identifies a durable artifact produced or referenced by the runtime.
        *
        * An artifact is identified by an opaque runtime-owned id, never by a
@@ -8972,6 +8979,10 @@ export type TraceMessageRole = 'user' | 'assistant' | 'tool';
  * via the `definition` "TraceContentBlock".
  */
 export type TraceContentBlock =
+  | {
+      text: TraceText;
+      type: 'runtime_archive';
+    }
   | {
       text: TraceText;
       type: 'text';

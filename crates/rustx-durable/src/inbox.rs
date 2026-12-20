@@ -657,7 +657,7 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         agent: &rustx_types::runtime::identity::AgentId,
     ) -> Result<Option<rustx_types::tools::background::JobOutput>, ConversationStoreError>;
 
-    /// Atomically accepts one inbound item and its dependent background fact.
+    /// Commits a background fact and returns its inbound item unless the Job is silent.
     ///
     /// This transition owns exactly the detached background terminal domain
     /// (Issue #192): a [`RuntimeEvent::SubagentTerminalPublished`]
@@ -669,7 +669,7 @@ pub trait ConversationInboundCapability: Send + Sync + 'static {
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError>;
 
     /// Commits the correlated terminal report and its ownership-validated fact atomically.
     fn accept_subagent_terminal(
@@ -799,7 +799,7 @@ impl<T: ConversationStore + ?Sized> ConversationInboundCapability for T {
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError> {
         InboxStore::accept_inbound_with_event(self, draft, event, output)
     }
 
@@ -1007,7 +1007,7 @@ impl ConversationInboundCapability for StoreInboundCapability {
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError> {
         self.store.accept_inbound_with_event(draft, event, output)
     }
 
@@ -1207,7 +1207,8 @@ pub trait InboxStore: Send + Sync + 'static {
     /// that grants it durable publication ownership. This specialized
     /// transition is used by detached background terminal settlement; the
     /// Event Journal fact references the accepted `MessageId` and is committed
-    /// in the same transaction as the Pending Inbound row. It owns no other
+    /// in the same transaction as the inbound row. Silent successes retain the
+    /// correlated receipt without a pending delivery. It owns no other
     /// domain (Issue #192): a `SubagentTerminalPublished` payload is
     /// rejected, because every normal subagent terminal fact commits
     /// through [`InboxStore::accept_subagent_terminal`] — the one
@@ -1217,7 +1218,7 @@ pub trait InboxStore: Send + Sync + 'static {
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError>;
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError>;
     /// Commits the correlated terminal report and its ownership-validated fact atomically.
     fn accept_subagent_terminal(
         &self,

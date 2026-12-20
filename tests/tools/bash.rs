@@ -811,12 +811,9 @@ async fn bash_immediate_job_ignores_timeout_and_survives_attempt_cancellation() 
     .unwrap()
     .unwrap();
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
-    let pending = fixture.store.load_pending().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(
-        pending[0].message.kind,
-        rustx::message::types::InboundKind::Inject
-    );
+    assert_eq!(fixture.store.load_pending().unwrap(), []);
+    let output = registry.job_output(terminal.job_id, None).await.unwrap();
+    assert_eq!(output.output, "started\nfinished\n");
     assert!(
         fixture
             .store

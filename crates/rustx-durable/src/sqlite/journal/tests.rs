@@ -239,13 +239,13 @@ fn background_terminal_publication_is_idempotent_and_terminal_unique() {
     let (accepted, persisted) = store
         .accept_inbound_with_event(draft_for_store(), event.clone(), None)
         .unwrap();
-    assert!(!accepted.retried);
+    assert!(!accepted.unwrap().retried);
     assert_eq!(persisted.sequence, 1);
 
     let (retried, persisted_retry) = store
         .accept_inbound_with_event(draft_for_store(), event, None)
         .unwrap();
-    assert!(retried.retried);
+    assert!(retried.unwrap().retried);
     assert_eq!(persisted_retry.sequence, persisted.sequence);
 
     let second_message_id = MessageId::new("background-notification-2");

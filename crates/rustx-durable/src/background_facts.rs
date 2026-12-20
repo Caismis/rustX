@@ -37,9 +37,7 @@ pub fn recovery_terminal_publication(
             ),
         })],
         source: UserSource::Runtime,
-        kind: intent
-            .trigger(BackgroundLifecycle::OutcomeUnknown)
-            .inbound_kind(),
+        kind: intent.receipt_kind(BackgroundLifecycle::OutcomeUnknown),
         timestamp: Some(timestamp),
     };
     let event = background_publication_event(

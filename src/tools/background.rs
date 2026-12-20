@@ -2325,12 +2325,12 @@ impl ConversationBackgroundRegistry {
             .mailbox
             .accept_draft_with_event(draft, event, output)
         {
-            Ok((_, committed)) => {
+            Ok((notice, committed)) => {
                 #[cfg(test)]
                 if let Some(hook) = state.publication_hook.take() {
                     hook.enter();
                 }
-                committed_sequence = Some(committed);
+                committed_sequence = Some((committed, notice.is_some()));
                 state.record_terminal_order(index);
                 let record = &mut state.records[index];
                 record.lifecycle = candidate.settled;
@@ -2347,9 +2347,11 @@ impl ConversationBackgroundRegistry {
             }
         }
         let mut supervisor_error = None;
-        if let Some(committed) = committed_sequence {
+        if let Some((committed, notify)) = committed_sequence {
             // A supervisor can collect the terminal result as soon as this lock opens.
-            supervisor_error = self.notify_supervisor(&state, &state.records[index]).err();
+            if notify {
+                supervisor_error = self.notify_supervisor(&state, &state.records[index]).err();
+            }
             state.activity_records.remove(&index);
             state.records[index].observation_layout = Arc::default();
             state.observation_generation = state.observation_generation.saturating_add(1);
@@ -2944,7 +2946,7 @@ fn terminal_inbound_message(
         id: MessageId::new(format!("background-{}-terminal", execution_id.as_str())),
         content,
         source: UserSource::Runtime,
-        kind: intent.trigger(state).inbound_kind(),
+        kind: intent.receipt_kind(state),
         timestamp: Some(timestamp),
     }
 }

@@ -1,12 +1,13 @@
 namespace ProducerPolicy
 
 inductive Intent where
-  | passive | continuation | action | scheduled | workflow
+  | monitorSuccess | passive | continuation | action | scheduled | workflow
 
 inductive Lane where
-  | passive | inject | steer | followup | external
+  | silent | passive | inject | steer | followup | external
 
 def route (busy : Bool) : Intent → Lane
+  | .monitorSuccess => .silent
   | .passive => .passive
   | .workflow => .external
   | .scheduled => .followup
@@ -16,6 +17,8 @@ def route (busy : Bool) : Intent → Lane
 def settle : Lane → Lane
   | .inject | .steer => .followup
   | lane => lane
+
+theorem silent (busy : Bool) : route busy .monitorSuccess = .silent := by rfl
 
 theorem closing (intent : Intent) : settle (route true intent) = route false intent := by
   cases intent <;> rfl
@@ -52,6 +55,7 @@ theorem timeout (row : Row) (events : List Event) :
     (Event.timeout :: events).foldl step row = events.foldl step row := by
   cases row <;> rfl
 
+#print axioms silent
 #print axioms closing
 #print axioms publication
 #print axioms stable

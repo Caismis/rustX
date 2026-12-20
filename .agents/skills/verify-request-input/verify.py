@@ -81,6 +81,7 @@ def tlc_checks(directory, name):
             ("consume on timeout", r"IF notified THEN pending", r"IF notified \/ (kind \in Jobs /\ ~waiting) THEN pending", "Unique"),
             ("replay a terminal fact", "IF notified THEN pending", "IF FALSE THEN pending", "Unique"),
             ("adopt after Stop", r"stopAt = <<>> /\ pending", r"TRUE /\ pending", "Stopped"),
+            ("deliver a monitored success", 'IF kind = "monitorSuccess" THEN <<>>', 'IF FALSE THEN <<>>', "Unique"),
             ("wake on a notice", 'THEN "passive"', 'THEN "followup"', "Policy"),
             ("steer a schedule", 'kind = "schedule" \\/ phase', 'phase', "Policy"),
             ("lose a closing obligation", 'THEN <<"followup">>', 'THEN pending', "Policy"),
@@ -107,6 +108,7 @@ def lean_checks(directory, name):
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
     if name == "ProducerPolicy":
+        check_lean(directory, name, changed(source, ".monitorSuccess => .silent", ".monitorSuccess => .passive"), "silent")
         check_lean(directory, name, changed(source, ".inject | .steer", ".steer"), "closing")
         check_lean(directory, name, changed(source, ".pending, .collect", "_, .collect"), "publication")
         check_lean(directory, name, changed(source, ".absent, .notify", "_, .notify"), "stable")

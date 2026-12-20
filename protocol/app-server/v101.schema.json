@@ -3121,6 +3121,23 @@
             },
             "type": {
               "type": "string",
+              "const": "runtime_archive"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/TraceText"
+            },
+            "type": {
+              "type": "string",
               "const": "text"
             }
           },
@@ -18638,6 +18655,25 @@
             "type": {
               "type": "string",
               "const": "text"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "Runtime-authored access instructions for the preceding child report.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "description": "The text content.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "runtime_archive"
             }
           },
           "additionalProperties": false,

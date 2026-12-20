@@ -103,7 +103,9 @@ If the wait expires, the same running process becomes a Job.
 `run_in_background: true` requests immediate handoff and ignores the wait.
 Background Bash has no default deadline. Set `job_intent` to `continue`
 (the default), `failure_only` or `record_only`. The choice applies to either
-kind of handoff. A terminal read or stop collects the pending notice once.
+kind of handoff. A successful `failure_only` Job remains available for explicit reads
+without adding any message to the conversation. A terminal read or stop collects
+a pending notice once.
 
 Both results contain `status`, `output`, `truncated`, `wall_time_seconds`, and
 optional `full_output_path`, `full_output_error`, and `signal`. The script
@@ -201,11 +203,13 @@ Activation cannot change that target. Without an ID it waits for new inbox
 input or completion. Both waits default to 30 seconds. Positive timeouts affect
 only the waiter. A completed wait collects the pending `report` once. If the
 encoded result would exceed the model limit, the summary says that the full
-report remains in the inbox for the next request.
+report remains in the inbox for the next request. Archived results expose
+runtime-authored access instructions in `runtime_archive`. The child preview
+stays in the inbox.
 
 | `reason` | Details |
 | --- | --- |
-| `agent_completed` | `agent_id`, `activation_id`, terminal `status` (`completed`, `cancelled`, `timed_out`, `limit_exceeded`, or `failed`), optional `summary`, `report` and `result_path` |
+| `agent_completed` | `agent_id`, `activation_id`, terminal `status` (`completed`, `cancelled`, `timed_out`, `limit_exceeded`, or `failed`), optional `summary`, `report` and `runtime_archive` |
 | `message` | Short summary and available `agent_id` and `message_id` |
 | `user_input` or `timed_out` | Targeted waits include `agent_id`, `activation_id`, and observed `state`. User input can end either wait early |
 | `no_activation` | The specified `agent_id` has no waitable Activation |

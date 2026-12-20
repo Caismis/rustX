@@ -1051,6 +1051,9 @@ After Stop, direct human input resumes automatic admission.
 For native producers, `snapshot.inbound.pending[].delivery` keeps the original
 `trigger` and the producer’s `correlation` when supplied. The receiving Session
 owns the queue. `message.source` identifies the sender independently of timing.
+For archived child reports, the first text block is the child’s exact preview.
+The following `runtime_archive` block carries runtime-authored access instructions.
+Both blocks share one delivery and one claim.
 
 | Trigger | During an attempt | While idle |
 | --- | --- | --- |

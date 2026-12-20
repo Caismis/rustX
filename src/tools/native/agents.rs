@@ -1,6 +1,7 @@
 use super::input::{decode, default_observation_timeout, positive_timeout};
 use super::registration::{NativeToolRegistration, input_schema};
 use super::support::{cancelled_result, failed_result, success_json};
+use crate::durable::wait::PendingAgentReport;
 use crate::runtime::identity::{AgentId, SubagentId};
 use crate::runtime::subagent::{
     AgentControlError, AgentState, AgentWaitEvent, AgentWaitResult, SubagentRegistry,
@@ -173,6 +174,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
                     "activation_id": {"type": "string"},
                     "summary": {"type": "string"},
                     "report": {"type": "string"},
+                    "runtime_archive": {"type": "string"},
                     "state": {"type": "string"},
                     "status": {"type": "string"}
                 },
@@ -399,7 +401,7 @@ fn confirmed_result(registry: &SubagentRegistry, snapshot: &SubagentSnapshot) ->
 pub(crate) fn wait_outcome(
     registry: &SubagentRegistry,
     event: Result<AgentWaitEvent, AgentControlError>,
-    report: Option<(SubagentId, String)>,
+    report: Option<(SubagentId, PendingAgentReport)>,
 ) -> (ToolExecutionResult, Option<SubagentId>) {
     let event = match event {
         Ok(event) => event,
@@ -437,7 +439,10 @@ pub(crate) fn wait_outcome(
         AgentWaitEvent::UserInput(target) => early_wait_result(registry, "user_input", target),
         AgentWaitEvent::TimedOut(target) => early_wait_result(registry, "timed_out", target),
     };
-    if let Some((activation, report)) = report {
+    if let Some((_, PendingAgentReport::Archived { runtime_archive })) = report {
+        value["runtime_archive"] = runtime_archive.into();
+        value["summary"] = "The child-authored preview remains in the inbox.".into();
+    } else if let Some((activation, PendingAgentReport::Inline(report))) = report {
         value["report"] = report.into();
         if value.to_string().len() <= crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES {
             return (success_json(value), Some(activation));

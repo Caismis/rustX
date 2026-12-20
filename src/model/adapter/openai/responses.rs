@@ -1818,7 +1818,8 @@ fn translate_user_input<'a>(
     let mut content = Vec::with_capacity(user.len());
     for block in user {
         match block {
-            crate::message::types::UserContentBlock::Text(text) => {
+            crate::message::types::UserContentBlock::Text(text)
+            | crate::message::types::UserContentBlock::RuntimeArchive(text) => {
                 content.push(WirePart::Text {
                     r#type: "input_text",
                     text: Cow::Borrowed(&text.text),

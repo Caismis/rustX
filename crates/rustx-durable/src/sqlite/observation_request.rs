@@ -703,7 +703,8 @@ fn native_block_kind(
     header.display.as_ref().and_then(|message| match message {
         rustx_types::message::types::MessageBlock::User(message) => {
             message.content.get(native_index).map(|block| match block {
-                rustx_types::message::types::UserContentBlock::Text(_) => "text",
+                rustx_types::message::types::UserContentBlock::Text(_)
+                | rustx_types::message::types::UserContentBlock::RuntimeArchive(_) => "text",
                 rustx_types::message::types::UserContentBlock::Image(_) => "image",
                 rustx_types::message::types::UserContentBlock::File(_) => "file",
                 rustx_types::message::types::UserContentBlock::UploadedFile(_) => "upload",

@@ -4,7 +4,7 @@ use crate::{
     records::tasks,
     wait::{
         AuditReceipt, NativeWaitStore, Observation, ObservationClaim, ObservationClaims,
-        ObservationWait, QuestionnaireReceipt, WaitOwner,
+        ObservationWait, PendingAgentReport, QuestionnaireReceipt, WaitOwner,
     },
 };
 use chrono::{TimeDelta, Utc};
@@ -75,21 +75,20 @@ impl NativeWaitStore for SqliteConversationStore {
     fn pending_agent_report(
         &self,
         activation: &rustx_types::runtime::identity::SubagentId,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<PendingAgentReport>, Error> {
+        use rustx_types::message::types::UserContentBlock::{RuntimeArchive, Text};
         let id = crate::subagent_facts::terminal_message_id(activation);
         self.read_transaction(|tx| {
             let Some(message) = super::inbox::pending_message(tx, id.as_str())? else {
                 return Ok(None);
             };
-            let blocks = message
-                .content
-                .into_iter()
-                .map(|block| match block {
-                    rustx_types::message::types::UserContentBlock::Text(text) => Ok(text.text),
-                    _ => Err(mismatch()),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Some(blocks.join("\n")))
+            match message.content.as_slice() {
+                [Text(text)] => Ok(Some(PendingAgentReport::Inline(text.text.clone()))),
+                [Text(_), RuntimeArchive(guidance)] => Ok(Some(PendingAgentReport::Archived {
+                    runtime_archive: guidance.text.clone(),
+                })),
+                _ => Err(mismatch()),
+            }
         })
     }
 
@@ -453,8 +452,8 @@ mod tests {
         let racing = owner(2);
         let accepted = publish();
         assert_eq!(
-            store.pending_agent_report(&activation).unwrap().as_deref(),
-            Some("report")
+            store.pending_agent_report(&activation).unwrap(),
+            Some(PendingAgentReport::Inline("report".into()))
         );
         let claim = || Some(ObservationClaim::Agent(activation.clone()));
         let result = success_result("report");

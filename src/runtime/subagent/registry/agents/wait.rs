@@ -2,6 +2,7 @@ use super::{
     AgentControlError, AgentId, AgentState, CapturedAgentActivation, PoisonError, SubagentId,
     SubagentRegistry, SubagentSnapshot,
 };
+use crate::durable::wait::PendingAgentReport;
 use crate::durable::wait::{Observation, ObservationClaim, ObservationClaims};
 use crate::message::types::{InboundKind, UserContentBlock, UserSource};
 use crate::runtime::cancellation::ExecutionCancellation;
@@ -25,7 +26,7 @@ pub(crate) enum AgentWaitEvent {
 type ProjectWait = fn(
     &SubagentRegistry,
     Result<AgentWaitEvent, AgentControlError>,
-    Option<(SubagentId, String)>,
+    Option<(SubagentId, PendingAgentReport)>,
 ) -> (ToolExecutionResult, Option<SubagentId>);
 
 impl SubagentRegistry {

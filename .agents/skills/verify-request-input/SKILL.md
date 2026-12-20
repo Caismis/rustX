@@ -15,9 +15,9 @@ The runner disables wake conversion to reproduce `BeginClosing → Accept → Se
 
 ## Producer policy and wait ownership
 
-[ProducerPolicy.tla](model/ProducerPolicy.tla) follows one stable result or occurrence ID. Notify persists the pending row once. An owning wait and mailbox adoption then compete to consume it, as in `sqlite/inbox.rs` and `sqlite/jobs.rs` under `crates/rustx-durable/src`. Timeout ends the wait without consuming the row. Stop freezes the adoption count even if publication or recovery follows. The model checks the lane at notification and after settlement or recovery. Passive means no independent start. External means the dedicated Workflow executor retains ownership.
+[ProducerPolicy.tla](model/ProducerPolicy.tla) follows one stable result or occurrence ID. Notify produces one pending row except for successful failure-only Jobs, which retain a terminal receipt without model input. An owning wait and mailbox adoption then compete to consume it, as in `sqlite/inbox.rs` and `sqlite/jobs.rs` under `crates/rustx-durable/src`. Timeout ends the wait without consuming the row. Stop freezes the adoption count even if publication or recovery follows. The model checks the lane at notification and after settlement or recovery. Passive means no independent start. External means the dedicated Workflow executor retains ownership.
 
-[ProducerPolicy.lean](model/ProducerPolicy.lean) proves that settlement agrees with idle routing for each intent, collection requires publication, any finite sequence of callbacks and waits preserves the first terminal owner, and timeout leaves the row unchanged. These models assume atomic claims and an unchanged producer identity across retries. Mailbox checks FIFO admission and Stop separately. The checks do not establish that a callback eventually runs.
+[ProducerPolicy.lean](model/ProducerPolicy.lean) proves that monitored success stays silent, settlement agrees with idle routing for each intent, collection requires publication, any finite sequence of callbacks and waits preserves the first terminal owner, and timeout leaves the row unchanged. These models assume atomic claims and an unchanged producer identity across retries. Mailbox checks FIFO admission and Stop separately. The checks do not establish that a callback eventually runs.
 
 ## Tool ownership at a primary start
 

@@ -42,6 +42,7 @@ pub(in crate::sqlite) fn shape(message: &MessageBlock, index: usize) -> Option<B
             let block = message.content.get(index)?;
             let (kind, fields): (_, &[_]) = match block {
                 User::Text(_) => ("text", &["text"]),
+                User::RuntimeArchive(_) => ("runtime_archive", &["text"]),
                 User::Image(_) => ("image", &[]),
                 User::File(_) => ("file", &[]),
                 User::UploadedFile(_) => ("uploaded_file", &[]),

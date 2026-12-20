@@ -11,7 +11,7 @@ export function queuedHumanInput(item: Pending): boolean {
   return item.message.source === "human" && item.message.kind === "queued_message";
 }
 export function pendingText(item: Pending): string {
-  const preview=item.message.content.map(block => block.type === "text" ? block.text : "[attachment]").join("");
+  const preview=item.message.content.map(block => block.type === "text" ? block.text : block.type === "runtime_archive" ? "[runtime archive instructions]" : "[attachment]").join("");
   return item.deferred ? `${preview} [content deferred · /observation inbound.pending]` : preview;
 }
 /** Observations are captured on opening; stale CAS is a visible terminal result. */

@@ -346,14 +346,14 @@ impl InboxStore for SqliteConversationStore {
         draft: InboundDraft,
         mut event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
         let owner = self.clone();
         let (accepted, event, appended) = self.write_batch(move |transaction| {
             let RuntimeEvent::BackgroundTerminalPublished {
                 execution_id,
                 message_id: event_message_id,
-                ..
+                state,
             } = &event.event
             else {
                 return Err(ConversationStoreError::InvalidReference(
@@ -365,6 +365,10 @@ impl InboxStore for SqliteConversationStore {
             if event.event_id.as_str().is_empty() {
                 event.event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
             }
+            let silent = *state == rustx_types::events::types::BackgroundTerminalState::Succeeded
+                && draft.kind == InboundKind::Inject
+                && super::jobs::silent_success(transaction, execution_id)?;
+            let silent_correlation = silent.then(|| format!("background-terminal:{execution_id}"));
             let mut accepted = accept_inbound_tx(&owner, transaction, draft)?;
             if *event_message_id != accepted.message_id {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -385,7 +389,7 @@ impl InboxStore for SqliteConversationStore {
                             .to_owned(),
                     ));
                 }
-                return Ok((accepted, existing, false));
+                return Ok(((!silent).then_some(accepted), existing, false));
             }
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&owner.fail_accept_remaining) {
@@ -396,21 +400,10 @@ impl InboxStore for SqliteConversationStore {
                 return Err(storage("fault injected: accept/event journal commit"));
             }
             if let Some(output) = output {
-                if super::jobs::execution_of(transaction, output.job.id)?.as_ref()
-                    != Some(execution_id)
-                    || output.timed_out
-                {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "terminal Job snapshot differs from its publication".into(),
-                    ));
-                }
-                crate::records::tasks::create_task(
+                super::jobs::publish_output(
                     transaction,
                     &owner.conversation_id,
-                    "job_output",
-                    execution_id.as_str(),
-                    crate::records::tasks::TERMINAL,
-                    None,
+                    execution_id,
                     &output,
                 )?;
             }
@@ -421,13 +414,25 @@ impl InboxStore for SqliteConversationStore {
                 &owner.conversation_id,
                 event,
             )?;
+            if let Some(correlation) = silent_correlation {
+                // Keep the terminal fact's retry identity without exposing a pending delivery.
+                if !consume_pending(transaction, &correlation)? {
+                    return Err(storage("missing silent Job receipt"));
+                }
+                if let Some(native) = &mut persisted.event.observation
+                    && let Some(batch) = native.make_mut::<NativeObservationBatch>()
+                {
+                    batch.read_cut = super::observation::cut(transaction, &owner.conversation_id)?;
+                }
+                return Ok((None, persisted.event, true));
+            }
             refresh_pending_receipt(transaction, &owner.conversation_id, &mut accepted)?;
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
                 batch.pending.clone_from(&accepted.pending_observation);
             }
-            Ok((accepted, persisted.event, true))
+            Ok((Some(accepted), persisted.event, true))
         })?;
         if appended {
             process_death::reach_event("after:event", &event.event);
@@ -452,7 +457,7 @@ impl InboxStore for SqliteConversationStore {
                 RuntimeEvent::SubagentTerminalPublished { message_id, .. } => message_id.clone(),
                 _ => unreachable!("the payload was validated above"),
             };
-            let mut accepted = accept_inbound_tx(&store, transaction, draft)?;
+            let mut accepted = insert_inbound_tx(&store, transaction, draft)?;
             if event_message_id != accepted.message_id {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "subagent terminal fact references {}, accepted inbound is {}",
@@ -705,6 +710,15 @@ pub fn accept_inbound_tx(
     draft: InboundDraft,
 ) -> Result<AcceptedInbound, ConversationStoreError> {
     if draft
+        .content
+        .iter()
+        .any(|block| matches!(block, UserContentBlock::RuntimeArchive(_)))
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "archive guidance requires a verified child report".into(),
+        ));
+    }
+    if draft
         .correlation
         .as_deref()
         .is_some_and(|key| key.starts_with("scheduler:"))
@@ -722,11 +736,11 @@ pub fn accept_inbound_tx(
     {
         store.finish_submission(transaction, key, Some(&draft.content), None, None)?;
     }
-    accept_scheduled_inbound_tx(store, transaction, draft)
+    insert_inbound_tx(store, transaction, draft)
 }
 
 #[allow(clippy::too_many_lines)]
-pub fn accept_scheduled_inbound_tx(
+pub(super) fn insert_inbound_tx(
     store: &SqliteConversationStore,
     transaction: &Transaction<'_>,
     draft: InboundDraft,

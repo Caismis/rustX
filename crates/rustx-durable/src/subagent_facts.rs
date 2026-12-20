@@ -121,7 +121,7 @@ pub(crate) fn archive_guidance(report: &ChildReport) -> Option<UserContentBlock>
             format!("{} {}", output.render(), output.read_guidance(archive.reader).unwrap_or_default())
         },
     );
-    Some(UserContentBlock::Text(TextBlock {
+    Some(UserContentBlock::RuntimeArchive(TextBlock {
         text: format!(
             "Runtime archive for this UTF-8 preview ({} bytes total, SHA-256 {}). {continuation}",
             report.source.bytes, report.source.sha256

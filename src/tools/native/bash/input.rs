@@ -82,26 +82,26 @@ mod tests {
         for (arguments, success, failure) in [
             (
                 json!({"command":"true"}),
-                ProducerTrigger::Continuation,
+                Some(ProducerTrigger::Continuation),
                 ProducerTrigger::Actionable,
             ),
             (
                 json!({"command":"true","job_intent":"failure_only"}),
-                ProducerTrigger::Information,
+                None,
                 ProducerTrigger::Actionable,
             ),
             (
                 json!({"command":"true","job_intent":"record_only"}),
-                ProducerTrigger::Information,
+                Some(ProducerTrigger::Information),
                 ProducerTrigger::Information,
             ),
         ] {
             let intent = BashInput::parse(&arguments).unwrap().job_intent;
             assert_eq!(intent.trigger(BackgroundLifecycle::Succeeded), success);
-            assert_eq!(intent.trigger(BackgroundLifecycle::Failed), failure);
+            assert_eq!(intent.trigger(BackgroundLifecycle::Failed), Some(failure));
             assert_eq!(
                 intent.trigger(BackgroundLifecycle::Cancelled),
-                ProducerTrigger::Information
+                Some(ProducerTrigger::Information)
             );
         }
         assert!(BashInput::parse(&json!({"command":"true","job_intent":"steer"})).is_err());

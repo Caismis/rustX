@@ -30,7 +30,7 @@ export const queueRows = (snapshot?: RuntimeClientSnapshot): readonly InboundRow
  * `UserInputBlock`s this client authored. Both name text the same way. */
 export function contentPreview(tx: Translate, content: readonly (UserContentBlock | UserInputBlock)[]): string {
   const text = content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').replace(/\s+/g, ' ').trim();
-  const other = content.length - content.filter(block => block.type === 'text').length;
+  const other = content.length - content.filter(block => block.type === 'text' || block.type === 'runtime_archive').length;
   return [text, other ? tx(other === 1 ? 'agent:attachments.one' : 'agent:attachments.other', { n: other }) : ''].filter(Boolean).join(' · ') || tx('agent:copy.empty-content');
 }
 
