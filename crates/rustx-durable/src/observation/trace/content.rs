@@ -99,6 +99,11 @@ impl InputProjection<'_> {
             .iter()
             .take(self.limit())
             .filter_map(|block| match block {
+                UserContentBlock::RuntimeArchive(value) => {
+                    Some(TraceContentBlock::RuntimeArchive {
+                        text: self.text(&value.text),
+                    })
+                }
                 UserContentBlock::Text(value) => Some(TraceContentBlock::Text {
                     text: self.text(&value.text),
                 }),

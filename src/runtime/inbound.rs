@@ -54,6 +54,7 @@ fn inbound_batch(batch: crate::durable::PendingBatch) -> InboundBatch {
 
 fn inbound_from_pending(item: crate::durable::PendingInboundItem) -> InboundItem {
     InboundItem {
+        delivery: item.delivery,
         revision: item.revision,
         sequence: item.sequence,
         message: item.message,
@@ -489,13 +490,15 @@ impl ConversationInboundMailbox {
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
         output: Option<rustx_types::tools::background::JobOutput>,
-    ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), MailboxError> {
+    ) -> Result<(Option<AcceptedInbound>, RuntimeEventEnvelope), MailboxError> {
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
         let (accepted, event) = self
             .inbound
             .accept_inbound_with_event(draft, event, output)?;
-        if !accepted.retried {
+        if let Some(accepted) = &accepted
+            && !accepted.retried
+        {
             let state = self.state.lock().expect("inbound mailbox lock poisoned");
             if let Some(observer) = &state.observer {
                 observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
@@ -503,6 +506,14 @@ impl ConversationInboundMailbox {
             self.notify_pending();
         }
         Ok((accepted, event))
+    }
+
+    pub(crate) fn consume_job(
+        &self,
+        job: crate::runtime::identity::JobId,
+    ) -> Result<(), MailboxError> {
+        self.pending_mutation(|| self.inbound.consume_job(job))?;
+        Ok(())
     }
 
     pub(crate) fn published_job(
@@ -515,29 +526,17 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn accept_subagent_terminal(
         &self,
-        notice: Option<InboundDraft>,
         draft: InboundDraft,
         event: RuntimeEventEnvelope,
     ) -> Result<RuntimeEventEnvelope, MailboxError> {
         let _settlement = self.begin_settlement_admission()?;
         let _publication = self.publication.lock().expect("inbound publication lock");
-        let (notice, accepted, event) = self
-            .inbound
-            .accept_subagent_terminal(notice, draft, event)?;
-        let mut woke = false;
-        for accepted in [notice, Some(accepted)].into_iter().flatten() {
-            if accepted.retried {
-                continue;
+        let (accepted, event) = self.inbound.accept_subagent_terminal(draft, event)?;
+        if !accepted.retried {
+            let state = self.state.lock().expect("inbound mailbox lock poisoned");
+            if let Some(observer) = &state.observer {
+                observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
             }
-            {
-                let state = self.state.lock().expect("inbound mailbox lock poisoned");
-                if let Some(observer) = &state.observer {
-                    observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
-                }
-            }
-            woke = true;
-        }
-        if woke {
             self.notify_pending();
         }
         Ok(event)
@@ -624,21 +623,12 @@ impl ConversationInboundMailbox {
             .map(inbound_batch))
     }
 
-    /// Whether the durable Pending Inbound Inbox currently holds any
-    /// accepted, not-yet-adopted item.
-    ///
-    /// This is a durable read of the same authority
-    /// [`ConversationInboundMailbox::select_pending_batch`] reads and
-    /// `ConversationInboundMailbox::accept_draft` writes, so a caller that
-    /// holds a lock which also serializes acceptance observes an exact
-    /// answer: no item accepted before the observation can be missed, and no
-    /// item accepted after it can be seen. The child conversation's terminal
-    /// seal (Issue #193) depends on exactly that property.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MailboxError::Durable`] on a durable read failure.
-    pub fn has_pending(&self) -> Result<bool, MailboxError> {
+    #[cfg(test)]
+    pub(crate) fn has_pending(&self) -> Result<bool, MailboxError> {
+        Ok(self.inbound.select_pending_batch()?.is_some())
+    }
+
+    pub(crate) fn has_admissible_input(&self) -> Result<bool, MailboxError> {
         #[cfg(test)]
         {
             self.pending_probe_calls
@@ -660,7 +650,7 @@ impl ConversationInboundMailbox {
                 ),
             ));
         }
-        Ok(self.inbound.select_pending_batch()?.is_some())
+        Ok(self.select_idle_batch()?.is_some())
     }
 
     #[cfg(test)]
@@ -714,29 +704,28 @@ impl ConversationInboundMailbox {
     ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.pending_mutation(|| self.inbound.steer_pending(scope))
     }
+    pub(crate) fn settle_observation(
+        &self,
+        wait: &crate::runtime::wait::NativeWait,
+        result: &crate::tools::types::ToolExecutionResult,
+        claim: Option<crate::durable::wait::ObservationClaim>,
+    ) -> Result<bool, MailboxError> {
+        let publication = self.pending_publication();
+        let Some(outcome) = wait.store.settle_observation(&wait.owner, result, claim)? else {
+            return Ok(false);
+        };
+        publication.publish_mutation(&outcome);
+        Ok(true)
+    }
+
     fn pending_mutation(
         &self,
         commit: impl FnOnce() -> Result<crate::durable::PendingMutationOutcome, ConversationStoreError>,
     ) -> Result<crate::durable::PendingMutationOutcome, MailboxError> {
         self.with_running_commit(|| {
-            let _publication = self.publication.lock().expect("inbound publication lock");
+            let publication = self.pending_publication();
             let outcome = commit()?;
-            let crate::durable::PendingMutationOutcome::Applied {
-                read_cut,
-                pending_observation,
-            } = &outcome
-            else {
-                return Ok(outcome);
-            };
-            if let Some(observer) = &self
-                .state
-                .lock()
-                .expect("inbound mailbox lock poisoned")
-                .observer
-            {
-                observer.on_pending(pending_observation.as_ref(), read_cut);
-            }
-            self.notify_pending();
+            publication.publish_mutation(&outcome);
             Ok::<_, MailboxError>(outcome)
         })?
     }
@@ -780,6 +769,26 @@ pub(crate) struct PendingPublication<'a> {
     _guard: std::sync::MutexGuard<'a, ()>,
 }
 impl PendingPublication<'_> {
+    fn publish_mutation(&self, outcome: &crate::durable::PendingMutationOutcome) {
+        let crate::durable::PendingMutationOutcome::Applied {
+            read_cut,
+            pending_observation,
+        } = outcome
+        else {
+            return;
+        };
+        if let Some(observer) = &self
+            .mailbox
+            .state
+            .lock()
+            .expect("inbound mailbox lock poisoned")
+            .observer
+        {
+            observer.on_pending(pending_observation.as_ref(), read_cut);
+        }
+        self.mailbox.notify_pending();
+    }
+
     pub(crate) fn publish_acceptance(&self, accepted: &AcceptedInbound) {
         self.mailbox.pending_changes.send_replace(());
         if let Some(observer) = &self

@@ -467,7 +467,10 @@ async fn run_child_inner(
         serve_child_delegation(
             dispatcher,
             handle,
-            spec.parent_agent_id,
+            ParentTask {
+                sender: spec.parent_agent_id,
+                activation: spec.subagent_id,
+            },
             &input_root,
             runtime.clone(),
             workflow_output,
@@ -494,6 +497,21 @@ async fn run_child_inner(
     result
 }
 
+pub(crate) struct ParentTask {
+    pub sender: crate::runtime::identity::AgentId,
+    pub activation: crate::runtime::identity::SubagentId,
+}
+
+#[cfg(test)]
+impl ParentTask {
+    pub(crate) fn fixture(sender: crate::runtime::identity::AgentId) -> Self {
+        Self {
+            sender,
+            activation: crate::runtime::identity::SubagentId::new(uuid::Uuid::new_v4().to_string()),
+        }
+    }
+}
+
 /// The child semantic loop after composition, activation, and the `Ready`
 /// handshake: the start gate, the ordinary durable delegation inbound, the
 /// terminal observation, the one bounded result candidate, and the drain.
@@ -508,7 +526,7 @@ async fn run_child_inner(
 pub(crate) async fn serve_child_delegation(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
-    parent_agent_id: crate::runtime::identity::AgentId,
+    parent: ParentTask,
     input_root: &std::path::Path,
     runtime: crate::runtime::conversation_runtime::ConversationRuntime,
     workflow_output: Option<crate::runtime::workflow::WorkflowChildTerminal>,
@@ -579,12 +597,11 @@ pub(crate) async fn serve_child_delegation(
         return Ok(());
     }
     let content = content.map_err(ChildExit::Protocol)?;
-    let accepted = match runtime.submit_sourced_inbound(
-        UserSource::Agent {
-            agent_id: parent_agent_id.clone(),
-        },
-        content,
-    ) {
+    let accepted = match runtime
+        .child_control()
+        .expect("child runtime")
+        .submit_delegation(&parent.sender, &parent.activation, content)
+    {
         Ok(accepted) => accepted,
         Err(error) => {
             return report_and_drain(
@@ -623,7 +640,7 @@ pub(crate) async fn serve_child_delegation(
             dispatcher,
             &runtime,
             handle,
-            &parent_agent_id,
+            &parent,
             &mut cancelled,
             observed_terminals,
         )
@@ -636,15 +653,7 @@ pub(crate) async fn serve_child_delegation(
         if cancelled || workflow_output.is_some() || matches!(terminal, AttemptTerminal::Orphaned) {
             break terminal;
         }
-        if !close_parent_admission(
-            dispatcher,
-            handle,
-            &runtime,
-            &parent_agent_id,
-            &mut cancelled,
-        )
-        .await?
-        {
+        if !close_parent_admission(dispatcher, handle, &runtime, &parent, &mut cancelled).await? {
             break AttemptTerminal::Cancelled;
         }
         if !matches!(terminal, AttemptTerminal::Completed(_)) {
@@ -666,7 +675,7 @@ pub(crate) async fn serve_child_delegation(
                     dispatcher,
                     handle,
                     &runtime,
-                    &parent_agent_id,
+                    &parent,
                     true,
                     &mut cancelled,
                 )
@@ -747,29 +756,21 @@ async fn close_parent_admission(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-    parent_agent_id: &crate::runtime::identity::AgentId,
+    parent: &ParentTask,
     cancelled: &mut bool,
 ) -> Result<bool, ChildExit> {
     handle
         .send_reliable(ChildFrame::SealRequested)
         .await
         .map_err(|error| ChildExit::Protocol(error.to_string()))?;
-    await_parent_admission_boundary(
-        dispatcher,
-        handle,
-        runtime,
-        parent_agent_id,
-        false,
-        cancelled,
-    )
-    .await
+    await_parent_admission_boundary(dispatcher, handle, runtime, parent, false, cancelled).await
 }
 
 async fn await_parent_admission_boundary(
     dispatcher: &mut ChildControlDispatcher,
     handle: &ChildControlHandle,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-    parent_agent_id: &crate::runtime::identity::AgentId,
+    parent: &ParentTask,
     reopening: bool,
     cancelled: &mut bool,
 ) -> Result<bool, ChildExit> {
@@ -790,15 +791,8 @@ async fn await_parent_admission_boundary(
                 message,
                 attachments,
             }) => {
-                apply_parent_guidance(
-                    handle,
-                    runtime,
-                    parent_agent_id,
-                    guidance_id,
-                    message,
-                    attachments,
-                )
-                .await?;
+                apply_parent_guidance(handle, runtime, parent, guidance_id, message, attachments)
+                    .await?;
             }
             Some(ChildControlEvent::InteractionProviderAvailable { available }) => {
                 runtime.set_interaction_provider_available(available);
@@ -935,7 +929,7 @@ async fn report_and_drain(
 async fn apply_parent_guidance(
     handle: &ChildControlHandle,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
-    parent_agent_id: &crate::runtime::identity::AgentId,
+    parent: &ParentTask,
     guidance_id: u64,
     message: String,
     attachments: Vec<crate::message::content::UploadedFileRef>,
@@ -944,8 +938,9 @@ async fn apply_parent_guidance(
         .child_control()
         .expect("child runtime")
         .submit_parent_guidance(
+            format!("guidance:{}:{guidance_id}", parent.activation),
             UserSource::Agent {
-                agent_id: parent_agent_id.clone(),
+                agent_id: parent.sender.clone(),
             },
             std::iter::once(UserContentBlock::Text(TextBlock { text: message }))
                 .chain(attachments.into_iter().map(UserContentBlock::UploadedFile))
@@ -1035,7 +1030,7 @@ async fn await_terminal(
     dispatcher: &mut ChildControlDispatcher,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
     handle: &ChildControlHandle,
-    parent_agent_id: &crate::runtime::identity::AgentId,
+    parent: &ParentTask,
     cancelled: &mut bool,
     observed_terminals: u64,
 ) -> Result<AttemptTerminal, ChildExit> {
@@ -1043,7 +1038,7 @@ async fn await_terminal(
         dispatcher,
         runtime,
         handle,
-        parent_agent_id,
+        parent,
         cancelled,
         observed_terminals,
         |_| {},
@@ -1063,7 +1058,7 @@ async fn await_terminal_with_probe(
         dispatcher,
         runtime,
         handle,
-        &crate::runtime::identity::AgentId::new("agent-parent"),
+        &ParentTask::fixture(crate::runtime::identity::AgentId::new("agent-parent")),
         &mut false,
         0,
         move |delivered| {
@@ -1082,7 +1077,7 @@ async fn await_terminal_inner<F>(
     dispatcher: &mut ChildControlDispatcher,
     runtime: &crate::runtime::conversation_runtime::ConversationRuntime,
     handle: &ChildControlHandle,
-    parent_agent_id: &crate::runtime::identity::AgentId,
+    parent: &ParentTask,
     cancelled: &mut bool,
     observed_terminals: u64,
     on_cancellation: F,
@@ -1141,7 +1136,7 @@ where
                         apply_parent_guidance(
                             handle,
                             runtime,
-                            parent_agent_id,
+                            parent,
                             guidance_id,
                             message,
                             attachments,
@@ -2201,7 +2196,9 @@ pub(crate) mod tests {
             let result = serve_child_delegation(
                 &mut dispatcher,
                 &handle,
-                AgentId::new("agent-parent"),
+                crate::local_runtime::subagent_child::ParentTask::fixture(AgentId::new(
+                    "agent-parent",
+                )),
                 &root,
                 child_runtime,
                 workflow_output.map(crate::runtime::workflow::WorkflowChildTerminal::Output),
@@ -2507,7 +2504,9 @@ pub(crate) mod tests {
                 let result = serve_child_delegation(
                     &mut dispatcher,
                     &handle,
-                    AgentId::new("agent-parent"),
+                    crate::local_runtime::subagent_child::ParentTask::fixture(AgentId::new(
+                        "agent-parent",
+                    )),
                     tempfile::tempdir().unwrap().path(),
                     serving_runtime,
                     None,
@@ -2582,7 +2581,11 @@ pub(crate) mod tests {
             );
             assert_eq!(adopted_guidance(&runtime), vec!["failed delegated task"]);
 
-            let resumed_model = Arc::new(FakeModel::new(vec![answer("later activation answer")]));
+            let resumed_model = Arc::new(FakeModel::new(vec![
+                answer("first guidance handled"),
+                answer("second guidance handled"),
+                answer("later activation answer"),
+            ]));
             let resumed = child_test_runtime_full(
                 &dir,
                 None,
@@ -2608,7 +2611,7 @@ pub(crate) mod tests {
             let later = read_result(&mut fixture.parent).await;
             assert_eq!(later.status, ChildResultStatus::Succeeded);
             fixture.serve.await.unwrap().unwrap();
-            assert_eq!(resumed_model.requests().len(), 1);
+            assert_eq!(resumed_model.requests().len(), 3);
             assert_eq!(
                 adopted_guidance(&resumed),
                 vec![
@@ -2676,7 +2679,9 @@ pub(crate) mod tests {
                     let result = serve_child_delegation(
                         &mut dispatcher,
                         &handle,
-                        AgentId::new("agent-parent"),
+                        crate::local_runtime::subagent_child::ParentTask::fixture(AgentId::new(
+                            "agent-parent",
+                        )),
                         tempfile::tempdir().unwrap().path(),
                         runtime,
                         None,
@@ -2736,7 +2741,10 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(store.load_pending().unwrap(), pending);
-        let next_model = Arc::new(FakeModel::new(vec![answer("explicit continuation")]));
+        let next_model = Arc::new(FakeModel::new(vec![
+            answer("pending guidance handled"),
+            answer("explicit continuation"),
+        ]));
         let resumed = child_test_runtime_full(
             &dir,
             None,
@@ -2757,7 +2765,7 @@ pub(crate) mod tests {
             ChildResultStatus::Succeeded
         );
         next.serve.await.unwrap().unwrap();
-        assert_eq!(next_model.requests().len(), 1);
+        assert_eq!(next_model.requests().len(), 2);
         assert_eq!(
             store.load_pending().unwrap(),
             [] as [crate::durable::inbox::PendingInboundItem; 0]
@@ -2817,7 +2825,9 @@ pub(crate) mod tests {
             let result = serve_child_delegation(
                 &mut dispatcher,
                 &handle,
-                AgentId::new("agent-parent"),
+                crate::local_runtime::subagent_child::ParentTask::fixture(AgentId::new(
+                    "agent-parent",
+                )),
                 tempfile::tempdir().unwrap().path(),
                 serving_runtime,
                 None,
@@ -2962,6 +2972,7 @@ pub(crate) mod tests {
             .child_control()
             .expect("child runtime")
             .submit_parent_guidance(
+                "guidance:test:1".into(),
                 UserSource::Agent {
                     agent_id: AgentId::new("agent-parent"),
                 },
@@ -3067,6 +3078,7 @@ pub(crate) mod tests {
             .child_control()
             .expect("child runtime")
             .submit_parent_guidance(
+                "guidance:test:2".into(),
                 UserSource::Agent {
                     agent_id: AgentId::new("agent-parent"),
                 },
@@ -3152,6 +3164,7 @@ pub(crate) mod tests {
             .child_control()
             .expect("child runtime")
             .submit_parent_guidance(
+                "guidance:test:3".into(),
                 UserSource::Agent {
                     agent_id: AgentId::new("agent-parent"),
                 },
@@ -3273,6 +3286,7 @@ pub(crate) mod tests {
             .child_control()
             .expect("child runtime")
             .submit_parent_guidance(
+                "guidance:test:4".into(),
                 UserSource::Agent {
                     agent_id: AgentId::new("agent-parent"),
                 },
@@ -3288,6 +3302,7 @@ pub(crate) mod tests {
             .child_control()
             .expect("child runtime")
             .submit_parent_guidance(
+                "guidance:test:5".into(),
                 UserSource::Agent {
                     agent_id: AgentId::new("agent-parent"),
                 },
@@ -3406,6 +3421,7 @@ pub(crate) mod tests {
                 .child_control()
                 .expect("child runtime")
                 .submit_parent_guidance(
+                    "guidance:test:6".into(),
                     UserSource::Agent {
                         agent_id: AgentId::new("agent-parent"),
                     },
@@ -3579,7 +3595,9 @@ pub(crate) mod tests {
                     let result = serve_child_delegation(
                         &mut dispatcher,
                         &handle,
-                        AgentId::new("agent-parent"),
+                        crate::local_runtime::subagent_child::ParentTask::fixture(AgentId::new(
+                            "agent-parent",
+                        )),
                         tempfile::tempdir().unwrap().path(),
                         runtime,
                         Some(crate::runtime::workflow::WorkflowChildTerminal::Output(

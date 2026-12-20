@@ -815,6 +815,9 @@ pub struct TraceMessageDetail {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TraceContentBlock {
+    RuntimeArchive {
+        text: TraceText,
+    },
     Text {
         text: TraceText,
     },

@@ -795,7 +795,9 @@ fn text_of(content: &[UserContentBlock]) -> String {
     content
         .iter()
         .map(|block| match block {
-            UserContentBlock::Text(text) => text.text.clone(),
+            UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                text.text.clone()
+            }
             UserContentBlock::UploadedFile(_)
             | UserContentBlock::Image(_)
             | UserContentBlock::File(_) => String::new(),

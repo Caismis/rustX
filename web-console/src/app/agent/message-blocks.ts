@@ -78,16 +78,16 @@ export async function readMessageBlocks(source: Source, request: Request, curren
     const payload = row.content.find(binding => messageSource(binding.content_ref.source)?.component === 'payload' && binding.content_ref.representation !== 'binary_bytes');
     if (payload) {
       const value = await readBinding(reader, cut, payload, current);
-      if (['text','reasoning','refusal'].includes(row.identity)) metadata = { ...metadata, text: value };
+      if (['text','runtime_archive','reasoning','refusal'].includes(row.identity)) metadata = { ...metadata, text: value };
       else if (row.identity === 'tool_call') metadata = { ...metadata, arguments: typeof value === 'string' ? value : JSON.stringify(value) };
       else metadata = { ...metadata, ...object(value) };
     }
     const block = { ...metadata, type: row.identity };
-    if (['text','reasoning','refusal'].includes(row.identity) && typeof metadata.text !== 'string'
+    if (['text','runtime_archive','reasoning','refusal'].includes(row.identity) && typeof metadata.text !== 'string'
       || row.identity === 'uploaded_file' && (typeof metadata.name !== 'string' || typeof metadata.batch_id !== 'string')
       || ['image','file'].includes(row.identity) && typeof metadata.artifact_id !== 'string'
       || row.identity === 'tool_call' && (typeof metadata.name !== 'string' || typeof metadata.arguments !== 'string')
-      || !['text','reasoning','refusal','uploaded_file','image','file','tool_call'].includes(row.identity)) throw Error('Original message block is unavailable.');
+      || !['text','runtime_archive','reasoning','refusal','uploaded_file','image','file','tool_call'].includes(row.identity)) throw Error('Original message block is unavailable.');
     blocks.push(block as Block);
   }
   return blocks;

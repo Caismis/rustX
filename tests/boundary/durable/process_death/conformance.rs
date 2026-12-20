@@ -68,6 +68,22 @@ fn assert_one_summary_with_retained_originals(durable: &Durable) {
     assert_eq!(projected.messages.len(), retained.len() + 1);
 }
 
+pub(super) const CUT_SHAPES: &[&str] = &[
+    "user",
+    "context",
+    "context",
+    "assistant-call",
+    "tool",
+    "assistant",
+    "user",
+    "context",
+    "assistant-call",
+    "tool",
+    "assistant",
+    "user",
+    "assistant",
+];
+
 fn shapes(messages: &[MessageBlock]) -> Vec<&'static str> {
     messages
         .iter()
@@ -75,6 +91,7 @@ fn shapes(messages: &[MessageBlock]) -> Vec<&'static str> {
             MessageBlock::User(user) => match user.kind {
                 InboundKind::Context(_) => "context",
                 InboundKind::Message
+                | InboundKind::Actionable
                 | InboundKind::QueuedMessage
                 | InboundKind::Inject
                 | InboundKind::RequiredResult => "user",
@@ -1727,22 +1744,7 @@ fn assert_cut_lineage(scenario: &str) {
 
     assert_eq!(
         shapes(&cut_lineage.canonical()),
-        vec![
-            "user",
-            "context",
-            "context",
-            "assistant-call",
-            "tool",
-            "assistant",
-            "user",
-            "context",
-            "assistant-call",
-            "tool",
-            "assistant",
-            "user",
-            "user",
-            "assistant",
-        ],
+        CUT_SHAPES,
         "the seed is the exact prefix before the selected human message"
     );
 
@@ -1881,22 +1883,7 @@ fn assert_publication_is_atomic(scenario: &str, boundary: &str, committed: bool)
     let seeded = lab.lineage(&destination_session, &destination_conversation);
     assert_eq!(
         shapes(&seeded.canonical()),
-        vec![
-            "user",
-            "context",
-            "context",
-            "assistant-call",
-            "tool",
-            "assistant",
-            "user",
-            "context",
-            "assistant-call",
-            "tool",
-            "assistant",
-            "user",
-            "user",
-            "assistant",
-        ],
+        CUT_SHAPES,
         "the seed is written whole before the catalog transaction, never partially"
     );
     assert!(

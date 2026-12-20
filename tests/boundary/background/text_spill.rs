@@ -128,16 +128,15 @@ fn fixture_with_policies(policies: NativeToolPolicies) -> IssueFixture {
     }
 }
 
-async fn dispatch_big_background_bash(
+async fn dispatch_background_bash(
     fixture: &IssueFixture,
+    arguments: serde_json::Value,
 ) -> (rustx::runtime::identity::ToolExecutionId, String) {
     let call = ToolCall {
         id: ToolCallId::new("call-big"),
         tool_id: ToolId::new("tool-bash"),
         name: "bash".to_owned(),
-        arguments: serde_json::json!({
-            "command": BIG_OUTPUT_COMMAND,
-        }),
+        arguments,
         arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
@@ -192,6 +191,81 @@ async fn dispatch_big_background_bash(
     (execution_id, advertised)
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn successful_failure_only_job_stays_out_of_an_unrelated_request() {
+    use rustx::model::{event::ModelEvent, finish::ModelFinishReason};
+    use support::fake::{FakeStep, fake_model};
+    let fixture = fixture();
+    let supervisor =
+        rustx::runtime::inbound::ConversationInboundMailbox::new(ConversationId::generate());
+    fixture
+        .runtime
+        .background()
+        .bind_supervisor(supervisor.clone(), "/root/worker".to_owned());
+    let (execution, path) = dispatch_background_bash(
+        &fixture,
+        serde_json::json!({"command":"echo quiet-job-output", "job_intent":"failure_only"}),
+    )
+    .await;
+    let model = fake_model(vec![vec![
+        FakeStep::Emit(ModelEvent::Started),
+        FakeStep::Emit(ModelEvent::TextDelta {
+            block_index: rustx::message::types::ContentBlockIndex::new(0),
+            text: "unrelated reply".into(),
+        }),
+        FakeStep::Emit(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::Stop,
+            usage: None,
+        }),
+    ]]);
+    let mut request = support::request(&model);
+    request.conversation_id = fixture.runtime.conversation_id().clone();
+    let capability = common::capability_lease(fixture.registry.clone(), &fixture.runtime).await;
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let result = AgentExecution::new(
+        request,
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        support::context_runtime(&model),
+        &fixture.runtime,
+        support::full_access_lifecycle(),
+    )
+    .unwrap()
+    .run()
+    .await;
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "{:?}",
+        result.outcome
+    );
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let terminal = MessageId::new(format!("background-{execution}-terminal"));
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .all(|message| message.canonical_id() != Some(&terminal))
+    );
+    assert!(!fixture.runtime.mailbox().has_pending().unwrap());
+    assert!(!supervisor.has_pending().unwrap());
+    let store = fixture.runtime.durable_store();
+    let output = store
+        .published_job(
+            rustx::runtime::identity::JobId::FIRST,
+            &AgentId::new("agent-issue86-bg"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.output, "quiet-job-output\n");
+    assert_eq!(
+        output.full_output_path.as_deref(),
+        Some(std::path::Path::new(&path))
+    );
+}
+
 fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
     let batch = fixture
         .runtime
@@ -207,7 +281,8 @@ fn terminal_message(fixture: &IssueFixture) -> UserMessageBlock {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
     let fixture = fixture();
-    let (execution_id, advertised) = dispatch_big_background_bash(&fixture).await;
+    let (execution_id, advertised) =
+        dispatch_background_bash(&fixture, serde_json::json!({"command":BIG_OUTPUT_COMMAND})).await;
 
     let snapshot = fixture
         .runtime
@@ -305,14 +380,18 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
 /// `OpenAI` Chat Completions adapter, so "reached the provider boundary" is
 /// the server's own request count.
 ///
-/// The terminal message arrives while the attempt is already running, so
-/// the safe-boundary drain adopts it and drives exactly one further turn
-/// whose request carries the terminal text.
+/// Completion while idle queues a fresh turn carrying the terminal text.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_model() {
     let fixture = fixture();
-    let (execution_id, _) = dispatch_big_background_bash(&fixture).await;
+    fixture
+        .runtime
+        .durable_store()
+        .initialize(&[support::user("msg-user-continue", "continue")])
+        .unwrap();
+    let (execution_id, _) =
+        dispatch_background_bash(&fixture, serde_json::json!({"command":BIG_OUTPUT_COMMAND})).await;
     let snapshot = fixture
         .runtime
         .background()
@@ -355,24 +434,15 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         support::default_monotonic_clock(),
     )
     .expect("context runtime");
+    let (conversation, initial_turn_trigger) =
+        support::domain_controls::adopt_job_followup(&fixture.runtime);
     let result = AgentExecution::new(
         AgentExecutionRequest {
             agent_id: AgentId::new("agent-issue86"),
             conversation_id: fixture.runtime.conversation_id().clone(),
             attempt_id: AttemptId::new("attempt-after-spill"),
-            conversation: rustx::conversation::ConversationState::from_messages(vec![
-                MessageBlock::User(UserMessageBlock {
-                    id: MessageId::new("msg-user-continue"),
-                    content: vec![UserContentBlock::Text(TextBlock {
-                        text: "continue".to_owned(),
-                    })],
-                    source: UserSource::Human,
-                    kind: rustx::message::types::InboundKind::Message,
-                    timestamp: None,
-                }),
-            ])
-            .expect("bootstrap conversation"),
-            initial_turn_trigger: rustx::agent::InitialTurnTrigger::Continuation,
+            conversation,
+            initial_turn_trigger,
             model,
         },
         capability.into_lease(),
@@ -405,27 +475,16 @@ async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_m
         adopted,
         "the terminal inbound was adopted into canonical conversation state"
     );
-    assert_eq!(
-        server.attempt_count(),
-        2,
-        "both model turns reached the provider boundary"
+    assert_eq!(server.attempt_count(), 1, "one independent followup");
+    let body = server.request_body(0);
+    let encoded = serde_json::to_string(&terminal_text).unwrap();
+    assert!(
+        body.contains(&encoded[1..encoded.len() - 1]),
+        "the provider request carries the adopted text-only terminal message"
     );
     assert!(
-        server.request_body(1).contains(
-            &terminal_text
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        ),
-        "the second provider request carries the adopted text-only terminal message"
-    );
-    assert!(
-        server.request_body(1).contains(&full_output),
-        "the exact absolute spill path reaches the provider boundary"
-    );
-    assert!(
-        !server.request_body(0).contains(execution_id.as_str()),
-        "turn one predates the adoption"
+        body.contains(&full_output),
+        "the exact spill path reaches the provider"
     );
 }
 
@@ -607,7 +666,6 @@ fn assert_background_launch_receipt<'a>(
         "job_output",
         "wait:true",
         "job_kill",
-        "Completion is delivered to the conversation automatically.",
         "Do not restart the command or poll rapidly.",
     ] {
         assert!(note.contains(expected), "missing {expected:?} in {note}");

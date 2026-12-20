@@ -36,14 +36,35 @@ impl ChildControl {
             "parent guidance and terminal seal are SubagentChild-only"
         );
     }
+    pub(crate) fn submit_delegation(
+        &self,
+        parent: &crate::runtime::identity::AgentId,
+        activation: &crate::runtime::identity::SubagentId,
+        content: Vec<UserContentBlock>,
+    ) -> Result<InboundAdmission, InboundAdmissionError> {
+        self.runtime.admit_sourced_inbound(
+            UserSource::Agent {
+                agent_id: parent.clone(),
+            },
+            content,
+            SemanticInboundClass::Ordinary,
+            Some(format!("delegation:{activation}")),
+        )
+    }
+
     pub(crate) fn submit_parent_guidance(
         &self,
+        correlation: String,
         source: UserSource,
         content: Vec<UserContentBlock>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
         self.require_subagent_child();
-        self.runtime
-            .admit_sourced_inbound(source, content, SemanticInboundClass::ParentGuidance)
+        self.runtime.admit_sourced_inbound(
+            source,
+            content,
+            SemanticInboundClass::ParentGuidance,
+            Some(correlation),
+        )
     }
 
     pub(crate) fn gate_child_turns(&self) {
@@ -105,7 +126,7 @@ impl ChildControl {
                     return ParentGuidanceSeal::Open;
                 }
                 if state.foreground.slot.as_attempt().is_none() {
-                    match self.inner().mailbox.has_pending() {
+                    match self.inner().mailbox.has_admissible_input() {
                         Ok(true) => return ParentGuidanceSeal::Open,
                         Ok(false) => {}
                         Err(error) => {

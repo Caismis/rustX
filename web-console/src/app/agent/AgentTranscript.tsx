@@ -376,7 +376,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     if (!owner || !previous.head.owner || attemptOwnerKey(owner) !== attemptOwnerKey(previous.head.owner)) continue;
     if (descriptor.turn_process && (descriptor.turn_process.conversation_id !== snapshot.conversation_id || attemptOwnerKey(descriptor.turn_process) !== attemptOwnerKey(previous.head.owner))) continue;
     const request = descriptorRequests.find(request => canonicalLocatorKey(request.locator) === canonicalLocatorKey(descriptor.locator));
-    const blocks = request && blockPages.blocks(request)?.filter((block): block is AssistantContentBlock => block.type !== 'uploaded_file');
+    const blocks = request && blockPages.blocks(request)?.filter((block): block is AssistantContentBlock => block.type !== 'uploaded_file' && block.type !== 'runtime_archive');
     const head = { ...previous.head, owner, blocks: blocks || previous.head.blocks, cursor: descriptorTranscriptPosition(descriptor, entries, page) };
     const position = descriptorOrder.get(descriptor.identity!)!;
     const before = heads.findIndex(candidate => candidate.message.id === streaming?.message_id

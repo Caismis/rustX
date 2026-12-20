@@ -501,6 +501,7 @@ function renderCommitted(
         labels.push(sourceLabel(message.source));
       }
       const body = message.content
+        .filter(block => block.type !== "runtime_archive")
         .map((block) => {
           if (block.type === "text") return block.text;
           if (block.type === "uploaded_file") return `Uploaded file: ${block.name}`;
@@ -523,6 +524,13 @@ function renderCommitted(
         defaultTextStyle: { color: role.user },
         background: "user",
       });
+      for (const [index, block] of message.content.entries()) {
+        if (block.type === "runtime_archive") blocks.push({
+          kind: "text",
+          key: `${entry.key}:archive:${index}`,
+          text: role.meta(`Runtime archive instructions\n${block.text}`),
+        });
+      }
       return blocks;
     }
 

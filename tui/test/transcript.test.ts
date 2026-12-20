@@ -329,6 +329,15 @@ describe("refusal", () => {
 });
 
 describe("inbound provenance", () => {
+  it("keeps runtime archive instructions outside the child report Markdown", () => {
+    const state = stateOf({ messages: [{
+      ...userMessage("m1", ""), source: { agent: { agent_id: "child" } },
+      content: [{ type: "text", text: "Report" }, { type: "runtime_archive", text: "Read the archive" }],
+    }] });
+    const blocks = renderTranscript(state, prefs());
+    assert.deepEqual(blocks.map(blockText), ["agent child", "Report", "Runtime archive instructions\nRead the archive"]);
+  });
+
   it("labels a runtime-originated turn and leaves a human turn unlabelled", () => {
     const state = stateOf({
       messages: [

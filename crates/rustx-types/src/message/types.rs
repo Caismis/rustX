@@ -67,6 +67,7 @@ impl MessageBlock {
                 InboundKind::Context(kind) => kind.agent_status_metadata(),
                 InboundKind::Message
                 | InboundKind::Inject
+                | InboundKind::Actionable
                 | InboundKind::RequiredResult
                 | InboundKind::QueuedMessage
                 | InboundKind::GoalContinuation(_) => None,
@@ -410,11 +411,44 @@ fn validate_ordered_unique(paths: &[String]) -> Result<(), CompactionSummaryMeta
     Ok(())
 }
 
+/// Durable native trigger and its producer-local retry identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProducerDelivery {
+    pub trigger: ProducerTrigger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlation: Option<String>,
+}
+
+/// Why a native producer submitted an input, independent of the receiver's lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProducerTrigger {
+    Continuation,
+    Actionable,
+    Information,
+    ScheduledPrompt,
+}
+
+impl ProducerTrigger {
+    #[must_use]
+    pub const fn inbound_kind(self) -> InboundKind {
+        match self {
+            Self::Continuation => InboundKind::RequiredResult,
+            Self::Actionable => InboundKind::Actionable,
+            Self::Information => InboundKind::Inject,
+            Self::ScheduledPrompt => InboundKind::QueuedMessage,
+        }
+    }
+}
+
 /// Typed kind of inbound information.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum InboundKind {
+    /// A producer result that steers a busy receiver or queues an independent turn.
+    Actionable,
     /// Passive input for the next request. Never starts a turn by itself.
     Inject,
     /// Inline result with an outstanding obligation to continue at settlement.
@@ -717,6 +751,8 @@ pub enum UserContentBlock {
     UploadedFile(crate::message::content::UploadedFileRef),
     /// Plain text.
     Text(TextBlock),
+    /// Runtime-authored access instructions for the preceding child report.
+    RuntimeArchive(TextBlock),
     /// A Tool-generated managed image notification, never a human upload.
     Image(ImageReference),
     /// A Tool-generated managed file notification, never a human upload.

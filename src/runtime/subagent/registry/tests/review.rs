@@ -699,6 +699,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
         runtime.activate();
         let stop = Arc::new(tokio::sync::Notify::new());
         let input_root = plane.runtime_root.join(format!("test-child-{}", child.pid));
+        let activation = admitted.subagent_id.clone();
         let serve = tokio::spawn(GUIDANCE_ACK_LOSS.scope(lose_ack, {
             let runtime = runtime.clone();
             let stop = stop.clone();
@@ -707,7 +708,7 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
                 let mut dispatcher = ChildControlDispatcher::start(child.peer, observations);
                 let handle = dispatcher.handle();
                 tokio::select! {
-                    result = serve_child_delegation(&mut dispatcher, &handle, AgentId::new("agent-parent"),
+                    result = serve_child_delegation(&mut dispatcher, &handle, crate::local_runtime::subagent_child::ParentTask {sender: AgentId::new("agent-parent"), activation},
                         &input_root, runtime, None) => {
                         assert!(lose_ack, "unexpected child result: {result:?}");
                         assert!(result.is_err());
@@ -777,10 +778,15 @@ async fn active_guidance_uses_real_child_durable_acceptance_and_ack_evidence() {
             .wait_until_settled(&admitted.subagent_id)
             .await
             .unwrap();
+        let mut expected = pending;
+        for item in &mut expected {
+            assert_eq!(item.message.kind, crate::message::InboundKind::Message);
+            item.message.kind = crate::message::InboundKind::QueuedMessage;
+        }
         assert_eq!(
             child_store.load_pending().unwrap(),
-            pending,
-            "no automatic replay at settlement"
+            expected,
+            "settlement queues the original guidance once"
         );
     }
 }

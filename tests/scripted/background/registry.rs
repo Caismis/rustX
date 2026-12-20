@@ -1361,6 +1361,29 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
     .expect("run terminates");
     let (completed_job, active_job) = controller.await.expect("controller task");
 
+    assert_eq!(model.requests().len(), terminal_inbound_index);
+    let mut followup = request(&model);
+    followup.attempt_id = rustx::runtime::identity::AttemptId::new("job-followup");
+    (followup.conversation, followup.initial_turn_trigger) =
+        support::domain_controls::adopt_job_followup(&tool_runtime);
+    let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
+    let continued = AgentExecution::new(
+        followup,
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        runtime(&model),
+        &tool_runtime,
+        rustx::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap()
+    .run()
+    .await;
+    assert!(
+        matches!(continued.outcome, AttemptOutcome::Completed { .. }),
+        "{:?}",
+        continued.outcome
+    );
     let requests = model.requests();
     assert_eq!(requests.len(), terminal_inbound_index + 1);
     for continuation in &requests[1..terminal_inbound_index] {

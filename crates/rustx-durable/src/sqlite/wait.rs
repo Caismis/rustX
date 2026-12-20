@@ -4,7 +4,7 @@ use crate::{
     records::tasks,
     wait::{
         AuditReceipt, NativeWaitStore, Observation, ObservationClaim, ObservationClaims,
-        ObservationWait, QuestionnaireReceipt, WaitOwner,
+        ObservationWait, PendingAgentReport, QuestionnaireReceipt, WaitOwner,
     },
 };
 use chrono::{TimeDelta, Utc};
@@ -72,6 +72,26 @@ fn claims(conn: &Connection, id: &ConversationId) -> Result<ObservationClaims, E
 }
 
 impl NativeWaitStore for SqliteConversationStore {
+    fn pending_agent_report(
+        &self,
+        activation: &rustx_types::runtime::identity::SubagentId,
+    ) -> Result<Option<PendingAgentReport>, Error> {
+        use rustx_types::message::types::UserContentBlock::{RuntimeArchive, Text};
+        let id = crate::subagent_facts::terminal_message_id(activation);
+        self.read_transaction(|tx| {
+            let Some(message) = super::inbox::pending_message(tx, id.as_str())? else {
+                return Ok(None);
+            };
+            match message.content.as_slice() {
+                [Text(text)] => Ok(Some(PendingAgentReport::Inline(text.text.clone()))),
+                [Text(_), RuntimeArchive(guidance)] => Ok(Some(PendingAgentReport::Archived {
+                    runtime_archive: guidance.text.clone(),
+                })),
+                _ => Err(mismatch()),
+            }
+        })
+    }
+
     fn published_job(
         &self,
         job: rustx_types::runtime::identity::JobId,
@@ -312,7 +332,7 @@ impl NativeWaitStore for SqliteConversationStore {
         owner: &WaitOwner,
         result: &rustx_types::tools::types::ToolExecutionResult,
         claim: Option<ObservationClaim>,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<crate::PendingMutationOutcome>, Error> {
         let key = key(owner)?;
         let id = self.conversation_id.clone();
         let result = result.clone();
@@ -322,7 +342,30 @@ impl NativeWaitStore for SqliteConversationStore {
             if task.status != tasks::WAITING || wait.result.is_some() {
                 return Err(mismatch());
             }
-            if let Some(claim) = claim {
+            let mut consumed = false;
+            if let Some(ObservationClaim::Job) = claim {
+                let Observation::Job { id } = &wait.subject else {
+                    return Err(mismatch());
+                };
+                consumed = super::jobs::consume_terminal(tx, *id)?;
+            } else if let Some(ObservationClaim::Agent(activation)) = claim {
+                let Observation::Agent {
+                    target,
+                    activations,
+                    ..
+                } = &wait.subject
+                else {
+                    return Err(mismatch());
+                };
+                if target.is_some() && !activations.contains(&activation) {
+                    return Err(mismatch());
+                }
+                let correlation = crate::subagent_facts::terminal_correlation(&activation);
+                if !super::inbox::consume_pending(tx, &correlation)? {
+                    return Ok(None);
+                }
+                consumed = true;
+            } else if let Some(claim) = claim {
                 let Observation::Agent { start, target, .. } = &wait.subject else {
                     return Err(mismatch());
                 };
@@ -334,17 +377,26 @@ impl NativeWaitStore for SqliteConversationStore {
                     ObservationClaim::HumanInput(sequence) => {
                         (&mut current.human_input, start.human_input, sequence)
                     }
-                    ObservationClaim::Message(_) => return Err(mismatch()),
+                    _ => return Err(mismatch()),
                 };
                 if sequence <= (*watermark).max(initial) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 *watermark = sequence;
                 tasks::put_task(tx, &id, CLAIMS, "", tasks::TERMINAL, None, &current)?;
             }
             wait.result = Some(Box::new(result));
             tasks::put_task(tx, &id, KIND, &key, tasks::TERMINAL, None, &wait)?;
-            Ok(true)
+            Ok(Some(if consumed {
+                crate::PendingMutationOutcome::Applied {
+                    read_cut: super::reading::cut(tx, &id)?,
+                    pending_observation: super::observation_receipt::pending(
+                        tx, &id, None, None, None,
+                    ),
+                }
+            } else {
+                crate::PendingMutationOutcome::NotPending
+            }))
         })
     }
 }
@@ -355,6 +407,89 @@ mod tests {
     use crate::sqlite::test_support::{store, success_result};
     use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
     use rustx_types::runtime::identity::MessageId;
+
+    #[test]
+    fn terminal_wait_removes_the_callback_once_even_after_publication_retry() {
+        use crate::InboxStore;
+        use crate::sqlite::test_support::{own_normal_subagent, success_publication};
+        use rustx_types::runtime::identity::{AgentId, SubagentId};
+        let store = store();
+        let child = AgentId::new("child");
+        let activation = SubagentId::for_conversation(&store.conversation_id, 1);
+        own_normal_subagent(&store, &activation, &child);
+        let publish = || {
+            let (report, event) = success_publication(&store, &activation, &child, "report");
+            store.accept_subagent_terminal(report, event).unwrap().0
+        };
+        let owner = |child_sequence| {
+            let attempt = AttemptId::new("attempt");
+            let wait = WaitOwner {
+                invocation: ToolInvocationId::Programmatic {
+                    attempt_id: attempt.clone(),
+                    parent: ToolCallOccurrenceRef::new(
+                        MessageId::new("parent"),
+                        ContentBlockIndex::new(0),
+                    ),
+                    child_sequence,
+                },
+                attempt,
+                direct: None,
+            };
+            store
+                .register_observation(
+                    &wait,
+                    Observation::Agent {
+                        target: Some(child.clone()),
+                        activations: vec![activation.clone()],
+                        start: ObservationClaims::default(),
+                    },
+                    std::time::Duration::from_secs(30),
+                )
+                .unwrap();
+            wait
+        };
+        let first = owner(1);
+        let racing = owner(2);
+        let accepted = publish();
+        assert_eq!(
+            store.pending_agent_report(&activation).unwrap(),
+            Some(PendingAgentReport::Inline("report".into()))
+        );
+        let claim = || Some(ObservationClaim::Agent(activation.clone()));
+        let result = success_result("report");
+        let receipt = store.settle_observation(&first, &result, claim()).unwrap();
+        assert!(
+            matches!(receipt, Some(crate::PendingMutationOutcome::Applied { pending_observation: Some(receipt), .. }) if receipt.total == 0)
+        );
+        assert!(
+            store
+                .settle_observation(&racing, &result, claim())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .observation_wait(&racing)
+                .unwrap()
+                .unwrap()
+                .result
+                .is_none()
+        );
+        let retry = publish();
+        assert!(retry.retried);
+        assert_eq!(accepted.sequence, retry.sequence);
+        assert_eq!(store.load_pending().unwrap(), []);
+        assert!(store.pending_agent_report(&activation).unwrap().is_none());
+        assert_eq!(
+            store
+                .observation_wait(&first)
+                .unwrap()
+                .unwrap()
+                .result
+                .as_deref(),
+            Some(&result)
+        );
+    }
 
     #[test]
     fn a_claim_settles_only_its_winning_dependency_and_fences_a_late_park() {
@@ -396,7 +531,12 @@ mod tests {
         }
         let result = success_result("human wake");
         let wake = Some(ObservationClaim::HumanInput(1));
-        assert!(store.settle_observation(&first, &result, wake).unwrap());
+        assert!(
+            store
+                .settle_observation(&first, &result, wake.clone())
+                .unwrap()
+                .is_some()
+        );
         assert!(!pending(&first));
         assert_eq!(
             store
@@ -408,7 +548,12 @@ mod tests {
             Some(&result)
         );
         assert!(store.settle_observation(&first, &result, None).is_err());
-        assert!(!store.settle_observation(&second, &result, wake).unwrap());
+        assert!(
+            store
+                .settle_observation(&second, &result, wake)
+                .unwrap()
+                .is_none()
+        );
         assert!(pending(&second));
         assert!(
             store
@@ -426,6 +571,7 @@ mod tests {
                     Some(ObservationClaim::Message(1))
                 )
                 .unwrap()
+                .is_some()
         );
         assert_eq!(
             store.observation_claims().unwrap(),

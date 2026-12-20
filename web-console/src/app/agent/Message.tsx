@@ -24,6 +24,7 @@ export function Content({ blocks, messageId, markdown = false, streaming = false
     const blockIndex = 'block_index' in block ? block.block_index : index;
     if (include && !include.includes(blockIndex)) return null;
     if (block.type === 'text') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} aborted={aborted}/>;
+    if (block.type === 'runtime_archive') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={false} streaming={false} renderText={text => <span className={`${blockCss.detail} block wrap-anywhere whitespace-pre-wrap text-muted-foreground`}><span className="block font-medium">{tx('agent:message.runtime-archive')}</span>{text}</span>}/>;
     if (block.type === 'uploaded_file') return <MessageFile key={`${block.batch_id}/${block.name}/${index}`} name={block.name}/>;
     if (block.type === 'image' || block.type === 'file') return <Artifact key={block.artifact_id} id={block.artifact_id} image={block.type === 'image'} mimeType={block.type === 'file' ? block.mime_type ?? undefined : undefined} name={(block.type === 'image' ? block.alt : block.name) ?? undefined} messageAttachment={messageAttachments}/>;
     if (block.type === 'reasoning') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text ?? ''} markdown={markdown} streaming={streaming} aborted={aborted} renderText={text => <Reasoning text={text} running={streaming} hidden={reasoningHidden} preview={streaming || preferences.transcriptMode !== 'compact'}/>}/>;
@@ -43,7 +44,7 @@ function UserMessageContent({ message, label, actions, editor }: { message: Extr
   const { presentation } = useContentSource();
   const attachments: number[] = [], text: number[] = [];
   message.content.forEach((block, index) => {
-    if (block.type !== 'text') attachments.push(index);
+    if (block.type !== 'text' && block.type !== 'runtime_archive') attachments.push(index);
     else if (block.text !== '' || (messageContentBinding(presentation, message.id, index)?.content_ref.readable_end ?? 0) > 0) text.push(index);
   });
   return <UserMessage label={label} actions={actions} attachments={attachments.length > 0 ? <Content messageId={message.id} blocks={message.content} include={attachments} messageAttachments/> : undefined}>

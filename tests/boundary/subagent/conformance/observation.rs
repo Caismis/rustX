@@ -50,7 +50,7 @@ fn stage_resume(
         let result = crate::local_runtime::subagent_child::serve_child_delegation(
             &mut dispatcher,
             &handle,
-            parent_id,
+            crate::local_runtime::subagent_child::ParentTask::fixture(parent_id),
             &physical_root,
             runtime,
             None,

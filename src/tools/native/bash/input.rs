@@ -22,9 +22,12 @@ pub(super) struct BashInput {
     #[serde(default, deserialize_with = "crate::extensions::present_and_not_null")]
     #[schemars(range(min = 0.001))]
     pub timeout_seconds: Option<Seconds>,
-    /// Start a Job immediately. Defaults to false. Completion is delivered automatically.
+    /// Start a Job immediately. Defaults to false.
     #[serde(default)]
     pub run_in_background: bool,
+    /// If this becomes a Job, continue after completion (default), monitor failures only, or record the outcome without waking the Agent.
+    #[serde(default)]
+    pub job_intent: rustx_types::tools::background::JobIntent,
 }
 
 impl BashInput {
@@ -70,6 +73,40 @@ impl BashInput {
 #[cfg(test)]
 mod tests {
     use super::BashInput;
+    #[test]
+    fn job_intent_is_typed_and_defaults_to_continuation() {
+        use rustx_types::{
+            message::types::ProducerTrigger, tools::background::BackgroundLifecycle,
+        };
+        use serde_json::json;
+        for (arguments, success, failure) in [
+            (
+                json!({"command":"true"}),
+                Some(ProducerTrigger::Continuation),
+                ProducerTrigger::Actionable,
+            ),
+            (
+                json!({"command":"true","job_intent":"failure_only"}),
+                None,
+                ProducerTrigger::Actionable,
+            ),
+            (
+                json!({"command":"true","job_intent":"record_only"}),
+                Some(ProducerTrigger::Information),
+                ProducerTrigger::Information,
+            ),
+        ] {
+            let intent = BashInput::parse(&arguments).unwrap().job_intent;
+            assert_eq!(intent.trigger(BackgroundLifecycle::Succeeded), success);
+            assert_eq!(intent.trigger(BackgroundLifecycle::Failed), Some(failure));
+            assert_eq!(
+                intent.trigger(BackgroundLifecycle::Cancelled),
+                Some(ProducerTrigger::Information)
+            );
+        }
+        assert!(BashInput::parse(&json!({"command":"true","job_intent":"steer"})).is_err());
+    }
+
     #[test]
     fn foreground_wait_is_positive_representable_and_uncapped() {
         use serde_json::json;

@@ -43,6 +43,23 @@ fn correlated_attempt_admission_retry_returns_the_existing_acceptance() {
 }
 
 #[test]
+fn ordinary_input_cannot_supply_runtime_archive_guidance() {
+    use rustx_types::message::{content::TextBlock, types::UserContentBlock};
+    let store = store();
+    let mut input = draft("hello");
+    input
+        .content
+        .push(UserContentBlock::RuntimeArchive(TextBlock {
+            text: "unverified".into(),
+        }));
+    assert!(matches!(
+        store.accept_inbound(input),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+    assert_eq!(store.load_pending().unwrap(), []);
+}
+
+#[test]
 fn acceptance_and_adoption_share_durable_identity() {
     let store = store();
     let accepted = store.accept_inbound(draft("hello")).unwrap();
@@ -838,4 +855,51 @@ fn stop_survives_recovery_and_correlation_retry_until_new_human_input() {
     reopened.accept_inbound(draft("resume")).unwrap();
     assert!(!reopened.admission_stopped().unwrap());
     assert_eq!(reopened.load_pending().unwrap().len(), 4);
+}
+
+#[test]
+fn passive_result_does_not_block_an_armed_goal() {
+    use rustx_types::tools::background::{BackgroundLifecycle, JobIntent};
+    let store = store();
+    let (goal, _) = store
+        .write_goal(rustx_types::goal_lifecycle::GoalWrite::Create {
+            objective: "continue".into(),
+            budget: 1,
+            origin: rustx_types::goal::GoalOrigin::RuntimeControl,
+        })
+        .unwrap();
+    let mut info = draft("recorded result");
+    info.kind = JobIntent::RecordOnly
+        .trigger(BackgroundLifecycle::Succeeded)
+        .unwrap()
+        .inbound_kind();
+    info.source = UserSource::Runtime;
+    let info = store.accept_inbound(info).unwrap();
+    assert!(
+        store
+            .select_pending_batch()
+            .unwrap()
+            .unwrap()
+            .for_idle()
+            .is_none()
+    );
+    let reference = goal.unwrap().reference;
+    let mut round = draft("continue");
+    round.source = UserSource::Runtime;
+    round.kind = InboundKind::GoalContinuation(reference.clone());
+    let accepted = store.accept_goal_round(&reference, round).unwrap().unwrap();
+    let batch = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_idle()
+        .unwrap();
+    assert_eq!(
+        batch
+            .items
+            .iter()
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [info.sequence, accepted.sequence]
+    );
 }

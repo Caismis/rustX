@@ -455,6 +455,8 @@ pub struct InboundDiagnostics {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct InboundItemView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<rustx_types::message::types::ProducerDelivery>,
     /// Native compare-and-set revision.
     pub revision: u64,
     /// The mailbox-assigned inbound sequence.

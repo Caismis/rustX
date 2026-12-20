@@ -73,6 +73,19 @@ def tlc_checks(directory, name):
             ("batch independent tasks", "<<Head(queue)>>", "queue", "Admission"),
             ("ignore Stop", "Claim == /\\ ~stopped", "Claim == /\\ TRUE", "Gated"),
         ]
+    if name == "ProducerPolicy":
+        mutations = [
+            ("collect before publication", r"waiting /\ pending # <<>>", "waiting", "Unique"),
+            ("leave collected row pending", "collected' = TRUE /\\ pending' = <<>>",
+             "collected' = TRUE /\\ pending' = pending", "Unique"),
+            ("consume on timeout", r"IF notified THEN pending", r"IF notified \/ (kind \in Jobs /\ ~waiting) THEN pending", "Unique"),
+            ("replay a terminal fact", "IF notified THEN pending", "IF FALSE THEN pending", "Unique"),
+            ("adopt after Stop", r"stopAt = <<>> /\ pending", r"TRUE /\ pending", "Stopped"),
+            ("deliver a monitored success", 'IF kind = "monitorSuccess" THEN <<>>', 'IF FALSE THEN <<>>', "Unique"),
+            ("wake on a notice", 'THEN "passive"', 'THEN "followup"', "Policy"),
+            ("steer a schedule", 'kind = "schedule" \\/ phase', 'phase', "Policy"),
+            ("lose a closing obligation", 'THEN <<"followup">>', 'THEN pending', "Policy"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
@@ -94,6 +107,13 @@ def lean_checks(directory, name):
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
+    if name == "ProducerPolicy":
+        check_lean(directory, name, changed(source, ".monitorSuccess => .silent", ".monitorSuccess => .passive"), "silent")
+        check_lean(directory, name, changed(source, ".inject | .steer", ".steer"), "closing")
+        check_lean(directory, name, changed(source, ".pending, .collect", "_, .collect"), "publication")
+        check_lean(directory, name, changed(source, ".absent, .notify", "_, .notify"), "stable")
+        check_lean(directory, name, changed(source, "| _, _ => row", "| .pending, .timeout => .absent\n  | _, _ => row"), "timeout")
+        return
     if name == "Mailbox":
         check_lean(directory, name, changed(source, "queue.take 1", "queue.take 2"), "partition")
         check_lean(directory, name, changed(source, "queue ++ owed.toList", "queue ++ owed.toList ++ owed.toList"), "wakeOnce")

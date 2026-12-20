@@ -771,6 +771,9 @@ fn pending_checkpoint_item(
 ) -> crate::observation::cut::CheckpointPageItem {
     #[derive(serde::Serialize, schemars::JsonSchema)]
     struct PendingSummary {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<rustx_types::message::types::ProducerDelivery>,
+
         sequence: crate::runtime::inbound::InboundSequence,
         revision: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -787,6 +790,7 @@ fn pending_checkpoint_item(
     let mut summary = PendingSummary {
         sequence: crate::runtime::inbound::InboundSequence::new(sequence),
         revision: header.revision,
+        delivery: header.delivery,
         input_id: header.input_id,
         message: match header.message.display {
             Some(crate::message::types::MessageBlock::User(message)) => Some(message),

@@ -835,7 +835,7 @@ impl RuntimeCompactionCoordinator {
             Phase::Ready(generated) if state.status.phase == CompactionOperationPhase::Ready => {
                 let _pending = if idle {
                     let pending = inner.mailbox.pending_publication();
-                    match inner.mailbox.has_pending() {
+                    match inner.mailbox.has_admissible_input() {
                         Ok(true) => return None,
                         Err(error) => {
                             state.phase = Phase::Terminal;

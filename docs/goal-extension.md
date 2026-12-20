@@ -59,10 +59,9 @@ The driver runs synchronously there, under the coordinator lock, and enters
 the mailbox lifecycle commit guard. The Goal publication mutex covers the
 revision observation and durable commit; it is commit/publication ordering
 only and holds no lifecycle value. The transaction checks the current
-GoalRef and that Pending Inbound is empty before accepting anything. Human
-acceptance and this transaction are serialized by the existing durable
-connection/SQLite write lock: previously accepted Human input always wins.
-All pending native result inbound also takes precedence.
+GoalRef and gives previously accepted human input and independently runnable
+mailbox work priority. Passive updates can join the next Goal request without
+starting or blocking a round.
 An atomic acceptance storage error seals runtime admission through the existing
 non-transient `goal_round_admission` durability failure owner and leaves the
 durable phase truthfully `Active`. Runtime health and Goal intent are separate
@@ -599,7 +598,7 @@ inspection surface. Canonical execution and protocol types are unchanged.
 | `goal350_old_attempt_cannot_pause_newer_goal_authority` | Park the admitted attempt, commit edit / pause-resume / complete-and-replace, interrupt it, and gate settlement/next admission: the newer snapshot remains exactly unchanged. |
 | `goal350_settlement_before_interrupt_leaves_active_unchanged` | Release provider completion into a gated post-settlement frontier; the old AttemptId is refused and durable Active/accounting are unchanged. The existing `goal351_interrupting_a_goal_continuation_pauses_it_and_cancels_that_attempt` proves interrupt-first. |
 | `goal350_reopen_adopts_already_accepted_round_without_recharging` | Reopen fresh owners with an accepted pending round and spare budget; exactly the accepted MessageId reaches the model, accounting is unchanged, and interrupt retains its exact Goal provenance. Paired with the SIGKILL regression, this covers both durable commit cuts and subsequent runtime activation. |
-| `goal350_background_terminal_publication_wakes_next_continuation` | Owned work prevents requests; native cancellation/terminal publication alone starts result processing, whose settlement admits one Goal round without manual admission or Human input. |
+| `goal350_background_cancellation_unblocks_goal_without_owning_a_turn` | The active Job blocks Goal admission. Its cancellation joins the first of two budgeted Goal rounds and starts no separate turn. |
 | `goal350_subagent_terminal_publication_wakes_next_continuation` | A gated child over real control IPC suppresses parent polling; release/terminal publication alone causes parent result processing then one Goal round. |
 | Web `native Goal activity specializes outcomes without generic cards and retains exact execution details` | Native identity selects semantic activity, successful action selects the label, non-success never claims transition, and a same-name MCP tool remains generic. Exact execution data remains inspectable. |
 | Web `Goal semantic chat does not alter native Trace identity, arguments, result or lifecycle` | The Trajectory inspector exposes exact Tool ID, ToolCallId, action/CAS arguments, output and lifecycle. |

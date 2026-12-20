@@ -21,6 +21,19 @@ fn job_fixture() -> common::NativeFixture {
     fixture
 }
 
+fn direct_observation(fixture: &common::NativeFixture) -> crate::runtime::wait::NativeWait {
+    use rustx::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx::runtime::identity::{AttemptId, MessageId, ToolCallId};
+    crate::runtime::wait::NativeWait::direct(
+        fixture.store.clone(),
+        AttemptId::new("job-tool"),
+        rustx::tools::types::ToolInvocationId::Agent {
+            call_id: ToolCallId::new("call-m5"),
+        },
+        &ToolCallOccurrenceRef::new(MessageId::new("job-observer"), ContentBlockIndex::new(0)),
+    )
+}
+
 struct GatedSettlement {
     started: tokio::sync::watch::Sender<bool>,
     release: tokio::sync::watch::Receiver<bool>,
@@ -128,6 +141,12 @@ async fn job_output_wait_is_finite_repeatable_and_does_not_cancel() {
     assert!(terminal["job"]["finished_at"].is_string());
     assert_eq!(terminal["output"], "done");
     assert_eq!(terminal["timed_out"], false);
+    let pending = fixture.store.load_pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].correlation,
+        Some(format!("background-terminal:{}", ids[1]))
+    );
     assert_eq!(
         terminal,
         json_content(&common::run_tool(&fixture, "job_output", target.clone()).await)
@@ -163,6 +182,7 @@ async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
     let peer = sibling.runtime.background();
     peer.bind_job_owner(AgentId::new("sibling"), Vec::new)
         .unwrap();
+    owner.bind_supervisor(root.mailbox.clone(), "/root/worker".into());
     let descendants = [owner.clone(), peer.clone()];
     let parent = root.runtime.background();
     parent
@@ -231,7 +251,18 @@ async fn supervised_programmatic_job_keeps_its_exact_owner_and_caller() {
     assert!(futures_util::poll!(&mut kill).is_pending());
     release.send_replace(true);
     assert_eq!(kill.await.unwrap().outcome, JobKillOutcome::Stopped);
-    assert_eq!(root.store.load_pending().unwrap().len(), 0);
+    let pending = root.store.load_pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].message.kind,
+        rustx::message::types::InboundKind::Inject
+    );
+    let wait = direct_observation(&root);
+    let read = || common::run_tool(&root, "job_output", serde_json::json!({"job_id":job_id}));
+    let collected = wait.clone().scope(read()).await;
+    assert_eq!(json_content(&collected)["job"]["status"], "cancelled");
+    assert_eq!(wait.scope(read()).await, collected);
+    assert_eq!(root.store.load_pending().unwrap(), []);
     assert_eq!(child.store.load_pending().unwrap().len(), 1);
 }
 
@@ -296,17 +327,36 @@ async fn job_kill_waits_for_physical_settlement_and_preserves_one_notification()
             .unwrap()
             .is_none()
     );
-    let second = common::run_tool(&fixture, "job_kill", target);
+    let wait = direct_observation(&fixture);
+    let second = wait
+        .clone()
+        .scope(common::run_tool(&fixture, "job_kill", target.clone()));
     tokio::pin!(second);
     assert!(futures_util::poll!(&mut second).is_pending());
     release.send_replace(true);
     let receipt = json_content(&second.await);
     assert_eq!(receipt["job"]["status"], "cancelled");
     assert_eq!(receipt["outcome"], "stopped");
+    let replay = wait
+        .scope(common::run_tool(&fixture, "job_kill", target))
+        .await;
+    assert_eq!(json_content(&replay), receipt);
     let mailbox = fixture.runtime.mailbox();
-    let batch = mailbox.select_pending_batch().unwrap().unwrap();
-    assert_eq!(batch.items().len(), 1);
-    let _ = mailbox.adopt_pending_batch(&batch, None).unwrap();
+    assert!(mailbox.select_pending_batch().unwrap().is_none());
+    assert_eq!(
+        fixture
+            .store
+            .read_events(None, 100)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event.event,
+                rustx::events::RuntimeEvent::BackgroundTerminalPublished { .. }
+            ))
+            .count(),
+        1
+    );
     let repeated =
         common::run_tool(&fixture, "job_kill", serde_json::json!({"job_id": job_id})).await;
     assert_eq!(json_content(&repeated)["job"], receipt["job"]);

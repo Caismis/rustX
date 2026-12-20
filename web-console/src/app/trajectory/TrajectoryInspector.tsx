@@ -278,7 +278,7 @@ function RecordTiming({ record, preview = false }: { record: TraceRecord; previe
   </dl>;
 }
 
-function blockText(blocks: readonly TraceContentBlock[], type: 'text' | 'reasoning'): string {
+function blockText(blocks: readonly TraceContentBlock[], type: 'text' | 'runtime_archive' | 'reasoning'): string {
   return blocks.flatMap(block => block.type === type || (type === 'text' && block.type === 'refusal') ? [block.text.text] : []).filter(Boolean).join('\n\n');
 }
 
@@ -288,7 +288,7 @@ function blockArtifacts(blocks: readonly TraceContentBlock[]): TraceArtifact[] {
 
 function rawBlockContent(block: TraceContentBlock): string {
   switch (block.type) {
-    case 'text': case 'reasoning': case 'refusal': return block.text.text;
+    case 'text': case 'runtime_archive': case 'reasoning': case 'refusal': return block.text.text;
     case 'json': return JSON.stringify(block.value.value, null, 2);
     case 'tool_call': return JSON.stringify(block.arguments.value);
     case 'tool_result': return block.blocks.map(rawBlockContent).join('\n');
@@ -364,11 +364,12 @@ function MessageContent({ blocks, fallback, artifacts, rendered, preview = false
   const tx = useTranslation();
   if (!rendered && blocks?.length) return <SourceBlocks blocks={blocks} onOpenCall={onOpenCall} />;
   const output = blocks ? blockText(blocks, 'text') : fallback ?? '';
+  const archive = blocks ? blockText(blocks, 'runtime_archive') : '';
   const thinking = blocks ? blockText(blocks, 'reasoning') : '';
   const files = [...new Map([...artifacts, ...blockArtifacts(blocks ?? [])].map(artifact => [artifact.artifact_id, artifact])).values()];
   const calls = blocks?.some(block => block.type === 'tool_call') === true;
   if (!rendered) return <pre className={`${trajectoryCss.payload} ${preview ? trajectoryCss.payloadPreview : ''}`}>{output}</pre>;
-  if (!output && !thinking && !files.length && !calls) return <NoPayload>{tx('trajectory:record.no-content')}</NoPayload>;
+  if (!output && !archive && !thinking && !files.length && !calls) return <NoPayload>{tx('trajectory:record.no-content')}</NoPayload>;
   return <div className={thinking ? `${trajectoryCss.assistantContent} ${trajectoryCss.assistantContentRendered}` : undefined}>
     {thinking && <div className={preview && !output ? `${trajectoryCss.thinkingQuote} ${trajectoryCss.thinkingQuoteOnlyPreview}` : trajectoryCss.thinkingQuote}>
       <button type="button" className={trajectoryCss.thinkingToggle} aria-expanded={thinkingExpanded} onClick={() => onThinkingExpanded(!thinkingExpanded)}>
@@ -378,6 +379,7 @@ function MessageContent({ blocks, fallback, artifacts, rendered, preview = false
       {thinkingExpanded && <MarkdownFragment text={thinking} preview={preview} compact />}
     </div>}
     {output && <div className={trajectoryCss.assistantOutput}><MarkdownFragment text={output} preview={preview} /></div>}
+    {archive && <section className={trajectoryCss.sourceBlock}><div className={trajectoryCss.sourceBlockHeader}>{tx('agent:message.runtime-archive')}</div><pre className={trajectoryCss.sourceBlockContent}>{archive}</pre></section>}
     <ToolCalls blocks={blocks ?? []} preview={preview} onOpenCall={onOpenCall} />
     <Attachments artifacts={files} preview={preview} />
   </div>;

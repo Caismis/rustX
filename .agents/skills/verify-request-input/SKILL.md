@@ -13,6 +13,12 @@ A Trace entry belongs to the primary request that committed its start. Its compl
 
 The runner disables wake conversion to reproduce `BeginClosing → Accept → Settle`. Wake requires an unconsumed result at idle to be queued even when Stop prevents admission. [Mailbox.lean](model/Mailbox.lean) proves the FIFO partition for arbitrary queue lengths and a single wake for a fresh result. These safety checks assume serialized transitions and omit storage failures, scheduling fairness, payload edits and tool pairing.
 
+## Producer policy and wait ownership
+
+[ProducerPolicy.tla](model/ProducerPolicy.tla) follows one stable result or occurrence ID. Notify produces one pending row except for successful failure-only Jobs, which retain a terminal receipt without model input. An owning wait and mailbox adoption then compete to consume it, as in `sqlite/inbox.rs` and `sqlite/jobs.rs` under `crates/rustx-durable/src`. Timeout ends the wait without consuming the row. Stop freezes the adoption count even if publication or recovery follows. The model checks the lane at notification and after settlement or recovery. Passive means no independent start. External means the dedicated Workflow executor retains ownership.
+
+[ProducerPolicy.lean](model/ProducerPolicy.lean) proves that monitored success stays silent, settlement agrees with idle routing for each intent, collection requires publication, any finite sequence of callbacks and waits preserves the first terminal owner, and timeout leaves the row unchanged. These models assume atomic claims and an unchanged producer identity across retries. Mailbox checks FIFO admission and Stop separately. The checks do not establish that a callback eventually runs.
+
 ## Tool ownership at a primary start
 
 Checked against `9b57644a5b95afc490bc08340e06c6135d41f37b`. The previous verification revision was `8e07ae251`. Under `crates/rustx-durable/src/sqlite/`, `request.rs::advance_logical_step_tx` points to the frozen request only at retry zero. A successful installation in `projection.rs` stores an inline replacement. `request/configuration.rs::presentation` resolves either representation.

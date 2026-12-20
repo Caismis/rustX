@@ -88,8 +88,18 @@
       },
       "run_in_background": {
         "type": "boolean",
-        "description": "Start a Job immediately. Defaults to false. Completion is delivered automatically.",
+        "description": "Start a Job immediately. Defaults to false.",
         "default": false
+      },
+      "job_intent": {
+        "type": "string",
+        "enum": [
+          "continue",
+          "failure_only",
+          "record_only"
+        ],
+        "description": "If this becomes a Job, continue after completion (default), monitor failures only, or record the outcome without waking the Agent.",
+        "default": "continue"
       },
       "elevation_reason": {
         "type": "string",

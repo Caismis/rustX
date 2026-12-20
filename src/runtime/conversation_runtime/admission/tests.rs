@@ -1138,6 +1138,12 @@ async fn mailbox_promotion_during_preparation_uses_promotion_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mailbox_stop_before_inline_commit_preserves_the_result() {
+    for kind in [InboundKind::RequiredResult, InboundKind::Actionable] {
+        stop_before_inline_commit(kind).await;
+    }
+}
+
+async fn stop_before_inline_commit(kind: InboundKind) {
     use crate::agent::execution::test_sync::StartBoundaryPause;
     let dir = tempfile::tempdir().unwrap();
     let (pause, control, _) = StartBoundaryPause::install(true, false);
@@ -1157,9 +1163,11 @@ async fn mailbox_stop_before_inline_commit_preserves_the_result() {
     within_liveness_guard("first preparation", control.await_park(1)).await;
     let mailbox = runtime.tool_runtime().mailbox();
     let mut result = runtime_inbound_message("required");
-    result.kind = InboundKind::RequiredResult;
+    result.kind = kind.clone();
     mailbox.enqueue(result.clone()).unwrap();
-    runtime.submit_inbound(text_content("steer")).await.unwrap();
+    if kind == InboundKind::RequiredResult {
+        runtime.submit_inbound(text_content("steer")).await.unwrap();
+    }
     control.release();
     within_liveness_guard("inline preparation", control.await_park(2)).await;
     runtime.cancel_active_attempt().unwrap();

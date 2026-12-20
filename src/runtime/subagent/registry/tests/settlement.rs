@@ -74,18 +74,8 @@ async fn a_successful_child_settles_through_the_durable_inbound() {
         .select_pending_batch()
         .expect("pending")
         .expect("one pending batch");
-    assert_eq!(pending.items.len(), 2, "the notice and the report");
-    let notice = &pending.items[0];
-    assert_eq!(
-        notice.message.id,
-        super::super::super::terminal_notice_message_id(&accepted.subagent_id)
-    );
-    assert!(matches!(
-        notice.message.source,
-        crate::message::types::UserSource::Runtime
-    ));
-    assert!(notice.sequence < pending.items[1].sequence);
-    let item = &pending.items[1];
+    assert_eq!(pending.items.len(), 1);
+    let item = &pending.items[0];
     assert_eq!(
         item.correlation.as_deref(),
         Some(super::super::super::terminal_correlation(&accepted.subagent_id).as_str())
@@ -448,7 +438,7 @@ async fn cancellation_is_canonical_over_a_late_result() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
-async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjacent_notice() {
+async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_report() {
     let plane = plane(4);
     let child = stage_stubborn(&plane);
     let spec = start_spec("write a source change");
@@ -481,54 +471,8 @@ async fn a_successful_agent_shares_the_session_workspace_and_publishes_one_adjac
         .select_pending_batch()
         .expect("pending")
         .expect("one pending batch");
-    assert_eq!(
-        pending.items.len(),
-        2,
-        "the notice and the report, exactly once each"
-    );
-
-    let notice = &pending.items[0];
-    assert_eq!(
-        notice.message.id,
-        super::super::super::terminal_notice_message_id(&accepted.subagent_id)
-    );
-    assert_eq!(
-        notice.correlation.as_deref(),
-        Some(super::super::super::terminal_notice_correlation(&accepted.subagent_id).as_str())
-    );
-    assert!(
-        matches!(
-            notice.message.source,
-            crate::message::types::UserSource::Runtime
-        ),
-        "the settlement fact is runtime-authored, never attributed to the child"
-    );
-    let notice_text = &notice.message.content[0];
-    let crate::message::types::UserContentBlock::Text(notice_text) = notice_text else {
-        panic!("the notice is text: {notice_text:?}");
-    };
-    assert!(
-        notice_text.text.contains(&format!(
-            "Agent {} activation {}",
-            accepted.task_name.as_ref().unwrap(),
-            plane.registry.activation_ref(&accepted.subagent_id)
-        )),
-        "the notice correlates both independent identities"
-    );
-    assert!(
-        !notice_text.text.contains(&workspace.display().to_string()),
-        "no physical path crosses the model boundary"
-    );
-    assert!(
-        !notice_text.text.contains("dispose"),
-        "the inactive Agent workspace is not a disposable terminal handoff"
-    );
-
-    let report = &pending.items[1];
-    assert!(
-        notice.sequence < report.sequence,
-        "the terminal result remains the last item of the publication"
-    );
+    assert_eq!(pending.items.len(), 1);
+    let report = &pending.items[0];
     assert_eq!(
         report.message.id,
         super::super::super::terminal_message_id(&accepted.subagent_id)
@@ -777,8 +721,8 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         .select_pending_batch()
         .expect("pending")
         .expect("batch");
-    assert_eq!(first.items.len(), 2, "the notice and the report");
-    let committed_at = first.items[1]
+    assert_eq!(first.items.len(), 1);
+    let committed_at = first.items[0]
         .message
         .timestamp
         .expect("terminal notifications carry a timestamp");
@@ -799,22 +743,16 @@ async fn an_ambiguous_publication_commit_resolves_exactly_once() {
         true,
         committed_at,
     );
-    let notice = super::super::super::terminal_notice(
-        accepted.task_name.as_ref().unwrap(),
-        &plane.conversation_id,
-        &accepted.subagent_id,
-        &SubagentName::parse("explore").expect("canonical name"),
-        None,
-        committed_at,
-    );
     plane
-        .store
-        .accept_subagent_terminal(Some(notice), draft, event)
+        .registry
+        .config
+        .mailbox
+        .accept_subagent_terminal(draft, event)
         .expect("idempotent retry");
     let second = plane
         .store
         .select_pending_batch()
         .expect("pending")
         .expect("batch");
-    assert_eq!(second.items.len(), 2, "exactly once, both sides");
+    assert_eq!(second.items.len(), 1, "exactly once");
 }

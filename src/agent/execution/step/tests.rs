@@ -1157,7 +1157,7 @@ const LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
 /// background runner settled → terminal durably accepted (sequence 2)
 ///   — provably after adoption #1 (the loop is parked)
 /// Agent Loop released → turn 2 request observes [human], no terminal
-/// turn 2 completes → adoption #2 commits [terminal] (sequence 2)
+/// turn 2 completes → idle admission adopts [terminal] (sequence 2)
 /// turn 3 request observes the terminal exactly once
 /// ```
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1275,11 +1275,36 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         .expect("the controller terminates")
         .expect("controller task");
 
+    assert_eq!(adapter.requests.lock().unwrap().len(), 2);
+    let mut followup = request(&adapter);
+    followup.attempt_id = AttemptId::new("terminal-followup");
+    (followup.conversation, followup.initial_turn_trigger) =
+        crate::scripted_suites::support::domain_controls::adopt_job_followup(&tool_runtime);
+    let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
+        .await
+        .into_lease();
+    let continued = AgentExecution::new(
+        followup,
+        lease,
+        &cancellation,
+        crate::scripted_suites::support::default_execution_policy(),
+        runtime(&adapter),
+        &tool_runtime,
+        crate::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap()
+    .run()
+    .await;
+    assert!(
+        matches!(continued.outcome, AttemptOutcome::Completed { .. }),
+        "{:?}",
+        continued.outcome
+    );
     let requests = adapter.requests.lock().expect("requests lock").clone();
     assert_eq!(
         requests.len(),
         3,
-        "the constructed ordering is exactly: human turn, terminal turn, stop turn"
+        "the terminal owns a separate followup after the first attempt stops"
     );
     let second_request = &requests[1];
     assert!(

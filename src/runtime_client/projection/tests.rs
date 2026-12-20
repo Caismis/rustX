@@ -6742,3 +6742,46 @@ fn app_server_input_id_projects_onto_pending_rows_from_durable_correlation_only(
         vec![Some("send-1"), None, None, None]
     );
 }
+
+#[test]
+fn producer_delivery_survives_idle_routing_and_projection() {
+    use crate::durable::SqliteConversationStore;
+    use rustx_types::message::types::ProducerTrigger;
+    let mut projection = projection();
+    let store =
+        SqliteConversationStore::in_memory(projection.snapshot.conversation_id.clone()).unwrap();
+    projection
+        .initialize_descriptor_heads(&store, store.observation_read_cut().unwrap())
+        .unwrap();
+    let mut input = crate::durable::InboundDraft {
+        message_id: None,
+        source: UserSource::Agent {
+            agent_id: crate::runtime::identity::AgentId::new("sender"),
+        },
+        kind: ProducerTrigger::Actionable.inbound_kind(),
+        content: vec![UserContentBlock::Text(TextBlock {
+            text: "please help".into(),
+        })],
+        timestamp: chrono::DateTime::UNIX_EPOCH,
+        correlation: Some("guidance:task:1".into()),
+    };
+    let accepted = store.accept_inbound(input.clone()).unwrap();
+    input.timestamp = chrono::Utc::now();
+    let replay = store.accept_inbound(input.clone()).unwrap();
+    assert!(replay.retried);
+    assert_eq!(replay.message, accepted.message);
+    projection.apply_pending_receipt(accepted.pending_observation.as_deref());
+    let pending = &projection.snapshot_ref().inbound.pending;
+    assert_eq!(pending.len(), 1);
+    let row = &pending[0];
+    assert_eq!(row.message.source, input.source);
+    assert_eq!(row.message.kind, InboundKind::QueuedMessage);
+    assert!(row.input_id.is_none());
+    let delivery = row.delivery.as_ref().unwrap();
+    assert_eq!(delivery.trigger, ProducerTrigger::Actionable);
+    assert_eq!(delivery.correlation, input.correlation);
+    let page = store
+        .pending_header_page(&accepted.read_cut, None, 32)
+        .unwrap();
+    assert_eq!(page.headers[0].delivery, row.delivery);
+}

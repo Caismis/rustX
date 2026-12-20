@@ -15,6 +15,15 @@ const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.disconnect(); });
 const agent: RuntimeClientAgent = { title: 'Research', agent_id: 'child', agent: 'Research', parent_agent_id: 'root', child_conversation_id: 'child-conversation', activation_id: 'activation', state: 'inactive', activation_state: 'succeeded', definition_digest: 'd', profile_digest: 'p', started_at: '2026-10-08T00:00:00Z', observation: { attempt_id: null, revision: '1', activity: { type: 'awaiting_activity' }, counters: { model_requests: 1, model_retries: 0, tool_executions: 0 } }, workspace: '/workspace' };
 const report: MessageBlock = { role: 'user', id: 'return', source: { agent: { agent_id: 'child' } }, content: [{ type: 'text', text: '**Research result**' }] };
+it('labels runtime archive instructions separately from the child report', () => {
+  const ui = render(<Message message={{ ...report, content: [...report.content, { type: 'runtime_archive', text: 'Read the archive' }] }}/>);
+  const toggle = ui.getByRole('button', { name: /Message from/ });
+  expect(toggle.textContent).not.toContain('Read the archive');
+  fireEvent.click(toggle);
+  expect(ui.getByText('Runtime archive instructions').parentElement?.textContent).toContain('Read the archive');
+  expect(ui.container.querySelector('strong')?.textContent).toBe('Research result');
+});
+
 it('agent return is a context disclosure, while a human message remains a user bubble', () => {
   const s = snapshot(); s.transcript = { entries: [{ cursor: '1', item: { type: 'message', message: report } }] };
   const ui = render(<AgentTranscript snapshot={s}/>);

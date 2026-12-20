@@ -1962,6 +1962,11 @@ fn translate_message<'a>(
                             text: Cow::Borrowed(&text.text),
                         });
                     }
+                    crate::message::types::UserContentBlock::RuntimeArchive(text) => {
+                        content.push(WirePart::Text {
+                            text: Cow::Owned(crate::model::render_runtime_archive(&text.text)),
+                        });
+                    }
                     crate::message::types::UserContentBlock::Image(image) => {
                         content.push(chat_image_part(image, images)?);
                     }

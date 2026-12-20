@@ -222,11 +222,9 @@ fn physical_settlement_identity_lookup_preserves_decode_error_domain() {
     let child = AgentId::new("decode-domain-child");
     let subagent = SubagentId::for_conversation(store.conversation_id(), 1);
     own_normal_subagent(&store, &subagent, &child);
-    let (notice, report, terminal) = success_publication(&store, &subagent, &child, "result");
+    let (report, terminal) = success_publication(&store, &subagent, &child, "result");
     let terminal_id = terminal.event_id.clone();
-    store
-        .accept_subagent_terminal(Some(notice), report, terminal)
-        .unwrap();
+    store.accept_subagent_terminal(report, terminal).unwrap();
     store
         .lock()
         .unwrap()

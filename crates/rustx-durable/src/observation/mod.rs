@@ -361,6 +361,8 @@ pub struct ObservationWindow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingHeader {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<rustx_types::message::types::ProducerDelivery>,
     pub sequence: u64,
     pub revision: u64,
     pub message: MessageHeader,

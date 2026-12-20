@@ -67,6 +67,7 @@ fn bounded_inbound_kind(
         ),
         InboundKind::Message
         | InboundKind::Inject
+        | InboundKind::Actionable
         | InboundKind::RequiredResult
         | InboundKind::QueuedMessage
         | InboundKind::GoalContinuation(_)
@@ -409,9 +410,9 @@ impl Capture {
                     let mut field = path.to_vec();
                     field.extend(["content".into(), index.to_string()]);
                     match block {
-                        UserContentBlock::Text(text) => {
+                        UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
                             field.push("text".into());
-                            UserContentBlock::Text(rustx_types::message::content::TextBlock {
+                            let content = rustx_types::message::content::TextBlock {
                                 text: self.text(
                                     &text.text,
                                     conversation,
@@ -420,7 +421,12 @@ impl Capture {
                                     field,
                                     Rep::Utf8Text,
                                 ),
-                            })
+                            };
+                            if matches!(block, UserContentBlock::RuntimeArchive(_)) {
+                                UserContentBlock::RuntimeArchive(content)
+                            } else {
+                                UserContentBlock::Text(content)
+                            }
                         }
                         other => bounded_clone(other, 1024).unwrap_or_else(|| {
                             self.reference(conversation, id, index, field, Rep::CanonicalJsonV1, 0);

@@ -369,7 +369,9 @@ impl AcceptedContext {
             .flat_map(|entry| &entry.content)
             .chain(entry.content.iter())
             .map(|block| match block {
-                UserContentBlock::Text(text) => text.text.len(),
+                UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                    text.text.len()
+                }
                 _ => 0,
             })
             .sum::<usize>();
@@ -1185,7 +1187,9 @@ fn validated_text_bytes(content: &[UserContentBlock]) -> Result<usize, ContextAs
     let bytes = content
         .iter()
         .map(|block| match block {
-            UserContentBlock::Text(text) => text.text.len(),
+            UserContentBlock::Text(text) | UserContentBlock::RuntimeArchive(text) => {
+                text.text.len()
+            }
             UserContentBlock::UploadedFile(_)
             | UserContentBlock::Image(_)
             | UserContentBlock::File(_) => 0,
