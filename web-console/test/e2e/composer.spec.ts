@@ -281,11 +281,8 @@ test('native Todo, Goal and Queue docks follow the real App Server through contr
     };
     await revealStatusPlacement();
     const beforeDisconnect = await placement();
-    const resumed = settledStatuses.filter(status => !placed.some(([id]) => id === statusIdentity(status)));
-    expect(resumed).toHaveLength(1);
-    const inbound = resumed[0]!.opportunities.fresh_inbound?.target_message_id;
-    expect(inbound).toBeTruthy();
-    expect(beforeDisconnect).toEqual([...placed, [statusIdentity(resumed[0]!), 'message:' + inbound]]);
+    expect(settledStatusIds).toEqual(placed.map(([id]) => id).sort());
+    expect(beforeDisconnect).toEqual(placed);
 
     const settings = readFileSync(fixture.settings, 'utf8');
     expect(settings).toContain('goal = "direct"');

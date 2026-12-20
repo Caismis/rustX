@@ -5211,6 +5211,16 @@ export type TimeReminderReason =
  */
 export type TodoReminderReason = 'restore' | 'stale' | 'cleanup';
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobReminderReason".
+ */
+export type JobReminderReason = 'restore' | 'long_running' | 'quiet' | 'unchanged_progress';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DelegatedWait".
+ */
+export type DelegatedWait = 'approval' | 'questionnaire' | 'review';
+/**
  * A content block inside an `AssistantMessageBlock`.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5766,6 +5776,7 @@ export type RuntimeClientStatusSection =
        * The active background executions in allocation order.
        */
       executions: RuntimeClientStatusBackgroundExecution[];
+      evidence: WorkEvidence;
       /**
        * Active executions omitted by the module-local bound.
        */
@@ -15120,6 +15131,51 @@ export interface AgentStatusGenerationMetadata {
         number
       ]
     | null;
+  work?: WorkEvidence | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkEvidence".
+ */
+export interface WorkEvidence {
+  jobs: JobReminder[];
+  delegates: DelegatedWork[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobReminder".
+ */
+export interface JobReminder {
+  observed_at: string;
+  job_id: JobId;
+  activity: JobActivity;
+  reasons: JobReminderReason[];
+  repeat: number;
+}
+/**
+ * Execution-owner evidence. Missing observations never imply inactivity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobActivity".
+ */
+export interface JobActivity {
+  started_at?: string | null;
+  last_output_at?: string | null;
+  last_progress_at?: string | null;
+  continuous_output: boolean;
+  waiting: boolean;
+  service: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DelegatedWork".
+ */
+export interface DelegatedWork {
+  subagent_id: SubagentId;
+  agent_id: AgentId;
+  task_name?: string | null;
+  agent: string;
+  waiting_for?: DelegatedWait | null;
 }
 /**
  * One completed model generation produced by the current agent.

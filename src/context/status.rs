@@ -46,7 +46,9 @@ use crate::tools::todo::TodoStatus;
 use crate::tools::todo::TodoStatusPresentation;
 #[cfg(test)]
 use crate::tools::types::ToolProgress;
-use rustx_types::context::status::TodoReminderReason;
+use rustx_types::context::status::{
+    DelegatedWork, JobActivity, JobReminder, JobReminderReason, TodoReminderReason, WorkEvidence,
+};
 
 #[cfg(test)]
 use crate::tools::todo::{MAX_TODO_STATUS_TASKS, MAX_TODO_STATUS_TEXT_BYTES};
@@ -74,9 +76,8 @@ pub use rustx_types::context::status::GLOBAL_AGENT_STATUS_BYTE_CAP;
 /// age. The threshold is inclusive.
 pub const TIME_REFRESH_INTERVAL: ChronoDuration = ChronoDuration::minutes(30);
 
-/// Background reminders are eligible after this many visible non-AgentStatus
-/// canonical messages follow the latest visible Background contribution.
-pub const BACKGROUND_REMINDER_MESSAGE_INTERVAL: usize = 8;
+const LONG_RUNNING: ChronoDuration = ChronoDuration::minutes(10);
+const QUIET: ChronoDuration = ChronoDuration::minutes(5);
 
 const DEFAULT_ENABLED: bool = true;
 
@@ -396,16 +397,6 @@ impl AgentStatusSurfaceView {
     pub fn contains_status(&self, module: AgentStatusModuleId) -> bool {
         self.latest_status(module).is_some()
     }
-
-    /// Counts canonical working-set non-AgentStatus messages after `message_id`.
-    ///
-    /// Agent Status messages are deliberately excluded so reminders cannot
-    /// self-excite. `None` means the supplied identity is not active in this
-    /// frozen Surface.
-    #[must_use]
-    pub fn non_status_messages_since(&self, message_id: &MessageId) -> Option<usize> {
-        self.selection.non_status_since(message_id)
-    }
 }
 
 const fn module_index(module: AgentStatusModuleId) -> usize {
@@ -474,8 +465,8 @@ impl AgentStatusSectionProducer for BackgroundStatusModule {
     fn enabled(&self) -> bool {
         self.config.enabled
     }
-    fn interested_in(&self, opportunities: &ContributionOpportunities) -> bool {
-        opportunities.fresh_inbound.is_some()
+    fn interested_in(&self, _: &ContributionOpportunities) -> bool {
+        true
     }
     fn capture(
         &self,
@@ -632,42 +623,126 @@ struct BackgroundStatusModule {
     config: BackgroundStatusConfig,
 }
 
+type ObservedJob = (BackgroundExecutionSnapshot, JobActivity);
+
+#[derive(Default)]
+struct ActiveWork {
+    jobs: Vec<ObservedJob>,
+    delegates: Vec<DelegatedWork>,
+}
+
+fn prioritized_delegates(mut delegates: Vec<DelegatedWork>) -> Vec<DelegatedWork> {
+    delegates.sort_by_key(|child| child.waiting_for.is_none());
+    delegates.truncate(MAX_BACKGROUND_STATUS_EXECUTIONS);
+    delegates
+}
+
 impl BackgroundStatusModule {
     fn capture(frozen: &AgentStatusEvaluationSnapshot<'_>) -> BackgroundStatusSnapshot {
-        let latest_visible = frozen
-            .surface
-            .latest_status(AgentStatusModuleId::Background)
-            .cloned();
-        let non_status_messages_since = latest_visible
-            .as_ref()
-            .and_then(|latest| frozen.surface.non_status_messages_since(&latest.message_id));
         BackgroundStatusSnapshot {
-            executions: Arc::clone(&frozen.active_background),
-            latest_visible,
-            non_status_messages_since,
+            work: Arc::clone(&frozen.work),
+            now: frozen.now,
+            selection: frozen.surface.selection.clone(),
+            restoring: frozen.surface.restoring,
         }
     }
 
     fn evaluate(snapshot: &BackgroundStatusSnapshot) -> Option<AgentStatusPayload> {
-        let eligible = !snapshot.executions.is_empty()
-            && snapshot.latest_visible.as_ref().is_none_or(|_| {
-                snapshot
-                    .non_status_messages_since
-                    .is_some_and(|count| count >= BACKGROUND_REMINDER_MESSAGE_INTERVAL)
-            });
-        if !eligible {
+        let mut evidence = WorkEvidence::default();
+        let mut executions = Vec::new();
+        let mut omitted_count = 0;
+        if snapshot.restoring {
+            evidence.delegates = prioritized_delegates(snapshot.work.delegates.clone());
+            omitted_count = snapshot.work.delegates.len() - evidence.delegates.len();
+        }
+        for (execution, activity) in &snapshot.work.jobs {
+            let Some(reminder) = snapshot.reminder(execution, *activity) else {
+                continue;
+            };
+            if executions.len() + evidence.delegates.len() >= MAX_BACKGROUND_STATUS_EXECUTIONS {
+                omitted_count += 1;
+                continue;
+            }
+            evidence.jobs.push(reminder);
+            executions.push(bound_background_snapshot(execution.clone()));
+        }
+        (!executions.is_empty() || !evidence.delegates.is_empty()).then_some(
+            AgentStatusPayload::BackgroundExecution {
+                executions,
+                evidence,
+                omitted_count,
+            },
+        )
+    }
+}
+
+struct BackgroundStatusSnapshot {
+    now: DateTime<Utc>,
+    work: Arc<ActiveWork>,
+    selection: rustx_conversation::selection::CanonicalSelection,
+    restoring: bool,
+}
+
+impl BackgroundStatusSnapshot {
+    fn reminder(
+        &self,
+        execution: &BackgroundExecutionSnapshot,
+        activity: JobActivity,
+    ) -> Option<JobReminder> {
+        use crate::tools::background::BackgroundLifecycle;
+        use JobReminderReason::{LongRunning, Quiet, Restore, UnchangedProgress};
+        if !matches!(
+            execution.state,
+            BackgroundLifecycle::Starting | BackgroundLifecycle::Running
+        ) {
             return None;
         }
-        let retained = snapshot
-            .executions
-            .iter()
-            .take(MAX_BACKGROUND_STATUS_EXECUTIONS)
-            .cloned()
-            .map(bound_background_snapshot)
-            .collect::<Vec<_>>();
-        Some(AgentStatusPayload::BackgroundExecution {
-            omitted_count: snapshot.executions.len().saturating_sub(retained.len()),
-            executions: retained,
+        let mut reasons = Vec::new();
+        if self.restoring {
+            reasons.push(Restore);
+        }
+        if !activity.waiting && !activity.service && execution.state == BackgroundLifecycle::Running
+        {
+            let elapsed = |at: Option<DateTime<Utc>>, threshold| {
+                at.is_some_and(|t| self.now.signed_duration_since(t) >= threshold)
+            };
+            if elapsed(activity.started_at, LONG_RUNNING) {
+                reasons.push(LongRunning);
+            }
+            let baseline = activity
+                .last_output_at
+                .or_else(|| activity.started_at.filter(|_| activity.continuous_output));
+            if elapsed(baseline, QUIET) {
+                reasons.push(Quiet);
+            }
+            if elapsed(activity.last_progress_at, QUIET) {
+                reasons.push(UnchangedProgress);
+            }
+        }
+        if reasons.is_empty() {
+            return None;
+        }
+        let job_id = execution.job_id;
+        let mut repeat = 0;
+        if !self.restoring
+            && let Some((at, prior)) = self.selection.job_reminder(job_id)
+        {
+            let unchanged = prior.activity.last_progress_at == activity.last_progress_at
+                && reasons.iter().all(|reason| prior.reasons.contains(reason));
+            if unchanged {
+                let minutes = (5_i64 << prior.repeat.min(4)).min(60);
+                if self.now.signed_duration_since(*at) < ChronoDuration::minutes(minutes) {
+                    return None;
+                }
+                repeat = prior.repeat.saturating_add(1).min(4);
+            }
+        }
+        Some(JobReminder {
+            observed_at: self.now,
+            job_id,
+            activity,
+            reasons,
+            repeat,
         })
     }
 }
@@ -724,17 +799,10 @@ struct TimeStatusSnapshot {
     latest_visible: Option<crate::message::types::AgentStatusGenerationMetadata>,
 }
 
-#[derive(Debug, Clone)]
-struct BackgroundStatusSnapshot {
-    executions: Arc<[BackgroundExecutionSnapshot]>,
-    latest_visible: Option<VisibleAgentStatus>,
-    non_status_messages_since: Option<usize>,
-}
-
 struct AgentStatusEvaluationSnapshot<'a> {
     now: DateTime<Utc>,
     surface: &'a AgentStatusSurfaceView,
-    active_background: Arc<[BackgroundExecutionSnapshot]>,
+    work: Arc<ActiveWork>,
     todo: Option<TodoStatusPresentation>,
     code_mode: Option<(&'a CodeModeDirectory, &'a CodeModeDirectory)>,
 }
@@ -749,6 +817,7 @@ enum AgentStatusPayload {
     },
     BackgroundExecution {
         executions: Vec<BackgroundExecutionSnapshot>,
+        evidence: WorkEvidence,
         omitted_count: usize,
     },
     Todo {
@@ -902,7 +971,10 @@ impl AgentStatusEngine {
         self.prepare_captured(
             opportunities,
             surface,
-            background.active_snapshot(),
+            ActiveWork {
+                jobs: background.status_snapshot(),
+                ..Default::default()
+            },
             todo,
             None,
         )
@@ -913,14 +985,14 @@ impl AgentStatusEngine {
         &mut self,
         opportunities: &ContributionOpportunities,
         surface: &AgentStatusSurfaceView,
-        background: Vec<BackgroundExecutionSnapshot>,
+        work: ActiveWork,
         todo: Option<TodoStatusPresentation>,
         code_mode: Option<(&CodeModeDirectory, &CodeModeDirectory)>,
     ) -> Result<Option<PreparedAgentStatus>, super::ContextAssemblyError> {
         let frozen = AgentStatusEvaluationSnapshot {
             now: self.clock.now(),
             surface,
-            active_background: Arc::from(background.into_boxed_slice()),
+            work: Arc::new(work),
             todo,
             code_mode,
         };
@@ -1010,7 +1082,8 @@ pub(crate) struct PreparedAgentStatus {
 
 pub(crate) struct StatusContextContributor {
     pub(crate) engine: std::sync::Mutex<AgentStatusEngine>,
-    pub(crate) background: Arc<dyn Fn() -> Vec<BackgroundExecutionSnapshot> + Send + Sync>,
+    pub(crate) background: Arc<dyn Fn() -> Vec<ObservedJob> + Send + Sync>,
+    pub(crate) delegates: Arc<dyn Fn() -> Vec<DelegatedWork> + Send + Sync>,
     pub(crate) todo: Arc<dyn Fn() -> Option<TodoStatusPresentation> + Send + Sync>,
 }
 
@@ -1026,7 +1099,8 @@ impl super::ContextContributor for StatusContextContributor {
         Result<Vec<super::ContextProposal>, super::ContextAssemblyError>,
     > {
         Box::pin(async move {
-            let surface = AgentStatusSurfaceView::from_snapshot(input.surface.clone());
+            let mut surface = AgentStatusSurfaceView::from_snapshot(input.surface.clone());
+            surface.restoring = input.restoring;
             Ok(self
                 .proposal(
                     &input.opportunities,
@@ -1047,11 +1121,43 @@ impl super::ContextContributor for StatusContextContributor {
 }
 
 impl StatusContextContributor {
-    pub(super) fn time_expired(
+    pub(super) fn status_expired(
         &self,
         conversation: &ConversationSurfaceSnapshot,
         staged: &[MessageBlock],
     ) -> bool {
+        for work in staged
+            .iter()
+            .filter_map(MessageBlock::agent_status_metadata)
+            .filter_map(|metadata| metadata.work.as_deref())
+        {
+            let live = (self.background)();
+            if work.jobs.iter().any(|job| {
+                !live.iter().any(|(entry, activity)| {
+                    entry.job_id == job.job_id
+                        && matches!(
+                            entry.state,
+                            crate::tools::background::BackgroundLifecycle::Starting
+                                | crate::tools::background::BackgroundLifecycle::Running
+                        )
+                        && activity.last_progress_at == job.activity.last_progress_at
+                        && (!job.reasons.contains(&JobReminderReason::Quiet)
+                            || activity.last_output_at == job.activity.last_output_at)
+                        && activity.waiting == job.activity.waiting
+                })
+            }) {
+                return true;
+            }
+            if (!work.delegates.is_empty()
+                || work
+                    .jobs
+                    .iter()
+                    .any(|job| job.reasons.contains(&JobReminderReason::Restore)))
+                && prioritized_delegates((self.delegates)()) != work.delegates
+            {
+                return true;
+            }
+        }
         let engine = self.engine.lock().expect("status engine lock");
         if !engine.config.time.enabled || engine.quarantined.contains(&AgentStatusModuleId::Time) {
             return false;
@@ -1091,6 +1197,11 @@ impl StatusContextContributor {
         todo_available: bool,
         code_mode: Option<(&CodeModeDirectory, &CodeModeDirectory)>,
     ) -> Result<Option<super::ContextProposal>, super::ContextAssemblyError> {
+        let mut jobs = (self.background)();
+        if opportunities.post_tool_batch.is_some() && !jobs.is_empty() {
+            let reported = crate::tools::native::jobs::reported_in_last_batch(&surface.selection);
+            jobs.retain(|(entry, _)| !reported(entry.job_id));
+        }
         let prepared = self
             .engine
             .lock()
@@ -1098,7 +1209,14 @@ impl StatusContextContributor {
             .prepare_captured(
                 opportunities,
                 surface,
-                (self.background)(),
+                ActiveWork {
+                    jobs,
+                    delegates: if surface.restoring {
+                        (self.delegates)()
+                    } else {
+                        Vec::new()
+                    },
+                },
                 if todo_available { (self.todo)() } else { None },
                 code_mode,
             )?;
@@ -1150,18 +1268,22 @@ fn validate_payload(
             AgentStatusModuleId::Background,
             AgentStatusPayload::BackgroundExecution {
                 executions,
+                evidence,
                 omitted_count,
             },
-        ) if !executions.is_empty() || omitted_count > 0 => Ok(Some(AgentStatusContribution {
-            section: AgentStatusSection {
-                id: AgentStatusSectionId::new(status_module_section_id(id)),
-                data: AgentStatusSectionData::BackgroundExecution {
-                    executions,
-                    omitted_count,
+        ) if !executions.is_empty() || !evidence.delegates.is_empty() => {
+            Ok(Some(AgentStatusContribution {
+                section: AgentStatusSection {
+                    id: AgentStatusSectionId::new(status_module_section_id(id)),
+                    data: AgentStatusSectionData::BackgroundExecution {
+                        executions,
+                        evidence,
+                        omitted_count,
+                    },
                 },
-            },
-            emission: None,
-        })),
+                emission: None,
+            }))
+        }
         (AgentStatusModuleId::Background, AgentStatusPayload::BackgroundExecution { .. }) => {
             Ok(None)
         }
@@ -1537,7 +1659,7 @@ mod tests {
                 .prepare_captured(
                     opportunities,
                     &empty_surface(),
-                    vec![],
+                    ActiveWork::default(),
                     None,
                     Some((previous, &current)),
                 )
@@ -1603,7 +1725,7 @@ mod tests {
                 .prepare_captured(
                     &opportunity(),
                     &empty_surface(),
-                    vec![],
+                    ActiveWork::default(),
                     None,
                     Some((previous, current)),
                 )
@@ -2070,7 +2192,10 @@ mod tests {
                 .prepare_captured(
                     &opportunity(),
                     &surface,
-                    registry.active_snapshot(),
+                    ActiveWork {
+                        jobs: registry.status_snapshot(),
+                        ..Default::default()
+                    },
                     None,
                     None,
                 )
@@ -2200,9 +2325,11 @@ mod tests {
             }
         });
         let mut engine = engine(AgentStatusConfig::default()).with_test_seam(seam);
+        let mut replacement = empty_surface();
+        replacement.restoring = true;
         let status = engine
-            .prepare(&opportunity(), &empty_surface(), &registry)
-            .expect("the frozen active execution produces Background status");
+            .prepare(&opportunity(), &replacement, &registry)
+            .unwrap();
 
         let background = status
             .sections
@@ -2310,11 +2437,6 @@ mod tests {
                 .message_id,
             MessageId::new("status-background")
         );
-        assert_eq!(
-            view.non_status_messages_since(&MessageId::new("status-background")),
-            Some(1)
-        );
-
         let renderer_only = surface(&[plain_surface_message("renderer-only")]);
         assert!(!renderer_only.contains_status(AgentStatusModuleId::Time));
         assert!(!renderer_only.contains_status(AgentStatusModuleId::Background));
@@ -2457,61 +2579,372 @@ mod tests {
         );
     }
 
+    fn job_status_source(
+        job: BackgroundExecutionSnapshot,
+        activity: JobActivity,
+    ) -> StatusContextContributor {
+        let mut config = todo_only_config();
+        config.background.enabled = true;
+        StatusContextContributor {
+            engine: std::sync::Mutex::new(engine(config)),
+            background: Arc::new(move || vec![(job.clone(), activity)]),
+            delegates: Arc::new(Vec::new),
+            todo: Arc::new(|| None),
+        }
+    }
+
     #[test]
-    fn background_policy_uses_authoritative_active_work_and_message_distance() {
-        let now = DateTime::from_timestamp(1_754_000_000, 0).expect("timestamp");
-        let execution = background_snapshot(0, "active");
-        let evaluate = |view: AgentStatusSurfaceView| {
-            BackgroundStatusModule::evaluate(&BackgroundStatusSnapshot {
-                executions: Arc::from(vec![execution.clone()].into_boxed_slice()),
-                latest_visible: view.latest_status(AgentStatusModuleId::Background).cloned(),
-                non_status_messages_since: view
-                    .latest_status(AgentStatusModuleId::Background)
-                    .and_then(|latest| view.non_status_messages_since(&latest.message_id)),
-            })
+    fn cancellation_invalidates_staged_running_reminder() {
+        let now = DateTime::from_timestamp(1_754_000_001, 0).unwrap();
+        let mut job = background_snapshot(0, "");
+        let activity = JobActivity {
+            started_at: Some(now - LONG_RUNNING),
+            ..Default::default()
         };
-
-        assert!(evaluate(empty_surface()).is_some());
-        let seven = surface(
-            &std::iter::once(status_surface_message(
-                "background-1",
-                now,
-                &[AgentStatusModuleId::Background],
-                "old reminder",
-            ))
-            .chain((0..7).map(|index| plain_surface_message(&format!("message-{index}"))))
-            .collect::<Vec<_>>(),
+        let snapshot = monitoring(now, vec![(job.clone(), activity)]);
+        let payload = BackgroundStatusModule::evaluate(&snapshot).unwrap();
+        let section = validate_payload(AgentStatusModuleId::Background, payload)
+            .unwrap()
+            .unwrap();
+        let (status, _) = admit_sections(vec![section], snapshot.now, 0);
+        let mut message = status_surface_message(
+            "running",
+            now,
+            &[AgentStatusModuleId::Background],
+            &render_agent_status(&status),
+        )
+        .message;
+        let MessageBlock::User(user) = &mut message else {
+            unreachable!()
+        };
+        user.kind = InboundKind::Context(ContextKind::AgentStatus(status.generation_metadata()));
+        job.state = crate::tools::background::BackgroundLifecycle::Cancelling;
+        assert!(job.state.is_active());
+        let source = job_status_source(job, activity);
+        assert!(
+            source
+                .proposal(&opportunity(), &empty_surface(), false, None)
+                .unwrap()
+                .is_none()
         );
-        assert!(evaluate(seven).is_none());
-
-        let eight = surface(
-            &std::iter::once(status_surface_message(
-                "background-2",
-                now,
-                &[AgentStatusModuleId::Background],
-                "old reminder",
-            ))
-            .chain((0..4).map(|index| plain_surface_message(&format!("message-{index}"))))
-            .chain(std::iter::once(status_surface_message(
-                "time-between",
-                now,
-                &[AgentStatusModuleId::Time],
-                "status does not count",
-            )))
-            .chain((4..8).map(|index| plain_surface_message(&format!("message-{index}"))))
-            .collect::<Vec<_>>(),
+        let expired = source.status_expired(
+            &ConversationState::new().freeze_active_surface(),
+            &[message],
         );
         assert!(
-            evaluate(eight).is_some(),
-            "exactly eight non-status messages"
+            expired,
+            "live state cancelling, expired={expired}, staged={}",
+            render_agent_status(&status)
         );
+    }
 
-        let empty_authority = BackgroundStatusModule::evaluate(&BackgroundStatusSnapshot {
-            executions: Arc::from(Vec::<BackgroundExecutionSnapshot>::new().into_boxed_slice()),
-            latest_visible: None,
-            non_status_messages_since: None,
-        });
-        assert!(empty_authority.is_none());
+    fn empty_job_list_surface() -> AgentStatusSurfaceView {
+        let mut view = empty_surface();
+        let mut block = todo_result(&todo_list_with(|_| {}).snapshot());
+        let MessageBlock::Tool(tool) = &mut block else {
+            unreachable!()
+        };
+        tool.tool_id = ToolId::new("tool-job_list");
+        let result = Arc::make_mut(&mut tool.result);
+        result.todo_effects.clear();
+        result.content = vec![crate::tools::types::ToolResultContent::Json {
+            value: serde_json::json!({"jobs":[]}),
+        }];
+        view.selection.append(Arc::new(block.into()));
+        view
+    }
+    #[test]
+    fn empty_list_does_not_suppress_unlisted_work() {
+        let view = empty_job_list_surface();
+        let job = background_snapshot(0, "");
+        let now = DateTime::from_timestamp(1_754_000_001, 0).unwrap();
+        let activity = JobActivity {
+            started_at: Some(now - LONG_RUNNING),
+            ..Default::default()
+        };
+        let source = job_status_source(job, activity);
+        assert!(
+            source
+                .proposal(&post_tool_opportunity(), &empty_surface(), false, None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            source
+                .proposal(&post_tool_opportunity(), &view, false, None)
+                .unwrap()
+                .is_some(),
+            "job_list returned zero entries but suppressed the due reminder for job 1000"
+        );
+    }
+    fn job_output_surface() -> (AgentStatusSurfaceView, StatusContextContributor) {
+        let mut view = empty_surface();
+        let mut block = todo_result(&todo_list_with(|_| {}).snapshot());
+        let MessageBlock::Tool(tool) = &mut block else {
+            unreachable!()
+        };
+        tool.tool_id = ToolId::new("tool-job_output");
+        let result = Arc::make_mut(&mut tool.result);
+        result.todo_effects.clear();
+        let job = background_snapshot(0, "");
+        let now = DateTime::from_timestamp(1_754_000_001, 0).unwrap();
+        let activity = JobActivity {
+            started_at: Some(now - LONG_RUNNING),
+            ..Default::default()
+        };
+        result.content = vec![crate::tools::types::ToolResultContent::Json {
+            value: serde_json::json!({
+                "job":{"id":job.job_id,"owner_agent_id":"root","kind":"bash","label":"sleep","status":"running","started_at":activity.started_at},
+                "output":"","truncated":false,"timed_out":false
+            }),
+        }];
+        view.selection.append(Arc::new(block.into()));
+        let source = job_status_source(job, activity);
+        assert!(
+            source
+                .proposal(&post_tool_opportunity(), &view, false, None)
+                .unwrap()
+                .is_none()
+        );
+        (view, source)
+    }
+    #[test]
+    fn inbound_after_job_output_does_not_repeat_the_observation() {
+        let (mut view, source) = job_output_surface();
+        view.selection
+            .append(Arc::new(plain_surface_message("inbound").message.into()));
+        assert!(
+            source
+                .proposal(&combined_opportunity(), &view, false, None)
+                .unwrap()
+                .is_none(),
+            "fresh inbound after job_output caused a duplicate reminder for job 1000"
+        );
+    }
+    #[test]
+    fn retained_job_output_covers_restored_work() {
+        let (mut view, source) = job_output_surface();
+        view.restoring = true;
+        view.compaction_generation = 1;
+        assert!(
+            source
+                .proposal(&post_tool_opportunity(), &view, false, None)
+                .unwrap()
+                .is_none(),
+            "retained job_output caused a duplicate reminder for job 1000 after compaction"
+        );
+    }
+    fn monitoring(now: DateTime<Utc>, jobs: Vec<ObservedJob>) -> BackgroundStatusSnapshot {
+        BackgroundStatusSnapshot {
+            now,
+            work: Arc::new(ActiveWork {
+                jobs,
+                ..Default::default()
+            }),
+            selection: rustx_conversation::selection::CanonicalSelection::default(),
+            restoring: false,
+        }
+    }
+
+    #[test]
+    fn replacement_restores_pending_input_and_services_then_rechecks_owners() {
+        use rustx_types::context::status::DelegatedWait;
+        let job = background_snapshot(0, "omitted output");
+        let service = JobActivity {
+            service: true,
+            ..Default::default()
+        };
+        let delegate = DelegatedWork {
+            agent_id: crate::runtime::identity::AgentId::new("reviewer"),
+            subagent_id: crate::runtime::identity::SubagentId::new("child-1"),
+            agent: "reviewer".to_owned(),
+            task_name: Some("check schema".into()),
+            waiting_for: Some(DelegatedWait::Approval),
+        };
+        let jobs = Arc::new(std::sync::Mutex::new(vec![(job, service)]));
+        let children = Arc::new(std::sync::Mutex::new(vec![delegate]));
+        let source = StatusContextContributor {
+            engine: std::sync::Mutex::new(engine(AgentStatusConfig::default())),
+            background: {
+                let jobs = jobs.clone();
+                Arc::new(move || jobs.lock().unwrap().clone())
+            },
+            delegates: {
+                let children = children.clone();
+                Arc::new(move || children.lock().unwrap().clone())
+            },
+            todo: Arc::new(|| None),
+        };
+        let snapshot = ConversationState::new().freeze_active_surface();
+        let capture = || {
+            let Some(crate::context::ContextProposal::NativeUserMessage {
+                message, metadata, ..
+            }) = source
+                .after_compaction(&opportunity(), snapshot.clone())
+                .unwrap()
+            else {
+                panic!("replacement missing")
+            };
+            MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("draft"),
+                content: message.content,
+                source: UserSource::Runtime,
+                kind: InboundKind::Context(metadata),
+                timestamp: None,
+            })
+        };
+        let draft = capture();
+        let MessageBlock::User(user) = &draft else {
+            unreachable!()
+        };
+        let [UserContentBlock::Text(text)] = &user.content[..] else {
+            unreachable!()
+        };
+        assert!(text.text.contains("service | active after compaction"));
+        assert!(text.text.contains("check schema | waiting for approval"));
+        assert!(!text.text.contains("omitted output"));
+        assert!(!source.status_expired(&snapshot, std::slice::from_ref(&draft)));
+        jobs.lock().unwrap().clear();
+        assert!(source.status_expired(&snapshot, &[draft]));
+        let child_only = capture();
+        let evidence = child_only
+            .agent_status_metadata()
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap();
+        assert_eq!(evidence.jobs.len(), 0);
+        assert_eq!(evidence.delegates.len(), 1);
+        children.lock().unwrap().clear();
+        assert!(source.status_expired(&snapshot, &[child_only]));
+        assert!(capture().agent_status_metadata().unwrap().work.is_none());
+    }
+
+    #[test]
+    fn only_a_successful_native_result_covers_an_observed_job() {
+        let job = background_snapshot(0, "");
+        let mut receipt = todo_result(&TodoSnapshot::default());
+        let MessageBlock::Tool(tool) = &mut receipt else {
+            unreachable!()
+        };
+        tool.tool_id = ToolId::new("tool-job_output");
+        tool.result = Arc::new(crate::tools::native::support::success_json(
+            serde_json::json!({
+                "job":{"id": job.job_id}, "output":"not status evidence"
+            }),
+        ));
+        let covered = |message: &MessageBlock| {
+            let selection = surface(&[SurfaceMessageView {
+                id: message.id().clone(),
+                message: message.clone(),
+            }])
+            .selection;
+            let observed = crate::tools::native::jobs::reported_in_last_batch(&selection);
+            assert!(!observed(background_snapshot(1, "").job_id));
+            observed(job.job_id)
+        };
+        assert!(covered(&receipt));
+        let MessageBlock::Tool(tool) = &mut receipt else {
+            unreachable!()
+        };
+        tool.tool_id = ToolId::new("tool-other");
+        assert!(!covered(&receipt));
+    }
+
+    #[test]
+    fn monitoring_distinguishes_runtime_silence_and_measured_progress() {
+        use JobReminderReason::{LongRunning, Quiet, UnchangedProgress};
+        let now = DateTime::from_timestamp(1_754_000_000, 0).unwrap();
+        let job = background_snapshot(0, "no copied log");
+        let snapshot = monitoring(now, vec![]);
+        let reasons = |activity| {
+            snapshot
+                .reminder(&job, activity)
+                .map_or_else(Vec::new, |r| r.reasons)
+        };
+        let since = |seconds| Some(now - ChronoDuration::seconds(seconds));
+        let mut activity = JobActivity::default();
+        assert_eq!(reasons(activity).len(), 0);
+        activity.started_at = since(599);
+        assert_eq!(reasons(activity).len(), 0);
+        activity.started_at = since(600);
+        assert_eq!(reasons(activity), [LongRunning]);
+        activity.continuous_output = true;
+        assert_eq!(reasons(activity), [LongRunning, Quiet]);
+        activity.last_output_at = since(299);
+        activity.last_progress_at = since(300);
+        assert_eq!(reasons(activity), [LongRunning, UnchangedProgress]);
+        activity.last_output_at = since(300);
+        assert_eq!(reasons(activity), [LongRunning, Quiet, UnchangedProgress]);
+        activity.last_progress_at = since(299);
+        assert_eq!(reasons(activity), [LongRunning, Quiet]);
+        assert_eq!(
+            reasons(JobActivity {
+                service: true,
+                ..activity
+            })
+            .len(),
+            0
+        );
+        assert_eq!(
+            reasons(JobActivity {
+                waiting: true,
+                ..activity
+            })
+            .len(),
+            0
+        );
+        activity.started_at = since(299);
+        activity.last_output_at = None;
+        assert_eq!(reasons(activity).len(), 0);
+        activity.started_at = since(300);
+        assert_eq!(reasons(activity), [Quiet]);
+    }
+
+    #[test]
+    fn committed_job_reminders_back_off_per_job_and_reset_on_progress() {
+        let now = DateTime::from_timestamp(1_754_000_000, 0).unwrap();
+        let job = background_snapshot(0, "log tail");
+        let activity = JobActivity {
+            started_at: Some(now - LONG_RUNNING),
+            ..Default::default()
+        };
+        let mut snapshot = monitoring(now, vec![(job.clone(), activity)]);
+        for (index, minutes) in [5, 10, 20, 40, 60, 60].into_iter().enumerate() {
+            let payload = BackgroundStatusModule::evaluate(&snapshot).unwrap();
+            let section = validate_payload(AgentStatusModuleId::Background, payload)
+                .unwrap()
+                .unwrap();
+            let (status, _) = admit_sections(vec![section], snapshot.now, 0);
+            let mut message = plain_surface_message(&format!("job-reminder-{index}")).message;
+            let MessageBlock::User(user) = &mut message else {
+                unreachable!()
+            };
+            user.source = UserSource::Runtime;
+            user.kind =
+                InboundKind::Context(ContextKind::AgentStatus(status.generation_metadata()));
+            let mut history = snapshot.selection.iter().cloned().collect::<Vec<_>>();
+            history.push(message);
+            let bytes = serde_json::to_vec(&history).unwrap();
+            let reopened: Vec<MessageBlock> = serde_json::from_slice(&bytes).unwrap();
+            snapshot.selection = ConversationState::from_messages(reopened)
+                .unwrap()
+                .freeze_active_surface()
+                .messages;
+            snapshot.now += ChronoDuration::minutes(minutes) - ChronoDuration::seconds(1);
+            assert!(snapshot.reminder(&job, activity).is_none());
+            assert!(
+                snapshot
+                    .reminder(&background_snapshot(1, "other"), activity)
+                    .is_some()
+            );
+            let changed = JobActivity {
+                last_progress_at: Some(snapshot.now),
+                ..activity
+            };
+            assert_eq!(snapshot.reminder(&job, changed).unwrap().repeat, 0);
+            snapshot.now += ChronoDuration::seconds(1);
+        }
     }
 
     #[test]
@@ -2545,12 +2978,10 @@ mod tests {
 
         let before = AgentStatusSurfaceView::from_snapshot(conversation.freeze_active_surface());
         let execution = background_snapshot(0, "still active");
-        let background_snapshot_for = |view: &AgentStatusSurfaceView| BackgroundStatusSnapshot {
-            executions: Arc::from(vec![execution.clone()].into_boxed_slice()),
-            latest_visible: view.latest_status(AgentStatusModuleId::Background).cloned(),
-            non_status_messages_since: view
-                .latest_status(AgentStatusModuleId::Background)
-                .and_then(|latest| view.non_status_messages_since(&latest.message_id)),
+        let background_snapshot_for = |view: &AgentStatusSurfaceView| {
+            let mut snapshot = monitoring(now, vec![(execution.clone(), JobActivity::default())]);
+            snapshot.restoring = view.restoring;
+            snapshot
         };
         assert!(
             BackgroundStatusModule::evaluate(&background_snapshot_for(&before)).is_none(),
@@ -2578,7 +3009,8 @@ mod tests {
             .filter_map(|message| message.as_canonical().cloned())
             .collect::<Vec<_>>();
         conversation = ConversationState::from_messages(active).unwrap();
-        let after = AgentStatusSurfaceView::from_snapshot(conversation.freeze_active_surface());
+        let mut after = AgentStatusSurfaceView::from_snapshot(conversation.freeze_active_surface());
+        after.restoring = true;
         assert!(!after.contains_status(AgentStatusModuleId::Time));
         assert!(!after.contains_status(AgentStatusModuleId::Background));
         assert!(
@@ -2614,44 +3046,6 @@ mod tests {
                 .is_ok(),
             "compaction retires visibility but never mutates the canonical Ledger"
         );
-    }
-
-    #[test]
-    fn latest_visible_background_generation_owns_reminder_distance() {
-        let now = DateTime::from_timestamp(1_754_000_000, 0).expect("timestamp");
-        let execution = background_snapshot(0, "active");
-        let view = surface(
-            &std::iter::once(status_surface_message(
-                "background-old",
-                now,
-                &[AgentStatusModuleId::Background],
-                "old reminder",
-            ))
-            .chain((0..8).map(|index| plain_surface_message(&format!("old-{index}"))))
-            .chain(std::iter::once(status_surface_message(
-                "background-latest",
-                now,
-                &[AgentStatusModuleId::Background],
-                "latest reminder",
-            )))
-            .chain((0..7).map(|index| plain_surface_message(&format!("latest-{index}"))))
-            .collect::<Vec<_>>(),
-        );
-        assert_eq!(
-            view.latest_status(AgentStatusModuleId::Background)
-                .expect("latest Background generation")
-                .message_id,
-            MessageId::new("background-latest")
-        );
-        let snapshot = BackgroundStatusSnapshot {
-            executions: Arc::from(vec![execution].into_boxed_slice()),
-            latest_visible: view.latest_status(AgentStatusModuleId::Background).cloned(),
-            non_status_messages_since: view
-                .latest_status(AgentStatusModuleId::Background)
-                .and_then(|latest| view.non_status_messages_since(&latest.message_id)),
-        };
-        assert_eq!(snapshot.non_status_messages_since, Some(7));
-        assert!(BackgroundStatusModule::evaluate(&snapshot).is_none());
     }
 
     #[test]
@@ -2715,29 +3109,29 @@ mod tests {
         let snapshots = (0..MAX_BACKGROUND_STATUS_EXECUTIONS + 3)
             .map(|index| background_snapshot(index, &"😀".repeat(400)))
             .collect::<Vec<_>>();
-        let payload = BackgroundStatusModule::evaluate(&BackgroundStatusSnapshot {
-            executions: Arc::from(snapshots.into_boxed_slice()),
-            latest_visible: None,
-            non_status_messages_since: None,
-        })
-        .expect("background contribution");
-        let AgentStatusPayload::BackgroundExecution {
+        let mut snapshot = monitoring(
+            Utc::now(),
+            snapshots
+                .into_iter()
+                .map(|execution| (execution, JobActivity::default()))
+                .collect(),
+        );
+        snapshot.restoring = true;
+        let Some(AgentStatusPayload::BackgroundExecution {
             executions,
             omitted_count,
-        } = payload
+            evidence,
+        }) = BackgroundStatusModule::evaluate(&snapshot)
         else {
-            panic!("wrong payload");
+            panic!("missing background section")
         };
         assert_eq!(executions.len(), MAX_BACKGROUND_STATUS_EXECUTIONS);
+        assert_eq!(evidence.jobs.len(), executions.len());
         assert_eq!(omitted_count, 3);
         assert!(
-            executions[0]
-                .progress
-                .as_ref()
-                .and_then(|progress| progress.message.as_ref())
-                .expect("message")
-                .len()
-                <= MAX_BACKGROUND_STATUS_TEXT_BYTES
+            executions
+                .iter()
+                .all(|job| job.progress.as_ref().unwrap().message.is_none())
         );
     }
 
@@ -2746,6 +3140,7 @@ mod tests {
         let background = |detail: &str| AgentStatusSection {
             id: AgentStatusSectionId::new(AgentStatusSectionId::BACKGROUND_EXECUTION),
             data: AgentStatusSectionData::BackgroundExecution {
+                evidence: WorkEvidence::default(),
                 executions: vec![background_snapshot(0, detail)],
                 omitted_count: 0,
             },
@@ -2789,6 +3184,7 @@ mod tests {
         let oversized = AgentStatusSection {
             id: AgentStatusSectionId::new("oversized"),
             data: AgentStatusSectionData::BackgroundExecution {
+                evidence: WorkEvidence::default(),
                 executions: vec![background_snapshot(
                     0,
                     // The scalar count is below the cap, but the UTF-8 byte
@@ -2870,7 +3266,8 @@ mod tests {
             .commit_dispatch(prepared, &crate::runtime::CancellationSignal::new())
             .expect("background dispatch commits");
         let registry = fixture.background().clone();
-        let surface = empty_surface();
+        let mut surface = empty_surface();
+        surface.restoring = true;
 
         let mut ordered = engine(AgentStatusConfig::default());
         let status = ordered
@@ -2940,7 +3337,10 @@ mod tests {
                         .prepare_captured(
                             &opportunity(),
                             &surface,
-                            registry.active_snapshot(),
+                            ActiveWork {
+                                jobs: registry.status_snapshot(),
+                                ..Default::default()
+                            },
                             None,
                             None,
                         )
@@ -3078,7 +3478,7 @@ mod tests {
             .prepare_captured(
                 &ContributionOpportunities::default(),
                 surface,
-                vec![],
+                ActiveWork::default(),
                 Some(list.status_presentation()),
                 None,
             )
@@ -3099,7 +3499,7 @@ mod tests {
             .prepare_captured(
                 &ContributionOpportunities::default(),
                 &view,
-                vec![],
+                ActiveWork::default(),
                 Some(list.status_presentation()),
                 None,
             )
@@ -3188,7 +3588,7 @@ mod tests {
             .prepare_captured(
                 &ContributionOpportunities::default(),
                 &initial,
-                vec![],
+                ActiveWork::default(),
                 Some(a.status_presentation()),
                 None,
             )
@@ -3349,5 +3749,96 @@ mod tests {
             )
             .expect("changed Todo state is eligible");
         assert_ne!(changed.emissions[0].fingerprint, emission.fingerprint);
+    }
+
+    #[tokio::test]
+    async fn reassembly_prioritizes_new_approval_from_an_omitted_child() {
+        use crate::runtime::identity::{AgentId, SubagentId};
+        use rustx_types::context::status::DelegatedWait;
+        let children = Arc::new(std::sync::Mutex::new(
+            (0..9)
+                .map(|i| DelegatedWork {
+                    subagent_id: SubagentId::new(format!("child-{i}")),
+                    agent_id: AgentId::new(format!("agent-{i}")),
+                    agent: "worker".into(),
+                    task_name: None,
+                    waiting_for: None,
+                })
+                .collect::<Vec<_>>(),
+        ));
+        let copy = children.clone();
+        let status = StatusContextContributor {
+            engine: std::sync::Mutex::new(AgentStatusEngine::default()),
+            background: Arc::new(Vec::new),
+            todo: Arc::new(|| None),
+            delegates: Arc::new(move || copy.lock().unwrap().clone()),
+        };
+        let snapshot = || ConversationSurfaceSnapshot {
+            revision: crate::conversation::SurfaceRevision::INITIAL,
+            compaction_generation: 1,
+            messages: rustx_conversation::selection::CanonicalSelection::default(),
+        };
+        let capture = || {
+            let crate::context::ContextProposal::NativeUserMessage {
+                message, metadata, ..
+            } = status
+                .after_compaction(&opportunity(), snapshot())
+                .unwrap()
+                .unwrap()
+            else {
+                panic!()
+            };
+            MessageBlock::User(UserMessageBlock {
+                id: MessageId::new("status"),
+                source: UserSource::Runtime,
+                kind: InboundKind::Context(metadata),
+                content: message.content,
+                timestamp: None,
+            })
+        };
+        let staged = capture();
+        children.lock().unwrap()[8].waiting_for = Some(DelegatedWait::Approval);
+        let refreshed = capture();
+        let delegates = |m: &MessageBlock| {
+            m.agent_status_metadata()
+                .unwrap()
+                .work
+                .as_ref()
+                .unwrap()
+                .delegates
+                .clone()
+        };
+        assert!(delegates(&staged).iter().all(|d| d.waiting_for.is_none()));
+        assert_eq!(
+            delegates(&refreshed)[0].waiting_for,
+            Some(DelegatedWait::Approval)
+        );
+        assert!(status.status_expired(&snapshot(), &[staged]));
+        assert!(!status.status_expired(&snapshot(), &[refreshed]));
+        let mut input = crate::context::assembly::tests::input();
+        input.surface = snapshot();
+        input.restoring = true;
+        input.opportunities = opportunity();
+        let mut assembly = crate::context::ContextAssembly::new();
+        assembly.register_status(Arc::new(status)).unwrap();
+        let next = assembly
+            .assemble(
+                &input,
+                &crate::context::assembly::NativeContextInput::default(),
+                &[],
+            )
+            .await
+            .unwrap();
+        let rendered = format!(
+            "{:?}",
+            next.user_messages
+                .iter()
+                .map(|m| &m.content)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            rendered.contains("waiting for approval"),
+            "reprepared compacted request lost pending approval: {rendered}"
+        );
     }
 }

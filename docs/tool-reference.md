@@ -91,7 +91,7 @@ failure does not undo the operation.
 
 | Tool | Fields | Result |
 | --- | --- | --- |
-| `bash` | `command, description?, timeout_seconds?, run_in_background?, job_intent?` | Foreground result or background receipt below |
+| `bash` | `command, description?, timeout_seconds?, run_in_background?, job_intent?, job_kind?` | Foreground result or background receipt below |
 | `job_list` | `{}` | `{jobs: JobSnapshot[]}` for this Agent and supervised descendants |
 | `job_output` | `job_id, wait?, timeout_seconds?` | `{job,output,truncated,timed_out,full_output_path?,full_output_error?}` |
 | `job_kill` | `job_id, reason?` | `{job,outcome}` where `outcome` is `stopped` or `already_finished` |
@@ -105,7 +105,10 @@ Background Bash has no default deadline. Set `job_intent` to `continue`
 (the default), `failure_only` or `record_only`. The choice applies to either
 kind of handoff. A successful `failure_only` Job remains available for explicit reads
 without adding any message to the conversation. A terminal read or stop collects
-a pending notice once.
+a pending notice once. The independent `job_kind` defaults to `ordinary`.
+Use `service` for a long-lived server or `expected_wait` for an intentionally
+quiet command. These declarations suppress passive reminders and leave
+completion policy unchanged.
 
 Both results contain `status`, `output`, `truncated`, `wall_time_seconds`, and
 optional `full_output_path`, `full_output_error`, and `signal`. The script

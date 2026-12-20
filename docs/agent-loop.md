@@ -2020,9 +2020,12 @@ Event Journal    = execution facts
   `PostToolBatch` member only after its canonical ToolResult batch commits;
   FreshInbound and PostToolBatch may therefore coexist in the next already-
   existing model step. Time refreshes on first use, after compaction, on
-  local date or timezone changes, and after 30 minutes. Background refreshes
-  on fresh inbound when active work exists and no visible Background remains
-  or eight non-status messages follow it. Todo restores a nonempty list after
+  local date or timezone changes, and after 30 minutes. Background evaluates ordinary Jobs
+  at each existing request. It combines ten minutes of runtime, five minutes
+  of output silence and five minutes of unchanged measured progress. A
+  replacement window also restores live work and pending child requests.
+  [Job observations](jobs-and-agents.md#passive-observations) describe
+  suppression, backoff and reset. Todo restores a nonempty list after
   compaction. Eight substantive assistant messages since meaningful progress
   or a reminder make unfinished work due. A completed list receives a cleanup
   suggestion after its visible result, then every sixteen such messages.

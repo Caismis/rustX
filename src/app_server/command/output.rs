@@ -249,9 +249,12 @@ mod tests {
     #[test]
     fn settlement_cannot_regress_or_be_described_as_pending() {
         let mut running = OutputAccounting::new(false, 64);
-        running.observe(&OperationState::Running).unwrap();
+        let state = OperationState::Running {
+            output_bytes: 0.into(),
+        };
+        running.observe(&state).unwrap();
         running.end(0).unwrap();
-        assert!(running.observe(&OperationState::Running).is_err());
+        assert!(running.observe(&state).is_err());
         assert!(running.pending_allowed().is_err());
 
         let mut pending = OutputAccounting::new(false, 64);

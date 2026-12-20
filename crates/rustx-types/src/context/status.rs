@@ -108,6 +108,60 @@ pub fn strip_code_mode(
     true
 }
 
+/// Execution-owner evidence. Missing observations never imply inactivity.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+pub struct JobActivity {
+    pub started_at: Option<DateTime<Utc>>,
+    pub last_output_at: Option<DateTime<Utc>>,
+    pub last_progress_at: Option<DateTime<Utc>>,
+    pub continuous_output: bool,
+    pub waiting: bool,
+    pub service: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobReminderReason {
+    Restore,
+    LongRunning,
+    Quiet,
+    UnchangedProgress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct JobReminder {
+    pub observed_at: DateTime<Utc>,
+    pub job_id: crate::runtime::identity::JobId,
+    pub activity: JobActivity,
+    pub reasons: Vec<JobReminderReason>,
+    pub repeat: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegatedWait {
+    Approval,
+    Questionnaire,
+    Review,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DelegatedWork {
+    pub subagent_id: crate::runtime::identity::SubagentId,
+    pub agent_id: crate::runtime::identity::AgentId,
+    pub task_name: Option<String>,
+    pub agent: String,
+    pub waiting_for: Option<DelegatedWait>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkEvidence {
+    pub jobs: Vec<JobReminder>,
+    pub delegates: Vec<DelegatedWork>,
+}
+
 /// Independent triggers combined in one Time section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -143,6 +197,7 @@ pub enum AgentStatusSectionData {
     BackgroundExecution {
         /// The bounded active execution entries in registry allocation order.
         executions: Vec<BackgroundExecutionSnapshot>,
+        evidence: WorkEvidence,
         /// Active executions omitted by the module-local entry bound.
         omitted_count: usize,
     },
@@ -241,6 +296,7 @@ impl AgentStatus {
     }
 
     pub fn checked_generation_metadata(&self) -> Result<AgentStatusGenerationMetadata, String> {
+        let mut work = None;
         let mut timezone = None;
         let mut time_reasons = Vec::new();
         let mut todo_reason = None;
@@ -263,8 +319,11 @@ impl AgentStatus {
                     }
                     (
                         AgentStatusSectionId::BACKGROUND_EXECUTION,
-                        AgentStatusSectionData::BackgroundExecution { .. },
-                    ) => Ok(AgentStatusModuleId::Background),
+                        AgentStatusSectionData::BackgroundExecution { evidence, .. },
+                    ) => {
+                        work = Some(Box::new(evidence.clone()));
+                        Ok(AgentStatusModuleId::Background)
+                    }
                     (
                         AgentStatusSectionId::TODO,
                         AgentStatusSectionData::Todo {
@@ -292,6 +351,10 @@ impl AgentStatus {
             todo_reason,
             todo_progress_key,
         )
+        .map(|mut metadata| {
+            metadata.work = work;
+            metadata
+        })
         .map_err(|error| error.to_string())
     }
 }
@@ -308,8 +371,10 @@ pub fn bound_background_snapshot(
             .collect(),
     )
     .into();
+    snapshot.bash = None;
+    snapshot.result = None;
     snapshot.progress = snapshot.progress.map(|progress| ToolProgress {
-        message: progress.message.map(bound_status_text),
+        message: None,
         completed: progress.completed,
         total: progress.total,
     });
@@ -343,6 +408,65 @@ fn render_instant(instant: DateTime<Utc>, timezone: Option<Tz>) -> String {
         .to_string()
 }
 
+fn render_job(execution: &BackgroundExecutionSnapshot, evidence: &WorkEvidence) -> String {
+    let mut line = format!(
+        "- {} {} | {} | {}",
+        "job",
+        execution.job_id,
+        execution.tool_name,
+        execution.state.name()
+    );
+    if let Some(job) = evidence
+        .jobs
+        .iter()
+        .find(|job| job.job_id == execution.job_id)
+    {
+        append_reminder(&mut line, job);
+    }
+    if let Some(progress) = &execution.progress
+        && let Some(message) = &progress.message
+    {
+        line.push_str(" | ");
+        line.push_str(message);
+    }
+    line
+}
+
+fn append_reminder(line: &mut String, job: &JobReminder) {
+    let activity = job.activity;
+    let minutes = |at: DateTime<Utc>| (job.observed_at - at).num_minutes().max(0);
+    if activity.service {
+        line.push_str(" | service");
+    }
+    if activity.waiting {
+        line.push_str(" | expected wait");
+    }
+    for reason in &job.reasons {
+        let detail = match reason {
+            JobReminderReason::Restore => "active after compaction".to_owned(),
+            JobReminderReason::LongRunning => format!(
+                "running {} min",
+                minutes(activity.started_at.unwrap_or(job.observed_at))
+            ),
+            JobReminderReason::Quiet => format!(
+                "no output for {} min",
+                minutes(
+                    activity
+                        .last_output_at
+                        .or(activity.started_at)
+                        .unwrap_or(job.observed_at)
+                )
+            ),
+            JobReminderReason::UnchangedProgress => format!(
+                "measured progress unchanged for {} min",
+                minutes(activity.last_progress_at.unwrap_or(job.observed_at))
+            ),
+        };
+        line.push_str(" | ");
+        line.push_str(&detail);
+    }
+}
+
 #[must_use]
 pub fn render_sections(sections: &[AgentStatusSection]) -> String {
     let mut lines = Vec::new();
@@ -364,9 +488,10 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
             }
             AgentStatusSectionData::BackgroundExecution {
                 executions,
+                evidence,
                 omitted_count,
             } => {
-                if executions.is_empty() && *omitted_count == 0 {
+                if executions.is_empty() && evidence.delegates.is_empty() && *omitted_count == 0 {
                     continue;
                 }
                 if !lines.is_empty() {
@@ -374,20 +499,20 @@ pub fn render_sections(sections: &[AgentStatusSection]) -> String {
                 }
                 lines.push("Background jobs:".to_owned());
                 for execution in executions {
-                    let mut line = format!(
-                        "- {} {} | {} | {}",
-                        "job",
-                        execution.job_id,
-                        execution.tool_name,
-                        execution.state.name()
-                    );
-                    if let Some(progress) = &execution.progress
-                        && let Some(message) = &progress.message
-                    {
-                        line.push_str(" | ");
-                        line.push_str(message);
-                    }
-                    lines.push(line);
+                    lines.push(render_job(execution, evidence));
+                }
+                for child in &evidence.delegates {
+                    let state = match child.waiting_for {
+                        Some(DelegatedWait::Approval) => "waiting for approval",
+                        Some(DelegatedWait::Questionnaire) => "waiting for input",
+                        Some(DelegatedWait::Review) => "waiting for review",
+                        None => "active",
+                    };
+                    lines.push(format!(
+                        "- agent {} | {} | {state}",
+                        child.agent_id,
+                        child.task_name.as_deref().unwrap_or(&child.agent)
+                    ));
                 }
                 if *omitted_count > 0 {
                     lines.push(format!("- … and {omitted_count} more active executions"));

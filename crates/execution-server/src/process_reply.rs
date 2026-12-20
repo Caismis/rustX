@@ -478,7 +478,9 @@ mod tests {
         }
         let running = ProcessReply::State {
             key: key.clone(),
-            state: OperationState::Running,
+            state: OperationState::Running {
+                output_bytes: 0.into(),
+            },
         };
         assert!(validate(&request, &running).is_err());
         let output = output_reply(&key, 1, 0, "QQ==");

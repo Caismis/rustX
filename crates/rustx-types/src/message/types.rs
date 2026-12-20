@@ -611,6 +611,8 @@ pub struct AgentStatusGenerationMetadata {
     time_reasons: Vec<TimeReminderReason>,
     todo_reason: Option<TodoReminderReason>,
     todo_progress_key: Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Box<crate::context::status::WorkEvidence>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -622,6 +624,8 @@ struct AgentStatusGenerationMetadataRepr {
     time_reasons: Vec<TimeReminderReason>,
     todo_reason: Option<TodoReminderReason>,
     todo_progress_key: Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Box<crate::context::status::WorkEvidence>>,
 }
 
 impl<'de> Deserialize<'de> for AgentStatusGenerationMetadata {
@@ -639,6 +643,10 @@ impl<'de> Deserialize<'de> for AgentStatusGenerationMetadata {
             repr.todo_reason,
             repr.todo_progress_key,
         )
+        .map(|mut metadata| {
+            metadata.work = repr.work;
+            metadata
+        })
         .map_err(serde::de::Error::custom)
     }
 }
@@ -716,6 +724,7 @@ impl AgentStatusGenerationMetadata {
             time_reasons,
             todo_reason,
             todo_progress_key,
+            work: None,
         })
     }
 

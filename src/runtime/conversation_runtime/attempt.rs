@@ -78,7 +78,12 @@ impl RuntimeInner {
                 Arc::new(self.auxiliary_executor.clone()),
             )
             .expect("admission validated this model against the session context policy");
-        let context_runtime = context_runtime.with_runtime_resources(&resources);
+        let mut context_runtime = context_runtime.with_runtime_resources(&resources);
+        if let Some(registry) = self.subagents.clone() {
+            context_runtime
+                .native_composition
+                .with_delegates(Arc::new(move || registry.delegated_work()));
+        }
         let (
             record_changes,
             last_permission_reminder_mode,

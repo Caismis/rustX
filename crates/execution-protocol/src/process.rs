@@ -585,7 +585,10 @@ pub enum OperationState {
     /// START admitted at the Server; physical spawn not yet witnessed.
     Starting,
     /// The supervisor received the complete physical START grant.
-    Running,
+    Running {
+        /// Cumulative stdout and stderr bytes observed before retention limits.
+        output_bytes: DecimalU64,
+    },
     /// The process exited; drain/reap not yet settled.
     Exited {
         /// The observed exit code, when the platform reported one.

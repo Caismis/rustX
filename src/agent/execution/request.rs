@@ -884,6 +884,8 @@ impl AgentExecution<'_> {
                 .append(Arc::new(ModelInputMessage::Canonical(block)));
         }
         Ok(ContributorInputSnapshot {
+            restoring: surface.compaction_generation > 0
+                && self.permission_reminder.consumed_mode().is_none(),
             pending_direct: Vec::new(),
             code_mode: None,
             surface,

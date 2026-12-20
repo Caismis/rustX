@@ -1125,6 +1125,7 @@ fn agent_status_background_section_rendering() {
             AgentStatusSection {
                 id: AgentStatusSectionId::new("background_execution"),
                 data: AgentStatusSectionData::BackgroundExecution {
+                    evidence: rustx_types::context::status::WorkEvidence::default(),
                     executions: background,
                     omitted_count: 0,
                 },
@@ -1145,6 +1146,7 @@ fn agent_status_background_section_rendering() {
     let AgentStatusSectionData::BackgroundExecution {
         executions,
         omitted_count,
+        ..
     } = &section.data
     else {
         panic!("runtime-owned built-in section data");
@@ -1221,6 +1223,13 @@ impl rustx::agent::lifecycle::PreToolPolicy for OrderedBackgroundAdmission {
             }
             Ok(rustx::agent::lifecycle::PreToolDecision::Allow)
         })
+    }
+}
+
+struct AgedJobClock(chrono::DateTime<chrono::Utc>);
+impl rustx::context::AgentStatusClock for AgedJobClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0
     }
 }
 
@@ -1371,12 +1380,21 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
     (followup.conversation, followup.initial_turn_trigger) =
         support::domain_controls::adopt_job_followup(&tool_runtime);
     let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
+    let clock = Arc::new(AgedJobClock(
+        chrono::Utc::now() + chrono::Duration::minutes(11),
+    ));
     let continued = AgentExecution::new(
         followup,
         capability.into_lease(),
         &cancellation,
         support::default_execution_policy(),
-        runtime(&model),
+        support::context_runtime_with_status(
+            &model,
+            Some(rustx::context::AgentStatusEngine::new(
+                rustx::context::AgentStatusConfig::default(),
+                clock,
+            )),
+        ),
         &tool_runtime,
         rustx::agent::AttemptLifecycle::inert(),
     )
@@ -1426,7 +1444,7 @@ async fn assert_terminal_inbound_status(reverse_order: bool) {
         })
         .expect("fresh terminal inbound carries Agent Status");
     assert!(
-        status.contains(&format!("job {active_job} |")),
+        status.contains(&format!("job {active_job} |")) && status.contains("running 11 min"),
         "the remaining active task appears"
     );
     assert!(
@@ -1560,6 +1578,7 @@ fn background_status_accounting() {
             AgentStatusSection {
                 id: AgentStatusSectionId::new("background_execution"),
                 data: AgentStatusSectionData::BackgroundExecution {
+                    evidence: rustx_types::context::status::WorkEvidence::default(),
                     executions: vec![BackgroundExecutionSnapshot {
                         job_id: crate::runtime::identity::JobId::new(1003).unwrap(),
                         bash: None,

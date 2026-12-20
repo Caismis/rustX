@@ -99,6 +99,18 @@ def tlc_checks(directory, name):
             ("skip Todo restoration", "f.window > 0 \\/ IF", "FALSE \\/ IF", "Todo"),
             ("repeat cleanup early", "f.age >= 16", "f.age >= 8", "Todo"),
         ]
+    if name == "Monitoring":
+        mutations = [
+            ("wake on observation", "scheduled' = scheduled", "scheduled' = TRUE", "Passive"),
+            ("prepare while idle", r"scheduled /\ draft = <<>>", r"TRUE /\ draft = <<>>", "Passive"),
+            ("consume on cancellation", "consumed' = consumed", "consumed' = TRUE", "CommittedOnly"),
+            ("ignore terminal change", "draft.snapshot = facts",
+             "[draft.snapshot EXCEPT !.live = facts.live] = facts", "Live"),
+            ("lose child on replacement", "THEN f.live\n", 'THEN f.live \\ Child\n', "Restore"),
+            ("repeat immediately", "~sent", "TRUE", "Cadence"),
+            ("ignore progress", r"~sent \/ f.changed", "~sent", "Cadence"),
+            ("never expire backoff", r"f.changed \/ f.expired", "f.changed", "Cadence"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
@@ -120,6 +132,19 @@ def lean_checks(directory, name):
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
+    if name == "Monitoring":
+        for before, after, theorem in [
+            ("600 o.launch", "599 o.launch", "age"),
+            ("300 (baseline o)", "299 (baseline o)", "quiet"),
+            ("if o.continuous", "if true", "sinceLaunch"),
+            ("300 o.progress", "300 (o.progress.bind fun _ => o.output)", "measured"),
+            ("none => false", "none => true", "unknown"),
+            ("!o.waiting && ", "", "suppress"),
+            ("!o.service && ", "", "suppress"),
+            ("min 3600", "min 4800", "backoff"),
+        ]:
+            check_lean(directory, name, changed(source, before, after), theorem)
+        return
     if name == "AgentStatus":
         for before, after, theorem in [
             (".text | .toolCalls => 1", ".text => 1", "substantive"),

@@ -85,6 +85,7 @@ pub enum RuntimeClientStatusSection {
     BackgroundExecutions {
         /// The active background executions in allocation order.
         executions: Vec<RuntimeClientStatusBackgroundExecution>,
+        evidence: rustx_types::context::status::WorkEvidence,
         /// Active executions omitted by the module-local bound.
         omitted_count: usize,
     },
@@ -221,8 +222,10 @@ pub fn prepared_status(
             },
             AgentStatusSectionData::BackgroundExecution {
                 executions,
+                evidence,
                 omitted_count,
             } => RuntimeClientStatusSection::BackgroundExecutions {
+                evidence: evidence.clone(),
                 executions: executions
                     .iter()
                     .map(

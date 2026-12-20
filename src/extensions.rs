@@ -7,11 +7,22 @@ pub(crate) mod probe;
 
 pub(crate) struct NativeContextComposition {
     status: Option<AgentStatusEngine>,
+    delegates: Arc<dyn Fn() -> Vec<rustx_types::context::status::DelegatedWork> + Send + Sync>,
 }
 
 impl NativeContextComposition {
     pub(crate) fn new(status: Option<AgentStatusEngine>) -> Self {
-        Self { status }
+        Self {
+            status,
+            delegates: Arc::new(Vec::new),
+        }
+    }
+
+    pub(crate) fn with_delegates(
+        &mut self,
+        delegates: Arc<dyn Fn() -> Vec<rustx_types::context::status::DelegatedWork> + Send + Sync>,
+    ) {
+        self.delegates = delegates;
     }
 
     pub(crate) fn bind(
@@ -34,7 +45,8 @@ impl NativeContextComposition {
             assembly.register_status(Arc::new(
                 crate::context::status::StatusContextContributor {
                     engine: std::sync::Mutex::new(engine),
-                    background: Arc::new(move || background.active_snapshot()),
+                    background: Arc::new(move || background.status_snapshot()),
+                    delegates: Arc::clone(&self.delegates),
                     todo: Arc::new(move || {
                         todos
                             .as_ref()

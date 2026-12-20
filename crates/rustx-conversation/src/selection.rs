@@ -14,9 +14,12 @@ use rustx_types::runtime::identity::MessageId;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CanonicalSelection {
     records: imbl::Vector<CanonicalRecord>,
-    positions: imbl::HashMap<MessageId, (usize, usize)>,
-    non_status: usize,
+    positions: imbl::HashMap<MessageId, usize>,
     todo: TodoProgress,
+    reminders: imbl::HashMap<
+        rustx_types::runtime::identity::JobId,
+        (DateTime<Utc>, rustx_types::context::status::JobReminder),
+    >,
     todo_batch: Option<(MessageId, [u8; 32])>,
     latest_status: [Option<(MessageId, DateTime<Utc>)>; 4],
 }
@@ -65,6 +68,14 @@ impl TodoProgress {
 
 impl CanonicalSelection {
     #[must_use]
+    pub fn job_reminder(
+        &self,
+        id: rustx_types::runtime::identity::JobId,
+    ) -> Option<&(DateTime<Utc>, rustx_types::context::status::JobReminder)> {
+        self.reminders.get(&id)
+    }
+
+    #[must_use]
     pub fn todo_progress(&self) -> TodoProgress {
         let mut progress = self.todo.clone();
         if let Some((_, key)) = &self.todo_batch {
@@ -98,13 +109,13 @@ impl CanonicalSelection {
     #[must_use]
     pub fn ids(&self) -> Vec<MessageId> {
         let mut ids: Vec<_> = self.positions.iter().collect();
-        ids.sort_unstable_by_key(|(_, (rank, _))| *rank);
+        ids.sort_unstable_by_key(|(_, rank)| **rank);
         ids.into_iter().map(|(id, _)| id.clone()).collect()
     }
     /// Position in this exact canonical selection.
     #[must_use]
     pub fn position(&self, id: &MessageId) -> Option<usize> {
-        self.positions.get(id).map(|p| p.0)
+        self.positions.get(id).copied()
     }
     /// Resolve a body from this selection, never from a different historical cut.
     #[must_use]
@@ -121,11 +132,6 @@ impl CanonicalSelection {
         module: AgentStatusModuleId,
     ) -> Option<&(MessageId, DateTime<Utc>)> {
         self.latest_status[module_index(module)].as_ref()
-    }
-    /// Number of ordinary messages after an identity in this exact selection.
-    #[must_use]
-    pub fn non_status_since(&self, id: &MessageId) -> Option<usize> {
-        self.positions.get(id).map(|p| self.non_status - p.1)
     }
     pub fn append(&mut self, message: Arc<rustx_types::model::input::ModelInputMessage>) {
         self.index(message.as_canonical().expect("canonical selection body"));
@@ -159,15 +165,18 @@ impl CanonicalSelection {
             "duplicate canonical selection identity"
         );
         if let Some(metadata) = body.agent_status_metadata() {
+            if let Some(work) = &metadata.work {
+                for job in &work.jobs {
+                    self.reminders
+                        .insert(job.job_id, (metadata.generated_at(), job.clone()));
+                }
+            }
             for module in metadata.modules() {
                 self.latest_status[module_index(*module)] =
                     Some((id.clone(), metadata.generated_at()));
             }
-        } else {
-            self.non_status += 1;
         }
-        self.positions
-            .insert(id, (self.records.len(), self.non_status));
+        self.positions.insert(id, self.records.len());
     }
 }
 
@@ -249,8 +258,9 @@ mod tests {
                 before.messages.get(&first).unwrap(),
                 appended.get(&first).unwrap()
             ));
-            assert_eq!(before.messages.non_status_since(&first), Some(count - 1));
-            assert_eq!(appended.non_status_since(&first), Some(count));
+            let next = MessageId::new("next-independent-snapshot");
+            assert_eq!(before.messages.position(&next), None);
+            assert_eq!(appended.position(&next), Some(count));
             let bytes = serde_json::to_vec(&before.messages).unwrap();
             let reopened: CanonicalSelection = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(reopened, before.messages);
@@ -273,10 +283,7 @@ mod tests {
         );
         assert!(selected.messages.get(&MessageId::new("b")).is_none());
         assert!(state.ledger().get(&MessageId::new("b")).is_some());
-        assert_eq!(
-            selected.messages.non_status_since(&MessageId::new("c")),
-            Some(1)
-        );
+        assert_eq!(selected.messages.position(&MessageId::new("a")), Some(1));
         assert_eq!(selected.compaction_generation, 3);
     }
 }

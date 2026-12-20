@@ -65,12 +65,11 @@ pub(crate) use status::AgentStatusTestSeam;
 pub use status::{
     AgentStatus, AgentStatusClock, AgentStatusConfig, AgentStatusEngine, AgentStatusSection,
     AgentStatusSectionData, AgentStatusSectionId, AgentStatusSurfaceView,
-    AgentStatusSurfaceViewError, BACKGROUND_REMINDER_MESSAGE_INTERVAL, BackgroundStatusConfig,
-    ContributionOpportunities, FreshInboundOpportunity, GLOBAL_AGENT_STATUS_BYTE_CAP,
-    MAX_BACKGROUND_STATUS_EXECUTIONS, MAX_BACKGROUND_STATUS_TEXT_BYTES, PostToolBatchOpportunity,
-    SystemClock, TIME_REFRESH_INTERVAL, TODO_STATUS_EMISSION_KEY,
-    TODO_STATUS_REMINDER_PROGRESS_INTERVAL, TimeStatusConfig, effective_status_timezone,
-    render_agent_status,
+    AgentStatusSurfaceViewError, BackgroundStatusConfig, ContributionOpportunities,
+    FreshInboundOpportunity, GLOBAL_AGENT_STATUS_BYTE_CAP, MAX_BACKGROUND_STATUS_EXECUTIONS,
+    MAX_BACKGROUND_STATUS_TEXT_BYTES, PostToolBatchOpportunity, SystemClock, TIME_REFRESH_INTERVAL,
+    TODO_STATUS_EMISSION_KEY, TODO_STATUS_REMINDER_PROGRESS_INTERVAL, TimeStatusConfig,
+    effective_status_timezone, render_agent_status,
 };
 pub use summarizer::{ContextSummarizer, ModelBackedSummarizer, SummaryModelInput, SummaryRequest};
 pub(crate) use system_prompt::DEFAULT_SYSTEM_PROMPT;

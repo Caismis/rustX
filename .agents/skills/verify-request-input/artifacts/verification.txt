@@ -103,18 +103,19 @@ AgentStatus
 TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
 TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
 Model checking completed. No error has been found.
-14127 states generated, 5653 distinct states found, 0 states left on queue.
+16002 states generated, 6903 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 8.
 TLC rejected prepare without admission (Passive) at Initial -> Prepare
 TLC rejected consume on cancellation (CommittedOnce) at Initial -> Admit -> Prepare -> Cancel
 TLC rejected publish stale facts (Current) at Initial -> Admit -> Prepare -> Refresh -> Commit
 TLC rejected advance on retry (CommittedOnce) at Initial -> Admit -> Prepare -> Commit -> Retry
 TLC rejected drop retry evidence (Reuse) at Initial -> Admit -> Prepare -> Commit -> Retry
-TLC rejected skip time after compaction (Time) at Initial -> Admit -> Refresh -> Prepare -> Commit
+TLC rejected skip time after compaction (Time) at Initial -> Admit -> Prepare -> Commit -> ReplaceWindow
 TLC rejected duplicate visible Todo (Todo) at Initial -> Admit -> Prepare -> Commit
-TLC rejected skip Todo restoration (Todo) at Initial -> Admit -> Refresh -> Prepare -> Commit
+TLC rejected skip Todo restoration (Todo) at Initial -> Admit -> Prepare -> Commit -> ReplaceWindow
 TLC rejected repeat cleanup early (Todo) at Initial -> Admit -> Prepare -> Commit
 Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'AgentStatus.replaceWindow' does not depend on any axioms
 'AgentStatus.countedOnce' depends on axioms: [propext]
 'AgentStatus.substantive' does not depend on any axioms
 'AgentStatus.rewrite' depends on axioms: [propext]
@@ -128,3 +129,33 @@ Rejected lean:cadence
 Rejected lean:cadence
 Rejected lean:elapsed
 Rejected lean:localChange
+Monitoring
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+50473 states generated, 14211 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 15.
+TLC rejected wake on observation (Passive) at Initial -> Observe
+TLC rejected prepare while idle (Passive) at Initial -> Prepare
+TLC rejected consume on cancellation (CommittedOnly) at Initial -> Admit -> Cancel
+TLC rejected ignore terminal change (Live) at Initial -> Admit -> Prepare -> Observe -> Commit
+TLC rejected lose child on replacement (Restore) at Initial -> Admit -> Observe -> Prepare -> Commit
+TLC rejected repeat immediately (Cadence) at Initial -> Admit -> Prepare -> Commit -> Admit -> Prepare -> Commit
+TLC rejected ignore progress (Cadence) at Initial -> Admit -> Prepare -> Commit -> Admit -> Observe -> Prepare -> Commit
+TLC rejected never expire backoff (Cadence) at Initial -> Admit -> Prepare -> Commit -> Admit -> Observe -> Prepare -> Commit
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'Monitoring.backoff' does not depend on any axioms
+'Monitoring.age' depends on axioms: [propext]
+'Monitoring.quiet' depends on axioms: [propext]
+'Monitoring.sinceLaunch' depends on axioms: [propext]
+'Monitoring.measured' depends on axioms: [propext]
+'Monitoring.unknown' depends on axioms: [propext]
+'Monitoring.suppress' depends on axioms: [propext]
+Rejected lean:age
+Rejected lean:quiet
+Rejected lean:sinceLaunch
+Rejected lean:measured
+Rejected lean:unknown
+Rejected lean:suppress
+Rejected lean:suppress
+Rejected lean:backoff

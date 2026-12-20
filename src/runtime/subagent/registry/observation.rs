@@ -455,7 +455,58 @@ impl AgentObservationSource {
     }
 }
 
+impl RegistryState {
+    fn oldest_pending_input(
+        &self,
+        record: &SubagentRecord,
+    ) -> Option<rustx_types::context::status::DelegatedWait> {
+        use crate::observation::interaction::RuntimeClientInteractionKind;
+        use rustx_types::context::status::DelegatedWait;
+        self.routed_by_child
+            .get(&record.child_conversation_id)
+            .and_then(|routes| {
+                routes.values().find_map(|id| {
+                    let header = self.routed_interactions.get(id)?;
+                    (header.conversation_id == record.child_conversation_id
+                        && self.routed_direct.get(id) == Some(&record.subagent_id))
+                    .then_some(match header.kind {
+                        RuntimeClientInteractionKind::Approval => DelegatedWait::Approval,
+                        RuntimeClientInteractionKind::Questionnaire => DelegatedWait::Questionnaire,
+                        RuntimeClientInteractionKind::Review => DelegatedWait::Review,
+                    })
+                })
+            })
+    }
+}
+
 impl SubagentRegistry {
+    pub(crate) fn delegated_work(&self) -> Vec<rustx_types::context::status::DelegatedWork> {
+        use rustx_types::context::status::DelegatedWork;
+
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .records
+            .iter()
+            .filter(|record| {
+                record.ownership == SubagentOwnershipKind::Normal
+                    && matches!(
+                        record.lifecycle,
+                        SubagentLifecycle::Starting | SubagentLifecycle::Running
+                    )
+            })
+            .map(|record| DelegatedWork {
+                subagent_id: record.subagent_id.clone(),
+                agent_id: record.child_agent_id.clone(),
+                task_name: record
+                    .task_name
+                    .as_ref()
+                    .map(|name| name.as_str().to_owned()),
+                agent: record.agent.as_str().to_owned(),
+                waiting_for: state.oldest_pending_input(record),
+            })
+            .collect()
+    }
+
     fn observation_ordinal_locked(state: &RegistryState, id: &AgentId) -> Option<u64> {
         state
             .agent_observation_index

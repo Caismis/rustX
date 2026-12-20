@@ -118,7 +118,7 @@ impl AgentExecution<'_> {
                 || context
                     .iter()
                     .any(|message| message.agent_status_metadata().is_some()))
-                && self.context_runtime.assembly.time_expired(
+                && self.context_runtime.assembly.status_expired(
                     &self.conversation,
                     &context,
                     self.logical_step.accepted_context.as_ref(),
