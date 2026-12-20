@@ -3158,7 +3158,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "4b13315762d807ebee509f0076a8f8a35b5775145438f921921214691d2b74d1"
+      "local_sha256": "28742c0001629f026c5d66a22c7e25744d1bfed0abd206d586bf7df4d95541dd"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
