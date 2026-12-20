@@ -114,6 +114,18 @@ impl AgentExecution<'_> {
                 .iter()
                 .map(|commit| commit.message().clone())
                 .collect();
+            if (prepared.snapshot.identity.retry_number == 0
+                || context
+                    .iter()
+                    .any(|message| message.agent_status_metadata().is_some()))
+                && self.context_runtime.assembly.time_expired(
+                    &self.conversation,
+                    &context,
+                    self.logical_step.accepted_context.as_ref(),
+                )
+            {
+                return Ok(None);
+            }
             let request_start_ms = self.monotonic_clock.now_millis();
             let timestamp = Utc::now();
             let committed = {
@@ -178,6 +190,8 @@ impl AgentExecution<'_> {
                 self.record_persisted_event(event);
             }
         }
+        self.pending_post_tool_batch = None;
+        self.deferred_context.clear();
         let start_commit = start_commit.request;
         if prepared.snapshot.contributions.iter().any(|contribution| {
             contribution.producer

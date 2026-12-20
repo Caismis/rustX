@@ -813,11 +813,8 @@ impl SqliteConversationStore {
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterCompletionInsert) {
             return Err(storage("fault injected: after request-start event insert"));
         }
-        let contribution_emissions = if snapshot.identity.retry_number == 0 {
-            self.insert_contribution_emissions_tx(transaction, snapshot, timestamp)?
-        } else {
-            Vec::new()
-        };
+        let contribution_emissions =
+            self.insert_contribution_emissions_tx(transaction, snapshot, timestamp)?;
         let result = request_start_observation_tx(
             transaction,
             &self.conversation_id,
@@ -849,7 +846,11 @@ impl SqliteConversationStore {
         }
         let logical_step_origin = read_logical_step_progress_tx(transaction)?;
         let mut persisted_emissions = Vec::new();
-        for contribution in &snapshot.contributions {
+        for contribution in snapshot
+            .contributions
+            .iter()
+            .filter(|entry| snapshot.request_context_ids.contains(&entry.message_id))
+        {
             for emission in &contribution.emissions {
                 let emission_event = RuntimeEventEnvelope {
                     tool_occurrence: None,

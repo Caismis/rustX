@@ -13,12 +13,12 @@ import { Server, snapshot, checkpoint, readingWindow } from './fixture';
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); });
 
-const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: RuntimeClientStatusSection[] = [{ type: 'temporal', current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
+const status = (id: string, opportunities: AgentStatusView['opportunities'], sections: RuntimeClientStatusSection[] = [{ type: 'temporal', reasons: ['first_request'], current_time: '2026-09-14T10:42:00Z', timezone: 'UTC' }]): AgentStatusView =>
   ({ attempt_id: 'attempt-A', turn: 1, status_message_id: id, opportunities, sections, rendered: `<status id="${id}">rendered prose ${id}</status>` });
 const fresh = (target: string): AgentStatusView['opportunities'] => ({ fresh_inbound: { target_message_id: target } });
 const batch = (cursor: string): AgentStatusView['opportunities'] => ({ post_tool_batch: { transcript_anchor: cursor } });
 const todoSection = (subject: string): RuntimeClientStatusSection =>
-  ({ type: 'todo', current: { content: `Doing ${subject}`, status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 });
+  ({ type: 'todo', reason: 'stale', current: { content: `Doing ${subject}`, status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 });
 
 const user = (id: string, cursor: string, text = `Ask ${id}`): RuntimeClientTranscriptEntry =>
   ({ cursor, item: { type: 'message', message: { role: 'user', id, source: 'human', content: [{ type: 'text', text }] } } });
@@ -140,7 +140,7 @@ describe('single-anchor Agent Status placement', () => {
 describe('Agent Status has one representation, and current Todo is never read from it', () => {
   const context = (id: string, kind: UserMessageBlock['kind'], text: string): MessageBlock =>
     ({ role: 'user', id, source: 'runtime', kind, content: [{ type: 'text', text }] });
-  const agentStatusMessage = context('ctx-status', { context: { agent_status: { generated_at: '2026-09-14T10:42:00Z', modules: ['time'] } } }, 'Todo A is in progress');
+  const agentStatusMessage = context('ctx-status', { context: { agent_status: { generated_at: '2026-09-14T10:42:00Z', modules: ['time'], compaction_generation: '0', time_reasons: ['first_request'], timezone: 'UTC' } } }, 'Todo A is in progress');
   const environment = context('ctx-env', { context: 'extension_environment' }, 'Environment context');
 
   it('the canonical Agent Status Context message never reappears through generic Context chrome', () => {

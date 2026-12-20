@@ -66,6 +66,7 @@ impl core::fmt::Debug for ConversationTodoList {
 
 struct TodoListState {
     committed: TodoSnapshot,
+    presentation: TodoStatusPresentation,
     next_batch: u64,
     open: Option<u64>,
     staged: BTreeMap<ToolCallOccurrenceRef, StagedWrites>,
@@ -91,12 +92,17 @@ impl ConversationTodoList {
         Ok(Self {
             conversation_id,
             inner: Arc::new(Mutex::new(TodoListState {
+                presentation: committed.status_presentation(),
                 committed,
                 next_batch: 1,
                 open: None,
                 staged: BTreeMap::new(),
             })),
         })
+    }
+
+    pub(crate) fn status_presentation(&self) -> TodoStatusPresentation {
+        self.state().presentation.clone()
     }
 
     pub fn committed(&self) -> TodoSnapshot {
@@ -180,6 +186,7 @@ impl TodoBatch {
         let mut state = self.list.state();
         debug_assert_eq!(state.open, Some(self.id));
         if let Some(Ok(snapshot)) = published {
+            state.presentation = snapshot.status_presentation();
             state.committed = snapshot;
         }
         state.open = None;

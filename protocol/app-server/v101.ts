@@ -5196,6 +5196,21 @@ export type GoalOrigin =
  */
 export type AgentStatusModuleId = 'time' | 'background' | 'todo' | 'code_mode';
 /**
+ * Independent triggers combined in one Time section.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TimeReminderReason".
+ */
+export type TimeReminderReason =
+  'first_request' | 'after_compaction' | 'date_changed' | 'timezone_changed' | 'refresh';
+/**
+ * Why the current Todo list was presented.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoReminderReason".
+ */
+export type TodoReminderReason = 'restore' | 'stale' | 'cleanup';
+/**
  * A content block inside an `AssistantMessageBlock`.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5735,6 +5750,7 @@ export type SubagentState =
  */
 export type RuntimeClientStatusSection =
   | {
+      reasons: TimeReminderReason[];
       /**
        * The runtime clock value sampled at composition time.
        */
@@ -5761,6 +5777,7 @@ export type RuntimeClientStatusSection =
       type: 'code_mode';
     }
   | {
+      reason: TodoReminderReason;
       /**
        * The first committed in-progress task, when any.
        */
@@ -15059,6 +15076,50 @@ export interface GoalSnapshot {
 export interface AgentStatusGenerationMetadata {
   generated_at: string;
   modules: AgentStatusModuleId[];
+  compaction_generation: string;
+  timezone?: string | null;
+  time_reasons: TimeReminderReason[];
+  todo_reason?: TodoReminderReason | null;
+  /**
+   * @minItems 32
+   * @maxItems 32
+   */
+  todo_progress_key?:
+    | [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+        number
+      ]
+    | null;
 }
 /**
  * One completed model generation produced by the current agent.

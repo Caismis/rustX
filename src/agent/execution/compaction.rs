@@ -235,35 +235,10 @@ impl AgentExecution<'_> {
                 communicated: initial.clone(),
                 initial,
             });
-        context.user_messages.retain_mut(|entry| {
-            if entry
-                .message_id
-                .as_ref()
-                .is_some_and(|id| self.conversation.ledger().contains(id))
-            {
-                return true;
-            }
-            let Some(crate::context::contribution::ContributionPresentation::AgentStatus(status)) =
-                &mut entry.presentation
-            else {
-                return true;
-            };
-            status.strip_code_mode();
-            if status.sections.is_empty() {
-                return false;
-            }
-            entry.kind =
-                crate::message::types::ContextKind::AgentStatus(status.generation_metadata());
-            entry
-                .emissions
-                .retain(|emission| emission.key != crate::context::AgentStatusSectionId::CODE_MODE);
-            entry.content = vec![crate::message::UserContentBlock::Text(
-                crate::message::content::TextBlock {
-                    text: crate::context::status::render_agent_status(status),
-                },
-            )];
-            true
-        });
+        self.context_runtime
+            .assembly
+            .refresh_compacted_status(&mut context, &self.conversation)
+            .map_err(|error| ContextError::new(ContextErrorKind::CannotFit, error.to_string()))?;
         let owner = crate::runtime::identity::ContextContributorIdentity::Native(
             crate::runtime::identity::NativeContextContributor::PermissionReminder,
         );
@@ -315,7 +290,7 @@ impl AgentExecution<'_> {
         self.emit_envelope(envelope);
     }
 
-    fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
+    pub(super) fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
         self.logical_step.context_ids = context
             .user_messages
             .iter()

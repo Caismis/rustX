@@ -898,7 +898,7 @@ fn bootstrap_revision() -> rustx::conversation::SurfaceRevision {
 fn context_runtime(model: &Arc<FakeModel>, assembly: ContextAssembly) -> ContextRuntime {
     ContextRuntime::for_attempt_with_assembly(
         Arc::new(DefaultTokenEstimator),
-        Some(rustx::context::AgentStatusEngine::default()),
+        None,
         assembly,
         &support::attempt_model(model.clone(), "fake-model"),
         rustx::model::ModelTimeoutPolicy::default(),

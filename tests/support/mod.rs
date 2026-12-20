@@ -47,12 +47,19 @@ pub(crate) fn request(model: &Arc<FakeModel>) -> AgentExecutionRequest {
 }
 
 pub(crate) fn context_runtime(model: &Arc<FakeModel>) -> rustx::context::ContextRuntime {
+    context_runtime_with_status(model, None)
+}
+
+pub(crate) fn context_runtime_with_status(
+    model: &Arc<FakeModel>,
+    status: Option<rustx::context::AgentStatusEngine>,
+) -> rustx::context::ContextRuntime {
     use rustx::context::{ContextRuntime, DefaultTokenEstimator};
     let estimator: Arc<dyn rustx::context::TokenEstimator> = Arc::new(DefaultTokenEstimator);
     let snapshot = attempt_model(model.clone(), "fake-model");
     ContextRuntime::for_attempt(
         estimator,
-        Some(rustx::context::AgentStatusEngine::default()),
+        status,
         &snapshot,
         rustx::model::ModelTimeoutPolicy::default(),
         default_monotonic_clock(),

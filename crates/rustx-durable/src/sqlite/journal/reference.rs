@@ -545,9 +545,9 @@ pub fn validate_event_reference_with_requests(
                         "emission for request {request_id} has no accepted contribution"
                     ))
                 })?;
-            if snapshot.identity.retry_number != 0 {
+            if !snapshot.request_context_ids.contains(message_id) {
                 return Err(ConversationStoreError::InvalidReference(
-                    "contribution emission must belong to the first request of its logical primary step"
+                    "contribution emission must belong to the request that staged its message"
                         .to_owned(),
                 ));
             }

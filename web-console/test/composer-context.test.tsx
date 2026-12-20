@@ -41,7 +41,7 @@ const withStatusHistory = (base = snapshot()): RuntimeClientSnapshot => {
   return { ...history, transcript: { entries }, statuses: [{
     attempt_id: 'attempt-A', turn: 1, status_message_id: 'status-1', rendered: 'historical rendered prose',
     opportunities: { fresh_inbound: { target_message_id: 'u1' } },
-    sections: [{ type: 'todo', current: { content: 'Doing Todo A', status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 }],
+    sections: [{ type: 'todo', reason: 'stale', current: { content: 'Doing Todo A', status: 'in_progress' }, tasks: [], active_count: 1, completed_count: 0, omitted_count: 0 }],
   }] };
 };
 

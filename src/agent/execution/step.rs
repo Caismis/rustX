@@ -343,6 +343,9 @@ impl<'a> AgentExecution<'a> {
                         .get_mut()
                         .expect("Schedule authorization") = None;
                     self.context_runtime.engine.clear_media();
+                    if self.staged_inbound.is_none() {
+                        continue;
+                    }
                     match self.refresh_staged_inbound() {
                         Ok(true) => (),
                         Ok(false) => return Some(self.cancelled_terminal()),

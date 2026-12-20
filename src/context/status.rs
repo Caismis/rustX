@@ -7,7 +7,7 @@
 //! create a turn, or prolong an attempt:
 //!
 //! ```text
-//! FreshInbound and/or PostToolBatch
+//! Admitted primary request with optional inbound and tool results
 //!     -> capture authoritative state once
 //!     -> evaluate frozen snapshots once
 //!     -> validate the code-owned payload mapping
@@ -28,12 +28,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
+use rustx_types::context::status::TimeReminderReason;
 use rustx_types::context::{code_mode::CodeModeDirectory, status::CodeModeChange};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::conversation::ConversationSurfaceSnapshot;
-use crate::durable::{ContributionEmissionLookup, ContributionEmissionRecord};
 #[cfg(test)]
 use crate::message::types::AgentStatusGenerationMetadata;
 use crate::message::types::{AgentStatusModuleId, ContributionEmission, MessageBlock};
@@ -46,6 +46,7 @@ use crate::tools::todo::TodoStatus;
 use crate::tools::todo::TodoStatusPresentation;
 #[cfg(test)]
 use crate::tools::types::ToolProgress;
+use rustx_types::context::status::TodoReminderReason;
 
 #[cfg(test)]
 use crate::tools::todo::{MAX_TODO_STATUS_TASKS, MAX_TODO_STATUS_TEXT_BYTES};
@@ -60,19 +61,11 @@ pub const MAX_BACKGROUND_STATUS_EXECUTIONS: usize = 8;
 pub use rustx_types::context::status::MAX_BACKGROUND_STATUS_TEXT_BYTES;
 pub(crate) use rustx_types::context::status::bound_background_snapshot;
 
-/// The stable semantic identity of the active Todo reminder.
-pub const TODO_STATUS_EMISSION_KEY: &str = "active_actionable";
+pub use rustx_types::context::status::TODO_STATUS_EMISSION_KEY;
 
-/// The number of newly committed first requests of later logical primary model
-/// steps that must follow an identical Todo reminder before it can be shown
-/// again. The boundary is inclusive: a candidate at exactly `last + 4` is
-/// eligible.
-///
-/// This is a Todo-specific semantic progress window, not a timer and not a
-/// scheduler. The durable conversation store owns the bounded sequence. A
-/// model-turn start advances it once; request-scoped context, Agent Status,
-/// compaction, and provider-overflow retries do not add units of their own.
-pub const TODO_STATUS_REMINDER_PROGRESS_INTERVAL: u64 = 4;
+/// Substantive assistant messages between reminders for unfinished work.
+pub const TODO_STATUS_REMINDER_PROGRESS_INTERVAL: usize = 8;
+const TODO_CLEANUP_INTERVAL: usize = 2 * TODO_STATUS_REMINDER_PROGRESS_INTERVAL;
 
 /// The final defensive Agent Status rendering bound, measured in UTF-8 bytes.
 pub use rustx_types::context::status::GLOBAL_AGENT_STATUS_BYTE_CAP;
@@ -280,6 +273,7 @@ pub struct AgentStatusSurfaceView {
     compaction_generation: u64,
     selection: crate::conversation::selection::CanonicalSelection,
     latest_by_module: [Option<VisibleAgentStatus>; 4],
+    restoring: bool,
 }
 
 /// The latest visible Agent Status generation containing one module.
@@ -321,6 +315,7 @@ impl AgentStatusSurfaceView {
             compaction_generation: snapshot.compaction_generation,
             selection: snapshot.messages,
             latest_by_module,
+            restoring: false,
         }
     }
 
@@ -457,8 +452,8 @@ impl AgentStatusSectionProducer for TimeStatusModule {
     fn enabled(&self) -> bool {
         self.config.enabled
     }
-    fn interested_in(&self, opportunities: &ContributionOpportunities) -> bool {
-        opportunities.fresh_inbound.is_some()
+    fn interested_in(&self, _: &ContributionOpportunities) -> bool {
+        true
     }
     fn capture(
         &self,
@@ -498,15 +493,15 @@ impl AgentStatusSectionProducer for TodoStatusModule {
     fn enabled(&self) -> bool {
         true
     }
-    fn interested_in(&self, opportunities: &ContributionOpportunities) -> bool {
-        !opportunities.is_empty()
+    fn interested_in(&self, _opportunities: &ContributionOpportunities) -> bool {
+        true
     }
     fn capture(
         &self,
         frozen: &AgentStatusEvaluationSnapshot<'_>,
     ) -> Result<CapturedStatusSection, ModuleFailurePhase> {
-        let snapshot = Self::capture(frozen)?;
-        Ok(Box::new(move || Self::evaluate(&snapshot)))
+        let snapshot = Self::capture(frozen);
+        Ok(Box::new(move || Self::evaluate(snapshot)))
     }
 }
 
@@ -590,23 +585,45 @@ impl TimeStatusModule {
     fn capture(frozen: &AgentStatusEvaluationSnapshot<'_>) -> TimeStatusSnapshot {
         TimeStatusSnapshot {
             current_time: frozen.now,
+            compaction_generation: frozen.surface.compaction_generation(),
             latest_visible: frozen
                 .surface
                 .latest_status(AgentStatusModuleId::Time)
+                .and_then(|latest| frozen.surface.selection.get(&latest.message_id))
+                .and_then(MessageBlock::agent_status_metadata)
                 .cloned(),
         }
     }
 
     fn evaluate(&self, snapshot: &TimeStatusSnapshot) -> Option<AgentStatusPayload> {
-        let eligible = snapshot.latest_visible.as_ref().is_none_or(|latest| {
-            snapshot
-                .current_time
-                .signed_duration_since(latest.generated_at)
-                >= TIME_REFRESH_INTERVAL
-        });
-        eligible.then_some(AgentStatusPayload::Temporal {
+        let mut reasons = Vec::new();
+        if let Some(latest) = &snapshot.latest_visible {
+            let previous = latest.generated_at();
+            let previous_zone = latest.timezone()?;
+            let zone = self.config.effective_timezone();
+            if latest.compaction_generation() != snapshot.compaction_generation {
+                reasons.push(TimeReminderReason::AfterCompaction);
+            }
+            if previous.with_timezone(&previous_zone).date_naive()
+                != snapshot.current_time.with_timezone(&zone).date_naive()
+            {
+                reasons.push(TimeReminderReason::DateChanged);
+            }
+            if previous_zone != zone {
+                reasons.push(TimeReminderReason::TimezoneChanged);
+            }
+            if snapshot.current_time.signed_duration_since(previous) >= TIME_REFRESH_INTERVAL {
+                reasons.push(TimeReminderReason::Refresh);
+            }
+        } else if snapshot.compaction_generation == 0 {
+            reasons.push(TimeReminderReason::FirstRequest);
+        } else {
+            reasons.push(TimeReminderReason::AfterCompaction);
+        }
+        (!reasons.is_empty()).then_some(AgentStatusPayload::Temporal {
             current_time: snapshot.current_time,
             timezone: self.config.timezone,
+            reasons,
         })
     }
 }
@@ -660,48 +677,38 @@ struct TodoStatusModule;
 impl TodoStatusModule {
     fn capture(
         frozen: &AgentStatusEvaluationSnapshot<'_>,
-    ) -> Result<TodoStatusSnapshot, ModuleFailurePhase> {
-        let latest_emission = frozen
-            .emission_lookup
-            .latest_contribution_emission(
-                &crate::runtime::identity::ContextContributorIdentity::Native(
-                    crate::runtime::identity::NativeContextContributor::AgentStatus,
-                ),
-                TODO_STATUS_EMISSION_KEY,
-            )
-            .map_err(|_| ModuleFailurePhase::SuppressionLookup)?;
-        let logical_step_progress = frozen
-            .emission_lookup
-            .current_logical_step_progress()
-            .map_err(|_| ModuleFailurePhase::SuppressionLookup)?;
-        Ok(TodoStatusSnapshot {
-            presentation: frozen.todo.clone(),
-            latest_emission,
-            logical_step_progress,
-        })
+    ) -> Option<(TodoStatusPresentation, TodoReminderReason)> {
+        let presentation = frozen.todo.clone()?;
+        if presentation.active_count == 0 && presentation.completed_count == 0 {
+            return None;
+        }
+        let progress = frozen.surface.selection.todo_progress();
+        let generation = frozen.surface.compaction_generation();
+        let reason = if frozen.surface.restoring
+            || progress.reminded.is_some_and(|prior| prior != generation)
+            || (progress.reminded.is_none() && !progress.has_publication())
+        {
+            TodoReminderReason::Restore
+        } else if progress.fresh_result {
+            return None;
+        } else if presentation.is_actionable() {
+            (progress.messages >= TODO_STATUS_REMINDER_PROGRESS_INTERVAL)
+                .then_some(TodoReminderReason::Stale)?
+        } else {
+            (progress.reminded.is_none() || progress.messages >= TODO_CLEANUP_INTERVAL)
+                .then_some(TodoReminderReason::Cleanup)?
+        };
+        Some((presentation, reason))
     }
 
-    fn evaluate(snapshot: &TodoStatusSnapshot) -> Option<AgentStatusPayload> {
-        let presentation = snapshot.presentation.clone()?;
-        if !presentation.is_actionable() {
-            return None;
-        }
+    fn evaluate(
+        snapshot: Option<(TodoStatusPresentation, TodoReminderReason)>,
+    ) -> Option<AgentStatusPayload> {
+        let (presentation, reason) = snapshot?;
         let fingerprint = presentation.fingerprint();
-        let eligible = match snapshot.latest_emission.as_ref() {
-            None => true,
-            Some(latest) => {
-                latest.fingerprint != fingerprint
-                    || snapshot
-                        .logical_step_progress
-                        .saturating_sub(latest.logical_step_origin)
-                        >= TODO_STATUS_REMINDER_PROGRESS_INTERVAL
-            }
-        };
-        if !eligible {
-            return None;
-        }
         Some(AgentStatusPayload::Todo {
             presentation,
+            reason,
             emission: ContributionEmission {
                 key: TODO_STATUS_EMISSION_KEY.to_owned(),
                 fingerprint,
@@ -711,16 +718,10 @@ impl TodoStatusModule {
 }
 
 #[derive(Debug, Clone)]
-struct TodoStatusSnapshot {
-    presentation: Option<TodoStatusPresentation>,
-    latest_emission: Option<ContributionEmissionRecord>,
-    logical_step_progress: u64,
-}
-
-#[derive(Debug, Clone)]
 struct TimeStatusSnapshot {
     current_time: DateTime<Utc>,
-    latest_visible: Option<VisibleAgentStatus>,
+    compaction_generation: u64,
+    latest_visible: Option<crate::message::types::AgentStatusGenerationMetadata>,
 }
 
 #[derive(Debug, Clone)]
@@ -736,13 +737,13 @@ struct AgentStatusEvaluationSnapshot<'a> {
     active_background: Arc<[BackgroundExecutionSnapshot]>,
     todo: Option<TodoStatusPresentation>,
     code_mode: Option<(&'a CodeModeDirectory, &'a CodeModeDirectory)>,
-    emission_lookup: &'a dyn ContributionEmissionLookup,
 }
 
 #[derive(Debug, Clone)]
 enum AgentStatusPayload {
     CodeMode(Vec<CodeModeChange>),
     Temporal {
+        reasons: Vec<TimeReminderReason>,
         current_time: DateTime<Utc>,
         timezone: Option<Tz>,
     },
@@ -752,6 +753,7 @@ enum AgentStatusPayload {
     },
     Todo {
         presentation: TodoStatusPresentation,
+        reason: TodoReminderReason,
         emission: ContributionEmission,
     },
 }
@@ -761,7 +763,6 @@ enum ModuleFailurePhase {
     Capture,
     Evaluate,
     PayloadValidation,
-    SuppressionLookup,
 }
 
 impl ModuleFailurePhase {
@@ -770,7 +771,6 @@ impl ModuleFailurePhase {
             Self::Capture => "capture",
             Self::Evaluate => "evaluate",
             Self::PayloadValidation => "payload_validation",
-            Self::SuppressionLookup => "suppression_lookup",
         }
     }
 }
@@ -898,7 +898,6 @@ impl AgentStatusEngine {
         surface: &AgentStatusSurfaceView,
         background: &ConversationBackgroundRegistry,
         todo: Option<TodoStatusPresentation>,
-        emission_lookup: &dyn ContributionEmissionLookup,
     ) -> Option<PreparedAgentStatus> {
         self.prepare_captured(
             opportunities,
@@ -906,7 +905,6 @@ impl AgentStatusEngine {
             background.active_snapshot(),
             todo,
             None,
-            emission_lookup,
         )
         .expect("valid test contribution preparation")
     }
@@ -918,18 +916,13 @@ impl AgentStatusEngine {
         background: Vec<BackgroundExecutionSnapshot>,
         todo: Option<TodoStatusPresentation>,
         code_mode: Option<(&CodeModeDirectory, &CodeModeDirectory)>,
-        emission_lookup: &dyn ContributionEmissionLookup,
     ) -> Result<Option<PreparedAgentStatus>, super::ContextAssemblyError> {
-        if opportunities.is_empty() {
-            return Ok(None);
-        }
         let frozen = AgentStatusEvaluationSnapshot {
             now: self.clock.now(),
             surface,
             active_background: Arc::from(background.into_boxed_slice()),
             todo,
             code_mode,
-            emission_lookup,
         };
         #[cfg(test)]
         let seam = self.test_seam.clone();
@@ -975,9 +968,7 @@ impl AgentStatusEngine {
             match result {
                 Ok(Some(contribution)) => sections.push(contribution),
                 Ok(None) => {}
-                Err(
-                    ModuleFailurePhase::SuppressionLookup | ModuleFailurePhase::PayloadValidation,
-                ) => {
+                Err(ModuleFailurePhase::PayloadValidation) => {
                     return Err(super::ContextAssemblyError::InvalidProposal(format!(
                         "section {id:?} failed integrity or durable receipt acquisition"
                     )));
@@ -985,7 +976,8 @@ impl AgentStatusEngine {
                 Err(phase) => self.quarantine(id, phase),
             }
         }
-        let (status, emissions) = admit_sections(sections, frozen.now);
+        let (status, emissions) =
+            admit_sections(sections, frozen.now, surface.compaction_generation());
         Ok((!status.sections.is_empty()).then_some(PreparedAgentStatus { status, emissions }))
     }
 
@@ -996,8 +988,7 @@ impl AgentStatusEngine {
         surface: &AgentStatusSurfaceView,
         background: &ConversationBackgroundRegistry,
     ) -> Option<AgentStatus> {
-        let lookup = EmptyEmissionLookup;
-        self.prepare_with_inputs(opportunities, surface, background, None, &lookup)
+        self.prepare_with_inputs(opportunities, surface, background, None)
             .map(|prepared| prepared.status)
     }
 
@@ -1021,7 +1012,6 @@ pub(crate) struct StatusContextContributor {
     pub(crate) engine: std::sync::Mutex<AgentStatusEngine>,
     pub(crate) background: Arc<dyn Fn() -> Vec<BackgroundExecutionSnapshot> + Send + Sync>,
     pub(crate) todo: Arc<dyn Fn() -> Option<TodoStatusPresentation> + Send + Sync>,
-    pub(crate) reminders: Arc<dyn ContributionEmissionLookup>,
 }
 
 impl super::ContextContributor for StatusContextContributor {
@@ -1037,67 +1027,99 @@ impl super::ContextContributor for StatusContextContributor {
     > {
         Box::pin(async move {
             let surface = AgentStatusSurfaceView::from_snapshot(input.surface.clone());
-            let prepared = self
-                .engine
-                .lock()
-                .expect("status engine lock")
-                .prepare_captured(
+            Ok(self
+                .proposal(
                     &input.opportunities,
                     &surface,
-                    (self.background)(),
-                    if input
+                    !input
                         .pending_direct
                         .iter()
-                        .any(|name| name == crate::tools::native::TODO_TOOL_NAME)
-                    {
-                        None
-                    } else {
-                        (self.todo)()
-                    },
+                        .any(|name| name == crate::tools::native::TODO_TOOL_NAME),
                     input
                         .code_mode
                         .as_ref()
                         .map(|(previous, current)| (previous, current)),
-                    self.reminders.as_ref(),
-                )?;
-            Ok(prepared
-                .map(|prepared| super::ContextProposal::NativeUserMessage {
-                    message: super::UserMessageProposal {
-                        content: vec![crate::message::UserContentBlock::Text(
-                            crate::message::content::TextBlock {
-                                text: render_agent_status(&prepared.status),
-                            },
-                        )],
-                    },
-                    metadata: crate::message::ContextKind::AgentStatus(
-                        prepared.status.generation_metadata(),
-                    ),
-                    presentation: Some(super::contribution::ContributionPresentation::AgentStatus(
-                        prepared.status,
-                    )),
-                    emissions: prepared.emissions,
-                })
+                )?
                 .into_iter()
                 .collect())
         })
     }
 }
 
-#[cfg(test)]
-struct EmptyEmissionLookup;
-
-#[cfg(test)]
-impl ContributionEmissionLookup for EmptyEmissionLookup {
-    fn latest_contribution_emission(
+impl StatusContextContributor {
+    pub(super) fn time_expired(
         &self,
-        _producer: &crate::runtime::identity::ContextContributorIdentity,
-        _key: &str,
-    ) -> Result<Option<ContributionEmissionRecord>, crate::durable::ConversationStoreError> {
-        Ok(None)
+        conversation: &ConversationSurfaceSnapshot,
+        staged: &[MessageBlock],
+    ) -> bool {
+        let engine = self.engine.lock().expect("status engine lock");
+        if !engine.config.time.enabled || engine.quarantined.contains(&AgentStatusModuleId::Time) {
+            return false;
+        }
+        let visible = staged
+            .iter()
+            .filter_map(MessageBlock::agent_status_metadata)
+            .find(|metadata| metadata.contains(AgentStatusModuleId::Time))
+            .or_else(|| {
+                let (id, _) = conversation
+                    .messages
+                    .latest_status(AgentStatusModuleId::Time)?;
+                conversation.messages.get(id)?.agent_status_metadata()
+            });
+        let Some(visible) = visible else { return false };
+        let zone = engine.config.time.effective_timezone();
+        let now = engine.clock.now();
+        now.with_timezone(&zone).date_naive()
+            != visible.generated_at().with_timezone(&zone).date_naive()
+            || now.signed_duration_since(visible.generated_at()) >= TIME_REFRESH_INTERVAL
     }
 
-    fn current_logical_step_progress(&self) -> Result<u64, crate::durable::ConversationStoreError> {
-        Ok(0)
+    pub(super) fn after_compaction(
+        &self,
+        opportunities: &ContributionOpportunities,
+        snapshot: ConversationSurfaceSnapshot,
+    ) -> Result<Option<super::ContextProposal>, super::ContextAssemblyError> {
+        let mut surface = AgentStatusSurfaceView::from_snapshot(snapshot);
+        surface.restoring = true;
+        self.proposal(opportunities, &surface, true, None)
+    }
+
+    fn proposal(
+        &self,
+        opportunities: &ContributionOpportunities,
+        surface: &AgentStatusSurfaceView,
+        todo_available: bool,
+        code_mode: Option<(&CodeModeDirectory, &CodeModeDirectory)>,
+    ) -> Result<Option<super::ContextProposal>, super::ContextAssemblyError> {
+        let prepared = self
+            .engine
+            .lock()
+            .expect("status engine lock")
+            .prepare_captured(
+                opportunities,
+                surface,
+                (self.background)(),
+                if todo_available { (self.todo)() } else { None },
+                code_mode,
+            )?;
+        Ok(
+            prepared.map(|prepared| super::ContextProposal::NativeUserMessage {
+                message: super::UserMessageProposal {
+                    content: vec![crate::message::UserContentBlock::Text(
+                        crate::message::content::TextBlock {
+                            text: render_agent_status(&prepared.status),
+                        },
+                    )],
+                },
+                metadata: crate::message::ContextKind::AgentStatus(
+                    prepared.status.generation_metadata(),
+                ),
+                presentation: Some(super::contribution::ContributionPresentation::AgentStatus(
+                    prepared.status,
+                )),
+                emissions: prepared.emissions,
+            }),
+        )
     }
 }
 
@@ -1110,6 +1132,7 @@ fn validate_payload(
             AgentStatusModuleId::Time,
             AgentStatusPayload::Temporal {
                 current_time,
+                reasons,
                 timezone,
             },
         ) => Ok(Some(AgentStatusContribution {
@@ -1117,6 +1140,7 @@ fn validate_payload(
                 id: AgentStatusSectionId::new(status_module_section_id(id)),
                 data: AgentStatusSectionData::Temporal {
                     current_time,
+                    reasons,
                     timezone,
                 },
             },
@@ -1145,16 +1169,20 @@ fn validate_payload(
             AgentStatusModuleId::Todo,
             AgentStatusPayload::Todo {
                 presentation,
+                reason,
                 emission,
             },
-        ) if presentation.active_count > 0
+        ) if (presentation.active_count > 0 || presentation.completed_count > 0)
             && emission.key == TODO_STATUS_EMISSION_KEY
             && !emission.fingerprint.is_empty() =>
         {
             Ok(Some(AgentStatusContribution {
                 section: AgentStatusSection {
                     id: AgentStatusSectionId::new(status_module_section_id(id)),
-                    data: AgentStatusSectionData::Todo { presentation },
+                    data: AgentStatusSectionData::Todo {
+                        presentation,
+                        reason,
+                    },
                 },
                 emission: Some(emission),
             }))
@@ -1203,6 +1231,7 @@ fn fit_code_mode(
 fn admit_sections(
     sections: Vec<AgentStatusContribution>,
     generated_at: DateTime<Utc>,
+    compaction_generation: u64,
 ) -> (AgentStatus, Vec<ContributionEmission>) {
     let mut accepted = Vec::new();
     let mut emissions = Vec::new();
@@ -1223,6 +1252,7 @@ fn admit_sections(
         }
     }
     let status = AgentStatus {
+        compaction_generation,
         generated_at,
         sections: accepted,
     };
@@ -1464,7 +1494,7 @@ mod tests {
     use crate::message::types::{
         ContextKind, InboundKind, ToolMessageBlock, UserContentBlock, UserMessageBlock, UserSource,
     };
-    use crate::runtime::identity::{RequestId, ToolCallId, ToolExecutionId, ToolId};
+    use crate::runtime::identity::{ToolCallId, ToolExecutionId, ToolId};
     use crate::tools::background::BackgroundLifecycle;
     use crate::tools::todo::{
         ConversationTodoList, TODO_TOOL_ID, TodoEffect, TodoSnapshot, TodoTask, TodoWriter,
@@ -1510,16 +1540,21 @@ mod tests {
                     vec![],
                     None,
                     Some((previous, &current)),
-                    &EmptyEmissionLookup,
                 )
                 .unwrap()
         };
-        assert!(prepare(&ContributionOpportunities::default(), &previous).is_none());
+        let continuation = prepare(&ContributionOpportunities::default(), &previous).unwrap();
+        assert_eq!(continuation.emissions.len(), 0);
+        assert_eq!(
+            continuation.status.generation_metadata().modules(),
+            &[AgentStatusModuleId::Time]
+        );
         let fresh = prepare(&opportunity(), &previous).unwrap();
-        let retry = prepare(&post_tool_opportunity(), &previous).unwrap();
+        let mut retry = prepare(&post_tool_opportunity(), &previous).unwrap();
         assert_eq!(fresh.emissions, retry.emissions);
         assert_eq!(retry.emissions.len(), 1);
         assert_eq!(retry.emissions[0].key, "code_mode");
+        retry.status.sections.remove(0);
         let rendered = render_agent_status(&retry.status);
         assert_eq!(
             rendered,
@@ -1527,7 +1562,8 @@ mod tests {
         );
         retry.status.apply_code_mode(&mut previous);
         assert_eq!(previous, current);
-        assert!(prepare(&post_tool_opportunity(), &previous).is_none());
+        let unchanged = prepare(&post_tool_opportunity(), &previous).unwrap();
+        assert_eq!(unchanged.emissions.len(), 0);
 
         let mut mixed = fresh.status;
         let mut metadata = mixed.generation_metadata();
@@ -1570,7 +1606,6 @@ mod tests {
                     vec![],
                     None,
                     Some((previous, current)),
-                    &EmptyEmissionLookup,
                 )
                 .unwrap()
                 .unwrap()
@@ -1619,6 +1654,7 @@ mod tests {
                 Ok(Box::new(move || {
                     evaluations.fetch_add(1, Ordering::SeqCst);
                     Some(AgentStatusPayload::Temporal {
+                        reasons: vec![TimeReminderReason::FirstRequest],
                         current_time,
                         timezone: None,
                     })
@@ -1677,7 +1713,6 @@ mod tests {
             &AgentStatusSurfaceView,
             &ConversationBackgroundRegistry,
             Option<TodoStatusPresentation>,
-            &dyn ContributionEmissionLookup,
         ) -> Option<PreparedAgentStatus> = AgentStatusEngine::prepare_with_inputs;
         let _ = production_entry_point;
     }
@@ -1836,41 +1871,6 @@ mod tests {
         }
     }
 
-    struct FixedEmissionLookup {
-        fingerprint: Option<String>,
-        logical_step_progress: u64,
-        latest_emission_origin: u64,
-    }
-
-    impl ContributionEmissionLookup for FixedEmissionLookup {
-        fn latest_contribution_emission(
-            &self,
-            producer: &crate::runtime::identity::ContextContributorIdentity,
-            key: &str,
-        ) -> Result<Option<ContributionEmissionRecord>, crate::durable::ConversationStoreError>
-        {
-            Ok(self
-                .fingerprint
-                .as_ref()
-                .map(|fingerprint| ContributionEmissionRecord {
-                    producer: producer.clone(),
-                    key: key.to_owned(),
-                    fingerprint: fingerprint.clone(),
-                    emitted_at: DateTime::from_timestamp(1_754_000_000, 0).expect("timestamp"),
-                    request_id: RequestId::new("request"),
-                    canonical_message_id: MessageId::new("status"),
-                    logical_step_origin: self.latest_emission_origin,
-                    event_sequence: 1,
-                }))
-        }
-
-        fn current_logical_step_progress(
-            &self,
-        ) -> Result<u64, crate::durable::ConversationStoreError> {
-            Ok(self.logical_step_progress)
-        }
-    }
-
     #[derive(Debug)]
     struct FixedClock(DateTime<Utc>);
 
@@ -2015,11 +2015,6 @@ mod tests {
                 &empty_surface(),
                 &registry,
                 Some(todos.committed().status_presentation()),
-                &FixedEmissionLookup {
-                    fingerprint: None,
-                    logical_step_progress: 0,
-                    latest_emission_origin: 0,
-                },
             )
             .expect("the actionable Todo contribution");
 
@@ -2078,7 +2073,6 @@ mod tests {
                     registry.active_snapshot(),
                     None,
                     None,
-                    &EmptyEmissionLookup
                 )
                 .is_err()
         );
@@ -2375,6 +2369,13 @@ mod tests {
         );
         assert!(!render_agent_status(&no_visible).contains("Inbound message time"));
 
+        assert_eq!(
+            no_visible.generation_metadata().time_reasons(),
+            &[TimeReminderReason::FirstRequest]
+        );
+
+        let mut engine =
+            AgentStatusEngine::new(AgentStatusConfig::default(), Arc::new(FixedClock(now)));
         let recent = surface(&[status_surface_message(
             "time-recent",
             now - ChronoDuration::minutes(29) - ChronoDuration::seconds(59),
@@ -2397,7 +2398,63 @@ mod tests {
             .prepare(&opportunity(), &exact, &empty_background().1)
             .expect("Time refresh threshold is inclusive");
         assert_eq!(refreshed.generated_at, now);
-        assert!(render_agent_status(&refreshed).contains("2026-08-27 14:32:18"));
+        assert_eq!(
+            refreshed.generation_metadata().time_reasons(),
+            &[TimeReminderReason::Refresh]
+        );
+    }
+
+    #[test]
+    fn time_combines_visible_calendar_clock_and_window_changes() {
+        use TimeReminderReason::{AfterCompaction, DateChanged, Refresh, TimezoneChanged};
+        let now = "2026-09-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let check = |age, generation, timezone, expected: &[TimeReminderReason]| {
+            let message = status_surface_message(
+                "previous",
+                now - age,
+                &[AgentStatusModuleId::Time],
+                "ignored",
+            );
+            let view = AgentStatusSurfaceView::for_test(
+                crate::conversation::SurfaceRevision::new(1),
+                generation,
+                std::slice::from_ref(&message.id),
+                std::slice::from_ref(&message),
+            )
+            .unwrap();
+            let mut engine = AgentStatusEngine::new(
+                AgentStatusConfig {
+                    time: TimeStatusConfig {
+                        enabled: true,
+                        timezone,
+                    },
+                    ..AgentStatusConfig::default()
+                },
+                Arc::new(FixedClock(now)),
+            );
+            let status = engine
+                .prepare(&opportunity(), &view, &empty_background().1)
+                .unwrap();
+            assert_eq!(status.generation_metadata().time_reasons(), expected);
+            assert_eq!(
+                status.generation_metadata().compaction_generation(),
+                generation
+            );
+        };
+        check(ChronoDuration::seconds(1), 0, None, &[DateChanged]);
+        check(
+            ChronoDuration::zero(),
+            0,
+            Some(chrono_tz::Asia::Tokyo),
+            &[TimezoneChanged],
+        );
+        check(ChronoDuration::zero(), 2, None, &[AfterCompaction]);
+        check(
+            TIME_REFRESH_INTERVAL,
+            1,
+            Some(chrono_tz::Asia::Tokyo),
+            &[AfterCompaction, DateChanged, TimezoneChanged, Refresh],
+        );
     }
 
     #[test]
@@ -2712,7 +2769,7 @@ mod tests {
             .unwrap()
         };
         let now = DateTime::from_timestamp(1_754_000_001, 0).unwrap();
-        let (status, emissions) = admit_sections(vec![other, pending()], now);
+        let (status, emissions) = admit_sections(vec![other, pending()], now, 0);
         assert_eq!(
             render_agent_status(&status).len(),
             GLOBAL_AGENT_STATUS_BYTE_CAP
@@ -2721,7 +2778,7 @@ mod tests {
         let mut communicated = previous.clone();
         status.apply_code_mode(&mut communicated);
         assert_eq!(communicated, previous);
-        let (retry, emissions) = admit_sections(vec![pending()], now);
+        let (retry, emissions) = admit_sections(vec![pending()], now, 0);
         assert_eq!(emissions.len(), 1);
         retry.apply_code_mode(&mut communicated);
         assert_eq!(communicated, current);
@@ -2745,6 +2802,7 @@ mod tests {
         let small = AgentStatusSection {
             id: AgentStatusSectionId::new("small"),
             data: AgentStatusSectionData::Temporal {
+                reasons: vec![TimeReminderReason::FirstRequest],
                 current_time: DateTime::from_timestamp(1_754_000_001, 0).expect("timestamp"),
                 timezone: None,
             },
@@ -2761,6 +2819,7 @@ mod tests {
                 },
             ],
             DateTime::from_timestamp(1_754_000_001, 0).expect("timestamp"),
+            0,
         );
         assert_eq!(
             emissions,
@@ -2873,9 +2932,6 @@ mod tests {
                 ModuleFailurePhase::PayloadValidation => {
                     seam.mismatch_once(AgentStatusModuleId::Background);
                 }
-                ModuleFailurePhase::SuppressionLookup => {
-                    unreachable!("suppression lookup is not part of this loop");
-                }
             }
             let mut failing = engine(AgentStatusConfig::default()).with_test_seam(seam);
             if matches!(phase, ModuleFailurePhase::PayloadValidation) {
@@ -2887,7 +2943,6 @@ mod tests {
                             registry.active_snapshot(),
                             None,
                             None,
-                            &EmptyEmissionLookup
                         )
                         .is_err()
                 );
@@ -2934,11 +2989,6 @@ mod tests {
                     &surface,
                     &registry,
                     Some(todos.committed().status_presentation()),
-                    &FixedEmissionLookup {
-                        fingerprint: None,
-                        logical_step_progress: 0,
-                        latest_emission_origin: 0,
-                    },
                 )
                 .expect("one Todo generation");
 
@@ -2962,11 +3012,6 @@ mod tests {
         }]);
 
         let registry = empty_background().1;
-        let lookup = FixedEmissionLookup {
-            fingerprint: None,
-            logical_step_progress: 0,
-            latest_emission_origin: 0,
-        };
         let mut before_commit = engine(todo_only_config());
         assert!(
             before_commit
@@ -2975,7 +3020,6 @@ mod tests {
                     &empty_surface(),
                     &registry,
                     Some(list.committed().status_presentation()),
-                    &lookup,
                 )
                 .is_none()
         );
@@ -2994,7 +3038,6 @@ mod tests {
                 &empty_surface(),
                 &registry,
                 Some(list.committed().status_presentation()),
-                &lookup,
             )
             .expect("committed Todo work is visible");
         assert!(matches!(
@@ -3003,131 +3046,250 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn todo_status_has_no_reminder_for_empty_or_fully_terminal_work() {
-        let registry = empty_background().1;
-        let lookup = FixedEmissionLookup {
-            fingerprint: None,
-            logical_step_progress: 0,
-            latest_emission_origin: 0,
+    fn append_todo(surface: &mut AgentStatusSurfaceView, list: &TodoSnapshot) {
+        let mut block = todo_result(list);
+        let MessageBlock::Tool(tool) = &mut block else {
+            unreachable!()
         };
-        for todos in [
-            ConversationTodoList::new(crate::runtime::identity::ConversationId::new(
-                "conv_2e1cfa82-b035-726c-8bbd-ae632cea0705",
-            )),
-            todo_list_with(|writer| {
-                writer.replace_direct(vec![TodoTask {
-                    content: "Finished work".to_owned(),
-                    status: TodoStatus::Completed,
-                }]);
-            }),
-        ] {
-            let mut engine = engine(todo_only_config());
-            assert!(
-                engine
-                    .prepare_with_inputs(
-                        &post_tool_opportunity(),
-                        &empty_surface(),
-                        &registry,
-                        Some(todos.committed().status_presentation()),
-                        &lookup,
-                    )
-                    .is_none()
+        tool.id = MessageId::new(format!("result-{}", surface.selection.len()));
+        surface.selection.append(Arc::new(block.into()));
+    }
+
+    fn append_answers(surface: &mut AgentStatusSurfaceView, count: usize) {
+        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
+        for _ in 0..count {
+            let text = AssistantContentBlock::Text(TextBlock {
+                text: "answer".into(),
+            });
+            let message = MessageBlock::Assistant(AssistantMessageBlock {
+                id: MessageId::new(format!("response-{}", surface.selection.len())),
+                aborted: false,
+                content: vec![text.clone(), text],
+            });
+            surface.selection.append(Arc::new(message.into()));
+        }
+    }
+
+    fn todo_reason(
+        surface: &AgentStatusSurfaceView,
+        list: &TodoSnapshot,
+    ) -> Option<TodoReminderReason> {
+        engine(todo_only_config())
+            .prepare_captured(
+                &ContributionOpportunities::default(),
+                surface,
+                vec![],
+                Some(list.status_presentation()),
+                None,
+            )
+            .unwrap()
+            .and_then(|prepared| prepared.status.generation_metadata().todo_reason())
+    }
+
+    #[test]
+    fn restored_todo_keeps_progress_across_reopen_and_identical_write() {
+        let list = TodoSnapshot::new(vec![TodoTask {
+            content: "task".into(),
+            status: TodoStatus::Pending,
+        }])
+        .unwrap();
+        let mut view =
+            empty_surface_at_with_compaction(crate::conversation::SurfaceRevision::INITIAL, 1);
+        let restored = engine(todo_only_config())
+            .prepare_captured(
+                &ContributionOpportunities::default(),
+                &view,
+                vec![],
+                Some(list.status_presentation()),
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .status;
+        assert_eq!(
+            restored.generation_metadata().todo_reason(),
+            Some(TodoReminderReason::Restore)
+        );
+        let mut entry = status_surface_message(
+            "restore",
+            Utc::now(),
+            &[AgentStatusModuleId::Todo],
+            &render_agent_status(&restored),
+        )
+        .message;
+        let MessageBlock::User(user) = &mut entry else {
+            unreachable!()
+        };
+        user.kind = InboundKind::Context(ContextKind::AgentStatus(restored.generation_metadata()));
+        view.selection.append(Arc::new(entry.into()));
+        append_answers(&mut view, 7);
+        view.selection =
+            serde_json::from_slice(&serde_json::to_vec(&view.selection).unwrap()).unwrap();
+        assert_eq!(view.selection.todo_progress().messages, 7);
+        append_todo(&mut view, &list);
+        append_answers(&mut view, 1);
+        assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Stale));
+    }
+
+    #[test]
+    fn todo_progress_uses_full_content_and_counts_only_committed_answers() {
+        use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
+        let mut list = TodoSnapshot::new(
+            (0..=MAX_TODO_STATUS_TASKS)
+                .map(|id| TodoTask {
+                    content: format!("Task {id}"),
+                    status: TodoStatus::Pending,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut view = empty_surface();
+        append_todo(&mut view, &list);
+        append_answers(&mut view, 7);
+        for (aborted, text) in [(true, "interrupted"), (false, "  ")] {
+            let message = MessageBlock::Assistant(AssistantMessageBlock {
+                id: MessageId::new(format!("partial-{aborted}")),
+                aborted,
+                content: vec![AssistantContentBlock::Text(TextBlock { text: text.into() })],
+            });
+            view.selection.append(Arc::new(message.into()));
+        }
+        append_todo(&mut view, &list);
+        assert_eq!(todo_reason(&view, &list), None);
+        append_answers(&mut view, 1);
+        assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Stale));
+        let original = list.status_presentation();
+        list.todos.last_mut().unwrap().content.push_str(" changed");
+        assert_eq!(original.tasks, list.status_presentation().tasks);
+        assert_ne!(original.progress_key, list.progress_key());
+        append_todo(&mut view, &list);
+        assert_eq!(todo_reason(&view, &list), None);
+        append_answers(&mut view, 7);
+        assert_eq!(todo_reason(&view, &list), None);
+        append_answers(&mut view, 1);
+        assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Stale));
+    }
+
+    #[test]
+    fn todo_cleanup_tracks_only_the_winning_batch_publication_after_reopen() {
+        let completed = |content: &str| {
+            TodoSnapshot::new(vec![TodoTask {
+                content: content.into(),
+                status: TodoStatus::Completed,
+            }])
+            .unwrap()
+        };
+        let a = completed("A");
+        let b = completed("B");
+        let mut initial = empty_surface();
+        append_todo(&mut initial, &a);
+        append_answers(&mut initial, 1);
+        let cleanup = engine(todo_only_config())
+            .prepare_captured(
+                &ContributionOpportunities::default(),
+                &initial,
+                vec![],
+                Some(a.status_presentation()),
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .status;
+        assert_eq!(
+            cleanup.generation_metadata().todo_reason(),
+            Some(TodoReminderReason::Cleanup)
+        );
+        let mut entry = status_surface_message(
+            "cleanup",
+            Utc::now(),
+            &[AgentStatusModuleId::Todo],
+            &render_agent_status(&cleanup),
+        )
+        .message;
+        let MessageBlock::User(user) = &mut entry else {
+            unreachable!()
+        };
+        user.kind = InboundKind::Context(ContextKind::AgentStatus(cleanup.generation_metadata()));
+        initial.selection.append(Arc::new(entry.into()));
+        append_answers(&mut initial, 7);
+
+        for (siblings, winner) in [(true, &a), (false, &a), (false, &b)] {
+            let mut view = initial.clone();
+            if siblings {
+                append_todo(&mut view, &b);
+            }
+            let mut block = todo_result(winner);
+            let MessageBlock::Tool(tool) = &mut block else {
+                unreachable!()
+            };
+            if siblings {
+                tool.occurrence.block_index = crate::message::types::ContentBlockIndex::new(1);
+            } else if winner == &a {
+                Arc::make_mut(&mut tool.result).todo_effects = [&b, &a]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, snapshot)| TodoEffect {
+                        child: Some(crate::tools::todo::TodoChild {
+                            attempt_id: crate::runtime::identity::AttemptId::new("attempt"),
+                            child_sequence: u32::try_from(index + 1).unwrap(),
+                        }),
+                        snapshot: snapshot.clone().into(),
+                    })
+                    .collect();
+            }
+            view.selection.append(Arc::new(block.into()));
+            let live = view.selection.todo_progress();
+            assert_eq!(todo_reason(&view, winner), None);
+            view.selection =
+                serde_json::from_slice(&serde_json::to_vec(&view.selection).unwrap()).unwrap();
+            assert_eq!(view.selection.todo_progress(), live);
+            append_answers(&mut view, 1);
+            if winner == &a {
+                assert_eq!(todo_reason(&view, winner), None);
+                append_answers(&mut view, 7);
+                assert_eq!(todo_reason(&view, winner), None);
+                append_answers(&mut view, 1);
+            }
+            assert_eq!(
+                todo_reason(&view, winner),
+                Some(TodoReminderReason::Cleanup)
             );
         }
     }
 
     #[test]
-    fn todo_status_repeats_identical_fingerprint_at_inclusive_model_progress_boundary() {
-        let todos = todo_list_with(|writer| {
-            writer.replace_direct(vec![TodoTask {
-                content: "Keep reminding me".to_owned(),
-                status: TodoStatus::Pending,
-            }]);
-        });
-        let registry = empty_background().1;
-        let first = engine(todo_only_config())
-            .prepare_with_inputs(
-                &post_tool_opportunity(),
-                &empty_surface(),
-                &registry,
-                Some(todos.committed().status_presentation()),
-                &FixedEmissionLookup {
-                    fingerprint: None,
-                    logical_step_progress: 0,
-                    latest_emission_origin: 0,
-                },
-            )
-            .expect("first actionable Todo state emits");
-        let fingerprint = first.emissions[0].fingerprint.clone();
-
-        let lookup = FixedEmissionLookup {
-            fingerprint: Some(fingerprint.clone()),
-            logical_step_progress: 1,
-            latest_emission_origin: 1,
-        };
-        assert!(
-            engine(todo_only_config())
-                .prepare_with_inputs(
-                    &post_tool_opportunity(),
-                    &empty_surface(),
-                    &registry,
-                    Some(todos.committed().status_presentation()),
-                    &lookup,
-                )
-                .is_none(),
-            "the newly committed reminder has zero elapsed model progress"
+    fn todo_cleanup_slows_after_commit_and_clearing_resets_progress() {
+        let list = TodoSnapshot::new(vec![TodoTask {
+            content: "done".into(),
+            status: TodoStatus::Completed,
+        }])
+        .unwrap();
+        let mut view = empty_surface();
+        append_todo(&mut view, &list);
+        assert_eq!(todo_reason(&view, &list), None);
+        append_answers(&mut view, 1);
+        assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Cleanup));
+        let reminder = status_surface_message(
+            "cleanup",
+            Utc::now(),
+            &[AgentStatusModuleId::Todo],
+            "cleanup",
         );
-
-        let before_threshold = FixedEmissionLookup {
-            fingerprint: Some(fingerprint.clone()),
-            logical_step_progress: 1 + TODO_STATUS_REMINDER_PROGRESS_INTERVAL - 1,
-            latest_emission_origin: 1,
-        };
-        assert!(
-            engine(todo_only_config())
-                .prepare_with_inputs(
-                    &post_tool_opportunity(),
-                    &empty_surface(),
-                    &registry,
-                    Some(todos.committed().status_presentation()),
-                    &before_threshold,
-                )
-                .is_none(),
-            "an identical fingerprint is suppressed strictly before the threshold"
-        );
-
-        let at_threshold = FixedEmissionLookup {
-            fingerprint: Some(fingerprint.clone()),
-            logical_step_progress: 1 + TODO_STATUS_REMINDER_PROGRESS_INTERVAL,
-            latest_emission_origin: 1,
-        };
-        let repeated = engine(todo_only_config())
-            .prepare_with_inputs(
-                &post_tool_opportunity(),
-                &empty_surface(),
-                &registry,
-                Some(todos.committed().status_presentation()),
-                &at_threshold,
-            )
-            .expect("the identical fingerprint is eligible at the inclusive threshold");
-        assert_eq!(repeated.emissions[0].fingerprint, fingerprint);
-
-        let changed = FixedEmissionLookup {
-            fingerprint: Some("different-fingerprint".to_owned()),
-            logical_step_progress: 1,
-            latest_emission_origin: 1,
-        };
-        let changed_generation = engine(todo_only_config())
-            .prepare_with_inputs(
-                &post_tool_opportunity(),
-                &empty_surface(),
-                &registry,
-                Some(todos.committed().status_presentation()),
-                &changed,
-            )
-            .expect("a changed fingerprint bypasses the cooldown");
-        assert_eq!(changed_generation.emissions[0].fingerprint, fingerprint);
+        view.selection.append(Arc::new(reminder.message.into()));
+        append_answers(&mut view, 15);
+        assert_eq!(todo_reason(&view, &list), None);
+        append_answers(&mut view, 1);
+        assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Cleanup));
+        for generation in 1..=2 {
+            view.compaction_generation = generation;
+            assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Restore));
+        }
+        append_todo(&mut view, &TodoSnapshot::default());
+        assert_eq!(todo_reason(&view, &TodoSnapshot::default()), None);
+        append_todo(&mut view, &list);
+        assert_eq!(todo_reason(&view, &list), None);
+        append_answers(&mut view, 1);
+        assert_eq!(todo_reason(&view, &list), Some(TodoReminderReason::Cleanup));
     }
 
     #[test]
@@ -3143,11 +3305,6 @@ mod tests {
             );
         });
         let registry = empty_background().1;
-        let first_lookup = FixedEmissionLookup {
-            fingerprint: None,
-            logical_step_progress: 0,
-            latest_emission_origin: 0,
-        };
         let mut first_engine = engine(todo_only_config());
         let first = first_engine
             .prepare_with_inputs(
@@ -3155,10 +3312,10 @@ mod tests {
                 &empty_surface(),
                 &registry,
                 Some(todos.committed().status_presentation()),
-                &first_lookup,
             )
             .expect("bounded Todo status");
-        let AgentStatusSectionData::Todo { presentation } = &first.status.sections[0].data else {
+        let AgentStatusSectionData::Todo { presentation, .. } = &first.status.sections[0].data
+        else {
             panic!("expected Todo section");
         };
         assert_eq!(presentation.active_count, MAX_TODO_STATUS_TASKS + 4);
@@ -3176,24 +3333,6 @@ mod tests {
         assert_eq!(emission.key, TODO_STATUS_EMISSION_KEY);
         assert_ne!(emission.key, emission.fingerprint);
 
-        let duplicate_lookup = FixedEmissionLookup {
-            fingerprint: Some(emission.fingerprint.clone()),
-            logical_step_progress: 0,
-            latest_emission_origin: 0,
-        };
-        let mut duplicate_engine = engine(todo_only_config());
-        assert!(
-            duplicate_engine
-                .prepare_with_inputs(
-                    &post_tool_opportunity(),
-                    &empty_surface(),
-                    &registry,
-                    Some(todos.committed().status_presentation()),
-                    &duplicate_lookup,
-                )
-                .is_none()
-        );
-
         let changed_todos = todo_list_with(|writer| {
             writer.replace_direct(vec![TodoTask {
                 content: "A materially different task".to_owned(),
@@ -3207,7 +3346,6 @@ mod tests {
                 &empty_surface(),
                 &registry,
                 Some(changed_todos.committed().status_presentation()),
-                &duplicate_lookup,
             )
             .expect("changed Todo state is eligible");
         assert_ne!(changed.emissions[0].fingerprint, emission.fingerprint);

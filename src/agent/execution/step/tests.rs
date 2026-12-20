@@ -177,7 +177,8 @@ async fn empty_tool_calls_finish_is_a_terminal_contract_failure() {
         store
             .load_canonical()
             .expect("canonical history")
-            .is_empty(),
+            .iter()
+            .all(MessageBlock::is_agent_status),
         "an invalid model turn is not committed as assistant history"
     );
 
@@ -237,7 +238,8 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
         store
             .load_canonical()
             .expect("canonical history")
-            .is_empty(),
+            .iter()
+            .all(MessageBlock::is_agent_status),
         "Workflow Agent text and terminal values are not parent history"
     );
     let requests = adapter.requests();
@@ -597,7 +599,8 @@ async fn malformed_workflow_output_turns_are_bounded() {
         store
             .load_canonical()
             .expect("canonical history")
-            .is_empty(),
+            .iter()
+            .all(MessageBlock::is_agent_status),
         "no malformed or post-limit Workflow output is committed"
     );
 
@@ -954,12 +957,14 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
             reason: CancellationReason::UserRequested,
         }
     );
-    assert!(
+    assert_eq!(
         result
             .messages()
             .iter()
-            .all(|message| !message.is_agent_status()),
-        "the attempt-local PostToolBatch marker cannot create a status turn"
+            .filter(|message| message.is_agent_status())
+            .count(),
+        1,
+        "only the initial request committed Time"
     );
     assert!(
         events

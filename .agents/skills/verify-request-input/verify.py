@@ -86,6 +86,19 @@ def tlc_checks(directory, name):
             ("steer a schedule", 'kind = "schedule" \\/ phase', 'phase', "Policy"),
             ("lose a closing obligation", 'THEN <<"followup">>', 'THEN pending', "Policy"),
         ]
+    if name == "AgentStatus":
+        mutations = [
+            ("prepare without admission", 'phase = "admitted" /\\ phase\' = "prepared"',
+             'phase = "idle" /\\ phase\' = "prepared"', "Passive"),
+            ("consume on cancellation", "draft' = <<>> /\\ head' = head", "draft' = <<>> /\\ head' = 1", "CommittedOnce"),
+            ("publish stale facts", "draft.snapshot = facts", "TRUE", "Current"),
+            ("advance on retry", "head' = head /\\ UNCHANGED", "head' = head + 1 /\\ UNCHANGED", "CommittedOnce"),
+            ("drop retry evidence", "delivered' = frozen.group", "delivered' = Empty", "Reuse"),
+            ("skip time after compaction", 'f.window > 0 \\/ f.clock', 'f.clock', "Time"),
+            ("duplicate visible Todo", "~f.visible", "TRUE", "Todo"),
+            ("skip Todo restoration", "f.window > 0 \\/ IF", "FALSE \\/ IF", "Todo"),
+            ("repeat cleanup early", "f.age >= 16", "f.age >= 8", "Todo"),
+        ]
     for label, before, after, rule in mutations:
         spec.write_text(changed(source, before, after))
         result = checked(command, directory, f"Invariant {rule} is violated", success=False)
@@ -107,6 +120,17 @@ def lean_checks(directory, name):
     print(version.strip())
     command = [LEAN, "-DwarningAsError=true", spec.name]
     check_lean(directory, name, source)
+    if name == "AgentStatus":
+        for before, after, theorem in [
+            (".text | .toolCalls => 1", ".text => 1", "substantive"),
+            ("then h else", "then ⟨0, h.warned⟩ else", "rewrite"),
+            ("8 ≤ h.age", "7 ≤ h.age", "cadence"),
+            ("16 ≤ h.age", "15 ≤ h.age", "cadence"),
+            ("last.minute + 30", "last.minute + 29", "elapsed"),
+            ("now.minute ∨ last.date ≠ now.date ∨ last.zone ≠ now.zone)", "now.minute ∨ last.date ≠ now.date)", "localChange"),
+        ]:
+            check_lean(directory, name, changed(source, before, after), theorem)
+        return
     if name == "ProducerPolicy":
         check_lean(directory, name, changed(source, ".monitorSuccess => .silent", ".monitorSuccess => .passive"), "silent")
         check_lean(directory, name, changed(source, ".inject | .steer", ".steer"), "closing")

@@ -99,3 +99,32 @@ Rejected lean:closing
 Rejected lean:publication
 Rejected lean:stable
 Rejected lean:timeout
+AgentStatus
+TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)
+TLC JAR SHA-256 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+Model checking completed. No error has been found.
+14127 states generated, 5653 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+TLC rejected prepare without admission (Passive) at Initial -> Prepare
+TLC rejected consume on cancellation (CommittedOnce) at Initial -> Admit -> Prepare -> Cancel
+TLC rejected publish stale facts (Current) at Initial -> Admit -> Prepare -> Refresh -> Commit
+TLC rejected advance on retry (CommittedOnce) at Initial -> Admit -> Prepare -> Commit -> Retry
+TLC rejected drop retry evidence (Reuse) at Initial -> Admit -> Prepare -> Commit -> Retry
+TLC rejected skip time after compaction (Time) at Initial -> Admit -> Refresh -> Prepare -> Commit
+TLC rejected duplicate visible Todo (Todo) at Initial -> Admit -> Prepare -> Commit
+TLC rejected skip Todo restoration (Todo) at Initial -> Admit -> Refresh -> Prepare -> Commit
+TLC rejected repeat cleanup early (Todo) at Initial -> Admit -> Prepare -> Commit
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'AgentStatus.countedOnce' depends on axioms: [propext]
+'AgentStatus.substantive' does not depend on any axioms
+'AgentStatus.rewrite' depends on axioms: [propext]
+'AgentStatus.reset' depends on axioms: [propext]
+'AgentStatus.cadence' depends on axioms: [propext]
+'AgentStatus.elapsed' depends on axioms: [propext]
+'AgentStatus.localChange' does not depend on any axioms
+Rejected lean:substantive
+Rejected lean:rewrite
+Rejected lean:cadence
+Rejected lean:cadence
+Rejected lean:elapsed
+Rejected lean:localChange

@@ -4012,11 +4012,53 @@
           "items": {
             "$ref": "#/$defs/AgentStatusModuleId"
           }
+        },
+        "compaction_generation": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TimeReminderReason"
+          }
+        },
+        "todo_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TodoReminderReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "todo_progress_key": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 32,
+          "maxItems": 32
         }
       },
       "required": [
         "generated_at",
-        "modules"
+        "modules",
+        "compaction_generation",
+        "time_reasons"
       ]
     },
     "AgentStatusModuleId": {
@@ -4042,6 +4084,26 @@
           "type": "string",
           "const": "code_mode"
         }
+      ]
+    },
+    "TimeReminderReason": {
+      "description": "Independent triggers combined in one Time section.",
+      "type": "string",
+      "enum": [
+        "first_request",
+        "after_compaction",
+        "date_changed",
+        "timezone_changed",
+        "refresh"
+      ]
+    },
+    "TodoReminderReason": {
+      "description": "Why the current Todo list was presented.",
+      "type": "string",
+      "enum": [
+        "restore",
+        "stale",
+        "cleanup"
       ]
     },
     "TraceContributionPresentation": {
@@ -4248,6 +4310,12 @@
           "description": "The typed Time payload.",
           "type": "object",
           "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TimeReminderReason"
+              }
+            },
             "current_time": {
               "description": "The runtime clock value sampled at composition time.",
               "type": "string",
@@ -4268,6 +4336,7 @@
           "additionalProperties": false,
           "required": [
             "type",
+            "reasons",
             "current_time"
           ]
         },
@@ -4326,6 +4395,9 @@
           "description": "The bounded conversation-owned Todo reminder.",
           "type": "object",
           "properties": {
+            "reason": {
+              "$ref": "#/$defs/TodoReminderReason"
+            },
             "current": {
               "description": "The first committed in-progress task, when any.",
               "anyOf": [
@@ -4374,6 +4446,7 @@
           "additionalProperties": false,
           "required": [
             "type",
+            "reason",
             "active_count",
             "completed_count",
             "omitted_count"

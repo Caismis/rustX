@@ -2251,10 +2251,12 @@ fn t14_t19_t20_status_receipt_preserves_giant_source_identity_and_placement() {
     store.initialize(std::slice::from_ref(&base)).unwrap();
     let time = Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap();
     let status = rustx_types::context::status::AgentStatus {
+        compaction_generation: 0,
         generated_at: time,
         sections: vec![rustx_types::context::status::AgentStatusSection {
             id: rustx_types::context::status::AgentStatusSectionId::new("temporal"),
             data: rustx_types::context::status::AgentStatusSectionData::Temporal {
+                reasons: vec![rustx_types::context::status::TimeReminderReason::FirstRequest],
                 current_time: time,
                 timezone: None,
             },
