@@ -736,3 +736,50 @@ async fn t14_t18_agent_and_routed_pending_errors_preserve_source_cut_and_range()
         Err(ObservationCollectionReadError::Unavailable(_))
     ));
 }
+
+#[tokio::test]
+async fn delegated_work_tracks_pending_input_only_while_the_activation_is_live() {
+    use rustx_types::context::status::DelegatedWait;
+
+    let plane = plane(4);
+    let child = stage_exit0(&plane);
+    let admitted = start(&plane, &start_spec("delegate status")).await;
+    let registry = &plane.registry;
+    let snapshot = registry.snapshot(&admitted.subagent_id).unwrap();
+    let work = registry.delegated_work();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].agent_id, admitted.child_agent_id);
+    assert_eq!(work[0].subagent_id, admitted.subagent_id);
+    assert_eq!(work[0].waiting_for, None);
+
+    let header = child_head_header(&snapshot.child_conversation_id, 0);
+    let pending = registry
+        .apply_child_interaction_requested(&admitted.subagent_id, header)
+        .unwrap();
+    assert_eq!(
+        registry.delegated_work()[0].waiting_for,
+        Some(DelegatedWait::Approval)
+    );
+    registry.apply_child_interaction_settled(
+        &admitted.subagent_id,
+        &pending.interaction,
+        &crate::runtime::interaction::InteractionOutcome::Cancelled {
+            reason: CancellationReason::UserRequested,
+        },
+    );
+    assert_eq!(registry.delegated_work(), work);
+    registry
+        .apply_child_interaction_requested(
+            &admitted.subagent_id,
+            child_head_header(&snapshot.child_conversation_id, 1),
+        )
+        .unwrap();
+    child
+        .complete(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+    registry
+        .wait_until_settled(&admitted.subagent_id)
+        .await
+        .unwrap();
+    assert_eq!(registry.delegated_work().len(), 0);
+}

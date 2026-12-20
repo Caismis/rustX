@@ -13,6 +13,14 @@ A Trace entry belongs to the primary request that committed its start. Its compl
 
 [AgentStatus.lean](model/AgentStatus.lean) counts arbitrary lists of committed events, including one credit per assistant tool-call message. Equal nonempty lists preserve history. Changes and clearing reset it. Same-window retries preserve both sections and replacement restores Time and any nonempty list. The proofs cover the first cleanup opportunity, subsequent cadence and the 30-minute boundary for arbitrary clock values. The checks assume accurate visibility, content equality and event classification. They do not verify rendering, clock conversion, storage atomicity or eventual admission.
 
+## Passive work monitoring
+
+[Monitoring.lean](model/Monitoring.lean) checks arbitrary timestamps in seconds. Ordinary jobs qualify after 600 seconds of runtime, 300 seconds of silence or 300 seconds without a measured progress change. Silence uses known output first and falls back to launch only under continuous observation. Output cannot substitute for a progress measurement. Expected waits and services suppress routine reminders. Repeat delays double from five minutes to a one-hour cap.
+
+[Monitoring.tla](model/Monitoring.tla) checks two natural starts with one job and one child, including a child awaiting input. Observation cannot schedule a request. Cancellation leaves prior delivery intact. A terminal change invalidates the draft before commit. Compaction restores the live set, including any outstanding request for help. A second unchanged reminder must wait for expiry. A meaningful change or newly due reason can bypass that delay.
+
+The model takes eligibility, expiry and change classification as inputs. It assumes a serialized comparison with owner facts at commit and enough room for both entries. It excludes observation accuracy, truncation, storage failures and eventual admission. ProducerPolicy covers terminal result ownership separately.
+
 ## Mailbox adoption
 
 [Mailbox.tla](model/Mailbox.tla) checks admission in `src/runtime/conversation_runtime/admission.rs` and durable ownership in `crates/rustx-durable/src/sqlite/inbox.rs`. Two queued humans, one passive input, one direct input and one required result can race closing, promotion, Stop and resumption. Claim freezes a batch. Restart discards a claim and retains the durable lanes and committed request IDs. Commit transfers ownership atomically. Retry of a frozen request stutters here and is checked separately in RequestInput.

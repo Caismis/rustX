@@ -2304,35 +2304,15 @@ fn historical_status_and_history_never_revive_background_ownership() {
             "tool",
             "assistant",
             "user",
-            "context",
             "assistant",
         ],
         "the second turn contributes no new status while the prior one remains visible"
     );
     let before = status_texts(&durable.canonical());
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), 1);
     assert!(
         !before[0].contains("Background jobs:"),
-        "the first turn's status predates the execution: {}",
-        before[0]
-    );
-    assert!(
-        before[1].contains("Background jobs:"),
-        "the second turn's status was composed while the execution was live: {}",
-        before[1]
-    );
-    let execution_id = durable
-        .journal()
-        .into_iter()
-        .find_map(|envelope| match envelope.event {
-            RuntimeEvent::BackgroundExecutionCommitted { execution_id, .. } => Some(execution_id),
-            _ => None,
-        })
-        .expect("one durably owned execution");
-    assert!(
-        before[1].contains("job 1000 |") && !before[1].contains(execution_id.as_str()),
-        "the historical status names the owned execution {execution_id}: {}",
-        before[1]
+        "a newly launched job has no due reminder"
     );
 
     let mut resumed = lab.spawn(child::COLD_RESUME, None);
@@ -2344,11 +2324,6 @@ fn historical_status_and_history_never_revive_background_ownership() {
     assert_eq!(
         after, before,
         "the reopened process admits no status fact while the visible generations remain fresh"
-    );
-    assert_eq!(
-        &after[..2],
-        &before[..],
-        "the historical status messages are retained by value and never refreshed"
     );
     assert_eq!(
         durable.count_events(|event| matches!(

@@ -6421,6 +6421,7 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
         sections: vec![crate::context::AgentStatusSection {
             id: crate::context::AgentStatusSectionId::new("background_execution"),
             data: crate::context::AgentStatusSectionData::BackgroundExecution {
+                evidence: rustx_types::context::status::WorkEvidence::default(),
                 executions: vec![crate::tools::background::BackgroundExecutionSnapshot {
                     job_id: crate::runtime::identity::JobId::new(1005).unwrap(),
                     bash: None,
@@ -6460,6 +6461,7 @@ fn t14_t20_status_background_never_clones_or_serializes_hidden_job_body() {
     let crate::observation::status::RuntimeClientStatusSection::BackgroundExecutions {
         executions,
         omitted_count,
+        ..
     } = &view.sections[0]
     else {
         panic!("native Background section")

@@ -22,6 +22,46 @@ use super::support::{cancelled_result, failed_result, render_list, success_json}
 
 pub(crate) const NAMES: [&str; 3] = ["job_list", "job_output", "job_kill"];
 
+pub(crate) fn reported_in_last_batch(
+    messages: &crate::conversation::selection::CanonicalSelection,
+) -> impl Fn(JobId) -> bool {
+    use crate::message::types::MessageBlock;
+    use crate::tools::types::ToolExecutionStatus;
+    let mut observed = std::collections::HashSet::new();
+    for message in messages
+        .iter()
+        .rev()
+        .skip_while(|block| matches!(block, MessageBlock::User(_)))
+    {
+        let MessageBlock::Tool(tool) = message else {
+            break;
+        };
+        if tool.result.status != ToolExecutionStatus::Success {
+            continue;
+        }
+        let [ToolResultContent::Json { value }] = tool.result.content.as_slice() else {
+            continue;
+        };
+        let id = match tool.tool_id.as_str() {
+            "tool-job_list" => {
+                if let Some(entries) = value.get("jobs").and_then(serde_json::Value::as_array) {
+                    observed.extend(entries.iter().filter_map(|entry| {
+                        serde_json::from_value::<JobId>(entry.get("id")?.clone()).ok()
+                    }));
+                }
+                continue;
+            }
+            "tool-job_output" => value.pointer("/job/id"),
+            "tool-bash" => value.get("job_id"),
+            _ => None,
+        };
+        if let Some(id) = id.and_then(|value| serde_json::from_value::<JobId>(value.clone()).ok()) {
+            observed.insert(id);
+        }
+    }
+    move |id| observed.contains(&id)
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ListInput {}

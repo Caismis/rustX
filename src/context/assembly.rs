@@ -43,6 +43,7 @@ impl ContextProposalKind {
 /// The finite immutable input visible to one contributor invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContributorInputSnapshot {
+    pub(crate) restoring: bool,
     pub(crate) pending_direct: Vec<String>,
     pub(crate) code_mode: Option<(CodeModeDirectory, CodeModeDirectory)>,
     /// Finite canonical read facts, captured once before contributor evaluation.
@@ -680,7 +681,7 @@ impl ContextAssembly {
         Ok(())
     }
 
-    pub(crate) fn time_expired(
+    pub(crate) fn status_expired(
         &self,
         conversation: &crate::conversation::ConversationState,
         staged: &[MessageBlock],
@@ -690,7 +691,7 @@ impl ContextAssembly {
             return false;
         }
         self.status.as_ref().is_some_and(|status| {
-            status.time_expired(&conversation.freeze_active_surface(), staged)
+            status.status_expired(&conversation.freeze_active_surface(), staged)
         })
     }
 
@@ -1315,13 +1316,14 @@ pub fn render_effective_system_prompt(sections: &[AcceptedSystemSection]) -> Str
 pub use rustx_types::context::assembly::UserContextLane;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::message::content::TextBlock;
     use crate::message::types::AgentStatusGenerationMetadata;
 
-    fn input() -> ContributorInputSnapshot {
+    pub(crate) fn input() -> ContributorInputSnapshot {
         ContributorInputSnapshot {
+            restoring: false,
             pending_direct: Vec::new(),
             code_mode: None,
             attempt_id: AttemptId::new("attempt-1"),
@@ -1463,6 +1465,7 @@ mod tests {
                 .register_status(Arc::new(crate::context::status::StatusContextContributor {
                     engine: std::sync::Mutex::new(crate::context::AgentStatusEngine::default()),
                     background: Arc::new(Vec::new),
+                    delegates: Arc::new(Vec::new),
                     todo: Arc::new(|| None),
                 }))
                 .unwrap();
@@ -1497,7 +1500,7 @@ mod tests {
                 } else {
                     assert_eq!(accepted.omission_overflow, 2);
                 }
-                assert!(!assembly.time_expired(&conversation, &[], Some(&accepted)));
+                assert!(!assembly.status_expired(&conversation, &[], Some(&accepted)));
             }
         }
     }

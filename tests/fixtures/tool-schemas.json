@@ -101,6 +101,16 @@
         "description": "If this becomes a Job, continue after completion (default), monitor failures only, or record the outcome without waking the Agent.",
         "default": "continue"
       },
+      "job_kind": {
+        "type": "string",
+        "enum": [
+          "ordinary",
+          "service",
+          "expected_wait"
+        ],
+        "description": "Expected Job behavior. Use `service` for a long-lived server or `expected_wait` for a command intended to wait quietly.",
+        "default": "ordinary"
+      },
       "elevation_reason": {
         "type": "string",
         "description": "Optional reason requesting human approval for this exact call under Plan or Automatic permission modes. A reason does not grant approval."

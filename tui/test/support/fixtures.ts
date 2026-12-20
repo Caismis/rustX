@@ -346,6 +346,7 @@ export function backgroundSection(
 ): RuntimeClientStatusSection {
   return {
     type: "background_executions",
+    evidence: { jobs: [], delegates: [] },
     executions,
     omitted_count: omittedCount,
   };

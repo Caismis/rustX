@@ -88,6 +88,29 @@ or `job_kill` result consumes the caller's pending notice. A wait timeout
 leaves it available. Root receives a passive summary for a supervised Job.
 Collecting that summary leaves the child's own result intact.
 
+### Passive observations
+
+At an existing primary request, Agent Status can show one line per ordinary
+Job. The line combines runtime of at least ten minutes, at least five minutes
+without observed output, and at least five minutes without a change in measured
+completed units. Output and progress have separate clocks. Either stream of
+Bash output counts. A launch time can stand in for the first output only with
+continuous observation since launch. Missing history stays unknown. No
+measurement implies neither failure nor a need to stop the Job.
+
+Unchanged reminders wait 5, 10, 20, 40 and then 60 minutes between committed
+deliveries. A change in measured progress resets the delay. A newly due reason
+can appear earlier. A fresh native Job read suppresses a duplicate line for
+the covered Job. Terminal results travel through the existing receipt path.
+These observations never create a turn or change execution state.
+
+Use Bash `job_kind` to declare a long-lived `service` or an `expected_wait`.
+Both suppress routine reminders. A replacement window restores active Jobs
+of every kind and live direct delegates, with pending requests for approval,
+input or review first. No child inactivity is inferred from missing events.
+The section holds up to eight entries and an omitted count. It carries no
+log excerpts. A retry in the same window reuses its frozen request.
+
 Turn completion, script failure, frontend detach,
 and Profile removal leave transferred Jobs intact. Actual Conversation
 destruction or Server shutdown drains the owner.

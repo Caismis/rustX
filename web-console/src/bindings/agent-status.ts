@@ -1,3 +1,4 @@
+import { backgroundWork } from '../../../protocol/app-server/work-evidence';
 import { statusIdentity } from '../../../protocol/app-server/projection';
 import { jobStateLabel } from './status-labels';
 import type { Translate } from '../locale/translation';
@@ -111,7 +112,6 @@ export interface AgentStatusFacet {
 
 const VALUE_LIMIT = 64;
 const DETAIL_LIMIT = 160;
-const DETAIL_ENTRY_LIMIT = 6;
 
 /** The typed facets of one composition, in the runtime's own section order.
  *
@@ -130,11 +130,19 @@ function facetOf(tx: Translate, section: RuntimeClientStatusSection): AgentStatu
     return { kind: 'temporal', compact: time, label: tx('agent:agent-status.time'), values: [time] };
   }
   if (section.type === 'background_executions') {
-    const executions = section.executions ?? [];
-    const total = executions.length + section.omitted_count;
+    const { total, visible, hidden } = backgroundWork(section);
     if (!total) return undefined;
-    const values = executions.slice(0, DETAIL_ENTRY_LIMIT).map(execution => `${execution.tool_name} · ${jobStateLabel(tx, execution.state)}`);
-    const hidden = section.omitted_count + Math.max(0, executions.length - DETAIL_ENTRY_LIMIT);
+    const values = visible.map(row => {
+      if (row.kind === 'child') {
+        return [tx('agent:agent-status.child', { id: row.id }), tx(`agent:agent-status.${row.state}`), clip(row.name, DETAIL_LIMIT)].join(' · ');
+      }
+      const parts = [row.name, jobStateLabel(tx, row.state)];
+      if (row.id) parts.unshift(`#${row.id}`);
+      for (const detail of row.details) {
+        parts.push(tx(`agent:agent-status.${detail.kind}`, 'minutes' in detail ? { n: detail.minutes } : {}));
+      }
+      return parts.join(' · ');
+    });
     if (hidden > 0) values.push(tx('agent:copy.and-value-more', { p0: hidden }));
     return { kind: 'background_executions', compact: tx('agent:status.background', { n: total }), label: tx('agent:agent-status.background'), values };
   }

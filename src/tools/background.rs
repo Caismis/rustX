@@ -183,6 +183,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rustx_types::context::status::JobActivity;
 use tokio::sync::Notify;
 
 use crate::events::{RuntimeEvent, RuntimeEventEnvelope, RuntimeEventSink};
@@ -770,6 +771,8 @@ enum NotificationState {
 }
 
 struct BackgroundRecord {
+    bash_activity: Option<Arc<Mutex<JobActivity>>>,
+    measured_progress: Option<(f64, chrono::DateTime<chrono::Utc>)>,
     terminal_order: Option<usize>,
     observation_layout: rustx_durable::read_layout::ObservationLayoutCache,
     bash: Option<Arc<crate::tools::types::BashPresentation>>,
@@ -1261,6 +1264,25 @@ impl ConversationBackgroundRegistry {
         )
     }
 
+    fn fresh_execution_id(
+        &self,
+        state: &BackgroundRegistryState,
+    ) -> Result<ToolExecutionId, BackgroundDispatchError> {
+        let output = &self.resources.tool_output;
+        let execution_id =
+            output
+                .execution_identity()
+                .map_err(|error| BackgroundDispatchError::Output {
+                    detail: error.to_string(),
+                })?;
+        if state.prepared.contains_key(&execution_id) || state.index.contains_key(&execution_id) {
+            return Err(BackgroundDispatchError::Output {
+                detail: "execution identity already reserved".into(),
+            });
+        }
+        Ok(execution_id)
+    }
+
     fn prepare_runner(
         &self,
         invocation: &ToolInvocation,
@@ -1284,32 +1306,23 @@ impl ConversationBackgroundRegistry {
         {
             return Err(BackgroundDispatchError::GoalAdmissionInProgress);
         }
-        let output = &self.resources.tool_output;
-        let execution_id =
-            output
-                .execution_identity()
-                .map_err(|error| BackgroundDispatchError::Output {
-                    detail: error.to_string(),
-                })?;
-        if state.prepared.contains_key(&execution_id) || state.index.contains_key(&execution_id) {
-            return Err(BackgroundDispatchError::Output {
-                detail: "execution identity already reserved".into(),
-            });
-        }
-        let (client_output, bash_capture, intent) = match &executor {
+        let execution_id = self.fresh_execution_id(&state)?;
+        let (client_output, bash_capture, intent, bash_activity) = match &executor {
             BackgroundExecutor::Bash(prepared) => (
                 Some(prepared.output().to_path_buf()),
                 Some(prepared.capture_owner().clone()),
                 prepared.intent,
+                Some(prepared.activity.clone()),
             ),
             #[cfg(any(test, feature = "test-support"))]
             BackgroundExecutor::Tool(_) => {
-                output
+                self.resources
+                    .tool_output
                     .allocate_background_output(&execution_id)
                     .map_err(|error| BackgroundDispatchError::Output {
                         detail: error.to_string(),
                     })?;
-                (None, None, JobIntent::Continue)
+                (None, None, JobIntent::Continue, None)
             }
         };
         let cancellation = CancellationSignal::new();
@@ -1326,6 +1339,8 @@ impl ConversationBackgroundRegistry {
         let prepared = PreparedRecord {
             prepared_at: tokio::time::Instant::now(),
             record: BackgroundRecord {
+                bash_activity,
+                measured_progress: None,
                 terminal_order: None,
                 observation_layout: Arc::default(),
                 bash: crate::tools::types::BashPresentation::from_arguments(
@@ -2127,6 +2142,25 @@ impl ConversationBackgroundRegistry {
             .collect()
     }
 
+    pub(crate) fn status_snapshot(&self) -> Vec<(BackgroundExecutionSnapshot, JobActivity)> {
+        self.state()
+            .records
+            .iter()
+            .filter(|record| record.lifecycle.is_active() && record.pending_terminal.is_none())
+            .map(|record| {
+                let mut activity = record.bash_activity.as_ref().map_or_else(
+                    || JobActivity {
+                        started_at: record.started_at,
+                        ..JobActivity::default()
+                    },
+                    |activity| *activity.lock().expect("Bash activity"),
+                );
+                activity.last_progress_at = record.measured_progress.map(|(_, changed)| changed);
+                (snapshot_of(record), activity)
+            })
+            .collect()
+    }
+
     /// All snapshots (active and terminal) in execution allocation order.
     ///
     /// Terminal records remain queryable for the conversation lifetime.
@@ -2486,6 +2520,11 @@ impl ConversationBackgroundRegistry {
             let record = &mut state.records[index];
             if !record.lifecycle.is_active() {
                 return;
+            }
+            if let Some(completed) = bounded.completed
+                && record.measured_progress.map(|(previous, _)| previous) != Some(completed)
+            {
+                record.measured_progress = Some((completed, self.resources.clock.now()));
             }
             record.progress = Some(bounded.clone());
         }
@@ -3893,6 +3932,8 @@ mod tests {
         let job_id = JobId::new(JobId::FIRST.get() + index as u64).unwrap();
         state.jobs.insert(job_id, index);
         state.records.push(BackgroundRecord {
+            bash_activity: None,
+            measured_progress: None,
             terminal_order: None,
             client_output: None,
             observation_layout: Arc::default(),
@@ -3922,6 +3963,63 @@ mod tests {
             state.record_terminal_order(index);
         }
         state.index.insert(execution_id, index);
+    }
+
+    #[test]
+    fn passive_job_status_only_advances_on_changed_measurements() {
+        struct Clock(std::sync::atomic::AtomicI64);
+        impl crate::runtime::RuntimeClock for Clock {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                chrono::DateTime::from_timestamp(
+                    self.0.load(std::sync::atomic::Ordering::Relaxed),
+                    0,
+                )
+                .unwrap()
+            }
+        }
+        let mut plane = registry("conv_5229248d-eb62-70e9-8cd9-7c339ef1e722");
+        let registry = &mut plane.registry;
+        let clock = Arc::new(Clock(1.into()));
+        registry.resources.clock = clock.clone();
+        seed_record(
+            registry,
+            "exec_01900000-0000-7000-8000-000000000721",
+            BackgroundLifecycle::Succeeded,
+        );
+        let id = ToolExecutionId::new("exec_01900000-0000-7000-8000-000000000722");
+        seed_record(registry, id.as_str(), BackgroundLifecycle::Starting);
+        registry.mark_running(&id);
+        let observe = || {
+            let jobs = registry.status_snapshot();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].0.execution_id, id);
+            jobs[0].1
+        };
+        let initial = observe();
+        assert_eq!(initial.started_at.unwrap().timestamp(), 1);
+        assert!(!initial.continuous_output);
+        assert!(initial.last_progress_at.is_none());
+        for (second, completed, expected) in [
+            (2, Some(0.), 2),
+            (3, None, 2),
+            (4, Some(0.), 2),
+            (5, Some(1.), 5),
+        ] {
+            clock.0.store(second, std::sync::atomic::Ordering::Relaxed);
+            registry.report_progress(
+                &id,
+                ToolProgress {
+                    message: Some(second.to_string()),
+                    completed,
+                    total: Some(10.),
+                },
+            );
+            let activity = observe();
+            assert_eq!(activity.last_progress_at.unwrap().timestamp(), expected);
+            assert!(activity.last_output_at.is_none());
+        }
+        registry.finish(&id, &success());
+        assert_eq!(registry.status_snapshot().len(), 0);
     }
 
     fn listed_ids(listing: &BackgroundExecutionListing) -> Vec<String> {

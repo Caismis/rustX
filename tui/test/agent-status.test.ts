@@ -653,3 +653,44 @@ it('T14 T15 native Status locators remain distinct and FreshInbound T anchors de
   assert.equal(next.statuses.length,1);
   assert.deepEqual(next.statuses[0]?.source_locator,second.source_locator);
 });
+
+it("shows a waiting delegate even when there are no jobs", () => {
+  const status = agentStatus({
+    status_message_id: "delegated",
+    sections: [{
+      type: "background_executions",
+      executions: [],
+      omitted_count: 0,
+      evidence: {
+        jobs: [],
+        delegates: [{ agent_id: "2", subagent_id: "s", agent: "Build", waiting_for: "approval" }],
+      },
+    }],
+  });
+  assert.equal(agentStatusSummary(status, "status"), "◇ status · background 1");
+  assert.deepEqual(renderAgentStatusDetail(status), [
+    "- **background** — Agent 2 · waiting for approval · Build",
+  ]);
+});
+
+it("combines reasons under the public handle and measures silence from continuous launch", () => {
+  const status = agentStatus({
+    status_message_id: "job",
+    sections: [{
+      type: "background_executions",
+      executions: [{ job_id: "private", tool_name: "bash", state: "running" }],
+      omitted_count: 0,
+      evidence: {
+        delegates: [],
+        jobs: [{
+          job_id: "42", observed_at: "2026-09-14T10:42:00Z", repeat: 0,
+          activity: { started_at: "2026-09-14T10:30:00Z", continuous_output: true, waiting: false, service: false },
+          reasons: ["restore", "long_running", "quiet"],
+        }],
+      },
+    }],
+  });
+  assert.deepEqual(renderAgentStatusDetail(status), [
+    "- **background** — #42 · bash · running · active after compaction · 12 min elapsed · no output for 12 min",
+  ]);
+});

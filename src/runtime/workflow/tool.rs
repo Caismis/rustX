@@ -243,6 +243,7 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
                 .expect("native Bash has a property schema");
             properties.remove("run_in_background");
             properties.remove("job_intent");
+            properties.remove("job_kind");
             properties.get_mut("timeout_seconds").expect("Bash timeout schema")["description"] =
                 serde_json::json!("Optional command timeout in seconds. The configured tool hard deadline also applies.");
             definition.description = "Run one non-interactive Bash command in the workspace and wait for it to finish.".into();

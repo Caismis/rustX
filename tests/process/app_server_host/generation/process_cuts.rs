@@ -25,7 +25,7 @@ impl ProcessCut {
                 | (
                     Self::Running,
                     ProcessReply::State {
-                        state: OperationState::Running,
+                        state: OperationState::Running { .. },
                         ..
                     }
                 )

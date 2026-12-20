@@ -989,11 +989,11 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert_eq!(status_seam.evaluate_count(AgentStatusModuleId::Time), 6);
     assert_eq!(
         status_seam.capture_count(AgentStatusModuleId::Background),
-        4
+        6
     );
     assert_eq!(
         status_seam.evaluate_count(AgentStatusModuleId::Background),
-        4
+        6
     );
 }
 

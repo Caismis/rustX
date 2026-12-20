@@ -614,3 +614,55 @@ async fn manual_compaction_rejects_a_running_attempt_without_cancelling_it() {
     let _ = await_settled_ledger(&runtime, 0).await;
     assert!(!runtime.has_current_attempt());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_compaction_restores_work_on_the_next_primary_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, model) = headless_runtime(
+        &dir,
+        vec![
+            one_turn_script(),
+            summary_turn_script("compact factual summary"),
+            one_turn_script(),
+        ],
+        None,
+        None,
+    )
+    .await;
+    runtime.activate();
+    let settled = runtime.settlement_signal();
+    let notification = settled.notified();
+    tokio::pin!(notification);
+    notification.as_mut().enable();
+    runtime
+        .submit_inbound(text_content(&"important history ".repeat(512)))
+        .await
+        .unwrap();
+    notification.await;
+    let (executor, mut started, release) = GatedBackgroundExecutor::new();
+    let executor: Arc<dyn crate::tools::executor::ToolExecutor> = Arc::new(executor);
+    let id = commit_background(&runtime, &executor, "call-manual-bg");
+    started.wait_for(|b| *b).await.unwrap();
+    let outcome = committed_view(runtime.compact_context(None, None).await.unwrap());
+    assert_eq!(outcome.generation, 1);
+    assert_eq!(model.requests().len(), 2);
+    runtime
+        .submit_inbound(text_content("after manual compaction"))
+        .await
+        .unwrap();
+    within_liveness_guard("next primary settlement", runtime.attempt_settlement(1)).await;
+    assert_eq!(model.requests().len(), 3);
+    let job = runtime.background_status(&id).unwrap();
+    assert_eq!(
+        job.state,
+        crate::tools::background::BackgroundLifecycle::Running
+    );
+    let messages = serde_json::to_string(&model.requests()[2].messages).unwrap();
+    release.send_replace(true);
+    assert!(
+        messages.contains("active after compaction"),
+        "manual generation 1, job {} running, third request missing active work: {}",
+        job.job_id,
+        messages
+    );
+}

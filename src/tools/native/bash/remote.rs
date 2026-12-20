@@ -12,6 +12,7 @@ use rustx_execution_protocol::process::{
     ProcessReply, ProcessRequest, ProcessSpec, ProcessStdin, SettledDisposition, SettledSnapshot,
 };
 use rustx_process_supervisor::output_text::{IncrementalUtf8Decoder, TextPreviewCapture};
+use rustx_types::context::status::JobActivity;
 use sha2::{Digest as _, Sha256};
 
 use super::BashInput;
@@ -152,6 +153,7 @@ impl BashCaptureOwner {
 }
 
 pub(crate) struct PreparedBash {
+    pub(crate) activity: Arc<std::sync::Mutex<JobActivity>>,
     pub(crate) intent: rustx_types::tools::background::JobIntent,
     operation: std::sync::Mutex<Option<RemoteBash>>,
     output: PathBuf,
@@ -178,6 +180,7 @@ impl PreparedBash {
         .await?;
         Ok(Self {
             intent: operation.intent,
+            activity: operation.activity.clone(),
             output: operation.capture.output_path(conversation, None).await?,
             capture: operation.capture.clone(),
             operation: std::sync::Mutex::new(Some(operation)),
@@ -253,6 +256,7 @@ pub(super) async fn run(
 type StartGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 struct RemoteBash {
+    activity: Arc<std::sync::Mutex<JobActivity>>,
     intent: rustx_types::tools::background::JobIntent,
     capture: Arc<BashCaptureOwner>,
     live_output: bool,
@@ -343,6 +347,7 @@ impl RemoteBash {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let mut operation = Self {
             intent: input.job_intent,
+            activity: Arc::new(std::sync::Mutex::new(input.job_kind.activity())),
             capture: Arc::new(BashCaptureOwner {
                 endpoint,
                 key,
@@ -465,9 +470,20 @@ impl RemoteBash {
     }
 
     async fn wait_for_settlement(&self, mut state: OperationState) -> io::Result<SettledSnapshot> {
+        let mut observed_bytes = 0;
         loop {
             if let OperationState::Settled(snapshot) = state {
                 return Ok(snapshot);
+            }
+            if let OperationState::Running { output_bytes } = state {
+                let now = chrono::Utc::now();
+                let mut activity = self.activity.lock().expect("Bash activity");
+                activity.started_at.get_or_insert(now);
+                activity.continuous_output = true;
+                if output_bytes.get() > observed_bytes {
+                    activity.last_output_at = Some(now);
+                    observed_bytes = output_bytes.get();
+                }
             }
             tokio::time::sleep(POLL).await;
             state = match self
