@@ -1210,8 +1210,8 @@ pub trait InboxStore: Send + Sync + 'static {
     /// Recover pending obligations before a new runtime starts accepting work.
     fn reconcile_inbound(&self) -> Result<(), ConversationStoreError>;
 
-    /// Accepts and starts one idle attempt. A retry of an already-adopted
-    /// correlated input returns its existing acceptance and no new transition.
+    /// Starts immediately unless passive input requires request-time adoption.
+    /// Already-adopted retries return their receipt without a new transition.
     fn accept_and_start_attempt(
         &self,
         draft: InboundDraft,

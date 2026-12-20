@@ -278,7 +278,7 @@ impl<'a> AgentExecution<'a> {
                 Err(error) => self.record_event_failure(&error),
             }
         } else if !std::mem::take(&mut self.next_turn_started)
-            && !matches!(self.staged_inbound, Some(super::StagedInbound::Followup(_)))
+            && !matches!(self.staged_inbound, Some(super::StagedInbound::Initial(_)))
         {
             self.emit(RuntimeEvent::TurnStarted);
         }
@@ -920,13 +920,13 @@ impl<'a> AgentExecution<'a> {
             super::StagedInbound::Step(_) => mailbox
                 .select_steering_batch()
                 .map(|batch| batch.map(super::StagedInbound::Step)),
-            super::StagedInbound::Followup(_) => mailbox
+            super::StagedInbound::Initial(_) => mailbox
                 .select_idle_batch()
-                .map(|batch| batch.map(super::StagedInbound::Followup)),
+                .map(|batch| batch.map(super::StagedInbound::Initial)),
         }
         .map_err(|error| self.durable_failure_terminal("read changed pending input", &error))?;
         let Some(current) = current else {
-            if let Some(super::StagedInbound::Followup(batch)) = &mut self.staged_inbound {
+            if let Some(super::StagedInbound::Initial(batch)) = &mut self.staged_inbound {
                 batch.items.clear();
                 return Ok(false);
             }

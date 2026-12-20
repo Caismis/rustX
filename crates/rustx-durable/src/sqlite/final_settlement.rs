@@ -227,7 +227,7 @@ impl SqliteConversationStore {
         validation: &mut append_validation::Batch,
         watermark: InboundSequence,
         attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
-        steering_only: bool,
+        at_request_start: bool,
     ) -> Result<crate::AdoptedBatch, ConversationStoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(probe) = self
@@ -242,14 +242,16 @@ impl SqliteConversationStore {
 
         let mut items = load_pending_until(transaction, watermark)?;
         crate::inbox::select_lane(&mut items, attempt_id.is_some());
-        if steering_only && attempt_id.is_some() {
-            use rustx_types::message::types::InboundKind;
-            items.retain(|item| {
+        if !at_request_start
+            && items.iter().any(|item| {
                 matches!(
                     item.message.kind,
-                    InboundKind::Message | InboundKind::GoalContinuation(_)
+                    rustx_types::message::types::InboundKind::Inject
+                        | rustx_types::message::types::InboundKind::RequiredResult
                 )
-            });
+            })
+        {
+            items.clear();
         }
         if let Some(attempt) = &attempt_id
             && items
@@ -502,7 +504,7 @@ impl SqliteConversationStore {
                         &mut validation,
                         watermark,
                         Some(stream.start.attempt_id.clone()),
-                        true,
+                        false,
                     )?;
                     if adopted.items.is_empty() {
                         return Err(ConversationStoreError::PublicationViolation(

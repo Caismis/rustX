@@ -162,7 +162,7 @@ impl<T: RequestStore + ?Sized> ContributionEmissionLookup for T {
 /// Pending input committed with its consuming request.
 pub struct StagedModelAdmission<'a> {
     pub batch: &'a crate::inbound::InboundBatch,
-    /// Only a new followup owns the attempt and turn start events.
+    /// Only a new attempt owns the attempt and turn start events.
     pub start: Option<[RuntimeEventEnvelope; 2]>,
 }
 

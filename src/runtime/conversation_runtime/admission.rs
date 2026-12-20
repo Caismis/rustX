@@ -568,10 +568,11 @@ impl RuntimeInner {
                 }
             }
         }
-        if batch
-            .items()
-            .iter()
-            .any(|item| item.message().kind == InboundKind::QueuedMessage)
+        if batch.has_passive_input()
+            || batch
+                .items()
+                .iter()
+                .any(|item| item.message().kind == InboundKind::QueuedMessage)
         {
             let fresh = FreshInboundTurn::new(
                 batch
@@ -1173,6 +1174,10 @@ impl ConversationRuntime {
             )
             .map_err(|error| InboundAdmissionError::Mailbox(MailboxError::Durable(error)))?;
         let Some((adopted, events)) = started else {
+            if accepted.transcript_cursor.is_none() {
+                publication.publish_acceptance(&accepted);
+                self.inner.mailbox.wake().notify_one();
+            }
             return Ok(InboundAdmission {
                 message_id: accepted.message_id,
                 inbound_sequence: accepted.sequence,

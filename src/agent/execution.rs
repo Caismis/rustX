@@ -326,14 +326,14 @@ pub(crate) struct AgentExecutionRuntimePolicy {
 }
 
 pub(crate) enum StagedInbound {
-    Followup(crate::runtime::inbound::InboundBatch),
+    Initial(crate::runtime::inbound::InboundBatch),
     Step(crate::runtime::inbound::InboundBatch),
 }
 
 impl StagedInbound {
     fn batch(&self) -> &crate::runtime::inbound::InboundBatch {
         match self {
-            Self::Followup(batch) | Self::Step(batch) => batch,
+            Self::Initial(batch) | Self::Step(batch) => batch,
         }
     }
 }

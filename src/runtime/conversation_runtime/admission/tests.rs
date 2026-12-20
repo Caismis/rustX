@@ -1176,3 +1176,71 @@ async fn mailbox_stop_before_inline_commit_preserves_the_result() {
     assert_eq!(pending[0].message().kind, InboundKind::QueuedMessage);
     assert!(runtime.inner.store.admission_stopped().unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_inject_survives_stop_and_reopen_before_first_request_commit() {
+    use crate::agent::execution::test_sync::StartBoundaryPause;
+    let dir = tempfile::tempdir().unwrap();
+    let (pause, control, _) = StartBoundaryPause::install(true, false);
+    let mut control = control.unwrap();
+    let (runtime, model) = headless_runtime(
+        &dir,
+        vec![],
+        None,
+        Some(CoordinatorProbe {
+            start_boundary_pause: Some(pause),
+            ..CoordinatorProbe::default()
+        }),
+    )
+    .await;
+    runtime.activate();
+    let mut passive = runtime_inbound_message("idle-inject");
+    passive.kind = InboundKind::Inject;
+    runtime
+        .tool_runtime()
+        .mailbox()
+        .enqueue(passive.clone())
+        .unwrap();
+    let direct = runtime.submit_inbound(text_content("start")).await.unwrap();
+    within_liveness_guard("idle preparation", control.await_park(1)).await;
+    let queued = runtime
+        .queue_inbound(text_content("later"), "later")
+        .unwrap();
+    runtime.cancel_active_attempt().unwrap();
+    drop(control);
+    within_liveness_guard("stop before first request", runtime.attempt_settlement(0)).await;
+    assert_eq!(model.requests().len(), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let (runtime, model) =
+        headless_runtime(&dir, vec![one_turn_script(), one_turn_script()], None, None).await;
+    runtime.activate();
+    let pending = runtime.inner.store.load_pending().unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|row| &row.message_id)
+            .collect::<Vec<_>>(),
+        [&passive.id, &direct.message_id, &queued.message_id]
+    );
+    runtime
+        .submit_inbound(text_content("resume"))
+        .await
+        .unwrap();
+    within_liveness_guard("resume then followup", runtime.attempt_settlement(1)).await;
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    for (index, request) in requests.iter().enumerate() {
+        let count = |id| {
+            request
+                .messages
+                .iter()
+                .filter(|message| message.canonical_id() == Some(id))
+                .count()
+        };
+        assert_eq!(count(&passive.id), 1);
+        assert_eq!(count(&queued.message_id), index);
+    }
+    assert!(!runtime.tool_runtime().mailbox().has_pending().unwrap());
+}

@@ -236,7 +236,7 @@ impl RuntimeInner {
         }
         execution.observe(&observer);
         execution.next_turn_started = first_turn_started;
-        execution.staged_inbound = staged.map(crate::agent::execution::StagedInbound::Followup);
+        execution.staged_inbound = staged.map(crate::agent::execution::StagedInbound::Initial);
         let settled = execution.run_to_settlement().await;
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");

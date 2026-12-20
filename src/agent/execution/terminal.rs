@@ -208,7 +208,7 @@ impl AgentExecution<'_> {
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
-        if let Some(super::StagedInbound::Followup(staged)) = self.staged_inbound.take() {
+        if let Some(super::StagedInbound::Initial(staged)) = self.staged_inbound.take() {
             if self.durable_failure.is_some() {
                 return None;
             }

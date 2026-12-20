@@ -123,7 +123,7 @@ impl AgentExecution<'_> {
                     publication = Some(mailbox.pending_publication());
                     crate::durable::store::request::StagedModelAdmission {
                         batch: batch.batch(),
-                        start: matches!(batch, super::StagedInbound::Followup(_)).then(|| {
+                        start: matches!(batch, super::StagedInbound::Initial(_)).then(|| {
                             [
                                 self.event_envelope(RuntimeEvent::AttemptStarted {
                                     attempt_id: self.request.attempt_id.clone(),

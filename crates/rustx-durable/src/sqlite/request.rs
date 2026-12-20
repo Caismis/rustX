@@ -144,7 +144,7 @@ impl RequestStore for SqliteConversationStore {
                 }
                 let active = start.is_none().then(|| snapshot.identity.attempt_id.clone());
                 let mut adopted =
-                    store.adopt_pending_tx(transaction, validation.as_mut().unwrap(), watermark, active, false)?;
+                    store.adopt_pending_tx(transaction, validation.as_mut().unwrap(), watermark, active, true)?;
                 store.observe_idle_adoption(transaction, &mut adopted);
                 let events = if let Some([attempt, turn]) = start {
                     super::attempt_start::insert(&store, transaction, attempt, turn)?.to_vec()

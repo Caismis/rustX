@@ -745,9 +745,15 @@ fn passive_input_waits_for_work_and_direct_input_leaves_both_followups() {
             rustx_types::runtime::identity::AttemptId::new("direct"),
         )
         .unwrap();
-    let (adopted, _) = started.unwrap();
+    assert!(started.is_none());
+    let selected = store
+        .select_pending_batch()
+        .unwrap()
+        .unwrap()
+        .for_idle()
+        .unwrap();
     assert_eq!(
-        adopted
+        selected
             .items
             .iter()
             .map(|item| item.sequence)
@@ -761,7 +767,12 @@ fn passive_input_waits_for_work_and_direct_input_leaves_both_followups() {
             .iter()
             .map(|item| item.sequence)
             .collect::<Vec<_>>(),
-        [first.sequence, second.sequence]
+        [
+            passive.sequence,
+            first.sequence,
+            second.sequence,
+            direct.sequence
+        ]
     );
 }
 
@@ -781,34 +792,24 @@ fn later_inject_does_not_expand_followup_selection() {
         .for_idle()
         .unwrap();
     assert_eq!(batch.watermark, passive.sequence);
-    let adopted = store.adopt_pending_batch(batch.watermark, None).unwrap();
-    assert_eq!(adopted.items.len(), 2);
-    assert!(
-        adopted
+    assert_eq!(
+        batch
             .items
             .iter()
-            .any(|item| item.sequence == first.sequence)
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [passive.sequence, first.sequence]
     );
-    assert!(
-        adopted
-            .items
-            .iter()
-            .any(|item| item.sequence == passive.sequence)
-    );
-    let receipt = adopted.pending_observation.unwrap();
-    assert_eq!(receipt.total, 1);
-    assert_eq!(receipt.head[0].sequence, second.sequence.get());
+    let claim = store.adopt_pending_batch(batch.watermark, None).unwrap();
+    assert!(claim.adoption.is_none());
     assert_eq!(
         store
-            .adopt_pending_batch(second.sequence, None)
+            .load_pending()
             .unwrap()
-            .items
-            .len(),
-        1
-    );
-    assert_eq!(
-        store.load_pending().unwrap(),
-        [] as [crate::PendingInboundItem; 0]
+            .iter()
+            .map(|item| item.sequence)
+            .collect::<Vec<_>>(),
+        [first.sequence, second.sequence, passive.sequence]
     );
 }
 

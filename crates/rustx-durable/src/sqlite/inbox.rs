@@ -279,6 +279,10 @@ impl InboxStore for SqliteConversationStore {
                 None,
                 false,
             )?;
+            if adopted.items.is_empty() {
+                process_death::reach("before:accept_inbound");
+                return Ok((accepted, None, None));
+            }
             if !adopted
                 .items
                 .iter()
@@ -550,7 +554,7 @@ impl InboxStore for SqliteConversationStore {
                 &mut validation,
                 watermark,
                 attempt_id,
-                true,
+                false,
             )?;
             store.observe_idle_adoption(transaction, &mut adopted);
             process_death::reach("before:adopt_pending_batch");
