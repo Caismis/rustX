@@ -26,6 +26,7 @@ use crate::sqlite::request::snapshot::ensure_publication_stream_tx;
 use crate::sqlite::request::snapshot::require_started_request_with_validation;
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::EphemeralObservation;
+use rustx_types::message::types::InboundKind;
 impl SqliteConversationStore {
     pub fn publication_terminal_tx(
         &self,
@@ -241,13 +242,17 @@ impl SqliteConversationStore {
         ensure_surface_head(transaction)?;
 
         let mut items = load_pending_until(transaction, watermark)?;
-        crate::inbox::select_lane(&mut items, attempt_id.is_some());
+        let context_only = items
+            .iter()
+            .all(|item| matches!(item.message.kind, InboundKind::Context(_)));
+        if at_request_start || !context_only {
+            crate::inbox::select_lane(&mut items, attempt_id.is_some());
+        }
         if !at_request_start
             && items.iter().any(|item| {
                 matches!(
                     item.message.kind,
-                    rustx_types::message::types::InboundKind::Inject
-                        | rustx_types::message::types::InboundKind::RequiredResult
+                    InboundKind::Inject | InboundKind::RequiredResult
                 )
             })
         {
