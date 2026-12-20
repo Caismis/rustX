@@ -3720,9 +3720,20 @@ fn assert_overflow_reminder_replay(snapshots: &[rustx::model::snapshot::RequestS
         1,
         "overflow stages exactly one new native reminder"
     );
+    let status_owner = rustx::runtime::identity::ContextContributorIdentity::Native(
+        rustx::runtime::identity::NativeContextContributor::AgentStatus,
+    );
+    let status = snapshots[3]
+        .contributions
+        .iter()
+        .find(|item| {
+            item.producer == status_owner
+                && snapshots[3].request_context_ids.contains(&item.message_id)
+        })
+        .expect("the replacement window refreshes Agent Status");
     assert_eq!(
         snapshots[3].request_context_ids,
-        vec![refreshed[0].message_id.clone()]
+        vec![status.message_id.clone(), refreshed[0].message_id.clone()]
     );
     assert!(
         refreshed[0].opportunities.post_tool_batch.is_some(),

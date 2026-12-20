@@ -76,7 +76,6 @@ pub(super) const CUT_SHAPES: &[&str] = &[
     "tool",
     "assistant",
     "user",
-    "context",
     "assistant-call",
     "tool",
     "assistant",
@@ -1969,7 +1968,8 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
 
     let (active_session, active_node) = lab.session_node(&lab.catalog().persisted_session_ids()[1]);
     let seeded = lab.lineage(&active_session, &active_node.conversation_id);
-    let job = assert_copied_references(&source, &seeded.canonical());
+    let seeded_history = seeded.canonical();
+    let job = assert_copied_references(&source, &seeded_history);
 
     let mut resumed = lab.spawn(child::SESSION_RESUME, None);
     assert_eq!(
@@ -2007,17 +2007,14 @@ fn a_cut_lineage_never_resolves_the_copied_source_identities() {
         "recovery finds no ownership to reconcile in the cut lineage"
     );
 
-    let statuses = status_texts(&cut_lineage.canonical());
     assert_eq!(
-        statuses.len(),
-        2,
-        "the resumed turn emits no new status when neither module has useful content"
+        status_texts(&cut_lineage.canonical()),
+        status_texts(&seeded_history),
+        "resuming the cut cannot revive the source job"
     );
-    assert!(
-        statuses
-            .iter()
-            .any(|status| status.contains(&format!("job {job} |"))),
-        "…while the copied historical statuses still name it, by value"
+    assert_eq!(
+        assert_copied_references(&source, &cut_lineage.canonical()),
+        job
     );
 
     let source_ids = message_ids(&source.canonical());
@@ -2065,7 +2062,8 @@ fn assert_copied_references(source: &Durable, history: &[MessageBlock]) -> Strin
     assert!(
         status_texts(history)
             .iter()
-            .any(|status| status.contains(&format!("job {job} | bash | running")))
+            .all(|status| !status.contains(&format!("job {job} |"))),
+        "the copied launch receipt already covers this young job"
     );
     let results = history
         .iter()
