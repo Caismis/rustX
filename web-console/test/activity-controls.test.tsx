@@ -10,7 +10,8 @@ import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
 function RuntimeFacts(props: { snapshot: ReturnType<typeof snapshot>; client?: Server['client']; sessionId?: string }) { return <><OtherActivity snapshot={props.snapshot}/>{props.snapshot.jobs?.map(job => <JobItemHarness key={job.job_id} job={job} client={props.client} sessionId={props.sessionId}/>)}{props.snapshot.agents?.map(agent => <AgentCard key={agent.agent_id} agent={agent} client={props.client} sessionId={props.sessionId}/>)}</>; }
-import { Server, snapshot, childConversation } from './fixture';
+import { traceRecord } from './trace-fixture';
+import { Server, snapshot, childConversation, checkpoint } from './fixture';
 import { cfg3Effective } from './cfg3-data';
 import { Tool } from '../src/app/agent/Tool';
 beforeEach(() => { const host = document.createElement('div'); host.id = 'subagent-header-actions'; document.body.append(host); });
@@ -564,4 +565,21 @@ it('a running child keeps independent Send and Stop, and double Escape targets i
   expect(input.value).toBe('Keep this child draft'); expect(ui.container.querySelector('[data-agent-state="active"]')).toBeTruthy();
   expect(server.requests.filter(row => row.request.method === 'agent/interrupt')).toHaveLength(1);
   expect(server.requests.some(row => row.request.method === 'agent/sendMessage')).toBe(false);
+});
+
+it('recovers job ordering from the deferred Trace head when opening the panel', async () => {
+  const server = new Server(); servers.push(server);
+  const jobs = ['earlier', 'later'].map((job_id, i) => ({ handle: String(1000 + i), job_id, tool_name: 'bash', state: 'running' as const }));
+  const source = { ...snapshot(), jobs };
+  server.snapshots.set('A', source);
+  const deferred = checkpoint(source);
+  deferred.collections.push({ domain: 'trace.records', revision: deferred.cursor, total: '2', loaded: '0', next_offset: '0' });
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: deferred }));
+  await server.attached('A');
+  const records = jobs.map((job, i) => traceRecord(i + 1, { kind: 'background', native_id: job.job_id, timing: { started_at: `2026-10-19T12:00:0${i}Z` } }));
+  server.handlers.set('session/trace', () => ({ type: 'trace', refreshed: 0, page: { records, read_cut: checkpoint(source).read_cut } }));
+  const ui = render(<BackgroundJobs client={server.client} sessionId="A"/>);
+  await act(async () => {});
+  expect(ui.container.querySelector('[data-job-id]')?.getAttribute('data-job-id')).toBe('later');
+  expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
 });

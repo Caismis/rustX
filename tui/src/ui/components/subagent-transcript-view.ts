@@ -10,7 +10,6 @@ import { banded } from "./transcript-block.ts";
 /** The ordinary transcript grammar, with no Composer or interaction controls. */
 export class SubagentTranscriptView implements PopupContent {
   #offset = 0;
-  #traceIndex = -1;
   #height = 10;
   #lines = 0;
   readonly reader: SubagentTranscript;
@@ -38,7 +37,7 @@ export class SubagentTranscriptView implements PopupContent {
   setBodyHeight(height: number): void { this.#height = Math.max(1, height); }
   handleInput(data: string): void {
     if (matchesKey(data, "escape")) { this.close(); return; }
-    if(matchesKey(data,"t")){const records=this.reader.traceRecords.filter(record=>record.kind!=='request');if(records.length){this.#traceIndex=(this.#traceIndex+1)%records.length;void this.reader.inspectTrace(records[this.#traceIndex]!.id);}}
+    if (matchesKey(data, "t")) { void this.reader.inspectNextTrace(); }
     else if(matchesKey(data,"m")){this.reader.selectTraceMessage();}
     else if(matchesKey(data,"b")){void this.reader.selectTraceCollection();}
     else if(matchesKey(data,"p")){void this.reader.nextTraceMessages();}

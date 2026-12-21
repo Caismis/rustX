@@ -22,6 +22,15 @@ const MAX_DECODER_INTERNAL: usize = 32 * 1024 * 1024;
 /// Request image owners keyed by the canonical managed artifact identity.
 pub type ResolvedImages = BTreeMap<ArtifactId, FrozenImage>;
 
+/// Bind each artifact to the exact provider PNG without hashing its decimal JSON on every retry.
+#[must_use]
+pub fn image_digests(images: &ResolvedImages) -> BTreeMap<&ArtifactId, &str> {
+    images
+        .iter()
+        .map(|(id, image)| (id, image.snapshot_encoding().0))
+        .collect()
+}
+
 /// Immutable encoded PNG bytes and their owner-scoped validation result.
 /// Historical reads restore bytes without restoring any in-memory proof.
 #[derive(Debug, Clone)]
@@ -31,6 +40,7 @@ pub struct FrozenImage(Arc<ImageBytes>);
 struct ImageBytes {
     bytes: Vec<u8>,
     measurement: OnceLock<Result<ImageMeasurement, String>>,
+    snapshot_encoding: OnceLock<(String, usize)>,
 }
 
 /// Existing image bindings must keep their owner. A new key cannot resolve an
@@ -84,10 +94,14 @@ impl FrozenImage {
         Ok(prepare_image(bytes, None)?.image)
     }
 
-    fn from_png(bytes: Vec<u8>) -> Result<Self, String> {
+    /// Restore the exact provider PNG without converting it again.
+    /// # Errors
+    /// Rejects invalid or oversized frozen PNGs.
+    pub fn from_png(bytes: Vec<u8>) -> Result<Self, String> {
         let measurement = measure_png(&bytes)?;
         Ok(Self(Arc::new(ImageBytes {
             bytes,
+            snapshot_encoding: OnceLock::new(),
             measurement: OnceLock::from(Ok(measurement)),
         })))
     }
@@ -101,6 +115,24 @@ impl FrozenImage {
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0.bytes
+    }
+
+    /// SHA-256 of the exact PNG and its flat snapshot JSON byte count.
+    /// Retries share this calculation with the immutable image owner.
+    #[must_use]
+    pub fn snapshot_encoding(&self) -> (&str, usize) {
+        use sha2::{Digest, Sha256};
+
+        let (digest, size) = self.0.snapshot_encoding.get_or_init(|| {
+            let digest = format!("{:x}", Sha256::digest(self.as_bytes()));
+            // Each decimal byte has a separator, plus the closing bracket.
+            let size = 1 + self
+                .iter()
+                .map(|&b| 2 + usize::from(b >= 10) + usize::from(b >= 100))
+                .sum::<usize>();
+            (digest, size)
+        });
+        (digest, *size)
     }
 
     /// Validates restored bytes on first semantic use. A fresh capture and
@@ -144,6 +176,7 @@ impl<'de> Deserialize<'de> for FrozenImage {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(Self(Arc::new(ImageBytes {
             bytes: Vec::deserialize(deserializer)?,
+            snapshot_encoding: OnceLock::new(),
             measurement: OnceLock::new(),
         })))
     }

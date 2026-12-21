@@ -1,3 +1,4 @@
+import { RecoveryBackoff } from './recovery';
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
 import type {ThreadStatusEntry} from '../../../protocol/app-server/v101';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
@@ -92,7 +93,7 @@ export class AppServerClient {
     initialized: () => this.initialized,
     state: () => this.state,
     current: generation => this.current(generation),
-    lose: generation => this.lose(generation),
+    lose: (generation, transient) => this.lose(generation, transient),
     claimLifecycleAdmission: admission => this.lifecycleAdmissions.delete(admission),
     observes: (id, admission) => this.lifecycles.observes(id, admission),
     controls: (id, admission) => this.isAttachmentControlCurrent(id, admission),
@@ -105,6 +106,7 @@ export class AppServerClient {
   request<T extends MethodResult['type']>(operation: Request1, expected: T | readonly T[], acknowledged?: (result: Extract<MethodResult, { type: T }>) => void, dispatchCurrent?: (() => boolean) | OperationAdmission, observationSignal?: AbortSignal): Promise<Extract<MethodResult, { type: T }>> {
     return this.pipeline.request(operation, expected, acknowledged, dispatchCurrent, observationSignal);
   }
+  private observationRetries = new Map<string, RecoveryBackoff>();
   private refreshes = new Map<string, Promise<void>>();
   private dirty = new Set<string>();
   private acquiring = new Set<string>();
@@ -315,7 +317,12 @@ export class AppServerClient {
         if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
           this.setSession(id,{observationState:'checkpointLoading'});
-          checkpoint=(await this.request({method:'session/checkpoint',params:{target:result.target,trace_records:[]}},'checkpoint',undefined,current)).checkpoint;
+          try {
+            checkpoint=(await this.request({method:'session/checkpoint',params:{target:result.target,trace_records:[]}},'checkpoint',undefined,current)).checkpoint;
+          } catch (error) {
+            if (current() && error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable') this.observationUnavailable(id);
+            throw error;
+          }
           validateRootCheckpoint(result.target, checkpoint);
           observed=checkpointSnapshot(checkpoint);
         }
@@ -349,7 +356,7 @@ export class AppServerClient {
         } catch(error) {
           if(!current())return;
           if (error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable' || chain.phase === 'unavailable') {
-            chain.markUnavailable(); this.setSession(id, {observationState:'unavailable'});
+            this.observationUnavailable(id);
           } else { chain.requireRecovery(); this.setSession(id,{observationState:'resyncRequired'}); }
           if(error instanceof RpcFailure&&error.error.data?.kind==='resync_required'){
             this.resubscribe.add(id);await this.refresh(id);
@@ -422,7 +429,7 @@ export class AppServerClient {
       authorityRevision: (this.state.authorityRevision ?? 0) + 1 });
   }
   isSameAuthority(endpoint: string) { return !this.state.endpoint || new URL(endpoint).href === this.state.endpoint; }
-  async connect(endpoint: string, token: string, transition: 'reconnect' | 'replace-authority' = 'reconnect', committed?: () => void, dial?: string) {
+  async connect(endpoint: string, token: string, transition: 'reconnect' | 'replace-authority' = 'reconnect', committed?: () => void, dial?: string, interrupted?: () => void) {
     const url = new URL(endpoint);
     if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
       throw new Error('Use a ws:// or wss:// endpoint at / with no credentials, query, or fragment.');
@@ -446,20 +453,26 @@ export class AppServerClient {
     try {
       const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v101', credentialSubprotocol(token)]);
       this.socket = socket;
+      this.interrupted = interrupted;
       await new Promise<void>((resolve, reject) => {
-        const fail = (message: string) => {
+        const fail = (message: string, retry = true) => {
           reject(new Error(message));
-          if (this.current(generation)) {
-            const connecting = !this.initialized;
-            this.lose(generation);
-            this.publish({ connection: connecting ? 'error' : 'stale', error: message });
-          }
+          this.lose(generation, retry, message);
         };
         const timer = setTimeout(() => fail('WebSocket connection timed out.'), this.timeoutMs);
         socket.onopen = () => { clearTimeout(timer); if (this.current(generation)) resolve(); else reject(new Error('Obsolete connection.')); };
         socket.onmessage = event => { if (this.current(generation)) this.receive(event.data, generation); };
-        socket.onclose = () => { this.closedSockets.add(socket); clearTimeout(timer); fail('WebSocket closed. Check endpoint and transport token.'); };
-        socket.onerror = () => { clearTimeout(timer); fail('WebSocket failed. Check endpoint and transport token.'); };
+        socket.onclose = event => {
+          this.closedSockets.add(socket);
+          clearTimeout(timer);
+          fail('WebSocket closed. Check endpoint and transport token.', ![1002, 1003, 1008, 4001, 4003, 4401, 4403].includes(event.code));
+        };
+        socket.onerror = () => {
+          // Browsers dispatch error just before close. Let close classify the policy code.
+          if (socket.readyState === WebSocket.CLOSED) return;
+          clearTimeout(timer);
+          fail('WebSocket failed. Check endpoint and transport token.');
+        };
       });
       const hello = await this.request({ method: 'initialize', params: {
         protocol_version: 101, client: { name: 'rustx-web-console', version: '0.1.0' },
@@ -511,6 +524,7 @@ export class AppServerClient {
   private current(generation: number) { return generation === this.state.generation && !!this.socket; }
   /** Explicit transport loss only; never dispatches semantic cancellation or unload. */
   private closing?: Promise<void>;
+  private interrupted?: () => void;
   private connectionAttempt = 0;
   private closedSockets = new WeakSet<Socket>();
   disconnect() { ++this.connectionAttempt; this.endConnection('disconnected'); return this.closing; }
@@ -524,13 +538,20 @@ export class AppServerClient {
     const views = { ...this.state.views }; delete views[id];
     this.publish({ views });
   }
-  private lose(generation: number) {
-    if (this.current(generation)) this.endConnection('stale');
+  private lose(generation: number, transient = false, error?: string) {
+    if (!this.current(generation)) return;
+    const attempt = this.connectionAttempt;
+    const interrupted = this.interrupted;
+    const connection = error && !this.initialized ? 'error' : 'stale';
+    this.endConnection(connection);
+    if (error) this.publish({ error });
+    if (transient && attempt === this.connectionAttempt) interrupted?.();
   }
   private endConnection(connection: ConnectionState) {
     const oldSocket = this.socket;
     this.retainAppliedObservations();
     this.socket = undefined;
+    this.interrupted = undefined;
     this.initialized = false;
     this.callbacks.clear();
     this.sourceRepairs.disconnect();
@@ -630,8 +651,7 @@ export class AppServerClient {
         const result = chain.deliver({ registrationId: value.params.registration_id, unavailable: true }, () => {});
         if (result === 'unavailable' && observation.current() && this.observationChains.get(target.session_id) === chain) {
           this.reading.invalidateReading(target.session_id); this.reading.retireOutline(target.session_id);
-          this.resubscribe.delete(target.session_id); this.dirty.delete(target.session_id);
-          this.setSession(target.session_id, { observationState: 'unavailable', error: value.params.message.slice(0, 512) });
+          this.observationUnavailable(target.session_id);
           this.lifecycles.event(target.session_id, { type: 'OBSERVATION', proof, status: 'stale', error: value.params.message.slice(0, 512) });
         }
         return;
@@ -944,10 +964,27 @@ export class AppServerClient {
     await this.lifecycles.command(id, { kind: 'open', node: nodeId, current: navigationCurrent, attached });
 
   }
-  /** Explicit reconciliation/recovery only. Native bounded replay owns overlap. */
+  private cancelObservationRetry(id: string) {
+    this.observationRetries.get(id)?.cancel();
+    this.observationRetries.delete(id);
+  }
+  private observationUnavailable(id: string) {
+    const observation = this.lifecycles.observe(id);
+    if (!observation) return;
+    this.observationChains.get(id)?.markUnavailable();
+    this.resubscribe.delete(id);
+    this.dirty.delete(id);
+    const retry = this.observationRetries.get(id) ?? new RecoveryBackoff();
+    this.observationRetries.set(id, retry);
+    retry.schedule(() => {
+      if (observation.current() && !this.refreshes.has(id)) void this.refresh(id).catch(() => {});
+    });
+    this.setSession(id, { observationState: 'unavailable' });
+  }
   refresh(id: string): Promise<void> {
     const observation = this.lifecycles.observe(id);
     if (!observation) return Promise.resolve();
+    this.observationRetries.get(id)?.cancel();
     this.dirty.add(id);
     const existing = this.refreshes.get(id);
     if (existing) return existing;
@@ -999,6 +1036,7 @@ export class AppServerClient {
           if (!current() || this.observationChains.get(id) !== chain) return;
           this.retryJournalFrontiers.set(chain, BigInt(receipt.journal_through ?? '0'));
           if (!sameTarget(receipt.target, target) || !chain.acceptReceipt(receipt.registration_id, receipt.after_cursor)) throw new Error('Subscription recovery required.');
+          this.cancelObservationRetry(id);
           this.setSession(id, { observationState: chain.phase });
         } catch (error) {
           if (current() && error instanceof RpcFailure && error.error.data?.kind === 'resync_required' && ++replayRepairs < 2) {
@@ -1014,7 +1052,7 @@ export class AppServerClient {
         this.acquiring.delete(id);
         const chain = this.observationChains.get(id);
         if (error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable' || chain?.phase === 'unavailable') {
-          chain?.markUnavailable(); this.resubscribe.delete(id); this.dirty.delete(id); this.setSession(id, {observationState:'unavailable'});
+          this.observationUnavailable(id);
         } else this.resubscribe.add(id);
         this.lifecycles.event(id, { type: 'OBSERVATION', proof, status: 'stale', error: String(error) });
       }
@@ -1205,6 +1243,7 @@ export class AppServerClient {
     return this.lifecycles.command(id, { kind: 'switch', node: nodeId, current }, true).then(() => {});
   }
   private retireObservationWork(id: string) {
+    this.cancelObservationRetry(id);
     this.acquiring.delete(id);
     this.reading.retire(id);
     this.traces.retire(id);

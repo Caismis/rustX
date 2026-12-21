@@ -106,3 +106,39 @@ it('keeps the ordinary credential through reconnect', async () => {
   expect(connect.mock.calls.at(-1)?.[1]).toBe(TOKEN);
   await owner.disconnect();
 });
+
+it('reacquires local material after an outage, backs off on server failure and stops on auth refusal', async () => {
+  const server = new Server(), fetcher = vi.fn(bootstrap), owner = new ConnectionController(server.client, fetcher);
+  await owner.start();
+  vi.useFakeTimers();
+  try {
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    server.socket.close();
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.sockets).toHaveLength(2);
+    expect(server.client.getSnapshot().connection).toBe('connected');
+    server.socket.onclose?.(new CloseEvent('close', { code: 1008 }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { await owner.disconnect(); vi.useRealTimers(); }
+});
+
+it('reconnects a wanted session exactly once and cancels a pending retry on disconnect', async () => {
+  const s = new Server(), owner = new ConnectionController(s.client);
+  await owner.connectRemote(endpoint, TOKEN);
+  await s.client.attach('A');
+  vi.useFakeTimers();
+  try {
+    s.socket.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.client.getSnapshot().views.A.observationState).toBe('following');
+    expect(s.sockets).toHaveLength(2);
+    expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(2);
+    s.socket.close();
+    await owner.disconnect();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.sockets).toHaveLength(2);
+  } finally { await owner.disconnect(); vi.useRealTimers(); }
+});

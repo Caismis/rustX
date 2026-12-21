@@ -447,7 +447,7 @@ export class RustxTuiApp {
     this.#session = session;
     this.#sessionInfo = undefined;
     const checkpoint = session?.checkpoint;
-    const trace = checkpoint?.snapshot.trace;
+    const trace = session?.traceHead;
     this.#inputBoundaries = trace ? inputBoundaries(trace.records, requestSelections(trace, checkpoint?.read_cut)) : [];
     this.#dispatcher.setSession(session);
     const deletion = new SessionDeletionWorkflow(
@@ -476,6 +476,9 @@ export class RustxTuiApp {
         keepRequestInput: this.#requestInput !== undefined,
       });
       if (child !== undefined) this.#openChildTranscript(child);
+      requestCount = session.state.statistics?.model_requests;
+      this.#inputBoundaries = [];
+      loadDeferredBoundaries();
     });
     let requestCount = session.state.statistics?.model_requests;
     const refreshBoundaries = async (count: typeof requestCount) => {
@@ -486,6 +489,12 @@ export class RustxTuiApp {
       this.#inputBoundaries = [...rows.values()].slice(-32);
       this.#renderState(session.state);
     };
+    const loadDeferredBoundaries = () => {
+      if (!session.traceHead?.records.length && session.checkpoint?.collections.some(row => row.domain === 'trace.records' && row.next_offset != null)) {
+        void refreshBoundaries(requestCount).catch(() => {});
+      }
+    };
+    loadDeferredBoundaries();
     let configurationNotice:string|undefined;
     let observationNotice:string|undefined;
     this.#removeStateListener = session.onState((state) => {

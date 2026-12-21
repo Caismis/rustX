@@ -21,7 +21,7 @@ export async function requestChoices(port: SessionReadPort, before?: string) {
   const { page } = await port.call('session/trace', { target, before, limit: 32 }, 'trace');
   if (port.epoch() !== epoch || port.released() || port.serverClosed() || !sameTarget(target, port.target())) throw Error('Request history unavailable.');
   if (page.next_cursor != null && page.next_cursor === before) throw Error('Request history did not advance.');
-  return { choices: requestSelections(page), records: page.records, before: page.next_cursor ?? undefined };
+  return { page, choices: requestSelections(page), records: page.records, before: page.next_cursor ?? undefined };
 }
 
 export function requestSelections(page: TracePage, snapshotCut?: CheckpointReadCut) {

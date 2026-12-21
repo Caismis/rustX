@@ -81,7 +81,29 @@ export class SessionReaders {
     const selected=this.#traceInspection;
     return selected?.head&&selected.page&&!this.#port.released()&&!this.#port.serverClosed()&&selected.epoch===this.#port.epoch()&&selected.owned() ? selected : undefined;
   }
-  requestChoices(before?: string) { return requestChoices(this.#port, before); }
+  #traceHead?: {epoch: number; page: import('../../../protocol/app-server/v101.ts').TracePage};
+  get traceHead() {
+    return this.#traceHead?.epoch === this.#port.epoch() ? this.#traceHead.page : this.#port.checkpoint()?.snapshot.trace;
+  }
+  async requestChoices(before?: string) {
+    const result = await requestChoices(this.#port, before);
+    if (before == null && result.page.read_cut) {
+      const cut = result.page.read_cut;
+      validateObservationCut(cut, this.#port.target().conversation_id, null, cut.revision);
+      const previous = this.traceHead?.read_cut;
+      if (!previous || BigInt(cut.revision) >= BigInt(previous.revision)) {
+        this.#traceHead = {epoch: this.#port.epoch(), page: result.page};
+      }
+    }
+    return result;
+  }
+  async agentTraceRecords(agent: RuntimeClientAgent) {
+    const epoch = this.#port.epoch();
+    const {page} = await this.#port.call('agent/trace', {target: this.#port.target(), agent_id: agent.agent_id, limit: 32}, 'trace');
+    if (this.#port.released() || this.#port.serverClosed() || this.#port.epoch() !== epoch || !page.read_cut) throw Error('Child Trace unavailable.');
+    validateObservationCut(page.read_cut, agent.child_conversation_id, agent.activation_id, page.read_cut.revision);
+    return page.records;
+  }
   #frozenInput?: FrozenInputReader;
   frozenInput(selection: InputSelection) {
     if (!this.#frozenInput?.matches(selection)) this.#frozenInput = new FrozenInputReader(this.#port, selection);
@@ -142,15 +164,16 @@ export class SessionReaders {
   }
   get deferredAttemptIdentities() {
     const fields=deferredAttemptIdentities(this.#port.state()),checkpoint=this.#port.checkpoint();
-    if(checkpoint)for(const record of checkpoint.snapshot.trace.records){const source=record.location.attempt_id_source;if(source&&!fields.some(field=>attemptIdentitySourceKey(field.source)===attemptIdentitySourceKey(source)))fields.push({owner:`Trace ${record.id}`,source});}
+    if(checkpoint)for(const record of this.traceHead?.records ?? []){const source=record.location.attempt_id_source;if(source&&!fields.some(field=>attemptIdentitySourceKey(field.source)===attemptIdentitySourceKey(source)))fields.push({owner:`Trace ${record.id}`,source});}
     return fields;
   }
   get observationCollections() {
     const checkpoint=this.#port.checkpoint();
     if(!checkpoint)return [];
     const rows=new Map<string,{frontier:Pick<import('../../../protocol/app-server/v101.ts').CollectionFrontier,'domain'|'total'|'loaded'|'next_offset'>;cut:import('../../../protocol/app-server/v101.ts').CheckpointReadCut;inspection?:object}>((checkpoint.collections??[]).map(frontier=>[frontier.domain,{frontier,cut:checkpoint.read_cut}]));
-    const cut=checkpoint.snapshot.trace.read_cut??checkpoint.read_cut;
-    for(const record of checkpoint.snapshot.trace.records){
+    const trace=this.traceHead;
+    for(const record of trace?.records ?? []){
+      const cut=trace?.record_cuts?.[record.id]??trace?.read_cut??checkpoint.read_cut;
       for(const frontier of record.collections)rows.set(frontier.domain,{frontier,cut});
       const request=record.request;
       if(request?.context_next_offset!=null)rows.set(request.context_domain,{cut,frontier:{domain:request.context_domain,total:request.context_total,loaded:String(request.context_additions.length),next_offset:String(request.context_next_offset)}});
@@ -176,8 +199,11 @@ export class SessionReaders {
     const checkpoint=this.#port.checkpoint();
     if(!checkpoint)return [];
     const fields=new Map<string,{record:string;source:import('../../../protocol/app-server/v101.ts').TraceFieldSource;cut:import('../../../protocol/app-server/v101.ts').CheckpointReadCut;inspection?:object}>();
-    const cut=checkpoint.snapshot.trace.read_cut??checkpoint.read_cut;
-    for(const record of checkpoint.snapshot.trace.records)for(const source of traceFields(record))fields.set(traceFieldKey(source),{record:record.id,source,cut});
+    const trace=this.traceHead;
+    for(const record of trace?.records ?? []){
+      const cut=trace?.record_cuts?.[record.id]??trace?.read_cut??checkpoint.read_cut;
+      for(const source of traceFields(record))fields.set(traceFieldKey(source),{record:record.id,source,cut});
+    }
     const selected=this.#currentTraceInspection();
     if(selected?.head&&selected.page){
       const head=selected.head,sources=traceFields(head.record);

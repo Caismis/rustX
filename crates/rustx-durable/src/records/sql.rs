@@ -1,4 +1,4 @@
-//! The six generic tables and their indexes.
+//! The record tables and their indexes.
 //!
 //! The text is executed inside `create_schema`'s single birth transaction, so
 //! a failure anywhere in the schema rolls the records back with everything
@@ -25,6 +25,12 @@ macro_rules! promotion_order {
 pub(crate) use promotion_order;
 
 pub const SCHEMA: &str = concat!("
+CREATE TABLE IF NOT EXISTS request_images (
+    digest TEXT PRIMARY KEY CHECK(length(digest)=64),
+    json_bytes INTEGER NOT NULL CHECK(json_bytes BETWEEN 2*length(png)+1 AND 4*length(png)+1),
+    png BLOB NOT NULL CHECK(length(png) BETWEEN 1 AND 262144)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS conversations (
     id                    INTEGER PRIMARY KEY,
     owner_conversation_id INTEGER REFERENCES conversations(id),
@@ -228,6 +234,15 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     form     TEXT    NOT NULL CHECK(form IN ('base', 'delta')),
     position INTEGER,
     due_at   TEXT,
+    -- Keep read-side fields before the payload so SQLite can skip overflow pages.
+    request_retry_number INTEGER GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.snapshot.identity.retry_number' END) STORED,
+    request_provisional_id TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.snapshot.provisional_message_id' END) STORED,
+    retry_message_id TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.retry_message_id' END) STORED,
+    predecessor TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.predecessor' END) STORED,
+    request_catalog_digest TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->>'$.snapshot.catalog_digest' END) STORED,
+    request_summary TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->'$.summary' END) STORED,
+    request_contributions TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->'$.snapshot.contributions' END) STORED,
+    request_context_ids TEXT GENERATED ALWAYS AS (CASE WHEN kind='request' THEN content->'$.snapshot.request_context_ids' END) STORED,
     content  TEXT    NOT NULL CHECK(json_valid(content)),
     provenance_ordinal INTEGER GENERATED ALWAYS AS (content->>'$.provenance_ordinal') VIRTUAL,
     provenance_payload TEXT GENERATED ALWAYS AS (content->'$.payload') VIRTUAL,
@@ -241,7 +256,7 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     PRIMARY KEY(document_id, seq)
 ) STRICT, WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS addressed_revisions AS
-    SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content
+    SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content,r.retry_message_id
     FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id
     WHERE d.scope_kind='conversation' AND d.family=0;
 CREATE VIEW IF NOT EXISTS checkpoint_documents AS
@@ -257,7 +272,9 @@ CREATE VIEW IF NOT EXISTS checkpoint_documents AS
       AND r.scope=d.owner_id AND r.kind=d.kind AND r.key=d.key_value;
 -- Start from the journal key so both request ID and wire sequence lookups can seek.
 CREATE VIEW IF NOT EXISTS request_documents AS
-    SELECT e.event_request_id AS key,e.conversation_id AS scope,r.kind,r.content,r.position,e.wire_sequence
+    SELECT e.event_request_id AS key,e.conversation_id AS scope,r.kind,r.content,r.position,e.wire_sequence,
+           r.request_retry_number,r.request_provisional_id,r.retry_message_id,r.predecessor,
+           r.request_catalog_digest,r.request_summary,r.request_context_ids,r.request_contributions
     FROM entries e
     CROSS JOIN documents h ON h.kind='request' AND h.scope_kind='conversation'
        AND h.owner_id=e.conversation_id AND h.family=0 AND h.key_value=e.event_request_id

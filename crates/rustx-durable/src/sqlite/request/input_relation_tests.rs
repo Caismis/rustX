@@ -788,3 +788,27 @@ fn branches_supersede_parent_directory_edits_without_rewriting_the_parent() {
         request
     );
 }
+
+#[test]
+fn trace_and_occupancy_read_the_frozen_summary_without_opening_the_body() {
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let request = selected(&store, "first");
+    let sequence = start(&store, &request).started.sequence;
+    let expected = document(&store, &request).unwrap()["summary"].clone();
+    let connection = store.lock().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TEMP VIEW request_documents AS
+         SELECT scope,kind,key,wire_sequence,request_summary,json('unreadable') AS content
+         FROM main.request_documents;",
+        )
+        .unwrap();
+    let trace = crate::sqlite::observation_trace::summary(&connection, sequence, sequence)
+        .unwrap()
+        .unwrap();
+    let occupancy =
+        observation_request_summary::read(&connection, &request.request_id, sequence).unwrap();
+    assert_eq!(serde_json::to_value(trace).unwrap(), expected);
+    assert_eq!(serde_json::to_value(occupancy).unwrap(), expected);
+}

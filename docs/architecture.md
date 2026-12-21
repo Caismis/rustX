@@ -404,9 +404,11 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-New Session databases record SQLite `user_version = 3` at creation. Format 3
-freezes the tool mode in every request snapshot and records the compaction
-generation and reminder evidence on Agent Status messages. Opening any other
+New Session databases record SQLite `user_version = 4` at creation. Format 4
+stores each distinct frozen request PNG once in `request_images`. Each request
+maps its artifact IDs to content digests. SQLite stores the summary, context IDs,
+retry and message identities, predecessor and catalog digest as generated columns
+ahead of the request body. Observation readers can skip the body and image bytes. Opening any other
 format fails before history paging, request reconstruction or observation. Use its original
 rustX build to read it, or start a new Session. Compatible databases recreate
 missing schema objects idempotently. The schema stores plugin provenance in MCP tool
@@ -7181,9 +7183,8 @@ live observation cursors.
 The live read-domain worker enriches bounded Session domains without reading
 the deep Trace page. A Session-only `read_domains_updated` carries a null Trace
 value and preserves the previously issued Trace cut and its Source pins.
-`trace_changed` independently announces Trace work. A replacement carrying an older Trace cut requests a separate repair without cancelling pending Trace readers. Explicit checkpoint and Trace
-reads still materialize their captured published native cut; a cached Trace head
-at an older cut cannot satisfy that current checkpoint. Browser Session updates
+`trace_changed` independently announces Trace work. A replacement carrying an older Trace cut requests a separate repair without cancelling pending Trace readers. The checkpoint advertises the Trace record count without loading a page.
+Clients fetch the newest page separately and retain its published cut. Browser Session updates
 also preserve pending Trace page/detail work unless a supplied Trace head owns
 the new cut. Runtime Client 73 / App Server 51 advance every reader together.
 Native commits, publication cadence, recovery and persistence layouts are unchanged.

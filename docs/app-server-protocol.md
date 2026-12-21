@@ -1585,8 +1585,8 @@ ArtifactStore identities. There is no artifact upload method.
 ## Native Trace
 
 `session/trace { target, before?: TraceCursor, limit: 1..32 }` is a mandatory read,
-returning `{ type: "trace", page: TracePage, refreshed: number }`. Checkpoint also carries the
-bounded native `snapshot.trace` window at its exact published cut. Payloadless `trace_changed` notifications
+returning `{ type: "trace", page: TracePage, refreshed: number }`. The checkpoint reports the
+Trace collection size so clients can request a separate page when needed. Payloadless `trace_changed` notifications
 use the existing subscription as invalidation signals. Neither historical reads
 nor Trace cursors advance a subscription cursor. See [Trace architecture](trace.md)
 for source authorities, ordering, read cuts, repair, bounds and unavailable facts.
@@ -1614,8 +1614,9 @@ continuing from its processed count. Agent/checkpoint enrichment keeps its
 eight-interest bound. Terminal rows are still refreshed because canonical result
 bindings can follow terminal Journal evidence. `snapshot.trace_updates` contains typed
 native lifecycle repairs for those identities, including records older than the
-newest Trace page. Both the newest page and repairs use the Journal prefix
-captured with the returned Runtime Client cursor, never a later SQLite frontier.
+newest Trace page. The default checkpoint reports the Trace collection size
+and defers its records to `session/trace`. Explicit repairs use the Journal prefix
+captured with the returned Runtime Client cursor.
 Only installed native semantic publications can advance that prefix; a raw SQLite
 commit receipt cannot publish it. Historical `session/trace` independently captures
 a represented semantic prefix and native lifecycle snapshot on live hosts, without
@@ -1708,7 +1709,7 @@ removed entries cannot survive a historical-page merge. Recovery reconstructs
 only committed rows and revisions; no browser queue is persisted.
 
 The pending revision column was one of the earlier pre-1.0 schema changes; the
-current store requires [Session format 3](durable-sessions.md).
+current store requires [Session format 4](durable-sessions.md).
 
 Native Runtime Client version 37 introduced the mandatory pending revision and
 `pending_inbound_changed` event. Current version 68 retains both with no
@@ -2944,7 +2945,7 @@ after a lost carrier acknowledgment.
 
 Web and TUI negotiate only `rustx.app-server.v101`. Earlier peers are rejected
 explicitly. The current native contract is Runtime Client v99, with a
-versionless catalog and SQLite Session format 3. There are no old
+versionless catalog and SQLite Session format 4. There are no old
 policy fields, alternate upload paths or compatibility handlers. See [Shared workspace uploads](session-uploads.md).
 
 ## Workflow file authoring (Issue #491)

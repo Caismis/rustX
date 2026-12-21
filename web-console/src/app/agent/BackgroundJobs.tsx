@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-jobs JobsSection.tsx; see PROVENANCE.md. */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v101';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
@@ -43,7 +43,17 @@ export function BackgroundJobs({ client, sessionId }: { client: AppServerClient;
   const target = useClientSelector(client, state => state.views[sessionId]?.target);
   const total = useClientSelector(client, state => state.views[sessionId]?.checkpoint?.read_cut.collection_cuts.jobs?.total);
   const generation = useClientSelector(client, state => state.generation);
-  const records = useClientSelector(client, state => state.views[sessionId]?.snapshot?.trace.records);
+  const needsHead = useClientSelector(client, state => {
+    const view = state.views[sessionId];
+    return !!view?.snapshot?.jobs?.length && view.observationState === 'following' && !view.trace?.page.records.length
+      && !!view.checkpoint?.collections.some(row => row.domain === 'trace.records' && row.next_offset != null);
+  });
+  const subscribe = useCallback((listener: () => void) => {
+    const unsubscribe = client.subscribe(listener);
+    if (needsHead) void client.loadInitialTrace(sessionId).catch(() => {});
+    return unsubscribe;
+  }, [client, sessionId, needsHead]);
+  const records = useSyncExternalStore(subscribe, () => client.getSnapshot().views[sessionId]?.trace?.page.records);
   const storeKey = `${generation}:${sessionId}:${target?.conversation_id ?? ''}`;
   return <JobBrowser key={`${storeKey}:${target?.runtime_incarnation}:${target?.attachment_id}`} client={client} sessionId={sessionId} storeKey={storeKey}
     preview={jobs} total={total} records={records}/>;

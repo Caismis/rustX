@@ -273,11 +273,12 @@ fn live_domain_refresh_defers_trace_and_keeps_issued_pins_while_checkpoint_reads
         .checkpoint_seed()
         .checkpoint_with_read_domains(&store)
         .unwrap();
-    assert_eq!(crate::runtime_client::trace::take_page_read_work(), 1);
+    assert_eq!(crate::runtime_client::trace::take_page_read_work(), 0);
     assert_eq!(
-        complete.snapshot.trace.read_cut.as_ref(),
-        Some(&complete.read_cut)
+        complete.snapshot.trace.records,
+        [] as [crate::observation::trace::TraceRecord; 0]
     );
+    assert!(complete.snapshot.trace.read_cut.is_none());
     assert!(
         store
             .observation_trace_tool_result(

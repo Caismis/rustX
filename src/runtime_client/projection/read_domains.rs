@@ -64,7 +64,24 @@ impl ReadDomainCut {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn read(&self, store: &dyn crate::durable::ConversationStore) -> ReadDomains {
+        let mut domains = self.read_checkpoint(store)?;
+        let trace_cut = self
+            .source_cut
+            .as_ref()
+            .ok_or(crate::durable::ConversationStoreError::ObservationCutExpired)?;
+        let mut trace = super::trace::TraceProjection::at_cut(store, trace_cut)?
+            .page(None, super::trace::TRACE_PAGE_LIMIT)?;
+        trace.read_cut = None;
+        domains.trace = Some(trace);
+        Ok(domains)
+    }
+
+    pub(super) fn read_checkpoint(
+        &self,
+        store: &dyn crate::durable::ConversationStore,
+    ) -> ReadDomains {
         let mut page = if let Some(cut) = &self.source_cut {
             crate::observation::transcript::transcript_header_view(store.transcript_header_page(
                 cut,
@@ -78,13 +95,6 @@ impl ReadDomainCut {
         };
         super::response::decorate_through(store, &mut page, self.through)?;
         let occupancy = crate::observation::occupancy::read(store, self.through)?;
-        let trace_cut = self
-            .source_cut
-            .as_ref()
-            .ok_or(crate::durable::ConversationStoreError::ObservationCutExpired)?;
-        let mut trace = super::trace::TraceProjection::at_cut(store, trace_cut)?
-            .page(None, super::trace::TRACE_PAGE_LIMIT)?;
-        trace.read_cut = None;
         let trace_total = store.observation_trace_total(self.through)?;
         Ok(ReadDomainValues {
             projection_head: projection_head_view(store, self.through)?,
@@ -99,7 +109,7 @@ impl ReadDomainCut {
             ),
             transcript: page,
             occupancy,
-            trace: Some(trace),
+            trace: None,
             trace_total,
         })
     }
@@ -294,6 +304,8 @@ impl RuntimeClientProjection {
                     trace.next_cursor.as_ref(),
                 ),
             );
+        } else {
+            self.install_native_trace_total(Some(trace_total));
         }
         let occupancy_changed = self.snapshot.context.occupancy != occupancy;
         let projection_head_changed = self.snapshot.context.projection_head != projection_head;
@@ -345,7 +357,7 @@ impl RuntimeClientProjection {
     ) {
         self.read_domains_dirty = true;
         if let Some(cut) = self.read_domain_cut() {
-            self.install_read_domains(&cut, cut.read(store), false);
+            self.install_read_domains(&cut, cut.read_checkpoint(store), false);
         }
     }
 

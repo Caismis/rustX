@@ -338,8 +338,8 @@ snapshot collection. Expression indexes accelerate existing rows and introduce
 no semantic authority. Reads do not advance the Runtime Client subscription
 cursor, change revisions, consume inbound work or settle/cancel anything.
 
-The independent checkpoint response includes a bounded newest Trace window;
-attachment itself returns an identity receipt. Its cut capture is under the
+Attachment returns an identity receipt. The checkpoint advertises the Trace
+collection size. Clients request the newest window through `session/trace`. Its cut capture is under the
 host projection mutex, after draining pending observations. The structured cut
 captures the snapshot, Runtime Client cursor and represented Journal prefix.
 Trace queries run **after releasing that mutex**, bounded by that captured prefix.

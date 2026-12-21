@@ -38,7 +38,7 @@ export interface RequestPipelinePort {
   state(): Readonly<ClientView>;
   current(generation: number): boolean;
   /** Ends the connection of `generation` as stale, if it is still current. */
-  lose(generation: number): void;
+  lose(generation: number, transient?: boolean): void;
   /** Session lifecycle operations carry a one-use actor admission proof. */
   claimLifecycleAdmission(admission: OperationAdmission): boolean;
   observes(id: string, admission: SessionView['attachmentObservation']): boolean;
@@ -263,7 +263,7 @@ export class RequestPipeline {
     if (!socket || this.port.socket() !== socket || !this.port.current(generation)
       || this.pending.get(String(pending.request.id)) !== pending || pending.sent) return;
     if (this.observeOccupied(pending)) return;
-    if (socket.readyState !== 1) { this.port.lose(generation); return; }
+    if (socket.readyState !== 1) { this.port.lose(generation, true); return; }
     pending.sent = true;
     if (pending.request.method.startsWith('fs/') && requestEffect(pending.request) === 'read') {
       // Client reads share a connection with Office conversion. Allow the
@@ -277,9 +277,9 @@ export class RequestPipeline {
       }, 65_000);
     } else if (hasResponseDeadline(pending.request.method) && (pending.request.method === 'agent/observeCancel'
       || ['rpc', 'metadata', 'observation'].includes(requestLane(pending.request.method)))) {
-      pending.timer = setTimeout(() => this.port.lose(generation), this.port.timeoutMs());
+      pending.timer = setTimeout(() => this.port.lose(generation, true), this.port.timeoutMs());
     }
-    try { socket.send(raw); } catch { this.port.lose(generation); }
+    try { socket.send(raw); } catch { this.port.lose(generation, true); }
     if ((pending.request.method === 'inbound/queue' || pending.request.method === 'turn/steer') && this.pending.has(String(pending.request.id))) this.port.inboundChanged(pending.request.params.target.session_id);
     try { if (typeof pending.dispatchCurrent === 'object') pending.dispatchCurrent.sent?.(); }
     catch (error) { console.error('App Server dispatch observer failed', error); }

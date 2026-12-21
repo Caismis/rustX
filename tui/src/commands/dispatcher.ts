@@ -183,7 +183,7 @@ export class CommandDispatcher {
         case '/observation': {
           this.#observationReads.set(session,{});
           const [domain,rawOffset='0',...extra]=argument.trim().split(/\s+/);
-          if(!domain)return inspect('Observation domains',session.observationCollections.map(({frontier})=>`${frontier.domain} · ${frontier.total} items · /observation ${frontier.domain}`).join('\n')+'\n'+(session.checkpoint?.snapshot.trace.records??[]).map(record=>`${record.id} · ${record.kind} · /observation trace ${record.id}`).join('\n')+'\n/observation <domain> [page-offset] reads one native bounded page.');
+          if(!domain)return inspect('Observation domains',session.observationCollections.map(({frontier})=>`${frontier.domain} · ${frontier.total} items · /observation ${frontier.domain}`).join('\n')+'\n'+(session.traceHead?.records??[]).map(record=>`${record.id} · ${record.kind} · /observation trace ${record.id}`).join('\n')+'\n/observation <domain> [page-offset] reads one native bounded page.');
           if(domain==='trace'){
             if(rawOffset==='0'||extra.length)return usage('/observation trace <native-record-id>');
             const view=this.#inspectionView;

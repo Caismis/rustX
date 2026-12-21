@@ -147,7 +147,7 @@ pub fn read(
     through: u64,
 ) -> Result<RequestReadSummary, ConversationStoreError> {
     let json: String = connection.query_row_cached(
-        "SELECT content->'$.summary' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
+        "SELECT request_summary FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
          AND scope=rustx_conversation_row()",
         params![request.as_str(), through], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?

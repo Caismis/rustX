@@ -12,10 +12,11 @@ Snapshot; keyed owner reads and terminal checks reject missing or contradictory
 evidence. Ownership is not inferred from an ID prefix or absent fields. The store
 combines Scheduler definitions and Human-request mutation budgets with frozen
 request fingerprints that include the native JSON Schema capability and optional
-prepared response schema. SQLite Session format 3 stores the frozen tool mode
-with every request and uses seconds for wait, Hook and scheduled Workflow
-durations. Agent Status messages now require `compaction_generation` and
-`time_reasons`, which format 2 omitted. The store rejects all other formats
+prepared response schema. SQLite Session format 4 freezes each request's
+image bindings by digest. The same transaction stores the exact provider-ready
+PNG bytes once per Session. Replay verifies the digest and size without reopening
+the original file or converting it again. Checkpoint and Trace summary reads use
+stored request headers independently of those bytes. The store rejects all other formats
 on open, before history paging, request reconstruction or observation. Open older Sessions with the build
 that created them, or start a new Session. There is no migration. Bounded `WorkflowNodeWaiting` Journal facts and
 reserved Auxiliary Call identities live beside the original node input/output

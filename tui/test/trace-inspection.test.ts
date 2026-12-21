@@ -19,6 +19,23 @@ function page(head:TraceInspectionHead,revision='12',conversation=snapshot().con
 }
 function toolHead(id='trace:9',source=definition):TraceInspectionHead{return {id,kind:'tool',record:record(id),content:{type:'tool',definition:{type:'available',field:source}}};}
 
+it('lists deferred Trace fields at the returned page cut without changing the checkpoint', async () => {
+  const h = await harness();
+  const checkpoint = h.session.checkpoint;
+  const loading = h.session.requestChoices();
+  const request = await nextRequest(h, 'session/trace');
+  const cut = page(toolHead()).read_cut;
+  h.transport.respond(request.id, {type: 'trace', refreshed: 0, page: {
+    read_cut: cut, records: [{...record(), fields: [definition]}], next_cursor: null,
+  }});
+  await loading;
+  assert.equal(h.session.checkpoint, checkpoint);
+  assert.deepEqual(h.session.deferredTraceFields, [{record: 'trace:9', source: definition, cut}]);
+  const listing = await h.dispatcher.submit('/observation');
+  assert.ok(listing.kind === 'inspect' && listing.body.includes('/observation trace trace:9'));
+  h.client.close();
+});
+
 it('T11 explicit finite Tool inspection exposes its original Definition through the existing content command and returned cut',async()=>{
  const h=await harness();
  const showing=h.dispatcher.submit('/observation trace trace:9');
@@ -91,7 +108,11 @@ function childPage(agent:ReturnType<typeof subagent>,head=toolHead()):Checkpoint
  const selected=page(head,'12',agent.child_conversation_id);selected.read_cut.activation_id=agent.activation_id;return selected;
 }
 it('T11 DurableOnly Child finite Definition reads retain captured Registry Activation, returned cut and parent carrier',async()=>{
- const h=await childReader();const showing=h.reader.inspectTrace('trace:9');const request=await nextRequest(h,'agent/traceDetail');
+ const h=await childReader();const showing=h.reader.inspectNextTrace();
+ const initial=await nextRequest(h,'agent/trace');
+ assert.deepEqual(paramsOf(initial,'agent/trace'),{target:h.target,agent_id:h.agent.agent_id,limit:32});
+ h.transport.respond(initial.id,{type:'trace',refreshed:0,page:{read_cut:childPage(h.agent).read_cut,records:[record()],next_cursor:null}});
+ const request=await nextRequest(h,'agent/traceDetail');
  assert.deepEqual(paramsOf(request,'agent/traceDetail'),{target:h.target,agent_id:h.agent.agent_id,record_id:'trace:9'});
  const selected=childPage(h.agent);h.transport.respond(request.id,{type:'domain_page',page:selected});await showing;
  assert.equal(h.reader.inspection?.head?.id,'trace:9');assert.equal(h.reader.phase,'durableOnly');
