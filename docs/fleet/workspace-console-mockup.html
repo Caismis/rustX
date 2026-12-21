@@ -1,0 +1,1218 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <link rel="icon" href="../../web-console/public/favicon.ico" /><title>
+    新会话 · rustX 工作区原型
+  </title>
+  <style>
+    @font-face {
+      font-family: MiSans;
+      src: url("../../web-console/src/presentation/theme/fonts/MiSansVF.ttf");
+    }
+    @font-face {
+      font-family: Mono;
+      src: url("../../web-console/src/presentation/theme/fonts/JetBrainsMono[wght].ttf");
+    }
+    body {
+      --bg: white;
+      --fg: #262626;
+      --dim: #666;
+      --line: #0001;
+      --soft: #00000009;
+      --blue: #386ce0;
+      --link: #2353be;
+      --selected: #4176e61a;
+      --ink: white;
+      --red: #b91c1c;
+      --green: #047857;
+      margin: 0;
+      font:
+        14px/1.5 MiSans,
+        sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    body.dark {
+      color-scheme: dark;
+      --bg: #141414;
+      --fg: #f5f5f5;
+      --dim: #aaa;
+      --line: #ffffff16;
+      --soft: #ffffff0b;
+      --blue: #679efe;
+      --link: #93beff;
+      --selected: #679efe2e;
+      --ink: #0f1115;
+      --red: #f87171;
+      --green: #34d399;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      display: flex;
+      height: 100dvh;
+      --side: #fafafa;
+      --border: #0000001a;
+    }
+    body.dark {
+      --side: #181818;
+      --border: #ffffff24;
+    }
+    button,
+    textarea,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: none;
+    }
+    button,
+    .row,
+    summary,
+    header,
+    footer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    button,
+    summary,
+    select {
+      cursor: pointer;
+    }
+    button {
+      justify-content: center;
+      border-radius: 8px;
+      height: 32px;
+      padding: 0 8px;
+      min-width: 0;
+    }
+    button:hover,
+    summary:hover,
+    .active {
+      background: var(--soft);
+    }
+    button:disabled {
+      cursor: default;
+    }
+    button:focus-visible,
+    summary:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 1px;
+    }
+    svg {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .end {
+      margin-left: auto;
+    }
+    small,
+    .dim {
+      font-size: 13px;
+      color: var(--dim);
+    }
+    .blue {
+      color: var(--link);
+    }
+    .clip {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .rail,
+    aside,
+    main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .rail,
+    aside {
+      background: var(--side);
+      border-right: 1px solid var(--border);
+      flex: none;
+    }
+    .rail {
+      align-items: center;
+      padding: 18px 0 12px;
+      width: 56px;
+      gap: 10px;
+      color: var(--dim);
+    }
+    .rail button {
+      height: 40px;
+      width: 40px;
+      flex: none;
+    }
+    .rail .active {
+      color: var(--fg);
+    }
+    .rail {
+      overflow: auto;
+      scrollbar-width: none;
+    }
+    aside {
+      width: 280px;
+      padding: 6px 12px;
+      overflow: auto;
+    }
+    .logo {
+      padding: 8px 0 8px 4px;
+      height: 60px;
+      margin-bottom: 4px;
+    }
+    .logo img {
+      height: 44px;
+    }
+    .dark img {
+      content: url("../../web-console/public/rustx-logo-dark.png");
+    }
+    .outline {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-weight: 500;
+      padding: 0 12px;
+    }
+    .new {
+      height: 38px;
+      margin: 0 2px 12px;
+      flex: none;
+    }
+    .tools {
+      height: 40px;
+      padding-left: 4px;
+      gap: 2px;
+      color: var(--dim);
+      flex: none;
+    }
+    .tools button,
+    .square {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      flex: none;
+    }
+    .group {
+      margin: 4px 0;
+      gap: 0;
+    }
+    .group button:first-child,
+    .session {
+      justify-content: start;
+      flex: 1;
+    }
+    .group button:first-child svg {
+      color: var(--link);
+    }
+    .session {
+      width: 100%;
+      padding-left: 28px;
+      margin-bottom: 2px;
+    }
+    .session small {
+      font-size: 12px;
+      flex: none;
+    }
+    main {
+      flex: 1;
+    }
+    header {
+      padding: 0 12px 0 20px;
+      height: 51px;
+      border-bottom: 1px solid var(--border);
+      flex: none;
+    }
+    .mobile,
+    .closed aside {
+      display: none;
+    }
+    .closed .mobile {
+      display: flex;
+    }
+    .center {
+      width: min(872px, calc(100% - 48px));
+      margin: auto;
+      transform: translateY(-18px);
+    }
+    h1 {
+      font-size: 24px;
+      line-height: 32px;
+      text-align: center;
+      margin: 0 0 8px;
+    }
+    #picker {
+      max-width: 100%;
+      margin: 0 0 16px 6px;
+      gap: 4px;
+      font-weight: 500;
+    }
+    #picker svg:last-child,
+    footer select {
+      font-size: 13px;
+      width: auto;
+    }
+    #picker svg:last-child {
+      width: 12px;
+    }
+    .composer {
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 1px 3px #0002;
+      background: var(--bg);
+    }
+    textarea {
+      display: block;
+      resize: none;
+      width: 100%;
+      padding: 4px 6px;
+      line-height: 22px;
+      height: 48px;
+      outline: none;
+    }
+    .composer:focus-within {
+      border-color: var(--blue);
+    }
+    footer {
+      color: var(--dim);
+      margin-top: 4px;
+    }
+    footer label {
+      gap: 2px;
+    }
+    footer select {
+      max-width: 140px;
+    }
+    option {
+      color: var(--fg);
+      background: var(--bg);
+    }
+    .round {
+      border-radius: 50%;
+      background: var(--soft);
+    }
+    .primary {
+      color: var(--ink);
+      background: var(--blue);
+      padding: 0 14px;
+    }
+    .primary:hover {
+      background: var(--blue);
+      filter: brightness(0.94);
+    }
+    .primary:disabled {
+      opacity: 0.45;
+    }
+    .send {
+      width: 34px;
+      height: 34px;
+      flex: none;
+    }
+    #popup,
+    dialog {
+      color: var(--fg);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 0;
+      box-shadow: 0 14px 44px #0002;
+    }
+    #popup {
+      inset: auto;
+      margin: 0;
+      padding: 4px;
+      border-radius: 10px;
+      width: min(272px, 90vw);
+      max-height: 50vh;
+      overflow: auto;
+      box-shadow: 0 6px 24px #0002;
+    }
+    #popup button {
+      justify-content: start;
+      width: 100%;
+    }
+    hr {
+      margin: 4px 0;
+      border: 0;
+      border-top: 1px solid var(--line);
+    }
+    dialog {
+      width: min(600px, calc(100% - 24px));
+      max-height: 94dvh;
+    }
+    dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    dialog::backdrop {
+      background: #0004;
+    }
+    .top,
+    .bottom {
+      padding: 16px 24px;
+      flex: none;
+    }
+    h2 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .bottom {
+      border-top: 1px solid var(--line);
+      justify-content: end;
+    }
+    .fields {
+      padding: 0 24px 20px;
+      overflow: auto;
+    }
+    .tabs {
+      background: var(--soft);
+      border-radius: 10px;
+      gap: 2px;
+      padding: 4px;
+    }
+    .tabs button {
+      flex: 1;
+      color: var(--dim);
+    }
+    .tabs [aria-pressed="true"] {
+      background: var(--bg);
+      color: var(--fg);
+      box-shadow: 0 1px 3px #0002;
+      font-weight: 500;
+    }
+    .fields label {
+      display: block;
+      margin: 16px 0 6px;
+      font-weight: 500;
+    }
+    input,
+    .fields select {
+      border: 1px solid #888;
+      border-radius: 8px;
+      padding: 0 10px;
+      height: 36px;
+      width: 100%;
+    }
+    p {
+      margin: 6px 0 0;
+      color: var(--dim);
+      font-size: 13px;
+      line-height: 20px;
+    }
+    code {
+      font:
+        13px Mono,
+        MiSans;
+      overflow-wrap: anywhere;
+    }
+    .files {
+      margin-top: 16px;
+      border-block: 1px solid var(--line);
+    }
+    summary {
+      padding: 10px 0;
+      list-style: none;
+    }
+    details + details {
+      border-top: 1px solid var(--line);
+    }
+    details[open] summary svg:last-child {
+      transform: rotate(90deg);
+    }
+    details code {
+      display: block;
+      padding: 0 0 10px 24px;
+      white-space: pre-line;
+      color: var(--dim);
+    }
+    .explain {
+      align-items: start;
+      margin-top: 16px;
+      background: var(--soft);
+      padding: 12px;
+      border-radius: 8px;
+    }
+    .explain svg {
+      margin-top: 2px;
+      color: var(--link);
+    }
+    .success {
+      justify-content: center;
+      margin-top: 12px;
+      color: var(--green);
+      font-size: 13px;
+      flex-wrap: wrap;
+    }
+    .stream {
+      overflow: auto;
+      flex: 1;
+    }
+    .reading,
+    .dock {
+      width: min(872px, calc(100% - 48px));
+      margin: 0 auto;
+    }
+    .dock {
+      padding-bottom: 6px;
+    }
+    .reading {
+      padding: 28px 16px;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      line-height: 24px;
+    }
+    .bubble {
+      margin: 4px 0 20px auto;
+      width: fit-content;
+      max-width: 70%;
+      background: var(--selected);
+      padding: 10px 16px;
+      border-radius: 14px;
+      line-height: 22px;
+    }
+    .answer {
+      margin-bottom: 28px;
+    }
+    .sub {
+      padding: 0 20px;
+      gap: 24px;
+      border-bottom: 1px solid var(--line);
+      height: 32px;
+      font-size: 13px;
+    }
+    .sub b {
+      border-bottom: 2px solid var(--blue);
+      line-height: 30px;
+    }
+    .chat {
+      border: none;
+      height: 44px;
+    }
+    @media (max-width: 1023px) {
+      aside {
+        position: fixed;
+        inset: 0 auto 0 0;
+        z-index: 3;
+        display: none;
+        width: min(300px, 90vw);
+      }
+      .expanded aside,
+      .mobile {
+        display: flex;
+      }
+      .expanded .shade {
+        position: fixed;
+        inset: 0;
+        background: #0004;
+        z-index: 2;
+      }
+    }
+    @media (max-width: 640px) {
+      .rail {
+        width: 42px;
+      }
+      .rail button {
+        width: 34px;
+      }
+      header {
+        padding: 0 8px;
+        gap: 4px;
+      }
+      .center,
+      .dock,
+      .reading {
+        width: calc(100% - 20px);
+      }
+      .top,
+      .bottom {
+        padding: 12px 16px;
+      }
+      .fields {
+        padding: 0 16px 16px;
+      }
+      button {
+        padding: 0 4px;
+      }
+      .tabs button,
+      summary {
+        font-size: 13px;
+      }
+      footer {
+        gap: 3px;
+      }
+      footer select {
+        max-width: 104px;
+        font-size: 12px;
+      }
+      h1 {
+        font-size: 21px;
+      }
+      .reading {
+        padding: 16px 4px;
+      }
+      .tools button,
+      .square {
+        height: 32px;
+        width: 32px;
+      }
+      .hideSmall {
+        display: none;
+      }
+    }
+  </style>
+  <body>
+    <!-- Lucide icons, see ../../web-console/public/LICENSE-Lucide.txt -->
+    <svg style="display: none">
+      <symbol id="House" viewBox="0 0 24 24">
+        <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path>
+        <path
+          d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+        ></path>
+      </symbol>
+      <symbol id="Workflow" viewBox="0 0 24 24">
+        <rect width="8" height="8" x="3" y="3" rx="2"></rect>
+        <path d="M7 11v4a2 2 0 0 0 2 2h4"></path>
+        <rect width="8" height="8" x="13" y="13" rx="2"></rect>
+      </symbol>
+      <symbol id="Bot" viewBox="0 0 24 24">
+        <path d="M12 8V4H8"></path>
+        <rect width="16" height="12" x="4" y="8" rx="2"></rect>
+        <path d="M2 14h2"></path>
+        <path d="M20 14h2"></path>
+        <path d="M15 13v2"></path>
+        <path d="M9 13v2"></path>
+      </symbol>
+      <symbol id="Paperclip" viewBox="0 0 24 24">
+        <path
+          d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"
+        ></path>
+      </symbol>
+      <symbol id="Braces" viewBox="0 0 24 24">
+        <path
+          d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"
+        ></path>
+        <path
+          d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"
+        ></path>
+      </symbol>
+      <symbol id="Webhook" viewBox="0 0 24 24">
+        <path
+          d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"
+        ></path>
+        <path
+          d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"
+        ></path>
+        <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"></path>
+      </symbol>
+      <symbol id="Sparkles" viewBox="0 0 24 24">
+        <path
+          d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
+        ></path>
+        <path d="M20 2v4"></path>
+        <path d="M22 4h-4"></path>
+        <circle cx="4" cy="20" r="2"></circle>
+      </symbol>
+      <symbol id="Blocks" viewBox="0 0 24 24">
+        <path
+          d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"
+        ></path>
+        <rect x="14" y="2" width="8" height="8" rx="1"></rect>
+      </symbol>
+      <symbol id="Clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10"></circle>
+        <path d="M12 6v6l4 2"></path>
+      </symbol>
+      <symbol id="Settings" viewBox="0 0 24 24">
+        <path
+          d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"
+        ></path>
+        <circle cx="12" cy="12" r="3"></circle>
+      </symbol>
+      <symbol id="PanelLeftClose" viewBox="0 0 24 24">
+        <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+        <path d="M9 3v18"></path>
+        <path d="m16 15-3-3 3-3"></path>
+      </symbol>
+      <symbol id="PanelLeftOpen" viewBox="0 0 24 24">
+        <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+        <path d="M9 3v18"></path>
+        <path d="m14 9 3 3-3 3"></path>
+      </symbol>
+      <symbol id="PanelRight" viewBox="0 0 24 24">
+        <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+        <path d="M15 3v18"></path>
+      </symbol>
+      <symbol id="SquarePen" viewBox="0 0 24 24">
+        <path
+          d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"
+        ></path>
+        <path
+          d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"
+        ></path>
+      </symbol>
+      <symbol id="FolderPlus" viewBox="0 0 24 24">
+        <path d="M12 10v6"></path>
+        <path d="M9 13h6"></path>
+        <path
+          d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+        ></path>
+      </symbol>
+      <symbol id="FolderOpen" viewBox="0 0 24 24">
+        <path
+          d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"
+        ></path>
+      </symbol>
+      <symbol id="Folder" viewBox="0 0 24 24">
+        <path
+          d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+        ></path>
+      </symbol>
+      <symbol id="Search" viewBox="0 0 24 24">
+        <path d="m21 21-4.34-4.34"></path>
+        <circle cx="11" cy="11" r="8"></circle>
+      </symbol>
+      <symbol id="Ellipsis" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="1"></circle>
+        <circle cx="19" cy="12" r="1"></circle>
+        <circle cx="5" cy="12" r="1"></circle>
+      </symbol>
+      <symbol id="Plus" viewBox="0 0 24 24">
+        <path d="M5 12h14"></path>
+        <path d="M12 5v14"></path>
+      </symbol>
+      <symbol id="ChevronDown" viewBox="0 0 24 24">
+        <path d="m6 9 6 6 6-6"></path>
+      </symbol>
+      <symbol id="ArrowUp" viewBox="0 0 24 24">
+        <path d="m5 12 7-7 7 7"></path>
+        <path d="M12 19V5"></path>
+      </symbol>
+      <symbol id="Shield" viewBox="0 0 24 24">
+        <path
+          d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+        ></path>
+      </symbol>
+      <symbol id="Check" viewBox="0 0 24 24">
+        <path d="M20 6 9 17l-5-5"></path>
+      </symbol>
+      <symbol id="X" viewBox="0 0 24 24">
+        <path d="M18 6 6 18"></path>
+        <path d="m6 6 12 12"></path>
+      </symbol>
+      <symbol id="FilePlus2" viewBox="0 0 24 24">
+        <path
+          d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"
+        ></path>
+        <path d="M14 2v5a1 1 0 0 0 1 1h5"></path>
+        <path d="M14 19h6"></path>
+        <path d="M17 16v6"></path>
+      </symbol>
+      <symbol id="Copy" viewBox="0 0 24 24">
+        <rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect>
+        <path
+          d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+        ></path>
+      </symbol>
+      <symbol id="Settings2" viewBox="0 0 24 24">
+        <path d="M14 17H5"></path>
+        <path d="M19 7h-9"></path>
+        <circle cx="17" cy="17" r="3"></circle>
+        <circle cx="7" cy="7" r="3"></circle>
+      </symbol>
+      <symbol id="Monitor" viewBox="0 0 24 24">
+        <rect width="20" height="14" x="2" y="3" rx="2"></rect>
+        <line x1="8" x2="16" y1="21" y2="21"></line>
+        <line x1="12" x2="12" y1="17" y2="21"></line>
+      </symbol>
+      <symbol id="ChevronRight" viewBox="0 0 24 24">
+        <path d="m9 18 6-6-6-6"></path>
+      </symbol>
+      <symbol id="ShieldCheck" viewBox="0 0 24 24">
+        <path
+          d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+        ></path>
+        <path d="m9 12 2 2 4-4"></path>
+      </symbol>
+      <symbol id="CircleCheck" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10"></circle>
+        <path d="m16 9-5.5 5.5L8 12"></path>
+      </symbol>
+      <symbol id="List" viewBox="0 0 24 24">
+        <path d="M3 5h.01"></path>
+        <path d="M3 12h.01"></path>
+        <path d="M3 19h.01"></path>
+        <path d="M8 5h13"></path>
+        <path d="M8 12h13"></path>
+        <path d="M8 19h13"></path>
+      </symbol>
+      <symbol id="Moon" viewBox="0 0 24 24">
+        <path
+          d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"
+        ></path>
+      </symbol>
+      <symbol id="Sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2"></path>
+        <path d="M12 20v2"></path>
+        <path d="m4.93 4.93 1.41 1.41"></path>
+        <path d="m17.66 17.66 1.41 1.41"></path>
+        <path d="M2 12h2"></path>
+        <path d="M20 12h2"></path>
+        <path d="m6.34 17.66-1.41 1.41"></path>
+        <path d="m19.07 4.93-1.41 1.41"></path>
+      </symbol>
+    </svg>
+    <nav class="rail" aria-label="主导航"></nav>
+    <div class="shade" onclick="hideNav()"></div>
+    <aside>
+      <div class="row logo">
+        <img src="../../web-console/public/rustx-logo.png" alt="rustX" />
+      </div>
+      <button class="outline new" onclick="draft(current)">新会话</button>
+      <div class="row tools">工作区</div>
+      <input
+        type="search"
+        id="search"
+        aria-label="搜索会话"
+        placeholder="搜索会话…"
+        hidden
+        oninput="tree()"
+      />
+      <div id="tree"></div>
+    </aside>
+    <main></main>
+    <div popover id="popup"></div>
+    <dialog aria-labelledby="heading"></dialog>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        main = $("main"),
+        modal = $("dialog"),
+        popup = $("#popup");
+      const icon = (name) =>
+        `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
+      const safe = (s) =>
+        s
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll('"', "&quot;");
+      const tool = (glyph, title, action, cls = "") =>
+        `<button class="square ${cls}" title="${title}" aria-label="${title}" ${action ? 'onclick="' + action + '"' : "disabled"}>${icon(glyph)}</button>`;
+      const narrow = () => matchMedia("(max-width:1023px)").matches;
+      function hideNav() {
+        document.body.classList.remove("expanded");
+      }
+      function toggleNav() {
+        document.body.classList.toggle(narrow() ? "expanded" : "closed");
+      }
+      function theme() {
+        const dark = document.body.classList.toggle("dark");
+        $(".theme").innerHTML = icon(dark ? "Sun" : "Moon");
+      }
+      $(".rail").innerHTML =
+        tool("House", "主页", "draft(current)", "active") +
+        [
+          "Workflow",
+          "Bot",
+          "Paperclip",
+          "Braces",
+          "Webhook",
+          "Sparkles",
+          "Blocks",
+          "Clock",
+        ]
+          .map((i, n) =>
+            tool(
+              i,
+              [
+                "工作流",
+                "管理子智能体",
+                "MCP 服务器",
+                "Python 工具",
+                "钩子",
+                "技能",
+                "插件",
+                "计划任务",
+              ][n],
+            ),
+          )
+          .join("") +
+        '<div style="margin-top:auto"></div>' +
+        tool("Moon", "切换主题", "theme()", "theme") +
+        tool("Settings", "设置");
+      $(".logo").innerHTML += tool(
+        "PanelLeftClose",
+        "收起侧边栏",
+        "toggleNav()",
+        "end dim",
+      );
+      $(".new").insertAdjacentHTML("afterbegin", icon("SquarePen"));
+      $(".tools").innerHTML +=
+        tool("Search", "搜索会话", "searchToggle()", "end") +
+        tool("Ellipsis", "视图选项", "optionsMenu(this)") +
+        tool("FolderPlus", "添加工作区", "addWorkspace()", "blue");
+      function searchToggle() {
+        const field = $("#search");
+        field.hidden = !field.hidden;
+        field.value = "";
+        tree();
+        if (!field.hidden) field.focus();
+      }
+      function pop(anchor, html) {
+        const b = anchor.getBoundingClientRect();
+        popup.innerHTML = html;
+        popup.showPopover();
+        popup.style.left =
+          Math.max(6, Math.min(b.left, innerWidth - popup.offsetWidth - 6)) +
+          "px";
+        popup.style.top =
+          (b.bottom + popup.offsetHeight + 8 > innerHeight
+            ? Math.max(6, b.top - popup.offsetHeight - 4)
+            : b.bottom + 4) + "px";
+        popup.querySelector("button").focus();
+      }
+      function optionsMenu(anchor) {
+        pop(
+          anchor,
+          '<button onclick="fold(true)">全部收起</button><button onclick="fold(false)">全部展开</button>',
+        );
+      }
+      function fold(value) {
+        popup.hidePopover();
+        spaces.forEach((w) => (w.closed = value));
+        tree();
+      }
+      document.addEventListener("keydown", (event) => {
+        if (
+          event.key === "Escape" &&
+          !modal.open &&
+          !popup.matches(":popover-open")
+        )
+          hideNav();
+      });
+      const profiles = [
+        ["ui-review", "frontend", "browser"],
+        ["plot", "analyst", "sqlite"],
+      ];
+      function files(profile) {
+        if (profile === null)
+          return "<p>目录为空，使用当前环境的默认配置。</p>";
+        const [skill, agent, mcp] = profiles[profile];
+        const groups = [
+          [
+            "Settings2",
+            "工作区配置与指令",
+            "2 个文件",
+            ["rustx.toml", "AGENTS.md"],
+          ],
+          [
+            "Blocks",
+            "技能与智能体",
+            "1 个 Skill · 1 个 Agent",
+            [
+              "skills/" + skill + "/SKILL.md",
+              "skills/" + skill + "/scripts/check.sh",
+              "agents/" + agent + ".toml",
+            ],
+          ],
+          [
+            "Workflow",
+            "工作流与钩子",
+            "1 个工作流 · 1 个 Hook",
+            ["workflows/review.toml", "hooks/format.toml"],
+          ],
+          [
+            "Monitor",
+            "MCP 与插件",
+            "仅声明",
+            ["mcp.toml  ·  " + mcp, "plugins/formatter.toml"],
+          ],
+        ];
+        return (
+          '<div class="files">' +
+          groups
+            .map(
+              ([glyph, label, count, paths], i) =>
+                `<details><summary>${icon(glyph)}${label}<small class="end">${count}</small>${icon("ChevronRight")}</summary><code>${paths.map((path) => (i ? ".agents/" : "") + path).join("\n")}</code></details>`,
+            )
+            .join("") +
+          "</div>"
+        );
+      }
+      const project = (name, profile, threads = []) => ({
+        name,
+        profile,
+        threads: threads.map(([title, reply]) => ({
+          title,
+          messages: [[title, reply]],
+          text: "",
+        })),
+        eligible: true,
+        path: "~/projects/" + name,
+      });
+      const spaces = [
+        project("rustX", 0, [
+          [
+            "梳理工作区创建流程",
+            "可以从侧栏的「添加工作区」进入，创建后直接在新目录中开始会话。",
+          ],
+          ["调整会话列表间距", "会话已按工作区分组。"],
+        ]),
+        project("前端开发", 0, [
+          ["检查组件的键盘交互", "已整理焦点顺序与快捷键清单。"],
+        ]),
+        project("数据分析", 1, [
+          ["整理上周的销售数据", "可以先按日期和渠道汇总。"],
+        ]),
+      ];
+      let current = spaces[0],
+        thread = null,
+        unsent = { text: "" },
+        notice = "",
+        next = 1;
+      function tree() {
+        const query = $("#search").value.trim().toLowerCase();
+        $("#tree").innerHTML =
+          spaces
+            .map((w, i) => {
+              const rows = w.threads
+                .map((t, j) =>
+                  t.title.toLowerCase().includes(query)
+                    ? `<button class="session ${t === thread ? "active" : ""}" onclick="openChat(${i},${j})"><span class="clip">${safe(t.title)}</span><small class="end">${t.fresh ? "刚刚" : "昨天"}</small></button>`
+                    : "",
+                )
+                .join("");
+              if (query && !rows) return "";
+              return (
+                `<div class="row group"><button aria-expanded="${!w.closed}" onclick="spaces[${i}].closed=!spaces[${i}].closed;tree()" title="${safe(w.path)}">${icon(w.closed ? "Folder" : "FolderOpen")}<span class="clip">${safe(w.name)}</span></button>
+ ${tool("Ellipsis", "工作区操作", "spaceMenu(this," + i + ")", "dim")}${tool("SquarePen", "在「" + safe(w.name) + "」中新建会话", "draft(spaces[" + i + "])", "dim")}</div>` +
+                (w.closed && !query
+                  ? ""
+                  : (!thread && current === w && !query
+                      ? '<button class="session active" onclick="draft(current)">新会话</button>'
+                      : "") + rows)
+              );
+            })
+            .join("") || "<p>无匹配会话</p>";
+      }
+      function spaceMenu(anchor, i) {
+        const w = spaces[i];
+        pop(
+          anchor,
+          `<button onclick="draft(spaces[${i}])">${icon("SquarePen")}新建会话</button>${w.eligible ? `<button onclick="addWorkspace(${i})">${icon("Copy")}用作模板</button>` : ""}<button onclick="info(${i})">${icon("Folder")}工作区详情</button>`,
+        );
+      }
+      function choose(anchor) {
+        pop(
+          anchor,
+          spaces
+            .map(
+              (w, i) =>
+                `<button onclick="draft(spaces[${i}])">${icon("Folder")}<span class="clip">${safe(w.name)}</span>${current === w ? '<span class="end">' + icon("Check") + "</span>" : ""}</button>`,
+            )
+            .join("") +
+            `<hr><button class="blue" onclick="addWorkspace()">${icon("FolderPlus")}添加工作区</button>`,
+        );
+      }
+      function draft(w, message = "") {
+        if (unsent.workspace !== w)
+          unsent = { text: unsent.text, workspace: w };
+        current = w;
+        thread = null;
+        notice = message;
+        render();
+      }
+      function openChat(i, j) {
+        current = spaces[i];
+        thread = current.threads[j];
+        render();
+      }
+      function render() {
+        popup.hidePopover();
+        hideNav();
+        current.closed = false;
+        $("#search").hidden = true;
+        $("#search").value = "";
+        tree();
+        const state = thread || unsent;
+        const head =
+          tool("PanelLeftOpen", "打开侧边栏", "toggleNav()", "mobile") +
+          (thread
+            ? `<span class="clip">${safe(thread.title)}</span><button class="end dim" onclick="info(${spaces.indexOf(current)})">${icon("Folder")}<span class="clip">${safe(current.name)}</span></button>`
+            : '<small class="end">交互原型</small>') +
+          tool("PanelRight", "右侧边栏");
+        const compose = `<div class="composer"><textarea aria-label="消息" placeholder="${thread ? "给此会话一个任务…" : "描述你想做的事…"}"></textarea>
+ <footer>${tool("Plus", "添加附件", "", "round")}<label class="row">${icon("Shield")}<select aria-label="工作区权限"><option>计划</option><option>默认</option></select></label>
+ <select class="end" aria-label="选择模型"><option>DeepSeek V4</option><option>DeepSeek V4 Pro</option></select>
+ ${tool("ArrowUp", "发送", "send()", "primary round send")}</footer></div>`;
+        main.innerHTML =
+          `<header class="${thread ? "chat" : ""}">${head}</header>` +
+          (thread
+            ? `<div class="row sub"><b class="blue">对话</b><span class="dim">轨迹</span></div>
+ <div class="stream"><div class="reading">${thread.messages.map(([q, a]) => `<div class="bubble">${safe(q)}</div><div class="answer">${safe(a)}</div>`).join("")}</div></div><div class="dock">${compose}</div>`
+            : `<div class="center"><h1>你想构建什么？</h1><button id="picker" aria-label="选择工作区" onclick="choose(this)">${icon("Folder")}<span class="clip">${safe(current.name)}</span>${icon("ChevronDown")}</button>
+ ${compose}${notice ? `<div class="row success" role="status">${icon("CircleCheck")}${notice}<button class="blue" onclick="info(0)">查看详情</button></div>` : ""}</div>`);
+        const input = $("textarea");
+        input.value = state.text;
+        input.oninput = () => {
+          state.text = input.value;
+          $(".send").disabled = !state.text.trim();
+        };
+        input.oninput();
+        input.onkeydown = (e) => {
+          if (e.key === "Enter" && !e.isComposing && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        };
+        main.querySelectorAll("select").forEach((s, i) => {
+          s.selectedIndex = state.settings?.[i] || 0;
+          s.onchange = () => {
+            state.settings ??= [];
+            state.settings[i] = s.selectedIndex;
+          };
+        });
+        if (thread) $(".stream").scrollTop = $(".stream").scrollHeight;
+        if (!narrow()) input.focus();
+      }
+      function send() {
+        const state = thread || unsent,
+          text = state.text.trim();
+        if (!text) return;
+        if (!thread) {
+          thread = {
+            settings: state.settings,
+            title: text.slice(0, 36),
+            messages: [],
+            fresh: true,
+          };
+          current.threads.unshift(thread);
+          unsent = { text: "" };
+        }
+        thread.text = "";
+        const intro = current.origin
+          ? "这里是从「" +
+            current.origin +
+            "」创建的独立工作区。项目文件和原有授权没有复制过来。"
+          : "当前目录为 " + current.path + "。";
+        thread.messages.push([
+          text,
+          thread.messages.length
+            ? "已收到后续消息。此原型仅模拟对话，不执行实际操作。"
+            : "已在「" +
+              current.name +
+              "」中开始会话。" +
+              intro +
+              "\n\n这是模拟回复，未连接模型。",
+        ]);
+        render();
+      }
+      function dialog(title, content, buttons) {
+        popup.hidePopover();
+        modal.innerHTML = `<div class="row top"><h2 id="heading">${title}</h2>${tool("X", "关闭", "modal.close()", "end")}</div><div class="fields">${content}</div><div class="row bottom">${buttons}</div>`;
+        modal.showModal();
+      }
+      function info(i) {
+        const w = spaces[i];
+        dialog(
+          "工作区详情",
+          `<b>${safe(w.name)}</b><p><code>${safe(w.path)}</code></p><p>${w.origin ? "来源模板 · " + safe(w.origin) : w.eligible ? "已有目录" : "空白创建"} · ${w.eligible ? "可用作模板" : "未发布为模板"}</p>${files(w.profile)}`,
+          `<button class="outline" onclick="modal.close()">关闭</button><button class="primary" onclick="modal.close();draft(spaces[${i}])">新建会话</button>`,
+        );
+      }
+      function addWorkspace(
+        source = spaces.findIndex((w) => w.name === "前端开发" && w.eligible),
+      ) {
+        const choices = spaces
+          .map((w, i) =>
+            w.eligible ? `<option value="${i}">${safe(w.name)}</option>` : "",
+          )
+          .join("");
+        const folders = ["design-system", "reports", "notes"].filter(
+          (name) => !spaces.some((w) => w.path === "~/projects/" + name),
+        );
+        dialog(
+          "添加工作区",
+          `
+ <div class="row tabs">${["从模板创建", "空白工作区", "已有目录"].map((t, i) => `<button data-mode="${i}">${t}</button>`).join("")}</div>
+ <div id="source"><label for="template">来源工作区</label><select id="template">${choices}</select></div>
+ <div id="managed"><label for="name">工作区名称</label><input id="name" required maxlength="48" placeholder="输入工作区名称"><p>本机 · <code>~/.rustx/workspaces/ws-${next}</code></p></div>
+ <div id="existing"><label for="folder">本机目录</label><select id="folder">${folders.map((f) => '<option value="' + f + '">~/projects/' + f + "</option>").join("")}</select><p>${folders.length ? "文件保留在原位置。添加后可用作模板。" : "示例目录均已添加。"}</p></div>
+ <div id="review"></div>`,
+          '<button class="outline" onclick="modal.close()">取消</button><button id="submit" class="primary"></button>',
+        );
+        const name = $("#name"),
+          template = $("#template");
+        template.value = spaces[source]?.eligible
+          ? source
+          : spaces.indexOf(spaces.find((w) => w.eligible));
+        name.value = next === 1 ? "商城后台" : "";
+        name.oninput = () => name.setCustomValidity("");
+        let mode;
+        const switchMode = (i) => {
+          mode = i;
+          document
+            .querySelectorAll(".tabs button")
+            .forEach((b, j) => b.setAttribute("aria-pressed", i === j));
+          $("#managed").hidden = i === 2;
+          $("#existing").hidden = i !== 2;
+          $("#source").hidden = i !== 0;
+          $("#submit").disabled = i === 2 && !folders.length;
+          $("#submit").textContent =
+            i === 2 ? "添加并新建会话" : "创建并新建会话";
+          $("#review").innerHTML =
+            i === 0
+              ? files(spaces[template.value].profile) +
+                `<p class="row explain">${icon("ShieldCheck")}只复制上列配置和资源。项目文件、Git 记录、历史会话和凭据不会复制。工具需重新授权。</p>`
+              : i === 1
+                ? '<p class="explain">创建独立空目录，使用本机默认配置。</p>'
+                : "";
+        };
+        modal
+          .querySelectorAll("[data-mode]")
+          .forEach(
+            (button) =>
+              (button.onclick = () => switchMode(Number(button.dataset.mode))),
+          );
+        template.onchange = () => switchMode(0);
+        switchMode(0);
+        $("#submit").onclick = () => {
+          const existing = mode === 2;
+          const origin = mode === 0 ? spaces[template.value] : null;
+          if (!existing && !name.value.trim()) {
+            name.setCustomValidity("请输入工作区名称");
+            name.reportValidity();
+            return;
+          }
+          const w = project(
+            existing ? $("#folder").value : name.value.trim(),
+            existing ? 0 : (origin?.profile ?? null),
+          );
+          if (!existing) {
+            w.path = "~/.rustx/workspaces/ws-" + next++;
+            w.eligible = false;
+            w.origin = origin?.name;
+          }
+          spaces.unshift(w);
+          modal.close();
+          draft(w, existing ? "已添加工作区" : "已创建工作区");
+        };
+      }
+      render();
+    </script>
+  </body>
+</html>
