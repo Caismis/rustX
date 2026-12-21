@@ -39,7 +39,7 @@ fn wal_management_head_is_one_snapshot_while_another_writer_commits() {
 }
 
 #[test]
-fn fresh_and_reopened_stores_use_the_six_record_tables() {
+fn fresh_and_reopened_stores_use_the_record_tables() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
     let conversation = ConversationId::generate();
@@ -59,6 +59,7 @@ fn fresh_and_reopened_stores_use_the_six_record_tables() {
                 "document_revisions",
                 "documents",
                 "entries",
+                "request_images",
                 "submissions",
                 "tasks"
             ]
@@ -456,27 +457,29 @@ fn rejected_identity_does_not_checkpoint_on_close() {
 }
 
 #[test]
-fn reopen_rejects_millisecond_session_format_before_recovery() {
+fn reopen_rejects_older_session_formats_before_recovery() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
     let id = ConversationId::generate();
     drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    Connection::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", 1)
-        .unwrap();
-    for open in [
-        SqliteConversationStore::open_existing,
-        SqliteConversationStore::open,
-        SqliteConversationStore::open_for_archive,
-    ] {
-        assert!(
-            open(id.clone(), &path)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("Unsupported Session store format 1")
-        );
+    for version in [1, 3] {
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        for open in [
+            SqliteConversationStore::open_existing,
+            SqliteConversationStore::open,
+            SqliteConversationStore::open_for_archive,
+        ] {
+            assert!(
+                open(id.clone(), &path)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(&format!("Unsupported Session store format {version}"))
+            );
+        }
     }
 }
 

@@ -404,9 +404,11 @@ native row splits its range within the same transaction. Reopen or epoch
 replacement establishes the committed baseline and retires process-local
 direct evidence.
 
-New Session databases record SQLite `user_version = 3` at creation. Format 3
-freezes the tool mode in every request snapshot and records the compaction
-generation and reminder evidence on Agent Status messages. Opening any other
+New Session databases record SQLite `user_version = 4` at creation. Format 4
+stores each distinct frozen request PNG once in `request_images`. Each request
+maps its artifact IDs to content digests. SQLite stores the summary, context IDs,
+retry and message identities, predecessor and catalog digest as generated columns
+ahead of the request body. Observation readers can skip the body and image bytes. Opening any other
 format fails before history paging, request reconstruction or observation. Use its original
 rustX build to read it, or start a new Session. Compatible databases recreate
 missing schema objects idempotently. The schema stores plugin provenance in MCP tool
@@ -4868,19 +4870,19 @@ JSONL and WebSocket in #36 bind App Server, including its standalone process ent
 point. Neither binding owns domain semantics. The existing `src/protocol` boundary remains the compiled
 `RuntimeManifest` protocol; it is not a frontend protocol.
 
-The current internal envelope is Runtime Client v99. Full Model catalog views
+The current internal envelope is Runtime Client v100. Full Model catalog views
 carry optional Model-owned reasoning Profile order; selection ordinals and frozen
 invocation snapshots are unchanged. It also distinguishes incomplete historical
 Workflow nodes from proven current activity. It retains Workflow
 data-node observation kinds and the removal of speculative cached-Connecting
-source state; App Server v101 records first-submission intent
+source state; App Server v102 records first-submission intent
 before MCP-dependent loading and attachment. Successful adopted-source runtime
 readiness publishes under native admission ownership, independently of authored
 configuration adoption.
 
 The following version history describes the Runtime Client envelope contract.
 Since #428 no process exposes it as a client protocol: `rustx-tui` and the Web
-console speak App Server v101, the only external product control protocol, and
+console speak App Server v102, the only external product control protocol, and
 `src/runtime_client` is the internal projection foundation App Server reuses.
 The envelopes remain the typed request surface of one native host and the wire
 of a running child's read-only live inspection socket. App Server clients never
@@ -7181,9 +7183,8 @@ live observation cursors.
 The live read-domain worker enriches bounded Session domains without reading
 the deep Trace page. A Session-only `read_domains_updated` carries a null Trace
 value and preserves the previously issued Trace cut and its Source pins.
-`trace_changed` independently announces Trace work. A replacement carrying an older Trace cut requests a separate repair without cancelling pending Trace readers. Explicit checkpoint and Trace
-reads still materialize their captured published native cut; a cached Trace head
-at an older cut cannot satisfy that current checkpoint. Browser Session updates
+`trace_changed` independently announces Trace work. A replacement carrying an older Trace cut requests a separate repair without cancelling pending Trace readers. The checkpoint advertises the Trace record count without loading a page.
+Clients fetch the newest page separately and retain its published cut. Browser Session updates
 also preserve pending Trace page/detail work unless a supplied Trace head owns
 the new cut. Runtime Client 73 / App Server 51 advance every reader together.
 Native commits, publication cadence, recovery and persistence layouts are unchanged.
@@ -7575,7 +7576,7 @@ a smaller 512 KiB byte ceiling. Graph, value, presentation and run protections
 remain separate. Counting/bounded serialization stops before oversized encoded
 buffers grow; an expanded-JSON-footprint preflight protects typed YAML allocation.
 
-App Server v101 carries references to Workflow documents.
+App Server v102 carries references to Workflow documents.
 Connection-owned anonymous scratch receives/serves 64 KiB chunks and verifies
 length, SHA-256 and the native document before use. Content uses the same
 lossless numeric/unique-field codec; a 32 MiB encoded allowance preserves the

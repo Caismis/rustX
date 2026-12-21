@@ -1,6 +1,6 @@
 import {traceFields,traceFieldKey} from '../../../protocol/app-server/trace-identity.ts';
 import {traceInspectionMessage,validateCanonicalInspectionPage} from '../../../protocol/app-server/trace-inspection.ts';
-import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,RuntimeClientAgent} from '../../../protocol/app-server/v101.ts';
+import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,RuntimeClientAgent} from '../../../protocol/app-server/v102.ts';
 import { attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities } from '../presentation/message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
@@ -12,7 +12,7 @@ import type { AppServerSession } from './session.ts';
 import type { RuntimeClientTranscriptPage } from '../protocol/app-server.ts';
 
 type Inspection={generation:number;agent:RuntimeClientAgent;id:string;head?:TraceInspectionHead;page?:CheckpointPage;messages?:TraceInspectionMessage[];next?:number;messageIndex?:number;message?:TraceInspectionMessage;collection?:CheckpointPage;collectionIndex?:number};
-type Session = Pick<AppServerSession, 'state' | 'agentTranscriptPage' | 'observeAgent' | 'readContent' | 'agentStatus' | 'onState' | 'checkpoint' | 'readChildJournalField' | 'readAttemptIdentity' | 'agentTraceInspection' | 'agentInspectionPage' | 'readAgentTraceField'>;
+type Session = Pick<AppServerSession, 'state' | 'agentTranscriptPage' | 'observeAgent' | 'readContent' | 'agentStatus' | 'onState' | 'checkpoint' | 'readChildJournalField' | 'readAttemptIdentity' | 'agentTraceRecords' | 'agentTraceInspection' | 'agentInspectionPage' | 'readAgentTraceField'>;
 export class SubagentTranscript {
   readonly #session: Session;
   readonly selected: string;
@@ -25,14 +25,14 @@ export class SubagentTranscript {
   #controller?: AbortController;
   #following?: Promise<void>;
   #opening?: Promise<void>;
-  #agent?:import('../../../protocol/app-server/v101.ts').RuntimeClientAgent;
+  #agent?:import('../../../protocol/app-server/v102.ts').RuntimeClientAgent;
   #agentStamp?:string;
   #refreshing?:Promise<void>;
   #stopState:()=>void;
 
   #error?: string;
   #content?: { index: number; text: string; next?: number };
-  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v101.ts').CheckpointReadCut};
+  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v102.ts').CheckpointReadCut};
   readonly #cache: ContentCache;
   #decoder = new TextDecoder('utf-8', {ignoreBOM: true});
   #decoding?: { identity: string; end: number };
@@ -78,7 +78,20 @@ export class SubagentTranscript {
     return !this.#closed&&selected.generation===this.#generation&&this.#inspection===selected&&agent?.agent_id===selected.agent.agent_id&&agent.child_conversation_id===selected.agent.child_conversation_id&&agent.activation_id===selected.agent.activation_id&&agent.state===selected.agent.state;
   }
   get inspection(){const selected=this.#inspection;return selected&&this.#ownsInspection(selected)?selected:undefined;}
-  get traceRecords(){return this.#observation?.snapshot?.trace.records??[];}
+  async inspectNextTrace(): Promise<void> {
+    const agent = this.agent, generation = this.#generation, selected = this.inspection;
+    if (!agent || this.#closed) return;
+    const current = () => !this.#closed && generation === this.#generation && this.agent?.activation_id === agent.activation_id && this.inspection === selected;
+    try {
+      const records = (await this.#session.agentTraceRecords(agent)).filter(record => record.kind !== 'request');
+      if (!current()) return;
+      if (!records.length) throw Error('No inspectable records.');
+      const next = records.findIndex(record => record.id === selected?.id) + 1;
+      await this.inspectTrace(records[next % records.length]!.id);
+    } catch (error) {
+      if (current()) { this.#error = 'Child Trace unavailable: ' + String(error); this.onChange?.(); }
+    }
+  }
   get traceFields(){
     const selected=this.inspection,head=selected?.head;if(!head)return [];
     const fields=traceFields(head.record);

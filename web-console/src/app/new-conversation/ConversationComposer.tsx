@@ -4,7 +4,7 @@ import { useClientSelector, transportSelection, sameValue } from '../../client/s
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted EmptyHero and WorkspacePicker; see PROVENANCE.md. */
 import { WorkspaceActions } from '../../workspaces/WorkspaceManager';
 import { useContext, useEffect, useEffectEvent, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
-import type { SessionModelConfig } from '../../../../protocol/app-server/v101';
+import type { SessionModelConfig } from '../../../../protocol/app-server/v102';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';

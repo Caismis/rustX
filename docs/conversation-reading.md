@@ -33,9 +33,8 @@ selectors, not replacement execution IDs. Canonical Turn and lineage identities
 remain required and unchanged. A response-only inherited owner does not become
 an invented Turn.
 
-Each native observation transition carries its bounded Trace window at the same
-read cut. Default checkpoint reads retain that published window; explicit Trace
-inspection reads are independent caches. Preparing a later transition cannot
+A checkpoint advertises the Trace collection without loading its records.
+Clients read the newest Trace page separately and retain its own cut. Preparing a later transition cannot
 replace the checkpoint's source evidence or expose its unfinished bytes.
 
 A standalone Trace page carries its complete `read_cut`. An embedded checkpoint
@@ -472,7 +471,7 @@ wire JSON dump. Form validation remains local and terminal model failures stay
 at their durable turn positions. Dismissing a transient notice never verifies a
 native uncertain outcome or replays a request.
 
-The immutable inherited transcript boundary is part of the native lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. The store checks [Session format 3](durable-sessions.md) before reading history.
+The immutable inherited transcript boundary is part of the native lineage bootstrap. Initialization records the final native transcript watermark in the same transaction as the seed, including terminal-only inherited Turns and excluding invisible Context messages. Repeated bounded transcript and checkpoint reads resolve this boundary through a single bootstrap primary-key lookup. The store checks [Session format 4](durable-sessions.md) before reading history.
 
 ## Request field metadata
 

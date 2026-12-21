@@ -219,7 +219,7 @@ impl RequestSnapshot {
         let images = rustx_types::model::images::ResolvedImages::new();
         let fingerprint = rustx_types::model::types::fingerprint_metadata(&(
             messages,
-            &images,
+            rustx_types::model::images::image_digests(&images),
             &effective_system_prompt,
             &tool_definitions,
             &invocation,
@@ -482,7 +482,7 @@ impl RequestSnapshot {
         };
         rustx_types::model::types::fingerprint_metadata(&(
             messages,
-            &self.images,
+            rustx_types::model::images::image_digests(&self.images),
             &self.effective_system_prompt,
             &self.tool_definitions,
             &self.invocation,

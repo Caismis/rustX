@@ -381,3 +381,105 @@ fn frozen_occurrences_read_the_model_projection_across_pages_and_ranges() {
     assert_eq!(read(&store, start, &["messages", "0", "blocks"]), blocks);
     assert_eq!(BUILDS.with(std::cell::Cell::get), 2);
 }
+
+#[test]
+fn frozen_png_is_atomic_shared_across_forks_and_checked_on_restore() {
+    use crate::sqlite::request::snapshot::load_request_snapshot_bounded;
+    use rustx_types::runtime::identity::ConversationId;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("images.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let (frozen, mut request) = frozen_fixture(&store);
+    store.lock().unwrap().execute_batch(
+        "CREATE TEMP TRIGGER damage_image AFTER INSERT ON document_revisions WHEN NEW.kind='request'
+         BEGIN UPDATE request_images SET png=zeroblob(length(png)); END;"
+    ).unwrap();
+    assert!(
+        store
+            .commit_model_turn_start(&[], &frozen, Utc::now())
+            .is_err()
+    );
+    {
+        let cx = store.lock().unwrap();
+        assert_eq!(
+            cx.query_row("SELECT count(*) FROM request_images", [], |row| row
+                .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+        cx.execute_batch("DROP TRIGGER damage_image").unwrap();
+    }
+    store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap();
+    let lineage = store
+        .read_lineage_cut(store.load_head().unwrap().revision)
+        .unwrap();
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &lineage, 1).unwrap();
+    let fork = SqliteConversationStore::open_bound_existing(
+        child,
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    let history = fork.projected_history().unwrap();
+    let mut next = inspection_request_header(&fork, 0, "child");
+    next.history_cut = history.cut.clone();
+    next.invocation.clone_from(&request.invocation);
+    request.tools.clone_from(&next.tool_definitions);
+    request.messages = history.messages.to_vec().into();
+    next.freeze_input(fork.conversation_id(), &request).unwrap();
+    next.tool_associations =
+        crate::model::occurrence::freeze_associations(&history, &next.request_id, &request, None)
+            .unwrap();
+    store
+        .lock()
+        .unwrap()
+        .execute("UPDATE request_images SET png=zeroblob(length(png))", [])
+        .unwrap();
+    assert!(
+        fork.commit_model_turn_start(&[], &next, Utc::now())
+            .is_err()
+    );
+    store
+        .lock()
+        .unwrap()
+        .execute("UPDATE request_images SET png=?1", [FROZEN_PNG])
+        .unwrap();
+    fork.commit_model_turn_start(&[], &next, Utc::now())
+        .unwrap();
+    assert_eq!(fork.load_request_snapshot(&next.request_id).unwrap(), next);
+    drop(fork);
+    drop(store);
+    let store = SqliteConversationStore::open(id, &path).unwrap();
+    let cx = store.lock().unwrap();
+    let rows: (usize, Vec<u8>) = cx
+        .query_row("SELECT count(*), png FROM request_images", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(rows, (1, FROZEN_PNG.to_vec()));
+    let manifests: usize = cx
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='request'
+         AND content->'$.snapshot.images'='{}'
+         AND length(content->>'$.snapshot.image_digests.art_frozen_image')=64",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(manifests, 2);
+    let limit = serde_json::to_vec(&frozen).unwrap().len();
+    let load = |bytes| {
+        load_request_snapshot_bounded(&cx, store.conversation_id(), &frozen.request_id, bytes)
+    };
+    assert_eq!(load(limit).unwrap(), frozen);
+    assert!(load(limit - 1).is_err());
+    cx.execute("UPDATE request_images SET png=zeroblob(length(png))", [])
+        .unwrap();
+    assert!(load(limit).is_err());
+    cx.execute("DELETE FROM request_images", []).unwrap();
+    assert!(load(limit).is_err());
+}

@@ -134,6 +134,14 @@ rows from old continuations; model/cancellation continuations only update reserv
 rows. Once close settles, the client collects that final evidence before retiring
 old views. No close-time capacity refusal can strand an admitted transition.
 
+When an established socket drops unexpectedly, the controller retries after
+one second and doubles the delay up to 30 seconds. Local retries request fresh
+bootstrap material. Explicit policy and authentication refusals stop automatic
+retries. A manual disconnect or authority change cancels pending retries.
+An unavailable observation retries checkpoint and subscription on the same
+attachment. The UI keeps the transcript visible and stops live timers until
+observation resumes. Neither recovery path resends a user turn.
+
 Ownership commits after old-socket settlement and authority retirement, immediately
 before the target socket is created. The client notifies the controller at this
 point to commit mode. A subsequent connection failure leaves that target selected

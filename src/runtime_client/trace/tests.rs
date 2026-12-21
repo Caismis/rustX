@@ -226,8 +226,25 @@ fn prepared_request(
 
 fn commit_request(
     store: &dyn ConversationStore,
+    snapshot: RequestSnapshot,
+    context: &[MessageBlock],
+) -> RequestSnapshot {
+    commit_with_images(store, snapshot, context, |_| {
+        let mut bytes = Vec::new();
+        png::Encoder::new(&mut bytes, 1, 1)
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0])
+            .unwrap();
+        crate::model::images::FrozenImage::new(bytes).unwrap()
+    })
+}
+
+fn commit_with_images(
+    store: &dyn ConversationStore,
     mut snapshot: RequestSnapshot,
     context: &[MessageBlock],
+    image: impl Fn(&ArtifactId) -> crate::model::images::FrozenImage,
 ) -> RequestSnapshot {
     let canonical = store.projected_history().unwrap();
     snapshot.history_cut = canonical.cut;
@@ -246,16 +263,7 @@ fn commit_request(
             .capabilities
             .input_modalities
             .insert(crate::model::Modality::Image);
-        let mut bytes = Vec::new();
-        png::Encoder::new(&mut bytes, 1, 1)
-            .write_header()
-            .unwrap()
-            .write_image_data(&[0])
-            .unwrap();
-        images.insert(
-            id.clone(),
-            crate::model::images::FrozenImage::new(bytes).unwrap(),
-        );
+        images.insert(id.clone(), image(id));
     }
     snapshot
         .freeze_input(
@@ -5504,6 +5512,7 @@ fn tool_locator_never_fabricates_execution_for_proposals_or_inherited_history() 
 mod compaction_tests;
 mod frozen_tests;
 mod header_tests;
+mod image_checkpoint;
 mod inspection_tests;
 
 #[test]

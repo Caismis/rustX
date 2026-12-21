@@ -395,7 +395,7 @@ impl Reader<'_> {
         let position: Option<u64> = self
             .connection
             .prepare_cached(
-                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.retry_message_id) FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
             )
             .and_then(|mut statement| statement.query_row([request], |row| row.get(0)))
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

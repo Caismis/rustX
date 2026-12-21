@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { WorkflowToolCatalogCursor, WorkflowToolSource } from '../../protocol/app-server/v101';
+import type { WorkflowToolCatalogCursor, WorkflowToolSource } from '../../protocol/app-server/v102';
 import { readToolCatalog, type ToolCatalogPage } from '../../protocol/app-server/tool-catalog';
 import { ToolCatalogReads } from '../src/client/tool-catalog';
 

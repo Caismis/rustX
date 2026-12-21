@@ -1,4 +1,4 @@
-import type { ObservedTurn, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v101';
+import type { ObservedTurn, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v102';
 import { childConversation, type Server } from '../fixture';
 
 /** Large child history proves navigation uses native directory/window reads,

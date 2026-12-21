@@ -106,3 +106,63 @@ it('keeps the ordinary credential through reconnect', async () => {
   expect(connect.mock.calls.at(-1)?.[1]).toBe(TOKEN);
   await owner.disconnect();
 });
+
+it('reacquires local material after an outage, backs off on server failure and stops on auth refusal', async () => {
+  const server = new Server(), fetcher = vi.fn(bootstrap), owner = new ConnectionController(server.client, fetcher);
+  await owner.start();
+  vi.useFakeTimers();
+  try {
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    server.socket.close();
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.sockets).toHaveLength(2);
+    expect(server.client.getSnapshot().connection).toBe('connected');
+    server.socket.onclose?.(new CloseEvent('close', { code: 1008 }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { await owner.disconnect(); vi.useRealTimers(); }
+});
+
+it('reconnects a wanted session exactly once and cancels a pending retry on disconnect', async () => {
+  const s = new Server(), owner = new ConnectionController(s.client);
+  await owner.connectRemote(endpoint, TOKEN);
+  await s.client.attach('A');
+  vi.useFakeTimers();
+  try {
+    s.socket.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.client.getSnapshot().views.A.observationState).toBe('following');
+    expect(s.sockets).toHaveLength(2);
+    expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(2);
+    s.socket.close();
+    await owner.disconnect();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.sockets).toHaveLength(2);
+  } finally { await owner.disconnect(); vi.useRealTimers(); }
+});
+
+it.each([1008, 1006, undefined])('waits for close classification after a queued read encounters a closing socket (code %s)', async code => {
+  const server = new Server(), owner = new ConnectionController(server.client);
+  await owner.connectRemote(endpoint, TOKEN);
+  vi.useFakeTimers();
+  try {
+    const socket = server.socket;
+    server.held.add('thread/loaded/list');
+    const reads = Promise.allSettled(Array.from({ length: 3 }, () =>
+      server.client.request({ method: 'thread/loaded/list', params: { offset: 0, limit: 10 } }, 'loaded_threads')));
+    const sent = () => socket.requests.filter(request => request.method === 'thread/loaded/list');
+    expect(sent()).toHaveLength(2);
+    socket.readyState = 2;
+    socket.success(sent()[0], { type: 'loaded_threads', data: [] });
+    expect(sent()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(server.sockets).toHaveLength(1);
+    socket.readyState = 3;
+    if (code !== undefined) socket.onclose?.(new CloseEvent('close', { code }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(server.sockets).toHaveLength(code === 1008 ? 1 : 2);
+    expect((await reads)[2]).toMatchObject({ status: 'rejected', reason: { reason: 'offline' } });
+  } finally { await owner.disconnect(); vi.useRealTimers(); }
+});

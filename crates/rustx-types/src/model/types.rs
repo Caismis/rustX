@@ -374,7 +374,7 @@ impl ModelRequest {
     pub fn semantic_input_fingerprint_with_messages(&self, messages: &str) -> String {
         fingerprint_metadata(&(
             messages,
-            &self.images,
+            crate::model::images::image_digests(&self.images),
             &self.effective_system_prompt,
             &self.tools,
             &self.invocation,

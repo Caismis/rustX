@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, CheckpointReadCut, TraceRequestMessage } from '../../protocol/app-server/v101';
+import type { CheckpointPage, CheckpointReadCut, TraceRequestMessage } from '../../protocol/app-server/v102';
 import { RequestInput } from '../src/app/trajectory/RequestInput';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { replaceTrace, type TraceFieldReader } from '../src/client/trace';

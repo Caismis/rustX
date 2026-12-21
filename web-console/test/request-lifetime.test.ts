@@ -1,7 +1,7 @@
 import { nativeTool } from './native-tool-cases';
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, Request1 } from '../../protocol/app-server/v101';
+import type { MethodResult, Request1 } from '../../protocol/app-server/v102';
 import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
@@ -34,6 +34,7 @@ it('a physically closing socket refuses an unsent mutation before its close even
   await expect(s.client.request(operation(s, 'agent/sendMessage'), 'agent_message')).rejects.toBeInstanceOf(RequestNotDispatched);
   expect(s.requests.filter(row => row.request.method === 'agent/sendMessage')).toHaveLength(0);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
+  s.socket.close();
   expect(s.client.getSnapshot().views.A.snapshot).toBe(before);
 });
 it.each([false, true])('bounds an unanswered child observation even after cancellation (cancelled %s)', async cancelled => {

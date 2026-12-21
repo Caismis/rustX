@@ -1,11 +1,11 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
 import { parseModelToolCall } from '../../../protocol/app-server/model-tool-call';
 import { canonicalLocatorKey } from '../../../protocol/app-server/content-identity';
-import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v101';
+import type { CanonicalContentLocator, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v102';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import type { CardTool } from './tools';
-import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v101';
+import type { SessionFileReference, ToolExecutionResult } from '../../../protocol/app-server/v102';
 import type { PresentRowView } from '../presentation/agent/PresentRow';
 
 function declaredPaths(raw: string): string {

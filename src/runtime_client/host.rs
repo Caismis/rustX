@@ -453,8 +453,6 @@ pub(crate) struct ClientInner {
     #[cfg(test)]
     read_domain_hook: Arc<Mutex<Option<ReadDomainHook>>>,
     #[cfg(test)]
-    trace_cut_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    #[cfg(test)]
     publication_commit_hook: Mutex<Option<PublicationCommitHook>>,
     #[cfg(test)]
     snapshot_read_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
@@ -698,7 +696,8 @@ impl RuntimeClientHost {
     ) -> Result<super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
         self.inner.checkpoint()
     }
-    /// Materializes bounded Trace descriptors at the same native checkpoint cut.
+    /// Refreshes selected Trace lifecycles at the checkpoint cut.
+    /// Read Trace records separately through the trace.records frontier.
     /// # Errors
     /// Invalid selections, expired sources, and exhausted cuts are explicit.
     pub fn checkpoint_with_trace(

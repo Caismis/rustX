@@ -4284,7 +4284,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
     let subscription = attachment.subscribe_events(cursor).unwrap();
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *inner.trace_cut_hook.lock().unwrap() = Some(Box::new(move || {
+    *inner.checkpoint_read_hook.lock().unwrap() = Some(Box::new(move || {
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
     }));
@@ -4540,7 +4540,7 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
         assert!(checkpoint.snapshot.shutting_down);
         assert_eq!(
             checkpoint.snapshot.trace.records,
-            expected.trace.as_ref().unwrap().records
+            [] as [crate::observation::trace::TraceRecord; 0]
         );
         let page = inner
             .checkpoint_page(&checkpoint.read_cut, "transcript.entries", 0, 32)
@@ -4648,8 +4648,13 @@ async fn background_commits_are_readable_before_registry_publication() {
             .iter()
             .any(|record| record.job_id == execution_id)
     );
-    let running = after
-        .trace
+    let RuntimeClientResult::TracePage { page, .. } =
+        fixture.host.inner.trace_page(None, 32, Vec::new()).unwrap()
+    else {
+        panic!("running background Trace");
+    };
+    assert_eq!(page.read_cut.as_ref(), Some(&after_checkpoint.read_cut));
+    let running = page
         .records
         .iter()
         .find(|record| record.id == dispatch.id)

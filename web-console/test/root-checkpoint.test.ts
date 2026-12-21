@@ -1,9 +1,9 @@
-import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v101';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v102';
 import { checkpoint, Server, snapshot } from './fixture';
 
 const servers: Server[] = [];
-afterEach(() => { for (const server of servers) server.client.disconnect(); });
+afterEach(() => { for (const server of servers) server.client.disconnect(); vi.useRealTimers(); });
 function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
   value.read_cut.source_cut = {
     read: { conversation_id: value.snapshot.conversation_id, through: value.read_cut.through, journal: value.read_cut.through,
@@ -57,10 +57,10 @@ it('T13 Root initial attach rejects a foreign cut before Subscribe', async () =>
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(0);
 });
 
-function scopedEvent(value: RuntimeClientCheckpoint): import('../../protocol/app-server/v101').RuntimeClientEvent {
+function scopedEvent(value: RuntimeClientCheckpoint): import('../../protocol/app-server/v102').RuntimeClientEvent {
   return { type: 'projection_transition', events: [], metadata: { read_cut: value.read_cut, content: [], collections: [] } };
 }
-const eventCorruptions: [string, (value: RuntimeClientCheckpoint) => import('../../protocol/app-server/v101').RuntimeClientEvent][] = [
+const eventCorruptions: [string, (value: RuntimeClientCheckpoint) => import('../../protocol/app-server/v102').RuntimeClientEvent][] = [
   ['foreign snapshot', value => { value.snapshot.conversation_id = 'foreign'; return { type: 'checkpoint_advanced', transition: 'scope', checkpoint: value }; }],
   ['foreign metadata', value => { value.read_cut.conversation_id = 'foreign'; return scopedEvent(value); }],
   ['Child metadata', value => { value.read_cut.activation_id = 'child-activation'; return scopedEvent(value); }],
@@ -132,4 +132,43 @@ it('unavailable queued before the Subscribe receipt continuation remains a sourc
  expect(failed.observationState).toBe('unavailable');expect(failed.snapshot).toBe(before.snapshot);expect(failed.checkpoint).toBe(before.checkpoint);expect(failed.cursor).toBe('2');
  expect(s.client.isAttachmentControlCurrent('A',before.attachmentObservation)).toBe(false);
  await Promise.resolve();expect(s.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(2);expect(s.requests.filter(row=>row.request.method==='session/subscribe')).toHaveLength(2);expect(s.requests.filter(row=>row.request.method==='turn/start')).toHaveLength(0);
+});
+
+it('retries unavailable observation on the same attachment with backoff and no duplicate subscription', async () => {
+  const s = new Server(); servers.push(s); await s.attached('A');
+  vi.useFakeTimers();
+  const target = s.target('A'), registration_id = s.registrations.get(JSON.stringify(target))!;
+  const count = (method: string) => s.requests.filter(row => row.request.method === method).length;
+  s.held.add('session/checkpoint');
+  for (let i = 0; i < 2; i++) s.socket.deliver({ jsonrpc: '2.0', method: 'session/observationUnavailable', params: { target, registration_id, message: 'source unavailable' } });
+  await vi.advanceTimersByTimeAsync(999);
+  expect(count('session/checkpoint')).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  const request = await s.waitFor('session/checkpoint', 2);
+  s.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'unavailable', data: { kind: 'observation_unavailable', diagnostic: 'source unavailable' } } });
+  s.held.delete('session/checkpoint');
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(count('session/checkpoint')).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.client.getSnapshot().views.A.observationState).toBe('following');
+  expect(s.client.target('A')).toEqual(target);
+  expect(s.sockets).toHaveLength(1);
+  expect(count('session/subscribe')).toBe(2);
+  expect(count('turn/start')).toBe(0);
+});
+
+it('recovers an unavailable first checkpoint without opening a second attachment', async () => {
+  const s = new Server(); servers.push(s); await s.connect();
+  vi.useFakeTimers();
+  s.held.add('session/checkpoint');
+  const opening = expect(s.client.attach('A')).rejects.toThrow(/unavailable/i);
+  const first = await s.waitFor('session/checkpoint');
+  s.socket.deliver({ jsonrpc: '2.0', id: first.id, error: { code: -32000, message: 'unavailable', data: { kind: 'observation_unavailable', diagnostic: 'source unavailable' } } });
+  await opening;
+  expect(s.client.getSnapshot().views.A.observationState).toBe('unavailable');
+  s.held.delete('session/checkpoint');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(s.client.getSnapshot().views.A.observationState).toBe('following');
+  expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+  expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
 });

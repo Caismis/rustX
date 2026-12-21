@@ -48,12 +48,12 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v101.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v101.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v102.ts').CheckpointReadCut}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v102.ts').CheckpointReadCut}>();
   #inspectionView = {};
-  #livePage?: { page: import('../../../protocol/app-server/v101.ts').CheckpointPage; view: object; offset: number };
-  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v101.ts').CheckpointPage>();
-  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v101.ts').CheckpointPage>();
+  #livePage?: { page: import('../../../protocol/app-server/v102.ts').CheckpointPage; view: object; offset: number };
+  readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v102.ts').CheckpointPage>();
+  readonly #agentPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v102.ts').CheckpointPage>();
   #toolSettings = new ToolSettings();
   #jobRead?: object;
   readonly #jobPages = new WeakMap<AppServerSession, { activeOnly: boolean; cursor: string }>();
@@ -183,7 +183,7 @@ export class CommandDispatcher {
         case '/observation': {
           this.#observationReads.set(session,{});
           const [domain,rawOffset='0',...extra]=argument.trim().split(/\s+/);
-          if(!domain)return inspect('Observation domains',session.observationCollections.map(({frontier})=>`${frontier.domain} · ${frontier.total} items · /observation ${frontier.domain}`).join('\n')+'\n'+(session.checkpoint?.snapshot.trace.records??[]).map(record=>`${record.id} · ${record.kind} · /observation trace ${record.id}`).join('\n')+'\n/observation <domain> [page-offset] reads one native bounded page.');
+          if(!domain)return inspect('Observation domains',session.observationCollections.map(({frontier})=>`${frontier.domain} · ${frontier.total} items · /observation ${frontier.domain}`).join('\n')+'\n'+(session.traceHead?.records??[]).map(record=>`${record.id} · ${record.kind} · /observation trace ${record.id}`).join('\n')+'\n/observation <domain> [page-offset] reads one native bounded page.');
           if(domain==='trace'){
             if(rawOffset==='0'||extra.length)return usage('/observation trace <native-record-id>');
             const view=this.#inspectionView;
@@ -675,7 +675,7 @@ export class CommandDispatcher {
     const owner = words.shift() ?? "user";
     const { host, session } = this.#context;
     const client = host.client;
-    let target: import("../../../protocol/app-server/v101.ts").SourceTarget;
+    let target: import("../../../protocol/app-server/v102.ts").SourceTarget;
     if (owner === "user") target = { kind: "user" };
     else if (owner === "workspace" && words[0] === "repairs" && words.length === 1) return this.#repairs("current workspace");
     else if (owner === "workspace" && (words[0] === "source-policy" || words[0] === "tools")) {
@@ -689,7 +689,7 @@ export class CommandDispatcher {
     const readSource = async () => materializeSource((await client.call('configuration/sourcesRead', { target }, 'source_settings')).projection,
       async (reference, offset) => (await client.call('configuration/sourceValueRead', { target, reference, offset, max_bytes: 65_536 }, 'source_value_chunk')).chunk,
       () => true);
-    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v101.ts').SourceMutation) => {
+    const write = async (expected_revision: string, mutation: import('../../../protocol/app-server/v102.ts').SourceMutation) => {
       const result = await client.call('configuration/sourceWrite', { target, expected_revision, mutation }, 'sources_written');
       return result.revision;
     };
@@ -722,10 +722,10 @@ export class CommandDispatcher {
    * retarget it, and a result from a replaced App Server is never shown.
    */
   async #repairs(
-    target: import("../../../protocol/app-server/v101.ts").SourceTarget | "current" | "current workspace",
+    target: import("../../../protocol/app-server/v102.ts").SourceTarget | "current" | "current workspace",
   ): Promise<CommandOutcome> {
     const { host, session } = this.#context;
-    let workspace: import("../../../protocol/app-server/v101.ts").SourceTarget | undefined;
+    let workspace: import("../../../protocol/app-server/v102.ts").SourceTarget | undefined;
     if (typeof target === "string") {
       if (session !== undefined) {
         const { summary } = await host.client.call("session/summary", { session_id: session.sessionId }, "session_summary");

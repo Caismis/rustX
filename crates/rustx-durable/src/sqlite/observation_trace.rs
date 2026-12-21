@@ -426,7 +426,7 @@ pub fn summary(
 ) -> Result<Option<RequestReadSummary>, ConversationStoreError> {
     super::observation_request::validate_start(connection, start, through)?;
     let json: Option<Option<String>> = connection.query_row_cached(
-        "SELECT content->'$.summary' FROM request_documents WHERE kind='request' AND wire_sequence=?1",
+        "SELECT request_summary FROM request_documents WHERE kind='request' AND wire_sequence=?1",
         [start], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     json.map(|json| {

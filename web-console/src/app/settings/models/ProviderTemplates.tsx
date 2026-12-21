@@ -1,7 +1,7 @@
 import { SettingsNotice } from '../SettingsFeedback';
 import { useRef, useState } from 'react';
 import { XIcon } from 'lucide-react';
-import type { ProviderWrite, SourceMutation } from '../../../../../protocol/app-server/v101';
+import type { ProviderWrite, SourceMutation } from '../../../../../protocol/app-server/v102';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

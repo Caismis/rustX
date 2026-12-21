@@ -1,8 +1,10 @@
-//! The prompt and tool catalog are frozen as content-addressed documents.
+//! Content-addressed prompt, tool catalog and frozen request images.
+mod images;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     Arc, Connection, ConversationStoreError, RequestSnapshot, Sha256, Transaction, storage,
 };
+use images::{Image, ImageDigests, Images};
 use rusqlite::OptionalExtension;
 use rustx_types::context::assembly::AcceptedSystemSection;
 use rustx_types::tools::types::ModelToolDefinition;
@@ -17,8 +19,10 @@ const EMPTY_CONFIGURATION_BYTES: usize =
 
 const PROMPT: &str = "system-prompt";
 const CATALOG: &str = "tool-catalog";
-pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
-pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=rustx_conversation_row() AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3 ELSE octet_length(snapshot_json) END";
+pub const NORMALIZATION_OVERHEAD: usize =
+    REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES + br#""image_digests":{},"#.len();
+pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=rustx_conversation_row() AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)
+ + coalesce((SELECT sum(i.json_bytes-66) FROM json_each(snapshot_json,'$.image_digests') d JOIN request_images i ON i.digest=d.value),0)-?3 ELSE octet_length(snapshot_json) END";
 
 #[derive(Serialize)]
 struct PromptRef<'a> {
@@ -33,6 +37,7 @@ struct Prompt {
 }
 #[derive(Deserialize)]
 struct Metadata {
+    image_digests: ImageDigests,
     prompt_digest: String,
     catalog_digest: String,
     #[serde(flatten)]
@@ -40,6 +45,7 @@ struct Metadata {
 }
 
 struct MetadataRef<'a> {
+    image_digests: &'a Images,
     snapshot: &'a RequestSnapshot,
     prompt_digest: &'a str,
     catalog_digest: &'a str,
@@ -83,7 +89,7 @@ impl Serialize for MetadataRef<'_> {
             permission_mode: _,
             permission_task_message: _,
         } = s;
-        let fields = 30
+        let fields = 31
             + usize::from(s.code_mode.is_some())
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
@@ -104,7 +110,8 @@ impl Serialize for MetadataRef<'_> {
         field!(tool_associations);
         field!(history_cut);
         state.serialize_field("input", &[] as &[u8])?;
-        field!(images);
+        state.serialize_field("images", &Images::new())?;
+        state.serialize_field("image_digests", self.image_digests)?;
         field!(semantic_input_fingerprint);
         field!(request_id);
         field!(identity);
@@ -275,6 +282,7 @@ impl FrozenDocument {
 }
 
 pub struct FreshConfiguration {
+    images: Images,
     prompt: FrozenDocument,
     catalog: FrozenDocument,
 }
@@ -282,6 +290,11 @@ pub struct FreshConfiguration {
 impl FreshConfiguration {
     pub fn capture(snapshot: &RequestSnapshot) -> Result<Self, ConversationStoreError> {
         Ok(Self {
+            images: snapshot
+                .images
+                .iter()
+                .map(|(id, png)| Ok((id.clone(), Image::capture(png)?)))
+                .collect::<Result<_, ConversationStoreError>>()?,
             prompt: FrozenDocument::capture(&PromptRef {
                 effective_system_prompt: &snapshot.effective_system_prompt,
                 system_sections: &snapshot.system_sections,
@@ -295,12 +308,19 @@ impl FreshConfiguration {
     }
 
     fn bytes(&self) -> usize {
-        self.prompt.json.len() + self.catalog.json.len()
+        self.prompt.json.len()
+            + self.catalog.json.len()
+            + self.images.values().map(Image::overhead).sum::<usize>()
     }
 
     fn matches(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
         CONFIGURATION_BYTE_PROBES.with(|count| count.set(count.get() + 1));
+        for image in self.images.values() {
+            if !image.matches(connection)? {
+                return Ok(false);
+            }
+        }
         Ok(self.prompt.matches(connection, PROMPT)? == Some(true)
             && self.catalog.matches(connection, CATALOG)? == Some(true))
     }
@@ -318,7 +338,7 @@ pub fn catalog_at(
     start: u64,
 ) -> Result<Vec<ModelToolDefinition>, ConversationStoreError> {
     let key = connection.query_row(
-        "SELECT content->>'$.snapshot.catalog_digest' FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=rustx_conversation_row()",
+        "SELECT request_catalog_digest FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=rustx_conversation_row()",
         [start], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     let catalog = FrozenDocument::read(connection, CATALOG, key, MAX_BYTES)?;
@@ -446,6 +466,7 @@ pub(super) fn persist(
         .map(|schema| Sha256::digest(schema.get().as_bytes()).into());
     let json = encode(
         &MetadataRef {
+            image_digests: &configuration.images,
             snapshot,
             prompt_digest: &configuration.prompt.digest,
             catalog_digest: &configuration.catalog.digest,
@@ -460,6 +481,9 @@ pub(super) fn persist(
     let scope: String = connection
         .query_row("SELECT rustx_conversation()", [], |row| row.get(0))
         .map_err(|error| storage(error.to_string()))?;
+    for image in configuration.images.values() {
+        image.persist(connection)?;
+    }
     configuration.prompt.persist(connection, &scope, PROMPT)?;
     configuration.catalog.persist(connection, &scope, CATALOG)?;
     Ok(StoredConfiguration {
@@ -480,7 +504,8 @@ fn read(
     let Metadata {
         prompt_digest,
         catalog_digest,
-        snapshot,
+        image_digests,
+        mut snapshot,
     } = crate::sqlite::decode(json, "native request metadata")?;
     if [prompt_digest.as_str(), catalog_digest.as_str()]
         .into_iter()
@@ -489,6 +514,7 @@ fn read(
         || !snapshot.system_sections.is_empty()
         || !snapshot.tool_definitions.is_empty()
         || !snapshot.input.is_empty()
+        || !snapshot.images.is_empty()
     {
         return Err(invalid(
             "normalized frozen request configuration has an invalid shape",
@@ -506,7 +532,17 @@ fn read(
         catalog_digest,
         configuration_limit - prompt.json.len(),
     )?;
-    let configuration = FreshConfiguration { prompt, catalog };
+    let images = images::restore(
+        connection,
+        image_digests,
+        &mut snapshot.images,
+        configuration_limit - prompt.json.len() - catalog.json.len(),
+    )?;
+    let configuration = FreshConfiguration {
+        images,
+        prompt,
+        catalog,
+    };
     let bytes = materialized_bytes(json.len(), configuration.bytes())?;
     if bytes > MAX_BYTES {
         return Err(invalid("frozen request record exceeds the byte budget"));

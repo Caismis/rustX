@@ -1,7 +1,7 @@
 import { randomUuid } from '../../../../../protocol/app-server/random';
 import { lazy, Suspense, useCallback, useState } from 'react';
 import { Braces, Pencil, Square } from 'lucide-react';
-import type { SourceScope, SourceSettings, PythonFunction, PythonOutcome } from '../../../../../protocol/app-server/v101';
+import type { SourceScope, SourceSettings, PythonFunction, PythonOutcome } from '../../../../../protocol/app-server/v102';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTab, TabsPanel } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';

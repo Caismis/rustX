@@ -15,8 +15,10 @@ for (const width of [1440, 390])
     await expect(page).toHaveTitle('Cold workflow trajectory contracts');
     const ledger = page.getByRole('table', { name: 'Trace ledger', exact: true });
     const root = ledger.locator('[data-workflow-entry="trace:30"]');
+    const initialRows = Number(await ledger.getAttribute('aria-rowcount'));
     await root.getByRole('button', { name: 'Expand workflow nodes', exact: true }).click();
-    await expect(ledger.locator('[data-workflow-node]')).toHaveCount(73);
+    await expect(ledger).toHaveAttribute('aria-rowcount', String(initialRows + 73));
+    await ledger.evaluate(element => element.scrollTop = (element.scrollHeight - element.clientHeight) / 2);
     const selected = ledger.locator('[data-workflow-node="node-0-60"]');
     await selected.scrollIntoViewIfNeeded(); await selected.click();
     const identity = await selected.getAttribute('data-display-key');
@@ -48,7 +50,8 @@ for (const width of [1440, 390])
       await details.getByRole('button', { name: 'Retry loading details', exact: true }).click();
     }
     for (const offset of [0, 32, 64]) await admit(offset);
-    await expect(ledger.locator('[data-workflow-node]')).toHaveCount(73);
+    await expect(ledger).toHaveAttribute('aria-rowcount', String(initialRows + 73));
+    await ledger.evaluate(element => element.scrollTop = (element.scrollHeight - element.clientHeight) / 2);
     await expect(selected).toHaveAttribute('aria-selected', 'true');
     expect(await selected.getAttribute('data-display-key')).toBe(identity);
     await expect(details.getByRole('tab', { name: 'Result', exact: true })).toHaveAttribute('aria-selected', 'true');

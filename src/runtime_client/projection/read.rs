@@ -51,7 +51,7 @@ impl RuntimeClientProjection {
                 |seed| seed.metadata_arrays.clone(),
             ),
             read_domains: (self.read_domains_dirty
-                || self.snapshot.trace.read_cut.as_ref().is_none_or(|trace| {
+                || self.snapshot.trace.read_cut.as_ref().is_some_and(|trace| {
                     trace.through != read_cut.through || trace.source_cut != read_cut.source_cut
                 }))
             .then(|| ReadDomainCut {

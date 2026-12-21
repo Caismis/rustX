@@ -5,7 +5,7 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from './fixture';
 import { tracePage, traceRecord } from './trace-fixture';
-import type { RuntimeClientEvent, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v101';
+import type { RuntimeClientEvent, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v102';
 import { deliveryHead, deliveryItemKey } from '../../protocol/app-server/delivery-observation';
 import { sameCanonicalLocator } from '../../protocol/app-server/projection';
 const servers: Server[] = [];
@@ -278,8 +278,16 @@ it.each(['explicit refresh', 'resync'] as const)('snapshot Trace authority super
   expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
 });
 
+async function openTrace() {
+  const s = await create();
+  s.handlers.set('session/trace', request => ({ type: 'trace', refreshed: 0, page: tracePage(request, [], '0') }));
+  await s.client.loadInitialTrace('A');
+  s.requests.splice(s.requests.findIndex(row => row.request.method === 'session/trace'), 1);
+  return s;
+}
+
 it('same Session attachment replacement rejects a held Trace response', async () => {
-  const s = await create(); const target = s.target('A');
+  const s = await openTrace(); const target = s.target('A');
   s.held.add('session/trace'); emit(s, '1', { type: 'trace_changed' });
   const old = await s.waitFor('session/trace', 1);
   const oldWork = s.client['traces']['traceReads'].get('A')!.work;
@@ -293,7 +301,7 @@ it('same Session attachment replacement rejects a held Trace response', async ()
 });
 
 it('snapshot supersession keeps a burst bounded to one active tail read and one follow-up', async () => {
-  const s = await create(); s.held.add('session/trace');
+  const s = await openTrace(); s.held.add('session/trace');
   emit(s, '1', { type: 'trace_changed' });
   const old = await s.waitFor('session/trace', 1);
   const work = s.client['traces']['traceReads'].get('A')!.work;
@@ -315,7 +323,7 @@ it.each([
   { owner: 'snapshot', invalidations: 1 },
   { owner: 'existing authority', invalidations: 100 },
 ])('failed Trace iteration preserves the owed read for $owner ($invalidations invalidations)', async ({ owner, invalidations }) => {
-  const s = await create(); s.held.add('session/trace');
+  const s = await openTrace(); s.held.add('session/trace');
   emit(s, '1', { type: 'trace_changed' });
   const old = await s.waitFor('session/trace', 1);
   const work = s.client['traces']['traceReads'].get('A')!.work;
@@ -349,7 +357,7 @@ it.each([
 });
 
 it('failed Trace iteration without a newer obligation propagates the error and never retries', async () => {
-  const s = await create(); s.held.add('session/trace');
+  const s = await openTrace(); s.held.add('session/trace');
   emit(s, '1', { type: 'trace_changed' });
   const request = await s.waitFor('session/trace', 1);
   const work = s.client['traces']['traceReads'].get('A')!.work;
@@ -362,7 +370,7 @@ it('failed Trace iteration without a newer obligation propagates the error and n
 });
 
 it('a failed owed follow-up stops without further invalidation and reports only its own error', async () => {
-  const s = await create(); s.held.add('session/trace');
+  const s = await openTrace(); s.held.add('session/trace');
   emit(s, '1', { type: 'trace_changed' });
   const old = await s.waitFor('session/trace', 1);
   emit(s, '2', { type: 'trace_changed' });
@@ -378,7 +386,7 @@ it('a failed owed follow-up stops without further invalidation and reports only 
 });
 
 it.each(['attachment replacement', 'disconnect'] as const)('failed dirty Trace owner cannot continue after %s', async retirement => {
-  const s = await create(); s.held.add('session/trace');
+  const s = await openTrace(); s.held.add('session/trace');
   emit(s, '1', { type: 'trace_changed' });
   const old = await s.waitFor('session/trace', 1);
   const work = s.client['traces']['traceReads'].get('A')!.work;
