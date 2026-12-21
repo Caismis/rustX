@@ -50,7 +50,7 @@ async function serve(dir: string, hostConfigFile: string) {
       if (child.exitCode !== null) throw new Error(`Preview server exited: ${stderr}`);
       return fetch(origin).then(response => response.status, () => 0);
     }, { timeout: 15_000 }).toBe(200);
-    return { origin, stop };
+    return { origin, stop, hostPid: child.pid! };
   } catch (error) { await stop(); throw error; }
 }
 
@@ -171,6 +171,47 @@ async function sample(page: Page, name: string, bytes: number, warm: boolean, di
   return { ...result, error };
 }
 
+// Sample the isolated Product Host and Chromium separately. Summed Chromium
+// RSS includes shared pages per process. The converter reports its own rusage.
+async function measureMemory<T>(page: Page, hostPid: number, run: () => Promise<T>) {
+  if (platform() !== 'linux') return { value: await run(), memory: undefined };
+  const cdp = await page.context().browser()!.newBrowserCDPSession();
+  const memory = { samples: 0, hostPeakKiB: 0, browserPeakKiB: 0, intervalMs: 100 };
+  const rss = (pid: number) => {
+    try {
+      const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+      return Number(status.match(/^VmRSS:\s*(\d+) kB$/m)?.[1] ?? 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      throw error;
+    }
+  };
+  const sample = async () => {
+    const { processInfo } = await cdp.send('SystemInfo.getProcessInfo');
+    const browser = processInfo.reduce((sum, { id }) => sum + rss(id), 0);
+    memory.hostPeakKiB = Math.max(memory.hostPeakKiB, rss(hostPid));
+    memory.browserPeakKiB = Math.max(memory.browserPeakKiB, browser);
+    memory.samples++;
+  };
+  let pending: Promise<void> | undefined, failure: unknown;
+  const timer = setInterval(() => {
+    if (!pending) pending = sample().catch(error => { failure = error; }).finally(() => { pending = undefined; });
+  }, memory.intervalMs);
+  try {
+    const value = await run();
+    clearInterval(timer);
+    await pending;
+    if (failure) throw failure;
+    await sample();
+    if (!memory.hostPeakKiB || !memory.browserPeakKiB) throw Error('Missing process memory sample');
+    return { value, memory };
+  } finally {
+    clearInterval(timer);
+    await pending;
+    await cdp.detach();
+  }
+}
+
 test('paired STEP preview from production Workbench', async () => {
   const manifest = process.env.RUSTX_STEP_BROWSER_BENCHMARK;
   test.skip(!manifest, 'Set RUSTX_STEP_BROWSER_BENCHMARK to a local benchmark JSON manifest.');
@@ -244,11 +285,12 @@ test('paired STEP preview from production Workbench', async () => {
               for (const mode of ['cold', 'warm'] as const) {
                 const name = `${model.id}-${mode}.step`;
                 try {
-                  const value = await sample(page, name, model.bytes, mode === 'warm', diagnostic, threads);
+                  const { value, memory } = await measureMemory(page, servers[variant]!.hostPid,
+                    () => sample(page, name, model.bytes, mode === 'warm', diagnostic, threads));
                   if (value.error) report.failures.push({ model: model.id, build, mode, round, diagnostic, error: value.error });
                   else if (config.softwareWebGL === false)
                     expect(value.gpu, 'Requested hardware WebGL').toMatch(/^(?!.*(?:SwiftShader|llvmpipe|softpipe)).+$/i);
-                  report.rows.push({ model: model.id, build, mode, round, diagnostic, ...value });
+                  report.rows.push({ model: model.id, build, mode, round, diagnostic, memory, ...value });
                   persist();
                   console.log(`${model.id} ${build} ${mode} ${diagnostic ? 'diagnostic' : round}: ${value.error ?? `${value.first.displayProxyMs.toFixed(1)} ms`}`);
                   if (mode === 'cold') {

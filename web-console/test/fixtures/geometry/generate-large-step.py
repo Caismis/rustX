@@ -24,6 +24,7 @@ from OCP.gp import gp_Pnt
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--poles', type=int, default=1450)
+parser.add_argument('--tiles', type=int, choices=range(1, 17), default=1)
 args = parser.parse_args()
 assert 4 <= args.poles <= 1600
 args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -43,9 +44,36 @@ for index in range(n - 2):
     multiplicities.SetValue(index + 1, 4 if index in (0, n - 3) else 1)
 surface = Geom_BSplineSurface(poles, knots, knots, multiplicities, multiplicities, 3, 3)
 face = BRepBuilderAPI_MakeFace(surface, 1e-7).Face()
-writer = STEPControl_Writer()
-assert Interface_Static.SetCVal_s('write.step.unit', 'MM')
-assert writer.Transfer(face, STEPControl_AsIs) == IFSelect_RetDone
+if args.tiles == 1:
+    writer = STEPControl_Writer()
+    assert Interface_Static.SetCVal_s('write.step.unit', 'MM')
+    assert writer.Transfer(face, STEPControl_AsIs) == IFSelect_RetDone
+else:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.STEPCAFControl import STEPCAFControl_Writer
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    document = TDocStd_Document(TCollection_ExtendedString('BinXCAF'))
+    shapes = XCAFDoc_DocumentTool.ShapeTool_s(document.Main())
+    assembly = shapes.NewShape()
+    TDataStd_Name.Set_s(assembly, TCollection_ExtendedString('Wave panels'))
+    for index in range(args.tiles):
+        translation = gp_Trsf()
+        translation.SetTranslation(gp_Vec(index * 1000, 0, 0))
+        panel = BRepBuilderAPI_Transform(face, translation, True).Shape()
+        part = shapes.AddShape(panel, False)
+        name = TCollection_ExtendedString(f'Panel {index + 1}')
+        TDataStd_Name.Set_s(part, name)
+        TDataStd_Name.Set_s(shapes.AddComponent(assembly, part, TopLoc_Location()), name)
+    shapes.UpdateAssemblies()
+    writer = STEPCAFControl_Writer()
+    assert Interface_Static.SetCVal_s('write.step.unit', 'MM')
+    assert writer.Transfer(document, STEPControl_AsIs)
 assert writer.Write(str(args.output)) == IFSelect_RetDone
 with args.output.open('r+b') as output:
     header = output.read(4096)
@@ -57,10 +85,11 @@ digest = hashlib.sha256()
 with args.output.open('rb') as source:
     while chunk := source.read(1024 * 1024):
         digest.update(chunk)
-record = {'kind': 'one curved degree-3 tensor B-spline face', 'polesPerAxis': n,
-          'referencedControlPoles': n * n, 'bytes': args.output.stat().st_size,
+record = {'kind': 'one curved degree-3 tensor B-spline face' if args.tiles == 1 else 'B-spline panel assembly',
+          'tiles': args.tiles, 'polesPerAxis': n,
+          'referencedControlPoles': n * n * args.tiles, 'bytes': args.output.stat().st_size,
           'sha256': digest.hexdigest(), 'units': 'millimeter',
-          'controlHull': {'min': [0, 0, -5], 'max': [1000, 1000, 5]},
+          'controlHull': {'min': [0, 0, -5], 'max': [1000 * args.tiles, 1000, 5]},
           'generationSeconds': time.perf_counter() - start}
 args.output.with_suffix('.manifest.json').write_text(json.dumps(record, indent=2) + '\n')
 print(json.dumps(record), flush=True)
