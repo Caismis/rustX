@@ -47,8 +47,6 @@ export const fleetCss = {
   composerBox: 'grid gap-2 rounded-2xl border border-input bg-card p-3 shadow-xs/5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/24',
   composerInput: 'field-sizing-content min-h-16 max-h-48 w-full resize-none p-1 text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground/72',
   composerFoot: 'flex flex-wrap items-center gap-2',
-  split: 'grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]',
-  pickList: 'm-0 flex list-none flex-wrap gap-1.5 p-0',
   rows: 'm-0 grid list-none gap-1 p-0',
   row: 'flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-accent/40',
   tableTitle: 'min-w-0 max-w-full truncate border-0 bg-transparent p-0 text-left text-sm font-medium text-foreground cursor-pointer after:absolute after:inset-0 focus-visible:outline-none',

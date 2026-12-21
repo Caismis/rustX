@@ -23,6 +23,7 @@ import { FleetTasks } from './FleetTasks';
 import { FleetMembers, MemberDot, MemberDrawer, useFleetCards } from './FleetCard';
 import { FleetBoard } from './FleetBoard';
 import { FleetConnections } from './FleetConnections';
+import { FleetGraph } from './FleetGraph';
 import { fleetCss } from './fleetCss';
 import { useReadSnapshot } from './useReadSnapshot';
 
@@ -203,6 +204,11 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
     action: { kind: 'remove', fleet_id: team.fleet_id, expected_revision: team.revision, membership_id: member.membership_id } });
   const disabled = unavailable || !fleet || fleet.closing;
   const interruptions = fleet && outcomes[fleet.fleet_id];
+  const showMember = (member: Member) => {
+    invoker.current = document.activeElement as HTMLElement | null;
+    inspect(member.membership_id);
+  };
+  const panel = (value: Tab) => tab === value ? fleetCss.panel : 'hidden!';
   const inspected = fleet?.members.find(member => member.membership_id === inspecting);
   const status = (team: Fleet) => team.closing ? tx('sidebar:fleet.closing') : team.run_id ? tx('sidebar:fleet.running') : tx('sidebar:fleet.stopped');
   return <section className={`flex-1 ${fleetCss.page}`} aria-label={tx('sidebar:navigation.fleets')}>
@@ -303,28 +309,34 @@ export function FleetPage({ client, sessions, openSession, currentSession }: Pro
             <TabsTab value="connections"><NetworkIcon aria-hidden="true"/>{tx('sidebar:fleet.connections')}</TabsTab>
           </TabsList>
         </div>
-        <TabsPanel keepMounted value="board" className={fleetCss.panel}>
+        <TabsPanel keepMounted value="board" className={panel('board')}>
           <FleetBoard client={client} fleet={fleet} refresh={refresh} disabled={disabled} active={tab === 'board'} name={name} send={send}/>
         </TabsPanel>
-        <TabsPanel keepMounted value="members" className={fleetCss.panel}>
+        <TabsPanel keepMounted value="members" className={panel('members')}>
           <FleetMembers client={client} fleet={fleet} cards={cards} disabled={disabled} name={name} join={() => pick(fleet.fleet_id)}
             remove={member => removal(fleet, member)} openSession={enter}
-            inspect={member => { invoker.current = document.activeElement as HTMLElement | null; inspect(member.membership_id); }}/>
+            inspect={showMember}/>
         </TabsPanel>
-        <TabsPanel keepMounted value="tasks" className={fleetCss.panel}>
+        <TabsPanel keepMounted value="tasks" className={panel('tasks')}>
           <FleetTasks client={client} fleet={fleet} refresh={refresh} disabled={disabled} active={tab === 'tasks'} name={name}/>
         </TabsPanel>
-        <TabsPanel keepMounted={canvasFleet === fleet.fleet_id} value="connections" className={fleetCss.panel}>
-          <FleetConnections client={client} cards={cards} fleet={fleet} disabled={disabled} name={name} change={action => {
-            if (action.enabled) void send(action);
-            else confirm({ fleet, title: tx('sidebar:fleet.drop'), target: [fleet.name, name(action.source), name(action.target)].join(' · '), action });
-          }}/>
+        <TabsPanel keepMounted={canvasFleet === fleet.fleet_id} value="connections" className={panel('connections')}>
+          {fleet.members.length ? <FleetGraph client={client} cards={cards} fleet={fleet} name={name}
+            selected={inspected?.membership_id} inspect={showMember} openSession={enter}/>
+            : <p className="m-auto text-muted-foreground">{tx('sidebar:fleet.noMembers')}</p>}
         </TabsPanel>
       </Tabs>}
     </div>
     {fleet && <Drawer open={!!inspected} onOpenChange={open => { if (!open) inspect(undefined); }}>
       <DrawerPopup className="p-0" showCloseButton closeLabel={tx('sidebar:fleet.close')} finalFocus={() => invoker.current ?? false}>
         {inspected && <MemberDrawer key={inspected.membership_id} client={client} fleet={fleet} member={inspected} refresh={refresh} disabled={disabled} name={name}
+          connections={tab === 'connections' ? <FleetConnections source={inspected.membership_id} fleet={fleet} disabled={disabled} name={name} change={action => {
+            if (action.enabled) void send(action);
+            else {
+              inspect(undefined);
+              confirm({ fleet, title: tx('sidebar:fleet.drop'), target: [fleet.name, name(action.source), name(action.target)].join(' · '), action });
+            }
+          }}/> : undefined}
           changed={() => reload(value => value + 1)} openSession={() => enter(inspected)}
           remove={() => { inspect(undefined); removal(fleet, inspected); }}/>}
       </DrawerPopup>

@@ -230,6 +230,7 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
     });
     render(<FleetPage client={server.client} sessions={sessions} openSession={() => {}}/>);
     fireEvent.click(await screen.findByRole('tab', { name: button === 'Disconnect' ? 'Connections' : 'Members' }));
+    if (button === 'Disconnect') fireEvent.click(document.querySelector('.react-flow__node button')!);
     fireEvent.click((await screen.findAllByRole('button', { name: button }))[0]!);
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('A → B')).toBeTruthy();
@@ -239,7 +240,7 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
     if (button === 'Disconnect') {
       expect(dialog.queryByText('C → A')).toBeNull();
       fireEvent.click(dialog.getByRole('button', { name: button }));
-      await screen.findByText('Sends to (0)');
+      await waitFor(() => expect(commands).toHaveLength(1));
       expect(commands.map(command => command.action)).toEqual([
         { kind: 'set_edge', fleet_id: 'team', expected_revision: '7', source: 'A1', target: 'B1', enabled: false },
       ]);
@@ -280,7 +281,7 @@ it('binds the selected catalog conversation and sends directed membership identi
     fireEvent.click(await dialog.findByRole('button', { name: 'Add session' }));
     await screen.findByText('2 / 2');
     fireEvent.click(screen.getByRole('tab', { name: 'Connections' }));
-    expect(screen.getByRole('button', { name: 'Session A', pressed: true })).toBeTruthy();
+    fireEvent.click(document.querySelector('.react-flow__node button')!);
     fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
     await screen.findByText('Sends to (1)');
     expect(commands.map(command => command.action)).toEqual([
@@ -288,6 +289,8 @@ it('binds the selected catalog conversation and sends directed membership identi
       { kind: 'set_edge', fleet_id: 'team', expected_revision: '1', source: 'one', target: 'two', enabled: true },
     ]);
     expect(new Set(commands.map(command => command.command_id)).size).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
     expect(screen.getAllByText('Connected')).toHaveLength(2);
   } finally {
     server.client.disconnect();

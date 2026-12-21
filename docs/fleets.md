@@ -5,7 +5,8 @@ then select **Create Fleet**. The Fleet stays stopped. It does not send messages
 start work, or grant access to another Session.
 
 1. Open **Members**, select **Add session** and choose an existing Root Session. Repeat to add a second member.
-2. Open **Connections** and select the sender on the canvas. Select **Connect** beside the recipient.
+2. Open **Connections**. Click a member card to see details and select **Connect** beside the recipient.
+   Double-click the card to open that member's Session. You can also select **Open session** in the details panel.
    Each curve points from a sender to a recipient. Add the reverse connection separately for two-way delivery.
    Drag the background to pan or drag a member to move it. Use **Zoom to fit** to bring everyone into view.
    Moving a member changes only the local layout.

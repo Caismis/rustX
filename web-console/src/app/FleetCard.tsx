@@ -146,7 +146,8 @@ export function FleetMembers({ client, fleet, cards, disabled, name, join, remov
   </div>;
 }
 
-export function MemberDrawer({ client, fleet, member, refresh, disabled, name, changed, openSession, remove }: {
+export function MemberDrawer({ client, fleet, member, refresh, disabled, name, changed, openSession, remove, connections }: {
+  connections?: React.ReactNode;
   client: AppServerClient; fleet: Fleet; member: Member; refresh: number; disabled: boolean;
   name: (membershipId: string) => string; changed: () => void; openSession: () => void; remove: () => void;
 }) {
@@ -187,6 +188,7 @@ export function MemberDrawer({ client, fleet, member, refresh, disabled, name, c
       {loaded && <div className="mt-2"><MemberStatus client={client} member={member} card={loaded}/></div>}
     </DrawerHeader>
     <DrawerPanel className="grid content-start gap-6">
+      {connections}
       {!card ? <Spinner aria-label={tx('sidebar:fleet.card')}/> : 'error' in card ? <p role="alert">{card.error}</p> : <>
         <section className={fleetCss.section} aria-label={tx('sidebar:fleet.effective')}>
           <h3 className={fleetCss.sectionTitle}>{tx('sidebar:fleet.effective')}</h3>
@@ -207,13 +209,13 @@ export function MemberDrawer({ client, fleet, member, refresh, disabled, name, c
             </dl>
           </>}
         </section>
-        <section className={fleetCss.section} aria-label={tx('sidebar:fleet.connections')}>
+        {!connections && <section className={fleetCss.section} aria-label={tx('sidebar:fleet.connections')}>
           <h3 className={fleetCss.sectionTitle}>{tx('sidebar:fleet.connections')}</h3>
           <dl className={fleetCss.facts}>
             <dt>{tx('sidebar:fleet.sendsTo')}</dt><dd>{outgoing.join(', ') || absent}</dd>
             <dt>{tx('sidebar:fleet.receivesFrom')}</dt><dd>{incoming.join(', ') || absent}</dd>
           </dl>
-        </section>
+        </section>}
         <form className="grid gap-3" aria-label={tx('sidebar:fleet.claims')} onSubmit={event => { event.preventDefault(); void save(); }}>
           <h3 className={fleetCss.sectionTitle}>{tx('sidebar:fleet.claims')}</h3>
           <p className={fleetCss.hint}>{tx('sidebar:fleet.claimsHint')}</p>

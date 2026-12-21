@@ -4,12 +4,17 @@ import { MaximizeIcon, MinusIcon, PlusIcon } from 'lucide-react';
 import type { AgentCard, Fleet } from '../../../protocol/app-server/v101';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '../locale/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { MemberStatus, type FleetCards } from './FleetCard';
 import type { AppServerClient } from '../client/app-server';
 import { initials } from './fleetCss';
 
-type MemberNode = Node<{
+type Actions = {
+  inspect: (member: Fleet['members'][number]) => void;
+  openSession: (member: Fleet['members'][number]) => void;
+};
+
+type MemberNode = Node<Actions & {
   client: AppServerClient;
   member: Fleet['members'][number];
   card?: AgentCard;
@@ -22,8 +27,9 @@ type MemberNode = Node<{
 
 function Member({ data }: NodeProps<MemberNode>) {
   const tx = useTranslation();
+  const click = useRef<number | undefined>(undefined);
   const duties = data.card?.claims.duties;
-  return <div className={`grid w-68 grid-cols-1 gap-2 rounded-lg border bg-card px-3.5 py-3 shadow-xs ${data.active ? 'border-primary ring-2 ring-primary/15' : 'border-input'}`}>
+  return <div className={`relative grid w-68 grid-cols-1 gap-2 rounded-lg border bg-card px-3.5 py-3 shadow-xs ${data.active ? 'border-primary ring-2 ring-primary/15' : 'border-input'}`}>
     <div className="flex items-center gap-2">
       <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-semibold text-primary">{initials(data.name)}</span>
       <div className="min-w-0 flex-1">
@@ -33,6 +39,18 @@ function Member({ data }: NodeProps<MemberNode>) {
     </div>
     <p className="m-0 line-clamp-2 min-h-10 text-[13px] leading-5 wrap-anywhere text-muted-foreground" title={duties || data.member.session_id}>{duties || data.member.session_id}</p>
     <div className="border-t pt-2 text-xs text-muted-foreground">{tx('sidebar:fleet.sendsTo')} {data.outgoing} · {tx('sidebar:fleet.receivesFrom')} {data.incoming}</div>
+    <button type="button" className="absolute inset-0 cursor-grab rounded-lg border-0 bg-transparent active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label={data.name} aria-haspopup="dialog"
+      onClick={event => {
+        window.clearTimeout(click.current);
+        if (event.detail === 0) { data.inspect(data.member); return; }
+        const card = event.currentTarget;
+        // Delay the drawer so its backdrop cannot intercept the second click.
+        click.current = window.setTimeout(() => {
+          if (card.isConnected && !card.closest('[hidden]')) data.inspect(data.member);
+        }, 300);
+      }}
+      onDoubleClick={() => { window.clearTimeout(click.current); data.openSession(data.member); }}/>
     {ports.map(port => {
       const [side, type] = port.split(':') as [Position, 'source' | 'target'];
       const vertical = side === Position.Top || side === Position.Bottom;
@@ -59,15 +77,15 @@ function Zoom() {
   </Panel>;
 }
 
-export function FleetGraph({ fleet, selected, name, pick, client, cards }: {
-  client: AppServerClient; cards: FleetCards; fleet: Fleet; selected?: string; name: (id: string) => string; pick: (id: string) => void;
+export function FleetGraph({ fleet, selected, name, inspect, openSession, client, cards }: Actions & {
+  client: AppServerClient; cards: FleetCards; fleet: Fleet; selected?: string; name: (id: string) => string;
 }) {
   const tx = useTranslation();
   const { members, edges } = fleet;
   const [positions, move] = useState<Record<string, { x: number; y: number }>>({});
   const nodes: MemberNode[] = members.map(member => ({
     id: member.membership_id, type: 'member', position: { x: 0, y: 0 }, ariaLabel: name(member.membership_id),
-    data: { client, member, card: cards.cards?.get(member.membership_id), name: name(member.membership_id), active: selected === member.membership_id, incoming: 0, outgoing: 0, ports: new Set<string>() },
+    data: { client, member, inspect, openSession, card: cards.cards?.get(member.membership_id), name: name(member.membership_id), active: selected === member.membership_id, incoming: 0, outgoing: 0, ports: new Set<string>() },
   }));
   const byId = new Map(nodes.map(node => [node.id, node]));
   for (const { source, target } of edges) {
@@ -101,7 +119,7 @@ export function FleetGraph({ fleet, selected, name, pick, client, cards }: {
       style: { stroke: color, strokeWidth: 1.75 }, markerEnd: { type: MarkerType.ArrowClosed, color } };
   });
   return <div role="region" aria-label={tx('sidebar:fleet.graph', { members: members.length, edges: edges.length })}
-    className="h-[max(24rem,calc(100dvh-14rem))] min-w-0 overflow-hidden rounded-xl border bg-background">
+    className="min-h-0 flex-1 overflow-hidden bg-background">
     <ReactFlow nodes={nodes} edges={links} nodeTypes={nodeTypes} fitView fitViewOptions={fit} minZoom={0.1}
       nodesConnectable={false} edgesFocusable={false} deleteKeyCode={null} multiSelectionKeyCode={null}
       onNodesChange={changes => {
@@ -112,7 +130,7 @@ export function FleetGraph({ fleet, selected, name, pick, client, cards }: {
           return next;
         });
       }}
-      onNodeClick={(_, node) => pick(node.id)} onNodeDragStart={(_, node) => pick(node.id)} attributionPosition="bottom-left">
+      zoomOnDoubleClick={false} nodesFocusable={false} attributionPosition="bottom-left">
       <Background variant={BackgroundVariant.Dots} gap={18} size={1} className="[--xy-background-pattern-dots-color-default:var(--input)]"/>
       <Zoom/>
     </ReactFlow>
