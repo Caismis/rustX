@@ -35,7 +35,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 24;
+pub const PROTOCOL_VERSION: u16 = 25;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -1640,6 +1640,8 @@ pub enum ClientReply {
     },
     /// The Client's canonical directory path and identity.
     DirectoryResolved(machine::ResolvedDirectory),
+    /// Reviewed or created managed Workspace.
+    Workspace(machine::WorkspaceResult),
     /// The reported OS or request error for a directory RPC.
     DirectoryError(machine::DirectoryError),
     /// The reply to a `Ping`.

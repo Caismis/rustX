@@ -7,9 +7,15 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v23
+## Machine admission in v25
 
-Revision 23 adds the Office preview capability to the Client Hello. Upgrade both sides together.
+Revision 25 adds managed Workspace operations to the machine lane. Upgrade both sides together.
+
+The Client limits template traversal to 4,096 entries and 48 directory
+components. The snapshot allows 96 KiB of file paths and 32 MiB of content,
+including at most 128 KiB of `rustx.toml`. Publication and deletion require
+the expected directory identity and the `user.rustx.workspace` extended
+attribute on the destination.
 
 The paired Client authenticates as an execution environment. Its data Hello
 reports the Client instance, environment, generation, capabilities, startup
@@ -48,12 +54,26 @@ number of hidden matches, and a flag indicating whether the count or byte limit
 shortened the result. Filtering runs across the full scan. Directory paths and
 entry names use the protocol's UTF-8 JSON strings. Existing Session enrollment
 opens its initial context during App Server admission. The Product Host management socket uses
-`rustx.product-host.workspace-picker.v2`. The Server persists workspace
+`rustx.product-host.workspace-picker.v3`. The Server persists workspace
 registrations by environment and resolves settings and catalog requests on a
 shared Client context, including before Session creation. `rustx.toml`,
 `AGENTS.md`, and `.agents` remain Client files. Workspace instruction
 capture resolves contained links on the Client and watches their dependencies.
 Machine enrollment, workspace registration, and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
+
+Execution protocol revision 25 adds `MachineRequest::Workspace` on the
+authenticated machine lane. `Inspect` returns the authored relative paths,
+a SHA-256 digest covering paths, executable bits and bytes, and the Workspace
+configuration for private native validation. The Product Host receives only
+the paths and digest. `Stage` writes reviewed files under an owner-only
+`workspaces` directory in the Client's User root. It checks the original
+directory identity, the review digest and the staged files. Blank creation
+uses an empty digest and no source. `Publish` verifies the staged device and
+inode and atomically renames the directory to its reserved UUIDv7 name
+without replacement. A retry verifies the same published identity and digest.
+`Delete` moves the selected directory to a private name and verifies its
+identity again before recursive removal. A retry can finish that removal.
+Session use and registration checks belong to the Server.
 
 The Session upload carrier still uses 64 KiB chunks. The Server claims the
 correlated allocation before asking the owning Client context to materialize

@@ -2,7 +2,8 @@ import { useToastNotice } from '../locale/use-toast-notice';
 import type { Translate } from '../locale/translation';
 import { useTranslation } from '../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-workspace browser/rows/picker; see PROVENANCE.md. */
-import { useEffect, useMemo, useState, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { WorkspaceActions } from './WorkspaceManager';
+import { useContext, useEffect, useMemo, useState, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import type { AppServerClient } from '../client/app-server';
 import type { ClientView, SessionSummary } from '../client/contracts';
 import { clientSelectorStore, useClientSelector, sameValue, type ShellView } from '../client/selectors';
@@ -52,8 +53,8 @@ function selectRunningSessions(state: ClientView) {
   return state.sessions.filter(row => sidebarThreadStatus(state.views[row.id], row)?.status.type === 'active').map(row => row.id);
 }
 
-export function WorkspaceNavigation({ pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
-  pins: SessionPins; associations: WorkspaceAssociations; transition?: { sessionId: string; action: SessionTransition };
+export function WorkspaceNavigation({ dismissSidebar, pins, associations, host, client, state, transition, endpoint, workspace, selected, draft, selectWorkspace, openSession, openViews, closeView, closeAllViews, createSession, forkSession, deleteSession, metadataChanged, workspaceSettings }: {
+  dismissSidebar?:()=>void; pins: SessionPins; associations: WorkspaceAssociations; transition?: { sessionId: string; action: SessionTransition };
   workspaceSettings?: (id: string, label: string) => void;
   host: ProductHostWorkspaces; client: AppServerClient; state: ShellView; endpoint: string;
   metadataChanged: (removed?: string) => void;
@@ -63,6 +64,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
   openSession: (id: string) => void; createSession: (id: string) => void; forkSession: (id: string) => void; deleteSession: (id: string) => void;
 }) {
   const tx = useTranslation();
+  const manage = useContext(WorkspaceActions);
   const associationState = useSyncExternalStore(associations.subscribe, associations.getSnapshot);
   const catalog = associationState.catalog;
   const [query, setQuery] = useState(''), [offset, setOffset] = useState(0);
@@ -127,14 +129,17 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
 
   };
   const groupNodes: GroupNode[] = (bound ? catalog?.workspaces ?? [] : []).map(row => ({ key: row.id, workspaceId: row.id,
-    cwd: row.displayPath, createdAt: undefined, label: row.displayName, removing: row.removing, expanded: true,
+    templateEligible: row.templateEligible, cwd: row.displayPath, createdAt: undefined, label: row.displayName, removing: row.removing, expanded: true,
     containsCurrent: row.id === workspace,
     sessionCount: rows.filter(item => item.group === row.id).length, sessions: rows.filter(item => item.group === row.id).map(item => toNode(item.session)) }));
   return <>
     <WorkspaceBrowser draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} runningSessions={runningSessions} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
       unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => connected && search(text)} open={id => connected && openSession(id)} rename={(id, returnFocus) => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '', returnFocus)} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}
       workspaceSettings={workspaceSettings} selectWorkspace={selectWorkspace} create={id => connected && createSession(id)} renameWorkspace={(id, title) => edit('workspace', id, title)} removeWorkspace={(id, title) => edit('remove', id, title)}
-      addWorkspace={bound && catalog?.workspaceManagement ? () => edit('add', '', '') : undefined}
+      addWorkspace={manage ? () => manage({ page: 'add', select: createSession })
+        : bound && catalog?.workspaceManagement && !host.createManagedWorkspace && host.registerClientWorkspace && host.workspaceBrowseInfo && host.listClientDirectory
+          ? () => edit('add', '', '') : undefined}
+      manageWorkspace={manage ? (page,id) => { if (page === 'manage') dismissSidebar?.(); manage({page,id,select:createSession}); } : undefined}
       refresh={() => { associations.refresh(); search(query, offset); }} previous={connected && offset > 0 ? () => search(query, Math.max(0, offset - 32)) : undefined}
       next={connected && state.nextOffset != null ? () => search(query, state.nextOffset!) : undefined}
       notices={<>{bound && catalog?.launchFailures?.map(failure => <p key={failure.path} role="status">

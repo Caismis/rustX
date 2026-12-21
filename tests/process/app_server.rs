@@ -35,6 +35,7 @@ mod code_mode_permissions;
 mod driver;
 #[cfg(feature = "mcp-fixture")]
 mod installed_code_mode;
+mod managed_workspaces;
 #[path = "../support/workspace_http.rs"]
 mod workspace_http;
 
@@ -3545,7 +3546,7 @@ fn picker_upgrade(
     .unwrap();
     request.headers_mut().insert(
         "sec-websocket-protocol",
-        format!("rustx.product-host.workspace-picker.v2, rustx-product-host.{token}")
+        format!("rustx.product-host.workspace-picker.v3, rustx-product-host.{token}")
             .parse()
             .unwrap(),
     );

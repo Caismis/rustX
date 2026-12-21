@@ -55,6 +55,7 @@ test('Harness New Conversation, permission, model, native process and Models con
     const addWorkspace = page.getByRole('button', { name: 'Add Workspace', exact: true });
     if (!await addWorkspace.isVisible()) await page.getByRole('button', { name: 'Home', exact: true }).click();
     await addWorkspace.click();
+    await page.getByRole('tab', { name: 'Existing folder' }).click();
     const dialog = page.getByRole('dialog', { name: 'Add Workspace', exact: true });
     await expect(dialog.getByRole('list', { name: fixture.fixtureHome, exact: true })).toBeVisible();
     await shot('03-workspace-picker');

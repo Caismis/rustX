@@ -1166,3 +1166,159 @@ it('rapid cold/warm session switching keeps sidebar rows quiet while preserving 
   expect(rowB().textContent).toContain('Observation unavailable');
 });
 
+
+it('requires reviewed files and resolves a lost creation reply by ID without repeating the write', async () => {
+  const host = hostFixture();
+  const list = host.listWorkspaces;
+  host.listWorkspaces = async () => {
+    const catalog = await list();
+    return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
+  };
+  host.inspectTemplate = vi.fn(async () => ({ files: ['.agents/skills/demo/SKILL.md'], revision: 'reviewed' }));
+  host.createManagedWorkspace = vi.fn(async () => { throw new Error('lost'); });
+  host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'created' as const, id: 'wB' }));
+  await mount(host);
+  fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Add Workspace' }));
+  fireEvent.change(dialog.getByRole('textbox', { name: 'Workspace name' }), { target: { value: 'Demo' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Inspect template' }));
+  await dialog.findByText('.agents/skills/demo/SKILL.md');
+  const create = dialog.getByRole('button', { name: 'Create and start a conversation' });
+  expect(create.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.click(create);
+  const id = (await dialog.findByRole('textbox', { name: 'Creation ID' }) as HTMLInputElement).value;
+  expect(id).toBeTruthy();
+  expect(host.createManagedWorkspace).toHaveBeenCalledWith(expect.anything(), { displayName: 'Demo', operationId: id, sourceId: 'wA', revision: 'reviewed' });
+  fireEvent.click(dialog.getByRole('button', { name: 'Check creation status' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Choose Workspace' }).textContent).toContain('Workspace B'));
+  expect(host.lookupManagedWorkspace).toHaveBeenCalledWith(expect.anything(), id);
+  expect(host.createManagedWorkspace).toHaveBeenCalledTimes(1);
+});
+
+it('retains the sidebar in management and resumes only an observed pending creation with its original input', async () => {
+  const host = hostFixture();
+  const input = { operationId: 'previous-operation', displayName: 'Demo', sourceId: 'wA', revision: 'before-restart' };
+  sessionStorage.setItem(JSON.stringify(['workspace-creation', endpoint]) + ':' + input.operationId, JSON.stringify(input));
+  host.createManagedWorkspace = vi.fn(async () => 'wB');
+  host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'pending' as const }));
+  await mount(host);
+  fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Manage Workspaces' }));
+  await screen.findByRole('heading', { name: 'Manage Workspaces' });
+  expect(screen.getByRole('button', { name: 'Select Workspace Workspace A' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Check creation status' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Check creation status' }));
+  expect((dialog.getByRole('textbox', { name: 'Creation ID' }) as HTMLInputElement).value).toBe(input.operationId);
+  expect(dialog.queryByRole('button', { name: 'Resume creation of Demo' })).toBeNull();
+  fireEvent.click(dialog.getByRole('button', { name: 'Check creation status' }));
+  fireEvent.click(await dialog.findByRole('button', { name: 'Resume creation of Demo' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Choose Workspace' }).textContent).toContain('Workspace B'));
+  expect(host.createManagedWorkspace).toHaveBeenCalledWith(expect.anything(), input);
+  expect(host.createManagedWorkspace).toHaveBeenCalledTimes(1);
+});
+
+it('creates a blank Workspace without inspection and keeps existing folder registration separate', async () => {
+  const host = hostFixture();
+  host.createManagedWorkspace = vi.fn(async () => 'wB');
+  host.inspectTemplate = vi.fn(async () => ({ files: [], revision: 'rev' }));
+  await mount(host);
+  fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' }));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Existing folder' }));
+  await screen.findByRole('textbox', { name: 'Absolute path' });
+  fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add Workspace' }));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Blank Workspace' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), { target: { value: 'Clean' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create and start a conversation' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Choose Workspace' }).textContent).toContain('Workspace B'));
+  expect(host.createManagedWorkspace).toHaveBeenCalledWith(expect.anything(), { displayName: 'Clean', operationId: expect.any(String) });
+  expect(host.inspectTemplate).not.toHaveBeenCalled();
+  expect(host.registerClientWorkspace).not.toHaveBeenCalled();
+});
+
+it('only offers directory deletion for a managed Workspace and requires confirmation', async () => {
+  const host = hostFixture();
+  const list = host.listWorkspaces;
+  host.listWorkspaces = async () => {
+    const catalog = await list();
+    return { ...catalog, workspaces: catalog.workspaces.map(w => w.id === 'wB' ? { ...w, managed: { operationId: 'created' } } : w) };
+  };
+  host.createManagedWorkspace = vi.fn(async () => 'wB');
+  host.deleteManagedWorkspace = vi.fn(async () => {});
+  await mount(host);
+  fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Manage Workspaces' }));
+  const details = await screen.findAllByRole('button', { name: 'Workspace details' });
+  fireEvent.click(details[0]!);
+  const user = within(await screen.findByRole('dialog', { name: 'Workspace details' }));
+  expect(user.queryByRole('button', { name: 'Delete folder' })).toBeNull();
+  fireEvent.click(user.getByRole('button', { name: 'Close dialog' }));
+  fireEvent.click(details[1]!);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete folder' }));
+  expect(host.deleteManagedWorkspace).not.toHaveBeenCalled();
+  const confirm = within(await screen.findByRole('dialog', { name: 'Delete folder' }));
+  fireEvent.click(confirm.getByRole('button', { name: 'Delete folder' }));
+  await waitFor(() => expect(host.deleteManagedWorkspace).toHaveBeenCalledWith(expect.anything(), 'wB'));
+  expect(host.removeWorkspace).not.toHaveBeenCalled();
+});
+
+it('retains a lost template request when a later blank creation succeeds', async () => {
+  const host = hostFixture();
+  const list = host.listWorkspaces;
+  host.listWorkspaces = async () => {
+    const catalog = await list();
+    return { ...catalog, workspaces: catalog.workspaces.map(w => ({ ...w, templateEligible: w.id === 'wA' })) };
+  };
+  host.inspectTemplate = vi.fn(async () => ({ files: ['AGENTS.md'], revision: 'original' }));
+  host.createManagedWorkspace = vi.fn(async () => 'wB').mockRejectedValueOnce(new Error('lost'));
+  host.lookupManagedWorkspace = vi.fn(async () => ({ status: 'pending' as const }));
+  await mount(host);
+  const add = () => fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' }));
+  const create = (name: string) => {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), { target: { value: name } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and start a conversation' }));
+  };
+  add();
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect template' }));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  create('Pending');
+  const id = (await screen.findByRole('textbox', { name: 'Creation ID' }) as HTMLInputElement).value;
+  fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+  add();
+  fireEvent.click(await screen.findByRole('tab', { name: 'Blank Workspace' }));
+  create('Clean');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Choose Workspace' }).textContent).toContain('Workspace B'));
+  add();
+  fireEvent.click(await screen.findByRole('button', { name: 'Check creation status' }));
+  const operation = await screen.findByRole('textbox', { name: 'Creation ID' }) as HTMLInputElement;
+  expect(operation.value).toEqual(id);
+  fireEvent.click(screen.getByRole('button', { name: 'Check creation status' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume creation of Pending' }));
+  await waitFor(() => expect(host.createManagedWorkspace).toHaveBeenLastCalledWith(expect.anything(), {
+    operationId: id, sourceId: 'wA', revision: 'original', displayName: 'Pending',
+  }));
+});
+it('allows confirmed deletion of the only Workspace when selected in an unused draft', async () => {
+  const host = hostFixture();
+  const list = host.listWorkspaces;
+  host.listWorkspaces = async () => {
+    const catalog = await list();
+    return { ...catalog, workspaces: catalog.workspaces.slice(1).map(w => w.id === 'wB' ? { ...w, managed: { operationId: 'created' } } : w) };
+  };
+  host.createManagedWorkspace = vi.fn(async () => 'wB');
+  host.deleteManagedWorkspace = vi.fn(async () => {});
+  await mount(host);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Select Workspace Workspace B' })));
+  fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Manage Workspaces' }));
+  const details = await screen.findAllByRole('button', { name: 'Workspace details' });
+  fireEvent.click(details[0]!);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete folder' }));
+  expect(host.deleteManagedWorkspace).not.toHaveBeenCalled();
+  const confirm = within(await screen.findByRole('dialog', { name: 'Delete folder' }));
+  expect(confirm.getByRole('button', {name:'Delete folder'}).hasAttribute('disabled')).toBe(false);
+  fireEvent.click(confirm.getByRole('button', { name: 'Delete folder' }));
+  await waitFor(() => expect(host.deleteManagedWorkspace).toHaveBeenCalledWith(expect.anything(), 'wB'));
+  expect(host.removeWorkspace).not.toHaveBeenCalled();
+});

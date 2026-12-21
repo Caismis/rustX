@@ -425,6 +425,13 @@ pub struct SessionCatalog {
 }
 
 impl SessionCatalog {
+    pub(crate) fn uses_workspace(&self, id: uuid::Uuid, path: &std::path::Path) -> bool {
+        self.document
+            .sessions
+            .values()
+            .any(|session| session.workspace_id == Some(id) || session.state.cwd.starts_with(path))
+    }
+
     pub(crate) fn workspace_id(&self, session: &SessionId) -> Option<uuid::Uuid> {
         self.document
             .sessions
