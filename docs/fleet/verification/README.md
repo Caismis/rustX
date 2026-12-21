@@ -4,7 +4,7 @@
 
 ## Reproduce the protocol checks
 
-Use Python 3, Bash, Java and an absolute `TLC_JAR` path to `tla2tools.jar` (reviewed with TLC 1.7.4). Run from the repository root.
+Use Python 3, Bash, Java and an absolute `TLC_JAR` path to `tla2tools.jar` (reviewed with TLC 1.7.4 and 2026.12.11.005309). Run from the repository root.
 
 ```sh
 export TLC_JAR=/path/to/tla2tools.jar
@@ -12,7 +12,7 @@ bash docs/fleet/verification/check.sh
 python3 docs/fleet/verification/spawn.py
 ```
 
-The runner prints a fresh temporary directory containing configs, logs and counterexample traces. The negative cases are expected to fail inside TLC. The runner fails if the expected property is not reported. The Python search checks its own negative controls. Run without Python optimization so assertions are enabled.
+The runner prints a fresh temporary directory containing configs, logs and counterexample traces. The negative cases are expected to fail inside TLC. Positive cases require a successful exit and a clean TLC report. Negative cases require a nonzero exit and the expected violation. The unfair case specifies only `Progress` and accepts either `Temporal properties were violated.` or `Temporal property Progress was violated.` The Python search checks its own negative controls. Run without Python optimization so assertions are enabled.
 
 ## Delivery model
 
@@ -47,6 +47,14 @@ The two targets have nine combinations of absent, queued and adopted receipts. U
 
 Binding, edges and completion are one logical commit. Delete represents logical closure. The model checks safety under these assumptions. It does not prove recovery progress, approval validity, resource-copy safety, lock ordering or eventual physical cleanup.
 
+## Workspace instantiation checks
+
+WORKSPACE-01 must exercise the [allowlist](../README.md#workspace-instantiation) through the native filesystem owner.
+
+- Instantiate blank and derived Workspaces in the same Execution Environment. Reject a cross-environment copy before writing. Compare effective sources and capabilities, including User shadowing. Check excluded `.agents/tools/`, uninstalled plugins, missing dependencies and continued use after source removal.
+- Reject literal Provider and MCP credentials, unsafe references, escaping links and source replacement during staging. Check redacted errors and private cleanup. Verify destination Host authorization, hook execution and tool digests, Client credential grants and plugin policy independently.
+- Race matching create requests. Kill after reservation, staging, directory publication and registration, then retry the same `operation_id`. Require one destination and one registration. Reject payload changes and retries after deletion. Race cleanup with Session use and shared directories.
+
 ## Native evidence and remaining tests
 
 The initial review used commit `0a7cec2ea`. Selected Rust suites passed 49 durable, 37 runtime and request, 12 admission, 8 real process-death and 8 lifecycle cases. These are historical baseline results, not a Fleet end-to-end test. The existing [durable verification skill](../../../.agents/skills/verify-rustx-durable/SKILL.md) and [request verification skill](../../../.agents/skills/verify-request-input/SKILL.md) describe the original models. The observed TLC state counts were 133 for FinalSettlement, 6,516 for RequestInput and 121 for Summary. Each model has its own assumptions and scope.
@@ -60,6 +68,17 @@ The initial review used commit `0a7cec2ea`. Selected Rust suites passed 49 durab
 | Native creation and templates | Effective configuration, permission and workspace identity at creation | Force faults after each creation step, race Invite for capacity, exercise path escape and secret handling, verify no duplicate or silently elevated resource |
 | [Native Scheduler](../../scheduler.md) and independent controls | Fixed target, missed occurrence, permission and interruption contracts | Exercise Stop All partial failure, independent schedules after Stop, supervisor reassignment and lack of automatic membership on Fork |
 
+### Binding, delivery and authority checks
+
+FLEET-01 must demonstrate the following races against native owners. Repeat binding checks for Invite and Spawn in FLEET-03.
+
+- Race Join with a competing Fleet, branch publication, Switch before unload, archive, deletion after preview, explicit `thread/resume` of another node, initialization retry, storage-only access and replacement. Reject archived targets and mismatched writable residency. Verify stopped bindings after reopen, exact cold load, read-only history and independent Fork.
+- Pause the physical Inbox writer after authorization. Cancel the caller and race Stop, Leave, Retire or Delete. Reopen after closing intent and after native commit. Verify that closure waits or fences, that a failed lookup never counts as absence and that unrelated Sessions progress. Check the [lock order](../README.md#binding-and-commit-order) during shutdown.
+- Retry queued and immediately adopted input after the clock advances. Require the same native ID, sequence and timestamp with no second wake or Attempt. Reject changed payloads and untrusted keys. Exercise overlapping broadcasts across scan pages with a blocked target and independent User and member lanes.
+- Reject all new Board posts while stopped, including untargeted posts and mentions. Allow history reads and private Human input. Race publication with Stop. Every committed post belongs to exactly one Run. Restart must never replay it.
+- Compare live and recovered task selection after mixed Human and multiple delegated inputs. Verify first eligible delegation and Human precedence. Exercise steering, compaction, process loss and Fleet deletion. Reject forged Fleet tags, copied history and summary text. User Board messages cannot confer Human Schedule or Goal grants.
+- Freeze a request before Join, Leave or Restart. Retry with unchanged input and catalog. Refresh later requests at native boundaries and reject old grants at tool execution and commit. Fork may retain provenance but must inherit neither executable delegation nor Fleet tools bound to the source.
+
 ## Task and navigation acceptance checks
 
 These are implementation gates for the [shared task contract](../README.md#shared-work-records). The delivery and Spawn models above do not cover them.
@@ -67,7 +86,8 @@ These are implementation gates for the [shared task contract](../README.md#share
 - Use independent SQLite connections to race two claims, claim against assignment and claim against a user edit on the same revision. Exactly one write wins. Verify one increment, the winner's snapshot on authorized conflicts and no silent retry.
 - Exercise each operation as user, creator, assignee and unrelated member. Check stale user revisions, generic edits attempting reassignment, wrong-way or indirect edges, other Fleets, stopped Runs and rejoined Memberships.
 - Race assignment against edge removal and target departure. Only an edge present at commit permits assignment. Later edge removal retains it. Race completion against release, Leave and Retire. Verify that departure releases only unfinished assignments and stale writes cannot affect a subsequent claimant.
-- Retry after a lost commit reply. Verify no duplicate creation or second revision increment. Check terminal history, Stop and Restart, and the absence of implicit wakeups, Inbox writes or Session Todo changes on task edits.
+- Exercise user assignment and reassignment across disconnected members while stopped. Reject User as assignee. Verify user release, completion and cancellation. Replace progress without changing status and retain the latest report across reassignment, departure and terminal transitions.
+- Retry after a lost commit reply with the original, now stale revision. Require the original outcome before revision checks, reject conflicting operation reuse and deny disclosure after access loss. Verify no duplicate creation or second revision increment. Check terminal history, Stop and Restart, and the absence of implicit wakeups, Inbox writes or Session Todo changes on task edits.
 - Open a Member card, use the full native Session in the main area and return to the Fleet. Exercise simultaneous members and confirm each draft, approval, steering action and interrupt remains bound to its intended target.
 
-Before implementation sign-off, map every modeled commit and guard to real code, inject faults at those boundaries, and replay failing traces against the implementation. Keep unknown outcomes visible. A green bounded search cannot replace those tests.
+Each PR must verify its exposed operations. Complete the full set for the owning Issue before closing it. Before implementation sign-off, map every modeled commit and guard to real code, inject faults at those boundaries, and replay failing traces against the implementation. Keep unknown outcomes visible. A green bounded search cannot replace those tests.

@@ -11,10 +11,11 @@ for scenario in none live unfair post key fence run member partial; do
   fault=$scenario
   spec=Spec
   property=''
-  expected='Invariant Safety is violated'
+  expected='^Error: Invariant Safety is violated[.]?$'
+  expect_success=0
   case "$scenario" in
-    none|live) fault=none; expected='No error has been found' ;;
-    unfair) fault=none; expected='Temporal properties were violated' ;;
+    none|live) fault=none; expected='No error has been found'; expect_success=1 ;;
+    unfair) fault=none; expected='^Error: Temporal (properties were|property Progress was) violated[.]?$' ;;
   esac
   if [ "$scenario" = live ]; then spec=LiveSpec; fi
   if [ "$scenario" = live ] || [ "$scenario" = unfair ]; then property='PROPERTY Progress'; fi
@@ -23,10 +24,12 @@ for scenario in none live unfair post key fence run member partial; do
   rc=0
   java -Xmx768m -jar "$jar" -workers 1 -metadir "states-$scenario" \
     -config "$scenario.cfg" FleetDelivery.tla > "$scenario.log" 2>&1 || rc=$?
-  if ! grep -Fq "$expected" "$scenario.log" || { [ "$fault" = none ] && [ "$scenario" != unfair ] && [ "$rc" != 0 ]; }; then
+  if (( (rc == 0) != expect_success )) || ! grep -Eq "$expected" "$scenario.log"; then
+    printf '%s: unexpected TLC result (exit %s)\n' "$scenario" "$rc" >&2
     tail -n 30 "$scenario.log"
     exit 1
   fi
-  printf '%s: %s\n' "$scenario" "$expected"
+  printf '%s: ' "$scenario"
+  grep -Em1 "$expected" "$scenario.log"
   grep -E '^[0-9]+ states generated|^State [0-9]+:' "$scenario.log"
 done

@@ -1,6 +1,6 @@
 # Fleet architecture
 
-**Status · Draft for implementation review.** This document records the agreed first release, its rationale and outstanding engineering decisions. It describes proposed behavior. [Native architecture](../architecture.md) and [runtime invariants](../invariants.md) remain authoritative for existing behavior. No Fleet protocol version, database layout or tool schema is assigned here.
+**Status · Draft for implementation review.** This document records the agreed first release, its rationale and outstanding engineering decisions. It describes proposed behavior. [Native architecture](../architecture.md) and [runtime invariants](../invariants.md) remain authoritative for existing behavior. No Fleet protocol version, detailed table schema or tool schema is assigned here.
 
 **Reading guide.** “Must” describes a release requirement. “Candidate” identifies an implementation to evaluate. “Open” identifies a decision or proof still needed. “Deferred” records a deliberate scope boundary.
 
@@ -59,6 +59,8 @@ flowchart TB
 
 Native owners expose narrow operations for binding exclusion, trusted inbound admission, permission evidence and resource creation. They need no knowledge of Board layout, team strategy or task progress. An App Server check alone cannot protect a native operation also reachable through other entry points.
 
+One Fleet SQLite database under each ProductRoot owns all Fleets in that root. It stores Runs, Memberships, edges, the Board, tasks, reservations and command outcomes. A unique index on `SessionId` across effective Memberships includes stopped Fleets and excludes departed members. Native catalog publication and Conversation SQLite commits remain separate.
+
 ## Identity and lifecycle
 
 ```mermaid
@@ -106,7 +108,21 @@ Running says nothing about progress. All Sessions may be unloaded, idle, busy wi
 
 Stop All follows native interruption semantics for children and background jobs. It does not erase user queues, disable schedules, delete Goals or promise permanent inactivity. A stop request and a confirmed interruption are distinct facts.
 
-A successful close must exclude any subsequent acceptance under that old authority. A candidate sequence closes new admission, drains or fences outstanding commit rights, reconciles uncertain writes, then durably commits closure before acknowledging it. An interrupted close recovers from committed facts. A durable deletion decision must fence new work and permit recovery to finish physical cleanup. Preserve operation ownership until late writes are ruled out. See [native deletion ownership](../session-deletion-ownership.md).
+### Binding and commit order
+
+**Join.** Serialize by Session in the native lifecycle owner. Under that protection verify the requested Conversation is the current, unarchived node, the Session is live, and no other node is resident or claiming residency. Wait for a conflicting transition to settle and revalidate, or reject. Retain protection through the Fleet commit. Apply the same checks to Invite and Spawn. Restore binding exclusion before reopening native writes after a crash.
+
+**Native operations.** Protect [branch publication and selection](../../src/local_runtime/session_controller/lineage.rs), [deletion](../../src/local_runtime/session/deletion.rs) and [archive_thread](../../src/local_runtime/session_runtime_manager/sessions.rs) against Join. Reject archiving the bound node. Acquire exclusion before Switch unloads the old incarnation and keep it through selection. Recheck at branch publication and deletion commit even after successful preparation or preview. A committed deletion bars Join throughout cleanup.
+
+Every writable [load](../../src/local_runtime/session_runtime_manager/lifecycle.rs), including [thread/resume](../../src/app_server/connection.rs) by Conversation ID, initialization retry and replacement, must check the exact binding at residency claim. An earlier catalog lookup is insufficient. Permit unload and subsequent load of the same Conversation. Coordinate with native storage-only access and retirement. Preserve read-only access to other nodes and independent Fork. Enforce these rules below client routing.
+
+**Closing collaboration.** Serialize each delivery lane through acceptance. Before admission the dispatcher obtains a commit right for the exact Fleet, Run and recipient Membership, pinned to its Session and Conversation. An owner independent of the requesting client retains that right until the native write outcome is known or further writes are provably impossible.
+
+1. Stop closes admission for the Run. Leave and Retire close the departing target and its live grants. Delete closes the entire Fleet. Record the closing intent durably so recovery continues the operation before admitting conflicting work.
+2. Drain or fence outstanding writers. Reconcile uncertain results against the original Inbox after fencing. Cancellation, timeout and a failed lookup cannot establish absence. Keep unresolved closure visible and pending.
+3. Commit closure, affected binding and task changes, and the command outcome together in Fleet SQLite before acknowledging success. Earlier accepted inputs survive. No late acceptance is possible. For Fleet deletion, resume physical cleanup from the durable deletion decision. Follow the [native deletion precedent](../session-deletion-ownership.md) while leaving Session files untouched.
+
+**Lock order.** Acquire necessary Session protections in stable Session ID order before Fleet writes. Never acquire Session protection from a Fleet transaction. Keep registry mutex sections short and synchronous, with no database work, I/O or waits. Release Fleet transactions before waiting for Conversation SQLite, cold load, shutdown or writer settlement. Keep the logical commit right through native admission without holding those locks.
 
 **Command identity.** Give every retryable mutation a stable caller-scoped operation identity and compare its semantic payload on reuse. This includes lifecycle changes, membership and edge edits, task changes, publication and resource creation. A retry reconciles the original outcome without a second effect. Conflicting reuse fails. Revision checks protect against a different operation based on stale state. Neither an operation ID nor a historical receipt grants fresh authority. After deletion, reject stale work without recreating its owner.
 
@@ -137,7 +153,7 @@ Here E can read B's post. B cannot wake E or delegate directly to E. The Board o
 | Stop | Allowed | Privileged |
 | Stop All or Delete | User only | Forbidden |
 | Discover team, inspect cards, read Board and tasks | Allowed | Current member during an active Run |
-| Publish a message | Allowed | Ordinary, subject to outgoing edges and current authority |
+| Publish a message | Running only, as User | Ordinary, subject to outgoing edges and current authority |
 | Shared task operations and own supplemental description | Allowed | Ordinary, subject to [task permissions](#shared-work-records), no implicit delegation |
 | Spawn | Allowed | Creation matrix below |
 | Invite an existing Session, Leave, Retire, change another member's duties, edit topology or member limit | Allowed | Privileged |
@@ -195,12 +211,20 @@ sequenceDiagram
 
 Workspace management owns registration, discovery, instantiation, retention and deletion. Users can instantiate an environment without a Fleet. Track `WorkspaceId`, path, `kind` (`user` or `managed`) and template eligibility independently. The initiating user Workspace and user-registered Workspaces are candidates by default. Managed instances require explicit user publication before becoming candidates, including when initiating another Spawn. Keep managed paths independent of Fleet and member identities. Record source Workspace identity when available as historical provenance. An instance has no live dependency on later edits to its source.
 
-| Copy as native environment definitions | Exclude or revalidate |
-| --- | --- |
-| Workspace configuration, `AGENTS.md`, complete native Skills with bundled scripts and references, Agent definitions and Workflows | Exclude project source, inputs, outputs, Git state, conversation history, independent root-level scripts and datasets, User and Session overrides |
-| Hook definitions, plugin declarations and MCP configuration | No credentials or inherited trust grants. Recheck availability, policy, paths and authorization at the destination |
+The filesystem owner creates the instance within the same local or bound Execution Environment as its source. Reject cross-environment copies. A registered Client path need not exist on the Server. Preserve [native source precedence](../configuration.md) by copying only authored Workspace resources, never merged User or Session values.
 
-Do not promise a copy of installed software, external data or the host environment. Fixed native scope still needs protection against embedded secrets, escaping links and unsafe absolute references. Fail closed where safe instantiation cannot be established. Custom extra resources and dependency reconstruction are deferred. No independent template editor, format, version registry, synchronized updates, Git clone or worktree machinery in release one. Shared native directories allow concurrent edits. Coordinate writers explicitly. A fresh Git checkout can omit untracked configuration and silently change the effective permission mode.
+| Allowed source | Treatment |
+| --- | --- |
+| `rustx.toml` | Parse and validate native types before copying. Reject literal credentials. Removing a required Provider field or dropping a shadowing definition could change effective behavior |
+| Root `AGENTS.md` | Copy only the Workspace instruction file |
+| `.agents/skills/`, `.agents/agents/`, `.agents/workflows/` | Copy supported definitions and complete reviewed Skill bundles including scripts and references |
+| `.agents/mcp.toml`, `.agents/hooks/`, `.agents/plugins/` | Copy native declarations and definitions only. Resolve plugin packages and dependencies independently at the destination |
+
+Exclude all other paths, including `.agents/tools/`, project files, Git state, caches, writer metadata, history and grants. Reject unsafe links, special files, escaping or unsafe absolute references, embedded credentials and unreviewable dependencies with redacted diagnostics. Check the files actually staged and reject source substitution during copying. Template publishers must review free-form text and bundled scripts for secrets and project data. Field validation alone cannot establish their contents.
+
+Before use, rerun [native capture](../../src/local_runtime/configuration/capture.rs) at the destination. Diagnose missing dependencies and block launch on unsafe or unintended changes to the effective configuration. Check Product Host authorization, User hook grants for the destination and execution digest, MCP transport and tool contracts, Client credential permissions and plugin policy independently. There is no blanket Workspace trust grant. Never resolve secrets into the copy.
+
+Reserve a caller-scoped creation `operation_id` and one destination before staging a blank or derived instance. The native Workspace owner records the destination and registration result durably. Recover by key before allocating again, including after publication or registration with a lost reply. Reject mismatched requests. Clean up only proven private incomplete staging. Later source edits or removal cannot change a committed instance.
 
 ## Discovery, coordination and context
 
@@ -231,7 +255,7 @@ Candidate Root tool vocabulary follows the operations below. Keep App Server com
 
 ### Shared work records
 
-A Fleet Task records a piece of work, its current assignee if any, and reported progress. Persist `FleetId`, `TaskId`, title, description, creator (`User` or originating `MembershipId`), optional assignee `MembershipId`, status, revision and timestamps. Tasks persist across Runs. Use exact Membership identities for all member checks. Rejoining the same Session cannot recover rights from an earlier Membership.
+A Fleet Task records a piece of work, its current assignee if any, and reported progress. Persist `FleetId`, `TaskId`, title, description, creator (`User` or originating `MembershipId`), `assignee: Option<MembershipId>`, `progress: Option<String>`, status, revision and timestamps. Tasks persist across Runs. Use exact Membership identities for all member checks. Rejoining the same Session cannot recover rights from an earlier Membership.
 
 ```mermaid
 stateDiagram-v2
@@ -249,19 +273,21 @@ stateDiagram-v2
 
 `Pending` means unassigned. `InProgress` records a current assignment even if the Session is idle. `Completed` and `Cancelled` are terminal. Preserve their historical attribution and create a new task for follow-up work. Release keeps the work available. Cancellation ends it.
 
-**Task permissions.** Users can perform every valid operation, including taking over or reassigning open work, without a topology check. Members require a current grant in the active Run. The table applies to open tasks unless stated otherwise.
+**Task permissions.** Only members can be assignees. Users can assign or reassign open work to any current member of the same Fleet without an edge, release assigned work, and complete or cancel any open task, including while stopped. Users can edit open work. Members require a current grant in the active Run. The table applies to open tasks unless stated otherwise.
+
+`progress` starts empty and holds the latest bounded text report. The current assignee may report progress on assigned work. A report replaces the previous value and advances revision and timestamp without changing status. Retain it through reassignment, release and terminal transitions. It confers no ownership.
 
 | Operation | Member rule |
 | --- | --- |
 | Read or create | Read all tasks, including terminal records. Create unassigned work |
 | Claim for self | Only an unassigned `Pending` task |
 | Assign to another member | Only an unassigned `Pending` task and a current target in this Fleet with a direct outgoing edge from caller to target |
-| Take over or reassign assigned work | User only, even if the caller created the task |
+| Reassign assigned work | User only, even if the caller created the task |
 | Edit title or description | Only the creator while unassigned. Once assigned, only the user may change these fields |
 | Report progress, release or complete | Only the current assignee |
 | Cancel | Only the creator while unassigned, or the current assignee |
 
-**Atomic changes.** Create uses a stable operation identity. Every subsequent caller mutation, including user changes, claim, assignment, release, completion and cancellation, must supply `expected_revision`. Check scope, current authority, operation-specific permissions, state and revision in the same SQLite write transaction. Use a conditional update for claim and assignment matching Fleet, task, revision, `Pending` and a null assignee. Commit the assignee, status, timestamp and revision increment together. A generic edit cannot bypass a transition guard.
+**Atomic changes.** In the same Fleet write transaction, verify current access to the result and look up the caller-scoped `operation_id` before checking `expected_revision`. Return the original outcome on an identical retry, reject changed payloads and disclose nothing to a caller who lost access. Create uses a stable operation identity. Every subsequent caller mutation, including user changes, claim, assignment, release, completion and cancellation, must supply `expected_revision`. Check scope, current authority, operation-specific permissions, state and revision in the same SQLite write transaction. Use a conditional update for claim and assignment matching Fleet, task, revision, `Pending` and a null assignee. Commit the task changes, timestamp, revision increment and operation outcome together. A generic edit cannot bypass a transition guard.
 
 Exactly one contender can change a given revision. Reject stale writes without overwriting the winner. Return the latest authoritative task snapshot to a caller still entitled to read it. A denied or missing target must not disclose inaccessible data. The caller reviews the result before issuing a new change. Reconcile an uncertain retry by operation identity before considering a fresh mutation.
 
@@ -278,7 +304,7 @@ Task edits never grant execution authority, wake members or synchronize Session 
 | Deliberately shared context | Public Board, messages, tasks and structured file references |
 | Recognized milestones or deliverables | No Fleet-level artifact system. Native Session delivery cards continue to serve users |
 
-These uses overlap. They do not require four stores. A message may carry `files` containing an absolute `path` and optional `description`. Resolve relative paths against the sender's Workspace at publication. Never infer them from the receiver's working directory. Persist the reference with the message and read the file only on demand through native tools. No copy, hash, snapshot, retention grant, virtual namespace or implied permission accompanies it. The receiver may see newer contents, a missing file or an inaccessible path. A shared App Server usually permits common host paths but cannot guarantee reachability. Use separately named iterations or explicitly copy a needed input. Native working directories provide no general confidentiality boundary.
+These uses overlap. They do not require four stores. A message may carry `files` containing an absolute `path` and optional `description`. Resolve member-relative paths against the sender's Workspace at publication. User posts require absolute paths because User has no implicit Workspace. Never infer them from the receiver's working directory. Persist the reference with the message and read the file only on demand through native tools. No copy, hash, snapshot, retention grant, virtual namespace or implied permission accompanies it. The receiver may see newer contents, a missing file or an inaccessible path. A shared App Server usually permits common host paths but cannot guarantee reachability. Use separately named iterations or explicitly copy a needed input. Native working directories provide no general confidentiality boundary.
 
 Prefer native `UserContentBlock` representations at the receiving boundary. Carry structured datasets such as JSON as file references where appropriate. Keep the structured reference on the Board even if the model receives a readable path. No separate Fleet Part hierarchy, audio or video transport, automatic attachment import, or artifact submission is required. A future Fleet artifact would represent an explicit team milestone or deliverable with separate submission authority. Existing Session delivery cards do not imply such recognition.
 
@@ -298,9 +324,15 @@ flowchart LR
 
 Ordinary Fleet input retains `UserSource::Fleet` and native `InboundKind::Message`. A direct human turn remains Human, including from a Fleet view while stopped. Do not mirror ordinary private turns to the Board. Store enough information in the receiving Session to read the message after Fleet deletion, including original team and sender names and IDs, Run, message identity, body and file references. Historical provenance survives name changes.
 
-Only trusted, validated delegation can become native task evidence. A public Board read, file contents, an Agent's self-description, a task edit or copied historical text cannot manufacture a grant. [PermissionTaskEvidence](../../src/runtime/permission/task.rs) currently excludes Fleet. Extending the trusted path and proving its provenance across adoption, compaction and Fork are required. A scheduled claim retains its own native authority.
+| Fact | Source and lifetime |
+| --- | --- |
+| Historical provenance | Preserve the sender and original identities with the native message. Fork may display this history |
+| Verified task evidence | Trusted Inbox admission atomically binds Fleet, Run, sender principal, Board message, recipient Membership, Session, Conversation and native message ID. Only canonical adoption in that original Conversation can establish task evidence. Accepted work can continue after Stop, departure or Fleet deletion |
+| Live collaboration authority | Bind the original Attempt grant to the exact Fleet, Run and Membership. Revalidate at tool execution and commit. Join, Restart or rejoin cannot grant an old Attempt new authority |
 
-Use native steering and safe adoption boundaries. Never splice arrivals into an already frozen request. Keep changing roster, Board, tasks and topology out of the stable System Prompt. Discover them on demand. Membership transitions may legitimately change tool definitions at native capability refresh boundaries. A visible tool still checks the original grant against current authority at execution. No retroactive grant to an old Attempt on Restart. Preserve [frozen input relations](../../crates/rustx-durable/src/sqlite/request/document.rs) and [native compaction](../asynchronous-compaction.md). Provider cache hits are not guaranteed.
+A `UserSource::Fleet` tag, correlation string, Board read, summary, task edit or copied text alone proves no delegation. Verify the native association in [permission evidence](../../src/runtime/permission/task.rs), [live request preparation](../../src/agent/execution/request.rs) and [recovery](../../crates/rustx-durable/src/recovery_frontier.rs). Use the same adoption order everywhere. The latest ordinary Human input wins. Otherwise retain the existing task or select the first verified delegation. Preserve independent scheduled claims. Fleet input, including a User Board post, never establishes Human-only Schedule or Goal authority.
+
+Recover evidence from original canonical facts across steering, compaction and process restart. Fork inherits neither executable delegation nor Fleet grants. Keep roster, Board and tasks out of the stable System Prompt. Apply tool changes at native capability refresh boundaries. Preserve [frozen requests and retries](../../crates/rustx-durable/src/sqlite/request/document.rs), including their input and catalog. A later request may have a changed catalog. A visible stale tool must still reject expired grants.
 
 ## Publication, delivery and recovery
 
@@ -310,11 +342,11 @@ Handoff and ongoing work use asynchronous native input. A member can finish its 
 
 ### Visibility and ordering
 
-- Every current member can read the public Board during collaboration, including messages addressed to other members and earlier Runs. Users retain access while stopped. A mention routes active delivery. It does not restrict visibility.
+- Every current member can read the public Board during collaboration, including messages addressed to other members and earlier Runs. While stopped the Board is read-only for users. Reject all new posts, including untargeted posts and mentions. Direct Human turns remain available in member Sessions. A mention routes active delivery. It does not restrict visibility.
 - Joining starts at the current Board head. No history replay, generated summary or inherited backlog. Query history and tasks on demand. Provide a `brief` or an explicit handoff message where needed.
-- At publication validate sender membership, Run and directed edges. Atomically persist the stable operation identity, message identity, immutable payload, publication order and exact recipient bindings. Expand `@all` once over eligible recipients. Joining later never changes that set. A sender leaving or an edge disappearing after publication does not retract a valid post.
+- Every post requires the active Run. The sender principal is either `User` or a specific `MembershipId`. User may target any current member. For members validate sender membership and directed edges. Atomically persist the stable operation identity, message identity, immutable payload, publication order and exact recipient bindings. Expand `@all` once over eligible recipients. Joining later never changes that set. A sender leaving or an edge disappearing after publication does not retract a valid post.
 - Until acceptance, the original Run and **target** Membership must remain valid. Stop, target departure and deletion prevent further acceptance under those identities. Rejoining or restarting creates fresh identities. Already accepted messages continue under native ownership.
-- Within `(RunId, sender MembershipId, recipient MembershipId)`, preserve Board publication order at native acceptance, including overlapping broadcasts. No global delivery order across senders or targets. This ordering does not serialize model execution, responses or side effects.
+- Within `(RunId, sender principal, recipient MembershipId)`, preserve Board publication order at native acceptance, including overlapping broadcasts. User has a separate lane even when posting from a member view. No global delivery order across senders or targets. This ordering does not serialize model execution, responses or side effects.
 
 ```mermaid
 sequenceDiagram
@@ -334,7 +366,7 @@ sequenceDiagram
     Note over F,C: No need to wait for C to finish work
 ```
 
-Candidate FIFO implementation. For each target, examine earlier unsettled posts from the same sender in publication order. Resolve each earlier **target** receipt or permanent cancellation before allowing a later acceptance. Serialize competing scans of that lane through commit. Never use a whole broadcast's `settled` bit as proof that a specific recipient is still pending. An unavailable B can delay later A-to-B traffic without blocking A-to-C. Prove this with multiple messages before shipping.
+Candidate FIFO implementation. Index unsettled Board posts by Fleet and publication sequence. Scan bounded pages in order, tracking blocked sender and recipient pairs across pages. Resume fairly so a permanently unavailable target cannot starve later independent lanes. Resolve each earlier **target** receipt or permanent cancellation before allowing a later acceptance. Serialize competing scans of that lane through commit. Never use a whole broadcast's `settled` bit as proof that a specific recipient is still pending. An unavailable B can delay later A-to-B traffic without blocking A-to-C. Prove this with multiple messages before shipping.
 
 ### Commit and retry contract
 
@@ -378,7 +410,7 @@ The flow describes a live target store. Where a target has permanently departed 
 | Restart or rejoin before recovery | A new identity cannot validate an old target |
 | Delete committed, physical cleanup interrupted | Resume cleanup, preserve native history and reject stale work |
 
-The [native admission implementation](../../src/runtime/conversation_runtime/admission.rs) currently passes `None` for ordinary sourced correlation and stamps attempts with the local clock. [SQLite Inbox](../../crates/rustx-durable/src/sqlite/inbox.rs) compares source, kind, content and timestamp on correlated retries. Appending a key alone would allow conflicts on a new timestamp. Provide trusted lookup and admission with stable retry semantics while retaining native timestamp ownership. The [unique index](../../crates/rustx-durable/src/records/sql.rs) scopes correlation by Conversation and channel. [Pending mutations](../../crates/rustx-durable/src/inbox.rs) restrict user edits and removals to eligible Human input. Preserve these boundaries.
+The [native admission implementation](../../src/runtime/conversation_runtime/admission.rs) currently passes `None` for ordinary sourced correlation and stamps attempts with the local clock. [SQLite Inbox](../../crates/rustx-durable/src/sqlite/inbox.rs) compares source, kind, content and timestamp on correlated retries. Appending a key alone would allow conflicts on a new timestamp. Keep Board publication time separate from the first native acceptance timestamp. For trusted Fleet retries verify the immutable sender, target, intent and content, reuse the stored timestamp and return the original queued or adopted receipt without waking or starting an Attempt. Preserve other producers’ checks. Extend `lookup_inbound` beyond ID and sequence to validate the original association and distinguish conflicts, absence and unavailable storage. The [unique index](../../crates/rustx-durable/src/records/sql.rs) scopes correlation by Conversation and channel. [Pending mutations](../../crates/rustx-durable/src/inbox.rs) restrict user edits and removals to eligible Human input. Preserve these boundaries.
 
 ## Supervision and resource management
 
@@ -452,20 +484,20 @@ Preserve stable identities and explicit relationships. Two Sessions sharing X sh
 
 | Area | Required resolution before the affected capability ships |
 | --- | --- |
-| Native binding | Select a shared serialization boundary for join, branch selection, branch creation, deletion, unload and replacement. Prove race winners through every native entry point |
-| Durable commands | Choose stable caller identity for tools and typed clients, payload equality, conflict handling, lost-reply lookup, retry retention, lock order, shutdown and deletion recovery. Preserve decisions across cancellation |
+| Native binding | Map the binding and commit order to native guards and prove race winners through every writable entry point |
+| Durable commands | Choose stable caller identity for tools and typed clients, payload equality, conflict handling, lost-reply lookup, retry retention, shutdown and deletion recovery. Preserve decisions across cancellation |
 | Dispatch | Verify per-direction FIFO with overlapping broadcasts, competing workers, failed lookups and crashes. Define scanning, batching, backpressure, diagnostics and repair of permanently unavailable targets |
 | Native integration | Implement trusted correlation and evidence, decide exact capability refresh and inactive-tool behavior, preserve steering, timestamps, cold recovery and historical evidence without reviving authority |
-| Public contract | Finalize typed operations, error and observation schemas, root-only tool names, user-authored Board provenance and ordering, name and role edits, card freshness, field lengths and pagination |
+| Public contract | Finalize typed operations, error and observation schemas, root-only tool names, name and role edits, card freshness, field lengths and pagination |
 | Creation | Specify Root profile selection and optional Fork context, initial brief admission, reservation recovery and native operation lookup. Verify that effective configuration changes cannot invalidate approval silently |
-| Environment safety | Enumerate native copy paths, secret handling, links, absolute paths, external dependency diagnostics, trust renewal, partial copy cleanup and source eligibility checks |
+| Environment safety | Implement the allowlist and verify reference checks, redaction, authorization renewal, dependency diagnostics and private staging cleanup |
 | Future work | Cross-server cooperation, private channels, stronger isolation, formal deliverables, optional additional template resources, transferable objectives, and the consistency and remapping contract for historical copies remain outside release one |
 
 ### Implementation phases
 
-The [implementation plan](implementation-plan.md) assigns each contract, open engineering question and acceptance gate to one of four Issue / PR pairs across three phases. Native readiness checks run inside the owning PR.
+The [implementation plan](implementation-plan.md) assigns each contract, open engineering question and acceptance gate to one of four product Issues across three phases. FLEET-01 and FLEET-03 may span independently verifiable PRs.
 
-| Phase | Issue / PR | Usable outcome |
+| Phase | Issue | Usable outcome |
 | --- | --- | --- |
 | 1. Professional environments | [WORKSPACE-01](implementation-plan.md#workspace-01) | Users independently create, reuse and manage native Workspaces |
 | 2. User-assembled teams | [FLEET-01](implementation-plan.md#fleet-01) | Existing Sessions exchange reliable messages under explicit collaboration authority |
