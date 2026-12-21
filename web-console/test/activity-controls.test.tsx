@@ -1,5 +1,5 @@
 import { JobItemHarness } from './job-item-harness';
-import { BackgroundJobs } from '../src/app/agent/BackgroundJobs';
+import { BackgroundJobs, JobsRunningIndicator } from '../src/app/agent/BackgroundJobs';
 import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
@@ -584,7 +584,7 @@ it('recovers job ordering from the deferred Trace head when opening the panel', 
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
 });
 
-it('freezes open job timers while observation is unavailable and recovers the terminal duration', async () => {
+it.each(['unavailable', 'disconnect', 'release'])('stops live jobs on %s and recovers the terminal duration', async loss => {
   const server = new Server(); servers.push(server);
   const job = { handle: '1000', job_id: 'build', tool_name: 'Build', state: 'running' as const };
   const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
@@ -594,19 +594,35 @@ it('freezes open job timers while observation is unavailable and recovers the te
   vi.useFakeTimers();
   try {
     vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
-    const ui = render(<BackgroundJobs client={server.client} sessionId="A"/>);
+    const ui = render(<><JobsRunningIndicator client={server.client} sessionId="A" panelShown={false}/><BackgroundJobs client={server.client} sessionId="A"/></>);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(ui.getByText('6s')).toBeTruthy();
+    expect(ui.container.querySelector('[data-jobs-running]')).toBeTruthy();
     const target = server.target('A'), registration_id = server.registrations.get(JSON.stringify(target))!;
-    server.held.add('session/checkpoint');
-    act(() => server.socket.deliver({ jsonrpc: '2.0', method: 'session/observationUnavailable', params: { target, registration_id, message: 'offline' } }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(ui.getByText('6s')).toBeTruthy();
+    if (loss === 'unavailable') {
+      server.held.add('session/checkpoint');
+      act(() => server.socket.deliver({ jsonrpc: '2.0', method: 'session/observationUnavailable', params: { target, registration_id, message: 'offline' } }));
+    } else if (loss === 'disconnect') act(() => server.socket.close());
+    else await act(async () => { await server.client.release('A'); });
+    expect(ui.container.querySelector('[data-jobs-running]')).toBeNull();
     expect(ui.getByText('Observation unavailable')).toBeTruthy();
     expect(ui.container.querySelector('[data-state="ongoing"]')).toBeNull();
-    const request = await server.waitFor('session/checkpoint', 2);
-    const finished = checkpoint({ ...source, jobs: [{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '8000' } }] }, '2');
-    await act(async () => server.socket.success(request, { type: 'checkpoint', checkpoint: finished }));
+    const frozen = ui.container.textContent;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(ui.container.textContent).toBe(frozen);
+    const finished = { ...source, jobs: [{ ...job, state: 'succeeded' as const, result: { status: { type: 'success' as const }, duration_ms: '8000' } }] };
+    if (loss === 'unavailable') {
+      expect(ui.getByText('6s')).toBeTruthy();
+      const request = await server.waitFor('session/checkpoint', 2);
+      await act(async () => server.socket.success(request, { type: 'checkpoint', checkpoint: checkpoint(finished, '2') }));
+    } else {
+      server.loaded.delete('A');
+      server.snapshots.set('A', finished);
+      await act(async () => {
+        if (loss === 'disconnect') await server.connect();
+        await server.client.attach('A');
+      });
+    }
     expect(ui.queryByText('Observation unavailable')).toBeNull();
     expect(ui.getByText('8s')).toBeTruthy();
   } finally { vi.useRealTimers(); }

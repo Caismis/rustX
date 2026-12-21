@@ -406,7 +406,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "1d78a1ea20bd0a19abd860e5c8af6a79710858010527fa9af032be094308bcd3"
+      "local_sha256": "0033b0f0aea0132511fed14908632bd44a7cebbc5cf01e78eef4b77034af59a4"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",

@@ -25,7 +25,7 @@ export function JobsRunningIndicator({ client, sessionId, panelShown }: {
   const tx = useTranslation();
   const running = useClientSelector(
     client,
-    state => state.views[sessionId]?.observationState === 'following'
+    state => client.isAttachmentControlCurrent(sessionId, state.views[sessionId]?.attachmentObservation)
       ? (state.views[sessionId]?.snapshot?.jobs ?? NO_JOBS).filter(jobActive).length : 0,
   );
   if (panelShown || running === 0) return null;
@@ -46,7 +46,7 @@ export function BackgroundJobs({ client, sessionId }: { client: AppServerClient;
   const generation = useClientSelector(client, state => state.generation);
   const needsHead = useClientSelector(client, state => {
     const view = state.views[sessionId];
-    return !!view?.snapshot?.jobs?.length && view.observationState === 'following' && !view.trace?.page.records.length
+    return !!view?.snapshot?.jobs?.length && client.isAttachmentControlCurrent(sessionId, view.attachmentObservation) && !view.trace?.page.records.length
       && !!view.checkpoint?.collections.some(row => row.domain === 'trace.records' && row.next_offset != null);
   });
   const subscribe = useCallback((listener: () => void) => {
@@ -85,7 +85,7 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
       setPending(false);
     }
   }
-  const following = useClientSelector(client, state => state.views[sessionId]?.observationState === 'following');
+  const following = useClientSelector(client, state => client.isAttachmentControlCurrent(sessionId, state.views[sessionId]?.attachmentObservation));
   if (!listing && !preview.length && !total) return null;
   const disabled = pending || !current();
   const page = listing?.page;
