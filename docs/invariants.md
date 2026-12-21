@@ -68,6 +68,21 @@ package's filesystem objects or when the Client's existing instruction digest
 matches. A changed instruction publishes a whole replacement package. Discarding
 a Client releases its staging area and leases and preserves the standing User root.
 
+## Managed Workspace creation (#729)
+
+A retry must recover the same directory even if the Client published it just
+before a disconnect. The Server reserves the caller's operation ID and
+destination before staging. It persists the staged directory identity before
+publication. A different request under that key fails. Removal retires the key
+so a delayed retry cannot recreate a Workspace.
+
+A reviewed revision covers resource paths, bytes, and executable flags.
+The Client verifies the registered source identity and staged content before
+publication. A template carries no grants. Ordinary Session admission checks
+the destination in its own execution environment. Unregistering a Workspace
+does not authorize deletion. Only an explicitly selected managed instance can
+be deleted, subject to native use and directory identity checks.
+
 ## Bound workspace configuration watching (Issue #673)
 
 - **Events invalidate caches only.** Bound workspace configuration watching follows the Codex Skills watcher contract. Native filesystem events invalidate cached configuration, and the existing configuration loader performs all authoritative reads.

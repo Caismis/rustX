@@ -3930,6 +3930,11 @@ impl StandaloneExecution {
                         path: resolved.path,
                         display_name: String::new(),
                         identity: resolved.identity,
+                        kind: crate::local_runtime::environment::workspaces::WorkspaceKind::User,
+                        template_eligible: true,
+                        operation_id: None,
+                        source_workspace_id: None,
+                        source_name: None,
                         removing: false,
                     };
                 machine.open_machine_context(&id, &registration)
@@ -4808,6 +4813,8 @@ mod tests {
         manager.shutdown_workspace_machine().await.unwrap();
     }
 
+    mod managed;
+
     async fn fixture(count: usize) -> (tempfile::TempDir, SessionRuntimeManager, Vec<SessionId>) {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
@@ -4831,11 +4838,20 @@ mod tests {
                     .id,
             );
         }
-        let manager = SessionRuntimeManager::new(
+        let manager = workspace_manager(controller, home, runtime);
+        (root, manager, sessions)
+    }
+
+    fn workspace_manager(
+        controller: SessionController,
+        home: PathBuf,
+        runtime: PathBuf,
+    ) -> SessionRuntimeManager {
+        SessionRuntimeManager::new(
             controller,
             UserConfigManager::new(UserConfigSources {
-                home_directory: home.clone(),
                 config_path: home.join("rustx").join("rustx.toml"),
+                home_directory: home,
                 runtime_root: runtime,
             })
             .unwrap(),
@@ -4846,8 +4862,7 @@ mod tests {
                 idle_grace: std::time::Duration::from_secs(300),
             },
         )
-        .unwrap();
-        (root, manager, sessions)
+        .unwrap()
     }
 
     /// A scripted peer: returns its socket after answering exactly one
@@ -5410,6 +5425,11 @@ mod tests {
                 device: metadata.dev().into(),
                 inode: metadata.ino().into(),
             },
+            kind: crate::local_runtime::environment::workspaces::WorkspaceKind::User,
+            template_eligible: true,
+            operation_id: None,
+            source_workspace_id: None,
+            source_name: None,
             removing: false,
         };
         let context = ContextId {

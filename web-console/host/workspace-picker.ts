@@ -6,6 +6,10 @@ export interface ClientWorkspace {
   display_name: string;
   identity: { device: string; inode: string };
   removing?: true;
+  template_eligible: boolean;
+  operation_id?: string;
+  source_workspace_id?: string;
+  source_name?: string;
 }
 
 type Request = { operation: string } & Record<string, unknown>;
@@ -26,7 +30,7 @@ class WorkspaceConnection {
     const url = new URL(endpoint);
     if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('Invalid Product Host native endpoint');
     url.pathname = '/product-host/workspace-picker';
-    this.socket = new WebSocket(url, ['rustx.product-host.workspace-picker.v2', `rustx-product-host.${credential}`]);
+    this.socket = new WebSocket(url, ['rustx.product-host.workspace-picker.v3', `rustx-product-host.${credential}`]);
     const close = () => {
       if (this.closed) return;
       this.closed = true;
@@ -70,7 +74,7 @@ class WorkspaceConnection {
   call<T>(request: Request, signal: AbortSignal): Promise<T> {
     if (this.pending.size >= 32) return Promise.reject(new WorkspaceHostError('Workspace management is busy', 'busy'));
     const id = ++this.nextId;
-    const mutation = ['create-directory', 'register', 'remove', 'commit-settings'].includes(request.operation);
+    const mutation = ['create-directory', 'register', 'remove', 'create-managed-workspace', 'delete-managed-workspace', 'set-template-eligibility', 'commit-settings'].includes(request.operation);
     return new Promise((resolve, reject) => {
       const finish = () => {
         this.pending.delete(id);

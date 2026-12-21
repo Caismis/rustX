@@ -171,6 +171,16 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     this.call('list-directory', { scope, path, filter, cursor }, signal);
   createClientDirectory: NonNullable<ProductHostWorkspaces['createClientDirectory']> = (scope, parent, name, signal) =>
     this.workspaceMutation('create-directory', { scope, parent, name }, signal);
+  inspectTemplate: NonNullable<ProductHostWorkspaces['inspectTemplate']> = (scope, id, signal) =>
+    this.call('inspect-template', { scope, id }, signal);
+  setTemplateEligibility: NonNullable<ProductHostWorkspaces['setTemplateEligibility']> = (scope, id, eligible, revision) =>
+    this.workspaceMutation('set-template-eligibility', { scope, id, eligible, revision });
+  createManagedWorkspace: NonNullable<ProductHostWorkspaces['createManagedWorkspace']> = (scope, request, signal) =>
+    this.workspaceMutation('create-managed-workspace', { scope, ...request }, signal);
+  lookupManagedWorkspace: NonNullable<ProductHostWorkspaces['lookupManagedWorkspace']> = (scope, operationId, signal) =>
+    this.call('lookup-managed-workspace', { scope, operationId }, signal);
+  deleteManagedWorkspace: NonNullable<ProductHostWorkspaces['deleteManagedWorkspace']> = (scope, id) =>
+    this.workspaceMutation('delete-managed-workspace', { scope, id });
   registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName, signal) =>
     this.workspaceMutation('register-workspace', { scope, path, displayName }, signal);
   private async workspaceMutation<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {

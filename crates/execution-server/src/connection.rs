@@ -401,6 +401,29 @@ impl LocalConnection {
         }
     }
 
+    /// Run a managed Workspace operation on the paired filesystem.
+    ///
+    /// # Errors
+    /// Returns a redacted rejection or machine transport failure.
+    pub fn workspace(
+        &mut self,
+        operation: rustx_execution_protocol::machine::WorkspaceOperation,
+    ) -> io::Result<rustx_execution_protocol::machine::WorkspaceResult> {
+        let request = MachineRequest::Workspace(operation);
+        match self.exchange_machine(&request)? {
+            ClientReply::Workspace(result)
+                if valid_workspace_result(&request, &result, self.user_root()) =>
+            {
+                Ok(result)
+            }
+            ClientReply::DirectoryError(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Workspace resources are unsafe, unavailable, changed or exceed review limits",
+            )),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
     /// Removes an owned upload batch from the captured physical Workspace.
     ///
     /// # Errors
@@ -4072,6 +4095,49 @@ impl std::fmt::Display for CommitCancelled {
 }
 
 impl std::error::Error for CommitCancelled {}
+
+fn valid_workspace_result(
+    request: &MachineRequest,
+    result: &rustx_execution_protocol::machine::WorkspaceResult,
+    user_root: &Path,
+) -> bool {
+    use rustx_execution_protocol::machine::WorkspaceOperation;
+    let MachineRequest::Workspace(operation) = request else {
+        return false;
+    };
+    let root = user_root.join("workspaces");
+    match operation {
+        WorkspaceOperation::Inspect { source } => {
+            result.directory.as_ref() == Some(source)
+                && valid_revision(&result.digest)
+                && result.files.is_sorted()
+                && result
+                    .files
+                    .iter()
+                    .all(|file| !file.is_empty() && valid_relative_watch_path(Path::new(file)))
+                && result.config.is_some() == result.files.iter().any(|file| file == "rustx.toml")
+        }
+        WorkspaceOperation::Stage { id, digest, .. } => {
+            result
+                .directory
+                .as_ref()
+                .is_some_and(|dir| dir.path == root.join(format!(".stage-{id}")))
+                && result.digest == *digest
+        }
+        WorkspaceOperation::Publish {
+            id,
+            identity,
+            digest,
+        } => {
+            result
+                .directory
+                .as_ref()
+                .is_some_and(|dir| dir.identity == *identity && dir.path == root.join(id))
+                && result.digest == *digest
+        }
+        WorkspaceOperation::Delete { .. } => result.directory.is_none(),
+    }
+}
 
 /// The shared content-revision check: a SHA-256 stamp is exactly 64
 /// lowercase hexadecimal characters, nothing else.

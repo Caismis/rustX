@@ -57,6 +57,7 @@ mod skills;
 mod terminal;
 mod tree;
 mod watch;
+mod workspace;
 
 const CLIENT_TEARDOWN_BUDGET: Duration = Duration::from_secs(4);
 

@@ -1,3 +1,4 @@
+mod managed;
 use super::{EndpointAuthority, LocalExecutionEndpoint, SessionId, SessionRuntimeManager, sibling};
 use crate::local_runtime::environment::workspaces::{
     LOCAL_RECOVERY_KEY, REMOTE_RECOVERY_KEY, WorkspaceRegistration, Workspaces,
@@ -31,6 +32,7 @@ pub(super) struct MachineEnvironment {
     recovery_deadline: OnceLock<Instant>,
     remote: OnceLock<Arc<LocalExecutionEndpoint>>,
     workspaces: Mutex<Option<Workspaces>>,
+    mutation: tokio::sync::Mutex<()>,
     observations: Mutex<std::collections::HashMap<Uuid, Arc<LocalExecutionEndpoint>>>,
     tasks: TaskTracker,
     stop: CancellationToken,
@@ -45,6 +47,7 @@ impl Default for MachineEnvironment {
             recovery_deadline: OnceLock::new(),
             remote: OnceLock::new(),
             workspaces: Mutex::default(),
+            mutation: tokio::sync::Mutex::default(),
             observations: Mutex::default(),
             tasks: TaskTracker::new(),
             stop: CancellationToken::new(),
@@ -807,12 +810,31 @@ impl SessionRuntimeManager {
         &self,
         id: Uuid,
         machine_reserved: bool,
+        delete: bool,
         cancelled: &CancellationToken,
-    ) -> io::Result<(PathBuf, Vec<Arc<LocalExecutionEndpoint>>)> {
+    ) -> io::Result<(WorkspaceRegistration, Vec<Arc<LocalExecutionEndpoint>>)> {
         let environment = &self.execution.machine;
         let runtime = self.configuration.runtime_root();
+        let catalog = delete.then(|| self.sessions.catalog.blocking_lock());
         environment.with_workspaces(runtime, |records| {
             check_cancelled(cancelled)?;
+            if let Some(catalog) = &catalog {
+                let row = records.require_deletable(&environment.id(), id)?;
+                if catalog.uses_workspace(id, &row.path)
+                    || self
+                        .execution
+                        .slots
+                        .lock()
+                        .expect("execution slots")
+                        .values()
+                        .any(|slot| slot.workspace.starts_with(&row.path))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "workspace is in use by a session",
+                    ));
+                }
+            }
             let registration = records.begin_remove(&environment.id(), id)?;
             if !machine_reserved {
                 RecoveryFence::require_session_settled(
@@ -833,11 +855,20 @@ impl SessionRuntimeManager {
                 observation.close_dispatch();
                 endpoints.push(observation.clone());
             }
-            Ok((registration.path, endpoints))
+            Ok((registration, endpoints))
         })
     }
 
     pub(crate) async fn remove_workspace(&self, id: Uuid) -> io::Result<()> {
+        self.retire_workspace(id, false).await
+    }
+
+    pub(crate) async fn delete_managed_workspace(&self, id: Uuid) -> io::Result<()> {
+        self.retire_workspace(id, true).await
+    }
+
+    async fn retire_workspace(&self, id: Uuid, delete: bool) -> io::Result<()> {
+        let _mutation = self.execution.machine.mutation.lock().await;
         let environment = &self.execution.machine;
         let runtime = self.configuration.runtime_root();
         let machine_reserved =
@@ -846,7 +877,7 @@ impl SessionRuntimeManager {
         let cancelled = environment.stop.child_token();
         let _cancel_on_drop = cancelled.clone().drop_guard();
         let (workspace, endpoints) = tokio::task::spawn_blocking(move || {
-            manager.begin_workspace_removal(id, machine_reserved, &cancelled)
+            manager.begin_workspace_removal(id, machine_reserved, delete, &cancelled)
         })
         .await
         .map_err(io::Error::other)??;
@@ -857,10 +888,19 @@ impl SessionRuntimeManager {
         for result in results {
             result?;
         }
-        environment.with_workspaces(runtime, |records| records.finish_remove(id))?;
+        if delete {
+            self.workspace_operation(
+                rustx_execution_protocol::machine::WorkspaceOperation::Delete {
+                    id: id.to_string(),
+                    identity: workspace.identity,
+                },
+            )
+            .await?;
+        }
+        environment.with_workspaces(runtime, |records| records.finish_remove(id, delete))?;
         self.applications
             .lock()
-            .forget_registered_source(&workspace, id);
+            .forget_registered_source(&workspace.path, id);
         environment
             .observations
             .lock()

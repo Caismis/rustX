@@ -55,6 +55,7 @@ test('Client HOME picker adds and configures independent workspaces before start
       const button = sidebar.getByRole('button', { name: 'Add Workspace', exact: true });
       if (!await button.isVisible()) await page.getByRole('button', { name: 'Home', exact: true }).click();
       await button.click();
+      await page.getByRole('tab', { name: 'Existing folder' }).click();
       await expect(path).toHaveValue(fixture.fixtureHome, { timeout: 20_000 });
     };
     const dialog = page.getByRole('dialog', { name: 'Add Workspace', exact: true });

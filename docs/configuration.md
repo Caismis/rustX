@@ -18,6 +18,39 @@ Defining a resource does not grant the Root Agent permission to use it. Rust
 parses, validates, overlays and resolves these sources; clients present native
 facts and keep unsaved drafts.
 
+### Create an independent Workspace
+
+In the Web Console, open **Add Workspace** from the sidebar or the Workspace
+selector in a new conversation. Choose **Blank Workspace** to start empty,
+**Existing folder** to register a project in place, or **From template** to
+reuse another Workspace's resources. Choose a source in the same execution
+environment, inspect its files, and review the contents before confirming.
+For example, check that a Skill script contains no private project data.
+The preview lists paths. It cannot establish that free-form text is safe.
+
+A template is a registered Workspace. User folders are eligible by default.
+To offer a managed instance as a template, open the Workspace view options,
+choose **Manage Workspaces**, select the instance, and **Publish as template**.
+The **Workspace templates** tab lists eligible sources. Stopping publication,
+editing the source, or removing its registration leaves existing copies intact.
+
+Each managed instance has its own directory under the Client's User resource
+root in `workspaces/<id>`. The Client copies authored `rustx.toml`, root
+`AGENTS.md`, `.agents/mcp.toml`, complete reviewed Skill bundles, Agent,
+Workflow and Hook definitions, and plugin declarations. It excludes project
+files, Git state, `.agents/tools/`, caches, history, User and Session overrides
+and grants. Install dependencies and authorize tools in the destination.
+A plugin declaration alone does not install the plugin.
+
+The destination filesystem must support user extended attributes. The Client
+checks the directory identity and its `user.rustx.workspace` marker before
+deletion. If you unregister a directory and add it again, it gets a new
+User Workspace ID. You retain control of its files.
+
+Keep the creation ID if the reply is lost. Look up that ID before retrying
+the same request. **Unregister** retains files. **Delete folder** permanently
+removes a managed directory. Only choose it for an unused instance.
+
 ## Filesystem and process bindings
 
 ```text
@@ -701,7 +734,7 @@ or escaping symlinks inside a package are skipped. Directory imports report
 a bounded list of skipped relative paths in the receipt and plugin inventory.
 
 The host enumerates immediate installation directories and watches their
-manifests. The host reads Workspace plugin directories over Execution Protocol v24.
+manifests. The host reads Workspace plugin directories over Execution Protocol v25.
 Update the Client and Server together. Each page has up to 128 names. The host
 continues after the last name under the same directory revision. A changed
 revision invalidates the scan. A package's parsing budget applies independently

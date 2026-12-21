@@ -219,10 +219,10 @@ jobs:
 
     env:
       VERIFICATION_PROFILE: full
-      # Fresh all-features compiles at jobs=4 can crash hosted runners before
-      # logs are uploaded. Keep compile parallelism memory-bounded. Libtest
-      # concurrency, targets, assertions, and the 90-minute ceiling stay unchanged.
-      CARGO_BUILD_JOBS: "2"
+      # Both attempts of run 50721926582 lost the runner while compiling
+      # the all-features harnesses at jobs=2. Limit peak compiler memory
+      # as in rust-boundaries. Test shards still run in parallel.
+      CARGO_BUILD_JOBS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
