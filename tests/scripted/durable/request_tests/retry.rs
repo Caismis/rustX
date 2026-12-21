@@ -26,16 +26,21 @@ pub(super) fn adopt_retry_message(
     let MessageBlock::User(user) = message else {
         unreachable!()
     };
-    let accepted = store
-        .accept_inbound(crate::durable::InboundDraft {
-            message_id: Some(user.id.clone()),
-            source: user.source.clone(),
-            kind: user.kind.clone(),
-            content: user.content.clone(),
-            timestamp: user.timestamp.unwrap(),
-            correlation: None,
-        })
-        .unwrap();
+    let mut draft = crate::durable::InboundDraft {
+        message_id: Some(user.id.clone()),
+        source: user.source.clone(),
+        kind: user.kind.clone(),
+        content: user.content.clone(),
+        timestamp: user.timestamp.unwrap(),
+        correlation: None,
+    };
+    let accepted = if user.source == UserSource::Fleet {
+        draft.message_id = None;
+        draft.correlation = Some("fleet:team:run:post:member".into());
+        store.accept_fleet(draft, None).unwrap().0
+    } else {
+        store.accept_inbound(draft).unwrap()
+    };
     store
         .adopt_pending_batch(accepted.sequence, attempt.map(AttemptId::new))
         .unwrap();
