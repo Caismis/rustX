@@ -161,7 +161,6 @@ impl AgentExecution<'_> {
             {
                 return self.consume_invocation(started).await;
             }
-            // Only replacement-window status can expire during recovery.
             let mut accepted = self
                 .logical_step
                 .accepted_context

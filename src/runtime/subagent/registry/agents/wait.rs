@@ -254,7 +254,7 @@ impl SubagentRegistry {
             loop {
                 inbox.borrow_and_update();
                 registry.borrow_and_update();
-                if let Some(event) = self.pending_agent_event(id.is_some(), claimed, claim)? {
+                if let Some(event) = self.observe_pending_wakeup(id.is_some(), claimed, claim)? {
                     return Ok(match event {
                         AgentWaitEvent::UserInput(_) => AgentWaitEvent::UserInput(observed()?),
                         other => other,
@@ -281,7 +281,7 @@ impl SubagentRegistry {
         }
     }
 
-    fn pending_agent_event(
+    fn observe_pending_wakeup(
         &self,
         targeted: bool,
         claimed: Option<ObservationClaims>,
@@ -296,8 +296,6 @@ impl SubagentRegistry {
             return Ok(None);
         };
         batch.items.sort_unstable_by_key(|item| item.sequence);
-        // Message wakeups leave the original content for the Agent Loop.
-        // A completed wait claims its own terminal report at durable settlement.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         for item in &batch.items {
             if item

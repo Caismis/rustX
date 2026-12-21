@@ -36,7 +36,6 @@ export function backgroundWork({ executions, evidence, omitted_count }: Backgrou
     state: child.waiting_for ?? 'active' as const,
   }));
   const jobs = executions.map((execution, index) => {
-    // Executions carry private execution IDs. The paired reminder owns the public job handle.
     const reminder = evidence.jobs[index];
     return {
       kind: 'job' as const,

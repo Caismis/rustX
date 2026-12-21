@@ -10,8 +10,8 @@ Source(id) == CASE id \in {"steer", "human"} -> "user"
                 [] id \in {"agent", "job"} -> "process"
                 [] OTHER -> "detail"
 
-VARIABLES pending, adopted, view, sent
-vars == <<pending, adopted, view, sent>>
+VARIABLES pending, adopted, view, sent, seen, echo
+vars == <<pending, adopted, view, sent, seen, echo>>
 
 Project(p, a) ==
     LET live == p \ a
@@ -22,16 +22,23 @@ Project(p, a) ==
 
 Init == /\ pending = Ids /\ adopted = {}
         /\ view = Project(pending, adopted) /\ sent = FALSE
+        /\ seen = {} /\ echo = {"human"}
 
 Adopt == /\ \E id \in Ids \ adopted : adopted' = adopted \cup {id}
          /\ view' = Project(pending, adopted')
-         /\ UNCHANGED <<pending, sent>>
+         /\ UNCHANGED <<pending, sent, seen, echo>>
 
 Reconnect == /\ pending' = Ids \ adopted
              /\ view' = Project(pending', adopted)
-             /\ sent' = sent /\ UNCHANGED adopted
+             /\ sent' = sent /\ UNCHANGED <<adopted, seen, echo>>
 
-Spec == Init /\ [][Adopt \/ Reconnect]_vars
+ReadPage == /\ \E id \in Followups \ adopted :
+                 /\ seen' = seen \cup {id}
+                 /\ echo' = echo \ {id}
+            /\ UNCHANGED <<pending, adopted, view, sent>>
+
+Spec == Init /\ [][Adopt \/ Reconnect \/ ReadPage]_vars
+PageReceipt == echo = {"human"} \ seen
 FIFO == view.queue = (IF "schedule" \in adopted THEN <<>> ELSE <<"schedule">>)
                      \o (IF "human" \in adopted THEN <<>> ELSE <<"human">>)
 Steer == view.bubbles = <<"steer">>

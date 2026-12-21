@@ -379,8 +379,6 @@ async fn oversized_background_bash_publishes_a_text_only_terminal_inbound() {
 /// boundary. The provider is a raw fixture HTTP server behind the real
 /// `OpenAI` Chat Completions adapter, so "reached the provider boundary" is
 /// the server's own request count.
-///
-/// Completion while idle queues a fresh turn carrying the terminal text.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adopted_textual_terminal_inbound_reaches_the_provider_for_a_text_only_model() {

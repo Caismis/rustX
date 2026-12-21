@@ -489,8 +489,6 @@ pub(super) fn pending_message_header(
     } else {
         ensure_message_header_renderable(&header)?;
     }
-    // Pending reads use the sequence for full content. Keep a compact, actionable
-    // envelope when the canonical display budget omitted the entire message.
     if header.display.is_none()
         && let MessageBlock::User(user) = &mut source
     {

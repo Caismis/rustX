@@ -494,7 +494,6 @@ fn reopen_rejects_format_2_with_committed_time_before_history_paging() {
     store.append_canonical(&time).unwrap();
     drop(store);
 
-    // Format 2 persisted only the generation timestamp and module membership.
     let db = Connection::open(&path).unwrap();
     assert_eq!(
         db.execute(

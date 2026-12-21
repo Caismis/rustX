@@ -1162,7 +1162,6 @@ const LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
 /// background runner settled → terminal durably accepted (sequence 2)
 ///   — provably after adoption #1 (the loop is parked)
 /// Agent Loop released → turn 2 request observes [human], no terminal
-/// turn 2 completes → idle admission adopts [terminal] (sequence 2)
 /// turn 3 request observes the terminal exactly once
 /// ```
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

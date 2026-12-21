@@ -2382,7 +2382,6 @@ impl ConversationBackgroundRegistry {
         }
         let mut supervisor_error = None;
         if let Some((committed, notify)) = committed_sequence {
-            // A supervisor can collect the terminal result as soon as this lock opens.
             if notify {
                 supervisor_error = self.notify_supervisor(&state, &state.records[index]).err();
             }

@@ -305,7 +305,6 @@ fn validate_report_delivery(
     Ok(())
 }
 
-/// Bind the report, producer correlation and terminal fact to committed ownership.
 pub fn validate_subagent_terminal_publication(
     transaction: &Transaction<'_>,
     report: &InboundDraft,

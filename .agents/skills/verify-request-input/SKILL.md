@@ -7,38 +7,6 @@ description: Verify summary previews, fragment coverage, installation and frozen
 
 A Trace entry belongs to the primary request that committed its start. Its complete logical input must reconstruct the visible header and every ordered occurrence in that request's frozen Snapshot. The contract ends at the local start boundary. Provider continuation, remote receipt and consumption have separate evidence.
 
-## Passive Agent Status
-
-[AgentStatus.tla](model/AgentStatus.tla) explores one natural admission at a time, cancellation and readmission, up to two compactions, one committed logical start, same-window retries and overflow recovery into a replacement window. Clearing Todo, changing the clock or replacing the window can invalidate a prepared snapshot. Only commit advances the logical step. Replacement refreshes the delivered sections without advancing the step. A pair of flags represents the sections in one group. The check covers first and recent time, elapsed time, date and zone changes, visible Todo suppression, restoration and both sides of the 8 and 16 message thresholds.
-
-[AgentStatus.lean](model/AgentStatus.lean) counts arbitrary lists of committed events, including one credit per assistant tool-call message. Equal nonempty lists preserve history. Changes and clearing reset it. Same-window retries preserve both sections and replacement restores Time and any nonempty list. The proofs cover the first cleanup opportunity, subsequent cadence and the 30-minute boundary for arbitrary clock values. The checks assume accurate visibility, content equality and event classification. They do not verify rendering, clock conversion, storage atomicity or eventual admission.
-
-## Passive work monitoring
-
-[Monitoring.lean](model/Monitoring.lean) checks arbitrary timestamps in seconds. Ordinary jobs qualify after 600 seconds of runtime, 300 seconds of silence or 300 seconds without a measured progress change. Silence uses known output first and falls back to launch only under continuous observation. Output cannot substitute for a progress measurement. Expected waits and services suppress routine reminders. Repeat delays double from five minutes to a one-hour cap.
-
-[Monitoring.tla](model/Monitoring.tla) checks two natural starts with one job and one child, including a child awaiting input. Observation cannot schedule a request. Cancellation leaves prior delivery intact. A terminal change invalidates the draft before commit. Compaction restores the live set, including any outstanding request for help. A second unchanged reminder must wait for expiry. A meaningful change or newly due reason can bypass that delay.
-
-The model takes eligibility, expiry and change classification as inputs. It assumes a serialized comparison with owner facts at commit and enough room for both entries. It excludes observation accuracy, truncation, storage failures and eventual admission. ProducerPolicy covers terminal result ownership separately.
-
-## Mailbox adoption
-
-[Mailbox.tla](model/Mailbox.tla) checks admission in `src/runtime/conversation_runtime/admission.rs` and durable ownership in `crates/rustx-durable/src/sqlite/inbox.rs`. Two queued humans, one passive input, one direct input and one required result can race closing, promotion, Stop and resumption. Claim freezes a batch. Restart discards a claim and retains the durable lanes and committed request IDs. Commit transfers ownership atomically. Retry of a frozen request stutters here and is checked separately in RequestInput.
-
-The runner disables wake conversion to reproduce `BeginClosing → Accept → Settle`. Wake requires an unconsumed result at idle to be queued even when Stop prevents admission. [Mailbox.lean](model/Mailbox.lean) proves the FIFO partition for arbitrary queue lengths and a single wake for a fresh result. These safety checks assume serialized transitions and omit storage failures, scheduling fairness, payload edits and tool pairing.
-
-## Web mailbox projection
-
-[WebProjection.tla](model/WebProjection.tla) starts with a scheduled Followup before a human Followup, one human Steer, three informational events and a status group. Acceptance order differs from native admission order. Adoption may precede pending removal. Reconnect rebuilds from the native snapshot. The checks compare order, bubble identity and source attribution across both paths and reject work sent on reconnect.
-
-[WebProjection.lean](model/WebProjection.lean) proves filtering preserves order and removes exactly the ineligible entries for arbitrary lists. Removing adopted IDs before replay preserves the queue. Positioning a page after filtering preserves the full lane even with an arbitrary passive prefix. A Steer retains one bubble across adoption. These checks assume stable unique IDs, native order and correct classification. They cover the projection contract. Browser tests exercise rendering and actual client calls.
-
-## Producer policy and wait ownership
-
-[ProducerPolicy.tla](model/ProducerPolicy.tla) follows one stable result or occurrence ID. Notify produces one pending row except for successful failure-only Jobs, which retain a terminal receipt without model input. An owning wait and mailbox adoption then compete to consume it, as in `sqlite/inbox.rs` and `sqlite/jobs.rs` under `crates/rustx-durable/src`. Timeout ends the wait without consuming the row. Stop freezes the adoption count even if publication or recovery follows. The model checks the lane at notification and after settlement or recovery. Passive means no independent start. External means the dedicated Workflow executor retains ownership.
-
-[ProducerPolicy.lean](model/ProducerPolicy.lean) proves that monitored success stays silent, settlement agrees with idle routing for each intent, collection requires publication, any finite sequence of callbacks and waits preserves the first terminal owner, and timeout leaves the row unchanged. These models assume atomic claims and an unchanged producer identity across retries. Mailbox checks FIFO admission and Stop separately. The checks do not establish that a callback eventually runs.
-
 ## Tool ownership at a primary start
 
 Checked against `9b57644a5b95afc490bc08340e06c6135d41f37b`. The previous verification revision was `8e07ae251`. Under `crates/rustx-durable/src/sqlite/`, `request.rs::advance_logical_step_tx` points to the frozen request only at retry zero. A successful installation in `projection.rs` stores an inline replacement. `request/configuration.rs::presentation` resolves either representation.
@@ -177,6 +145,8 @@ Request numbers below count committed primary starts from one. The scripted case
 The same-Attempt fixture holds the foreground tool and admits a background summary through the runtime coordinator. This fixes the order of Ready and tool completion. The HTTP case exercises the automatic pressure trigger.
 
 ## Proof boundaries
+
+Mailbox and ProducerPolicy assume atomic transitions and stable producer IDs. Check persistence and scheduling with runtime tests. AgentStatus and Monitoring assume accurate observations and enough room for the modeled entries. Check truncation and clocks separately. WebProjection assumes stable native IDs and order. Exercise both acknowledgment orders in the browser client when changing pagination.
 
 `RequestInput.cfg` explores two owners, up to three starts, one installable checkpoint and one appendable tail. Preparation can be cancelled. Reopening drops cached evidence. The `PreparedResolves` property assumes weak fairness of commit-or-cancel while a preparation stays pending. Removing this assumption admits a run that stutters with a pending request. Discarded or merely ready work need never be used. The model assumes the Context Engine has accepted any checkpoint that reaches `Install`. Coverage validation, storage-engine transaction internals and provider scheduling are outside the model.
 

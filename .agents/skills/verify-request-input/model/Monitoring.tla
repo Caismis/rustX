@@ -3,7 +3,6 @@ EXTENDS Naturals, Sequences
 VARIABLES facts, admitted, scheduled, draft, history, consumed
 vars == <<facts, admitted, scheduled, draft, history, consumed>>
 
-\* One job and one child. Help is the child's outstanding input request.
 Child == {"child", "help"}
 Work == {"job"} \cup Child
 Rows(f, sent) ==

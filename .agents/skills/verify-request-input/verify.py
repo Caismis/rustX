@@ -113,6 +113,8 @@ def tlc_checks(directory, name):
         ]
     if name == "WebProjection":
         mutations = [
+            ("forget a page receipt", r"echo' = echo \ {id}", "echo' = echo", "PageReceipt"),
+            ("settle an unrelated echo", r"echo' = echo \ {id}", "echo' = {}", "PageReceipt"),
             ("count passive activity", r" /\ id \in Followups", "", "FIFO"),
             ("use acceptance order", "queue |-> SelectSeq(Native", "queue |-> SelectSeq(Accepted", "FIFO"),
             ("sort by source", "queue |-> SelectSeq(Native", 'queue |-> SelectSeq(<<"human", "schedule">>', "FIFO"),
@@ -144,6 +146,7 @@ def lean_checks(directory, name):
     check_lean(directory, name, source)
     if name == "WebProjection":
         for before, after, theorem in [
+            ("!(page.contains id)", "page.contains id", "pageReceipt"),
             ("xs.filter (queued a)", "(xs.filter (queued a)).reverse", "fifo"),
             ("| .followup => !adopted", "| .followup | .passive => !adopted", "headRule"),
             ("fun e => !a e.id", "fun e => a e.id", "replay"),

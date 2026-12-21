@@ -347,7 +347,7 @@ impl NativeWaitStore for SqliteConversationStore {
                 let Observation::Job { id } = &wait.subject else {
                     return Err(mismatch());
                 };
-                consumed = super::jobs::consume_terminal(tx, *id)?;
+                consumed = super::jobs::mark_job_delivery_done(tx, *id)?;
             } else if let Some(ObservationClaim::Agent(activation)) = claim {
                 let Observation::Agent {
                     target,
@@ -361,7 +361,7 @@ impl NativeWaitStore for SqliteConversationStore {
                     return Err(mismatch());
                 }
                 let correlation = crate::subagent_facts::terminal_correlation(&activation);
-                if !super::inbox::consume_pending(tx, &correlation)? {
+                if !super::inbox::mark_producer_delivery_done(tx, &correlation)? {
                     return Ok(None);
                 }
                 consumed = true;

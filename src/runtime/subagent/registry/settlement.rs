@@ -106,9 +106,6 @@ fn validate_workflow_text_size(answer: &str) -> Result<(), String> {
 }
 
 /// Builds the bounded content blocks of a terminal publication.
-///
-/// Success carries the exact answer or an exact UTF-8 prefix. Every other
-/// terminal is a runtime-authored notice.
 fn terminal_blocks(
     conversation_id: &crate::runtime::identity::ConversationId,
     record: &SubagentRecord,
@@ -323,7 +320,7 @@ impl SubagentRegistry {
         if let Some(hook) = terminal_authority_hook {
             hook.wait();
         }
-        let candidate = {
+        {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(&index) = state.index.get(subagent_id) else {
                 return;
@@ -498,7 +495,6 @@ impl SubagentRegistry {
             );
             candidate.physical_settlement_proven = !physical_settlement_unproven;
             record.physical_settlement_proven = candidate.physical_settlement_proven;
-            record.pending_terminal = Some(candidate.clone());
             record.lifecycle = SubagentLifecycle::PublishingTerminal;
             record.steer_tickets.clear();
             record.detail = candidate.diagnostic.as_deref().map(Arc::from).or_else(|| {
@@ -511,13 +507,13 @@ impl SubagentRegistry {
                     .terminal_workflow_value
                     .clone_from(&candidate.workflow_value);
             }
+            record.pending_terminal = Some(candidate);
             abort_deadline_task(deadline_task);
-            candidate
-        };
-        self.publish_terminal(subagent_id, &candidate);
+        }
+        self.publish_terminal(subagent_id);
     }
 
-    fn publish_terminal(&self, subagent_id: &SubagentId, _candidate: &TerminalCandidate) {
+    fn publish_terminal(&self, subagent_id: &SubagentId) {
         let Err(initial_failure) = self.retry_terminal_publication(subagent_id) else {
             return;
         };

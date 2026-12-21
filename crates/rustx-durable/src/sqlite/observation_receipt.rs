@@ -85,18 +85,18 @@ fn batch_with_summary(
         _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
     };
     let read_cut = super::observation::cut(connection, conversation).ok()?;
-    // A terminal commit can move required results into the followup lane
-    // without changing the pending count. Publish the new page at that cut.
     let closes_attempt = terminal.is_some()
         || matches!(&transition,
         NativeObservationTransition::Single(witness)
             if matches!(witness.event_kind.as_str(), "attempt_cancelled" | "attempt_timed_out" | "attempt_limit_exceeded"));
-    let mut terminal_pending = None;
-    if closes_attempt && read_cut.read.pending_total > 0 {
+    let refresh_pending = closes_attempt && read_cut.read.pending_total > 0;
+    let terminal_pending = if refresh_pending {
         let mut receipt = pending(connection, conversation, None, None, None)?;
         Arc::make_mut(&mut receipt).native_release_sequence = range.map(|(_, last)| last);
-        terminal_pending = Some(receipt);
-    }
+        Some(receipt)
+    } else {
+        None
+    };
     Some(Arc::new(NativeObservationBatch {
         trace_total: trace_total.or_else(|| {
             super::observation_statistics::trace_total(connection, read_cut.read.journal).ok()

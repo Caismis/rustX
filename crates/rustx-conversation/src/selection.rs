@@ -141,9 +141,7 @@ impl CanonicalSelection {
         self.index(body);
         self.records.push_back(message);
     }
-    fn index(&mut self, body: &MessageBlock) {
-        // Sibling results settle together. Keep the pre-batch cadence until
-        // the final publishing sibling and its last child are known.
+    fn observe_todo_batch(&mut self, body: &MessageBlock) {
         if let Some((owner, _)) = &self.todo_batch
             && !matches!(body, MessageBlock::Tool(tool) if &tool.occurrence.assistant_message_id == owner)
         {
@@ -159,6 +157,10 @@ impl CanonicalSelection {
             ));
         }
         self.todo.observe(body);
+    }
+
+    fn index(&mut self, body: &MessageBlock) {
+        self.observe_todo_batch(body);
         let id = body.id().clone();
         assert!(
             !self.positions.contains_key(&id),

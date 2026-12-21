@@ -612,7 +612,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(JSON.stringify(localStorage)).not.toContain('First queued');
     expect(JSON.stringify(server.client.getSnapshot().views.A.settings)).not.toContain('First queued');
   });
-  it('uses native promotion order and pages beyond a passive acceptance head', async () => {
+  it.each(['before', 'after'])('preserves promotion order and settles an echo acknowledged %s paging beyond both heads', async timing => {
     const result = inbound('1', 'Converted result', { source: 'runtime' });
     const human = inbound('2', 'Human runs first');
     const ordered = { pending: [result, human], followups: [human, result], followup_total: '2' };
@@ -622,7 +622,15 @@ describe('Queue dock binds the native inbound mailbox', () => {
     expect(ids()).toEqual(['2', '1']);
     const pending = Array.from({ length: 32 }, (_, i) => inbound(String(i + 3), 'Passive', { kind: 'inject', source: 'runtime' }));
     const followups = Array.from({ length: 32 }, (_, i) => inbound(String(i + 35), 'Next ' + i));
-    const last = inbound('67', 'Last scheduled task', { source: 'runtime' });
+    server.held.add('inbound/queue');
+    await sendQueued('Last scheduled task');
+    const request = await server.waitFor('inbound/queue', 1);
+    if (request.method !== 'inbound/queue') throw Error('Expected queue');
+    const last = { ...inbound('67', 'Last scheduled task', { id: 'accepted-user' }), input_id: request.params.inputId };
+    const acknowledge = () => act(async () => {
+      server.socket.deliver({ jsonrpc: '2.0', id: request.id, result: { type: 'inbound_accepted', message_id: last.message.id, inbound_sequence: '67' } });
+    });
+    if (timing === 'before') await acknowledge();
     const state = running({ ...snapshot(), inbound: { pending, followups, followup_total: '33' } });
     server.handlers.set('conversation/checkpointPage', request => {
       if (request.method !== 'conversation/checkpointPage') throw Error('Unexpected read');
@@ -637,6 +645,10 @@ describe('Queue dock binds the native inbound mailbox', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show more queued messages' }));
     await waitFor(() => expect(ids().at(-1)).toBe('67'));
     expect(screen.queryByRole('button', { name: 'Show more queued messages' })).toBeNull();
+    expect(dock('Queue').querySelector('[data-submission-echo]')).toBeNull();
+    await update(running({ ...snapshot(), inbound: { pending, followups, followup_total: '32' } }));
+    if (timing === 'after') await acknowledge();
+    expect(dock('Queue').querySelector('[data-submission-echo]')).toBeNull();
     await update(running({ ...snapshot(), inbound: ordered }));
     expect(ids()).toEqual(['2', '1']);
   });

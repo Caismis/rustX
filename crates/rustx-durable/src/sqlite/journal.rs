@@ -854,7 +854,7 @@ pub(super) fn persist_event_tx_with_requests(
             | RuntimeEvent::AttemptLimitExceeded { .. }
             | RuntimeEvent::AttemptFailed { .. }
     ) {
-        super::inbox::queue_unconsumed_results(transaction)?;
+        super::inbox::append_unconsumed_results_to_queue(transaction)?;
     }
     super::hooks::before_attempt_terminal(
         &super::hooks::HookJournal {

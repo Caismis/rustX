@@ -48,6 +48,15 @@ theorem reconcile (id : Nat) (p : Bool) :
     steer id true false = [id] ∧ steer id p true = [id] := by
   cases p <;> exact ⟨rfl, rfl⟩
 
+def settle (page echoes : List Nat) :=
+  echoes.filter fun id => !(page.contains id)
+
+theorem pageReceipt (id : Nat) (page echoes later : List Nat) :
+    id ∈ settle later (settle page echoes) ↔
+      id ∈ echoes ∧ id ∉ page ∧ id ∉ later := by
+  simp [settle, and_assoc, and_comm, and_left_comm]
+
+#print axioms pageReceipt
 #print axioms fifo
 #print axioms headRule
 #print axioms replay

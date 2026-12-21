@@ -111,7 +111,9 @@ export function useFollowups(client: AppServerClient, view?: SessionView) {
           if (!row?.message || row.message.kind !== 'queued_message' || row.message.id !== item.identity) throw Error('Invalid Followup page.');
           return { ...row, deferred: item.deferred || row.deferred };
         });
-        if (current()) publish({ extra: [...extra, ...rows], attempt: request.attempt });
+        if (!current()) return;
+        client.observeFollowups(view, rows);
+        publish({ extra: [...extra, ...rows], attempt: request.attempt });
       }).catch(error => {
         if (current()) publish({ extra, attempt: request.attempt, error: String(error).slice(0, 512) });
       });

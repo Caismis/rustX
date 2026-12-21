@@ -68,14 +68,12 @@ impl SqliteConversationStore {
 impl InboxStore for SqliteConversationStore {
     fn reconcile_inbound(&self) -> Result<(), ConversationStoreError> {
         self.write_batch(|transaction| {
-            // An interrupted attempt can remain on the recovery frontier until
-            // journal repair. Only a later AttemptStarted may accept inline work.
             transaction.execute_cached(
                 "UPDATE conversations SET record=json_set(record,'$.inbound_recovered',record->>'$.event_seq')
                  WHERE rowid=rustx_conversation_row() AND json_type(record,'$.recovery.attempts')='object'",
                 [],
             ).map_err(|error| crate::sqlite::sqlite_error(&error, "recover inbound attempts"))?;
-            queue_unconsumed_results(transaction)
+            append_unconsumed_results_to_queue(transaction)
         })
     }
 
@@ -416,8 +414,7 @@ impl InboxStore for SqliteConversationStore {
                 event,
             )?;
             if let Some(correlation) = silent_correlation {
-                // Keep the terminal fact's retry identity without exposing a pending delivery.
-                if !consume_pending(transaction, &correlation)? {
+                if !mark_producer_delivery_done(transaction, &correlation)? {
                     return Err(storage("missing silent Job receipt"));
                 }
                 if let Some(native) = &mut persisted.event.observation
@@ -566,7 +563,7 @@ impl InboxStore for SqliteConversationStore {
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
         let id = self.conversation_id.clone();
         self.write_batch(move |tx| {
-            if !super::jobs::consume_terminal(tx, job)? {
+            if !super::jobs::mark_job_delivery_done(tx, job)? {
                 return Ok(crate::PendingMutationOutcome::NotPending);
             }
             Ok(crate::PendingMutationOutcome::Applied {
@@ -905,8 +902,7 @@ pub(super) fn insert_inbound_tx(
     })
 }
 
-// A collected result keeps its original payload for idempotent publication retries.
-pub(super) fn consume_pending(
+pub(super) fn mark_producer_delivery_done(
     tx: &Connection,
     correlation: &str,
 ) -> Result<bool, ConversationStoreError> {
@@ -1082,8 +1078,6 @@ pub fn followup_rows(
     through: u64,
     limit: usize,
 ) -> Result<(u64, Vec<PendingInboundItem>), ConversationStoreError> {
-    // Promotion only moves work later. A conversion also expires earlier cuts,
-    // so the effective position is bounded by this cut's acceptance watermark.
     macro_rules! followups {
         () => {
             concat!(
@@ -1354,10 +1348,7 @@ fn reclassify_queued_row(
     Ok(())
 }
 
-// The attempt journal and inbound producers share the same SQLite writer.
-// Keep acceptance identities stable while ordering converted results after
-// every followup already present at the terminal boundary.
-pub(super) fn queue_unconsumed_results(
+pub(super) fn append_unconsumed_results_to_queue(
     transaction: &Transaction<'_>,
 ) -> Result<(), ConversationStoreError> {
     let converted = transaction
@@ -1374,7 +1365,6 @@ pub(super) fn queue_unconsumed_results(
             [],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, "queue unconsumed results"))?;
-    // Conversion changes both page membership and rank at the same acceptance watermark.
     if converted > 0 {
         transaction.execute_cached(
             "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",

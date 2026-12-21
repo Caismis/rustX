@@ -324,7 +324,6 @@ pub struct AcceptedContext {
     pub omissions: Vec<ContributionOmission>,
     /// Additional omissions beyond `MAX_CONTRIBUTION_OMISSIONS`.
     pub omission_overflow: usize,
-    // Admission must know whether Status was suppressed even after diagnostics fill up.
     status_omitted: bool,
     /// Request-time system sections awaiting effective-prompt rendering.
     pub system_sections: Vec<AcceptedSystemSection>,

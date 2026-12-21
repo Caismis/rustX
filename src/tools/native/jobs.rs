@@ -211,7 +211,6 @@ pub(crate) async fn execute(
     if let Err(error) = registry.project_job_owners(std::slice::from_mut(&mut receipt.job)) {
         return control_error(Some(&input.job_id), error);
     }
-    // A live stop cannot be replayed. Only the physically settled receipt is recoverable.
     if let Some(wait) = &owner
         && let Err(error) = wait.observe(
             std::time::Duration::ZERO,

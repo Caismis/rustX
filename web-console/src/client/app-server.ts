@@ -1133,16 +1133,19 @@ export class AppServerClient {
     }
     this.uploads.pruneAttachments(id, activeReceipts, activeFiles);
   }
-  /** An accepted submission settles only when an authoritative snapshot names its
-   * exact MessageId: pending in the mailbox (the native row replaces it) or adopted
-   * into canonical messages. No text, order or queue-length matching. */
-  private settleSubmissions(id: string) {
+  observeFollowups(view: SessionView, rows: NonNullable<RuntimeClientSnapshot['inbound']['followups']>) {
+    if (this.state.views[view.id]?.snapshot?.inbound !== view.snapshot?.inbound ||
+        !this.isAttachmentObservationCurrent(view.id, view.attachmentObservation)) return;
+    this.settleSubmissions(view.id, rows);
+  }
+  private settleSubmissions(id: string, page: NonNullable<RuntimeClientSnapshot['inbound']['followups']> = []) {
     if (!this.lifecycles.observe(id)) return;
     const view = this.state.views[id];
-    if (!view?.snapshot) return;
+    if (!view?.snapshot || (!view.sendingSubmissions?.length && !view.submissions?.length)) return;
+    const inbound = [...view.snapshot.inbound.pending ?? [], ...view.snapshot.inbound.followups ?? [], ...page];
     if (view.sendingSubmissions?.length) {
       const admitted = new Map<string, string>();
-      for (const item of [...view.snapshot.inbound.pending ?? [], ...view.snapshot.inbound.followups ?? []]) {
+      for (const item of inbound) {
         if (item.input_id) admitted.set(item.input_id, item.message.id);
       }
       for (const entry of view.snapshot.transcript.entries ?? []) {
@@ -1158,8 +1161,7 @@ export class AppServerClient {
     }
     if (!view.submissions?.length) return;
     const observed = new Set([
-      ...(view.snapshot.inbound.pending ?? []).map(item => item.message.id),
-      ...(view.snapshot.inbound.followups ?? []).map(item => item.message.id),
+      ...inbound.map(item => item.message.id),
       ...view.snapshot.messages.map(message => message.id),
       ...(view.snapshot.message_descriptors ?? []).map(row => row.identity),
       ...(view.snapshot.transcript.entries ?? []).flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []),
