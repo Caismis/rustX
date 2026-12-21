@@ -178,6 +178,47 @@ test('an empty section reports its state and Reset section restores the cut with
   await expect(status).toHaveCount(0); expect((await pose(page)).camera).toEqual(camera);
 });
 
+test('a thin long sheet draws and picks the same cut surfaces at near and far zoom', async ({ page }) => {
+  await load(page, 'delivery', assemblyGlb([{ name: 'Sheet', mesh: 0, scale: [1e5, 1e5, .01] }])); await refined(page);
+  const canvas = page.locator('[data-geometry-format]:visible canvas'), box = (await canvas.boundingBox())!;
+  await page.getByRole('button', { name: 'Section', exact: true }).click();
+  const slider = page.getByRole('slider', { name: 'Position' });
+  // The sheet spans Z 0 to 0.1. Ten large steps of ten slider steps move the plane 0.01 above its center.
+  for (let step = 0; step < 10; step++) await slider.press('PageUp');
+  await expect.poll(async () => (await pose(page)).section.offset).toBeCloseTo(.06, 6);
+  const drawn = async () => {
+    await refined(page);
+    const image = PNG.sync.read(await canvas.screenshot({ scale: 'css' }));
+    const sample = (x: number, y: number) => { const index = (Math.round(y) * image.width + Math.round(x)) * 4; return image.data.subarray(index, index + 3); };
+    // The sheet can fill the view, so compare with the fixed viewport background.
+    return Math.hypot(...Array.from(sample(image.width / 2, image.height / 2), value => value - 38)) > 35;
+  };
+  // The sheet fills the view once zoomed in, so clear the selection while empty space is still visible.
+  const deselect = async () => {
+    await canvas.click({ position: { x: box.width * .02, y: box.height * .5 } });
+    await expect.poll(async () => (await pose(page)).selected).toBeUndefined();
+  };
+  const picked = async () => {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await painted(page);
+    return (await pose(page)).selected !== undefined;
+  };
+  const results: Record<string, boolean> = {};
+  for (const [label, key] of [['front', 'Numpad1'], ['back', 'Control+Numpad1']] as const) {
+    await canvas.focus(); await canvas.press(key);
+    await deselect();
+    // At the fitted distance, float32 view depth rounds in steps larger than the 0.01 offset.
+    expect(Math.abs((await pose(page)).camera.position[2])).toBeGreaterThan(5e5);
+    results[`${label} far`] = await drawn();
+    expect(await picked(), `${label} far`).toBe(results[`${label} far`]);
+    await canvas.press(key); await deselect();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let wheel = 0; wheel < 40; wheel++) await page.mouse.wheel(0, -400);
+    results[`${label} near`] = await drawn();
+    expect(await picked(), `${label} near`).toBe(results[`${label} near`]);
+  }
+  expect(results).toEqual({ 'front far': true, 'front near': true, 'back far': false, 'back near': false });
+});
+
 test('single Pan toggle preserves real drag semantics, pressed styles and geometry ownership', async ({ page }) => {
   await page.addInitScript(() => {
     const seen = new WeakSet<object>(), activity = { contextsCreated: 0, displayPreparations: 0 };
