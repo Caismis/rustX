@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <link rel="icon" href="../../web-console/public/favicon.ico" /><title>
+    工作区 · rustX
+  </title>
+  <style>
+    @font-face {
+      font-family: MiSans;
+      src: url("../../web-console/src/presentation/theme/fonts/MiSansVF.ttf");
+    }
+    @font-face {
+      font-family: Mono;
+      src: url("../../web-console/src/presentation/theme/fonts/JetBrainsMono[wght].ttf");
+    }
+    body {
+      --bg: white;
+      --fg: #262626;
+      --dim: #666;
+      --line: #0001;
+      --soft: #00000009;
+      --blue: #386ce0;
+      --link: #2353be;
+      --selected: #4176e61a;
+      --ink: white;
+      --red: #b91c1c;
+      --green: #047857;
+      margin: 0;
+      font:
+        14px/1.5 MiSans,
+        sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    body.dark {
+      color-scheme: dark;
+      --bg: #141414;
+      --fg: #f5f5f5;
+      --dim: #aaa;
+      --line: #ffffff16;
+      --soft: #ffffff0b;
+      --blue: #679efe;
+      --link: #93beff;
+      --selected: #679efe2e;
+      --ink: #0f1115;
+      --red: #f87171;
+      --green: #34d399;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    header,
+    .row,
+    button,
+    summary,
+    label.check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header {
+      height: 64px;
+      padding: 0 32px;
+      border-bottom: 1px solid var(--line);
+    }
+    img {
+      width: 76px;
+      margin-right: 12px;
+    }
+    .dark img {
+      content: url("../../web-console/public/rustx-logo-dark.png");
+    }
+    main {
+      max-width: 1040px;
+      margin: 44px auto;
+      padding: 0 32px 32px;
+    }
+    h1,
+    h2,
+    p,
+    .choice,
+    .crumb {
+      overflow-wrap: anywhere;
+      min-width: 0;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font: 600 24px/32px MiSans;
+    }
+    h2 {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    b,
+    label {
+      font-weight: 500;
+    }
+    p,
+    small,
+    .dim {
+      color: var(--dim);
+      font-size: 13px;
+    }
+    p {
+      margin-top: 6px;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      border-radius: 8px;
+      padding: 0 12px;
+      height: 32px;
+      box-shadow: 0 1px 2px #00000009;
+    }
+    input {
+      width: 100%;
+      height: 36px;
+      margin-top: 8px;
+      border-color: #888;
+    }
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      accent-color: var(--blue);
+    }
+    button,
+    select,
+    summary {
+      cursor: pointer;
+    }
+    button {
+      justify-content: center;
+      font-weight: 500;
+    }
+    button:hover,
+    summary:hover {
+      background: var(--soft);
+    }
+    button.primary {
+      color: var(--ink);
+      background: var(--blue);
+    }
+    button.primary:hover {
+      filter: brightness(0.93);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .ghost {
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+      padding: 0 6px;
+    }
+    .blue {
+      color: var(--link);
+    }
+    .red {
+      color: var(--red);
+    }
+    .green {
+      color: var(--green);
+    }
+    :focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+    svg {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .end {
+      margin-left: auto;
+    }
+    .wrap {
+      flex-wrap: wrap;
+    }
+    .spaced {
+      margin-top: 24px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 34% minmax(0, 1fr);
+      gap: 40px;
+      margin-top: 32px;
+    }
+    .choice {
+      width: 100%;
+      text-align: left;
+      justify-content: start;
+      height: auto;
+      padding: 14px;
+      gap: 12px;
+      border-radius: 10px;
+      margin: 10px 0;
+    }
+    .choice small {
+      display: block;
+      font-weight: 400;
+      margin-top: 4px;
+    }
+    .tile {
+      display: grid;
+      place-items: center;
+      background: var(--soft);
+      border-radius: 8px;
+      width: 40px;
+      height: 40px;
+      flex: none;
+    }
+    .tile svg {
+      width: 21px;
+      height: 21px;
+    }
+    .choice[aria-pressed="true"] {
+      background: var(--selected);
+      border-color: var(--blue);
+      color: var(--link);
+    }
+    .choice[aria-pressed="true"] .tile {
+      background: var(--bg);
+    }
+    .panel,
+    dialog {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 2px 6px #00000008;
+    }
+    .panel {
+      align-self: start;
+      min-width: 0;
+    }
+    code {
+      font:
+        13px Mono,
+        MiSans;
+      overflow-wrap: anywhere;
+    }
+    .files {
+      margin-top: 12px;
+      border-block: 1px solid var(--line);
+    }
+    summary {
+      padding: 11px 4px;
+      list-style: none;
+    }
+    summary::-webkit-details-marker {
+      display: none;
+    }
+    details + details,
+    .item + .item {
+      border-top: 1px solid var(--line);
+    }
+    details[open] summary svg:last-child {
+      transform: rotate(90deg);
+    }
+    details code {
+      display: block;
+      margin: 0 0 12px 28px;
+      color: var(--dim);
+      white-space: pre-line;
+    }
+    .note {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      background: var(--soft);
+      padding: 12px;
+      border-radius: 8px;
+      color: var(--dim);
+      font-size: 13px;
+      margin-top: 16px;
+    }
+    .note svg {
+      margin-top: 2px;
+    }
+    .item {
+      padding: 16px 0;
+      gap: 12px;
+    }
+    .item > div {
+      flex: 1;
+      min-width: 150px;
+      overflow-wrap: anywhere;
+    }
+    dialog {
+      width: min(440px, 94%);
+      background: var(--bg);
+      color: inherit;
+      box-shadow: 0 14px 48px #0002;
+    }
+    dialog::backdrop {
+      background: #0005;
+    }
+    @media (max-width: 850px) {
+      .layout {
+        gap: 16px;
+        grid-template-columns: 38% minmax(0, 1fr);
+      }
+      main {
+        padding: 0 16px;
+        margin-top: 24px;
+      }
+      .panel {
+        padding: 16px;
+      }
+    }
+    @media (max-width: 700px) {
+      .layout {
+        display: block;
+        margin-top: 20px;
+      }
+      .panel {
+        margin-top: 20px;
+      }
+      header {
+        padding: 0 12px;
+        gap: 4px;
+      }
+      img {
+        width: 54px;
+        margin: 0;
+      }
+      .choice {
+        margin: 6px 0;
+        padding: 8px 12px;
+      }
+      .choice small {
+        margin: 0;
+      }
+      .choice .tile {
+        width: 32px;
+        height: 32px;
+      }
+      button,
+      select {
+        height: 36px;
+      }
+      header select {
+        margin-left: auto;
+      }
+      header small,
+      .crumb {
+        display: none;
+      }
+      .item > div {
+        min-width: 70%;
+      }
+    }
+  </style>
+  <body>
+    <!-- Lucide icons, see ../../web-console/public/LICENSE-Lucide.txt -->
+    <svg style="display: none" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="Moon" viewBox="0 0 24 24">
+        <path
+          d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"
+        ></path>
+      </symbol>
+      <symbol id="Sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2"></path>
+        <path d="M12 20v2"></path>
+        <path d="m4.93 4.93 1.41 1.41"></path>
+        <path d="m17.66 17.66 1.41 1.41"></path>
+        <path d="M2 12h2"></path>
+        <path d="M20 12h2"></path>
+        <path d="m6.34 17.66-1.41 1.41"></path>
+        <path d="m19.07 4.93-1.41 1.41"></path>
+      </symbol>
+      <symbol id="ChevronRight" viewBox="0 0 24 24">
+        <path d="m9 18 6-6-6-6"></path>
+      </symbol>
+      <symbol id="Monitor" viewBox="0 0 24 24">
+        <rect width="20" height="14" x="2" y="3" rx="2"></rect>
+        <line x1="8" x2="16" y1="21" y2="21"></line>
+        <line x1="12" x2="12" y1="17" y2="21"></line>
+      </symbol>
+      <symbol id="Plus" viewBox="0 0 24 24">
+        <path d="M5 12h14"></path>
+        <path d="M12 5v14"></path>
+      </symbol>
+      <symbol id="FolderPlus" viewBox="0 0 24 24">
+        <path d="M12 10v6"></path>
+        <path d="M9 13h6"></path>
+        <path
+          d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+        ></path>
+      </symbol>
+      <symbol id="Folder" viewBox="0 0 24 24">
+        <path
+          d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+        ></path>
+      </symbol>
+      <symbol id="CodeXml" viewBox="0 0 24 24">
+        <path d="m18 16 4-4-4-4"></path>
+        <path d="m6 8-4 4 4 4"></path>
+        <path d="m14.5 4-5 16"></path>
+      </symbol>
+      <symbol id="ChartNoAxesCombined" viewBox="0 0 24 24">
+        <path d="M12 16v5"></path>
+        <path d="M16 14.639V21"></path>
+        <path d="M20 10.656V21"></path>
+        <path
+          d="m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"
+        ></path>
+        <path d="M4 18.463V21"></path>
+        <path d="M8 14.656V21"></path>
+      </symbol>
+      <symbol id="FilePlus2" viewBox="0 0 24 24">
+        <path
+          d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"
+        ></path>
+        <path d="M14 2v5a1 1 0 0 0 1 1h5"></path>
+        <path d="M14 19h6"></path>
+        <path d="M17 16v6"></path>
+      </symbol>
+      <symbol id="Check" viewBox="0 0 24 24">
+        <path d="M20 6 9 17l-5-5"></path>
+      </symbol>
+      <symbol id="CircleCheck" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10"></circle>
+        <path d="m16 9-5.5 5.5L8 12"></path>
+      </symbol>
+      <symbol id="Settings2" viewBox="0 0 24 24">
+        <path d="M14 17H5"></path>
+        <path d="M19 7h-9"></path>
+        <circle cx="17" cy="17" r="3"></circle>
+        <circle cx="7" cy="7" r="3"></circle>
+      </symbol>
+      <symbol id="Blocks" viewBox="0 0 24 24">
+        <path
+          d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2"
+        ></path>
+        <rect x="14" y="2" width="8" height="8" rx="1"></rect>
+      </symbol>
+      <symbol id="Workflow" viewBox="0 0 24 24">
+        <rect width="8" height="8" x="3" y="3" rx="2"></rect>
+        <path d="M7 11v4a2 2 0 0 0 2 2h4"></path>
+        <rect width="8" height="8" x="13" y="13" rx="2"></rect>
+      </symbol>
+      <symbol id="ShieldCheck" viewBox="0 0 24 24">
+        <path
+          d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+        ></path>
+        <path d="m9 12 2 2 4-4"></path>
+      </symbol>
+      <symbol id="ArrowRight" viewBox="0 0 24 24">
+        <path d="M5 12h14"></path>
+        <path d="m12 5 7 7-7 7"></path>
+      </symbol>
+      <symbol id="History" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+        <path d="M3 3v5h5"></path>
+        <path d="M12 7v5l4 2"></path>
+      </symbol>
+      <symbol id="MessagesSquare" viewBox="0 0 24 24">
+        <path
+          d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"
+        ></path>
+        <path
+          d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"
+        ></path>
+      </symbol>
+      <symbol id="Trash2" viewBox="0 0 24 24">
+        <path d="M10 11v6"></path>
+        <path d="M14 11v6"></path>
+        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>
+        <path d="M3 6h18"></path>
+        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+      </symbol>
+      <symbol id="Search" viewBox="0 0 24 24">
+        <path d="m21 21-4.34-4.34"></path>
+        <circle cx="11" cy="11" r="8"></circle>
+      </symbol>
+      <symbol id="BookOpen" viewBox="0 0 24 24">
+        <path d="M12 5v16"></path>
+        <path
+          d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"
+        ></path>
+      </symbol>
+    </svg>
+    <header>
+      <img src="../../web-console/public/rustx-logo.png" alt="rustX" /><button
+        class="ghost"
+        onclick="list()"
+      >
+        工作区</button
+      ><span class="row dim crumb" id="crumb"></span
+      ><small class="end">交互原型</small
+      ><select id="env" aria-label="执行环境" onchange="list()">
+        <option>本机</option>
+        <option>Dev Box</option></select
+      ><button id="theme" class="ghost" aria-label="切换主题"></button>
+    </header>
+    <main></main>
+    <dialog aria-labelledby="title"></dialog>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        main = $("main"),
+        modal = $("dialog"),
+        env = $("#env");
+      const icon = (name) =>
+        `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
+      const safe = (s) =>
+        s
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll('"', "&quot;");
+      $("#theme").innerHTML = icon("Moon");
+      $("#theme").onclick = () =>
+        ($("#theme").innerHTML = icon(
+          document.body.classList.toggle("dark") ? "Sun" : "Moon",
+        ));
+      const profiles = [
+        [
+          "CodeXml",
+          "前端开发",
+          "React · Playwright · UI 规范",
+          "ui-review",
+          "frontend",
+          "browser",
+        ],
+        [
+          "ChartNoAxesCombined",
+          "数据分析",
+          "Python · SQL · 数据可视化",
+          "plot",
+          "analyst",
+          "sqlite",
+        ],
+        [
+          "BookOpen",
+          "技术写作",
+          "Markdown · 文档校对",
+          "proofread",
+          "editor",
+          "docs",
+        ],
+      ];
+      let next = 1,
+        records = [],
+        historyLog = [];
+      function add(name, profile, source = null, host = 0) {
+        const id = next++;
+        const w = {
+          id,
+          name,
+          profile,
+          source,
+          host,
+          published: !source,
+          path: source
+            ? "~/.rustx/workspaces/ws-" + id
+            : "~/projects/" + (profiles[profile]?.[4] || name),
+        };
+        records.push(w);
+        if (source) historyLog.unshift(w);
+        return w;
+      }
+      profiles.forEach((p, i) => add(p[1], i));
+      add("商城首页", 0, { name: "前端开发", id: 1 });
+      add("远程开发", 0, null, 1);
+      const local = () => records.filter((w) => w.host === env.selectedIndex);
+      const find = (id) => records.find((w) => w.id === id);
+      function page(title, actions, content) {
+        $("#crumb").innerHTML =
+          title === "工作区" ? "" : icon("ChevronRight") + safe(title);
+        main.innerHTML = `<div class="row wrap"><h1>${safe(title)}</h1><div class="row end wrap">${actions}</div></div>${content}`;
+      }
+      function files(profile) {
+        if (profile === null)
+          return "<p>目录为空，使用当前环境的默认配置。</p>";
+        const [, , , skill, agent, mcp] = profiles[profile];
+        const groups = [
+          [
+            "Settings2",
+            "工作区配置与指令",
+            "2 个文件",
+            ["rustx.toml", "AGENTS.md"],
+          ],
+          [
+            "Blocks",
+            "技能与智能体",
+            "1 个 Skill · 1 个 Agent",
+            [
+              "skills/" + skill + "/SKILL.md",
+              "skills/" + skill + "/scripts/check.sh",
+              "agents/" + agent + ".toml",
+            ],
+          ],
+          [
+            "Workflow",
+            "工作流与钩子",
+            "1 个工作流 · 1 个 Hook",
+            ["workflows/review.toml", "hooks/format.toml"],
+          ],
+          [
+            "Monitor",
+            "MCP 与插件",
+            "仅声明",
+            ["mcp.toml  ·  " + mcp, "plugins/formatter.toml"],
+          ],
+        ];
+        return (
+          '<div class="files">' +
+          groups
+            .map(
+              ([glyph, label, count, paths], i) =>
+                `<details><summary>${icon(glyph)}${label}<small class="end">${count}</small>${icon("ChevronRight")}</summary><code>${paths.map((path) => (i ? ".agents/" : "") + path).join("\n")}</code></details>`,
+            )
+            .join("") +
+          "</div>"
+        );
+      }
+      function create(id = local().find((w) => w.published)?.id || 0) {
+        const src = find(id);
+        const draft = $("#draft")?.value;
+        const choice = (key, glyph, name, desc) =>
+          `<button class="choice" aria-pressed="${key === id}" onclick="create(${key})"><span class="tile">${icon(glyph)}</span><span>${safe(name)}<small>${desc}</small></span>${key === id ? '<span class="end">' + icon("CircleCheck") + "</span>" : ""}</button>`;
+        page(
+          "新建工作区",
+          `<button onclick="register()">${icon("FolderPlus")}注册已有目录</button>`,
+          `
+ <p>在${env.value}创建独立目录。修改或移除原模板不会影响新工作区。</p>
+ <div class="layout"><section><h2>创建方式</h2>${choice(0, "FilePlus2", "空白工作区", "从空目录开始")}
+ <h2 class="spaced">从模板创建</h2>
+ ${
+   local()
+     .filter((w) => w.published)
+     .map((w) =>
+       choice(
+         w.id,
+         profiles[w.profile]?.[0] || "Folder",
+         w.name,
+         profiles[w.profile]?.[2] || "无工作区配置",
+       ),
+     )
+     .join("") || "<p>注册已有目录，或将托管工作区发布为模板。</p>"
+ }
+ <button class="ghost blue" onclick="list()">管理工作区 ${icon("ArrowRight")}</button></section>
+ <section class="panel"><label for="draft">工作区名称</label>
+ <input id="draft" placeholder="例如，商城后台" maxlength="48" required>
+ <p class="row">${icon("Folder")}<code>~/.rustx/workspaces/ws-${next}</code></p>
+ <div class="row spaced"><h2>${src ? "将复制的内容" : "空白工作区"}</h2>${src ? '<small class="end green row">' + icon("CircleCheck") + "模板检查通过</small>" : ""}</div>
+ ${files(src?.profile ?? null)}
+ ${src ? `<div class="note">${icon("ShieldCheck")}<div>不复制项目文件、Git 记录、历史会话、凭据或授权。<br>首次使用工具时需重新授权。</div></div>` : ""}
+ <div class="row spaced"><button class="ghost end" onclick="list()">取消</button><button class="primary" id="submit">创建工作区 ${icon("ArrowRight")}</button></div></section></div>`,
+        );
+        const input = $("#draft");
+        input.value = draft ?? (next === 6 ? "商城后台" : "");
+        $("#submit").onclick = () => {
+          if (!input.value.trim()) {
+            input.value = "";
+            input.reportValidity();
+            return;
+          }
+          const w = add(
+            input.value.trim(),
+            src?.profile ?? null,
+            src ? { name: src.name, id: src.id } : {},
+            env.selectedIndex,
+          );
+          detail(w.id, true);
+        };
+        if (draft !== undefined) $("[aria-pressed=true]").focus();
+      }
+      function list() {
+        page(
+          "工作区",
+          `<button onclick="logView()">${icon("History")}创建记录</button><button onclick="register()">注册已有目录</button><button class="primary" onclick="create()">${icon("Plus")}新建工作区</button>`,
+          `
+ <select class="spaced" id="filter" aria-label="按来源筛选"><option>全部来源</option><option>用户目录</option><option>空白创建</option>${[
+   ...new Set(
+     local()
+       .filter((w) => w.source?.id)
+       .map(originLabel),
+   ),
+ ]
+   .map((s) => "<option>" + safe(s) + "</option>")
+   .join("")}</select><section class="spaced"></section>`,
+        );
+        const filter = $("#filter");
+        filter.onchange = () =>
+          (main.querySelector("section").innerHTML =
+            local()
+              .filter(
+                (w) => !filter.selectedIndex || originLabel(w) === filter.value,
+              )
+              .map(
+                (w) =>
+                  `<div class="row item wrap"><span class="tile">${icon(w.source ? "Blocks" : "Folder")}</span><div><b>${safe(w.name)}</b><p>${safe(originLabel(w))} · ${w.published ? "可用作模板" : "未发布"} · <code>ws-${w.id}</code></p></div><button onclick="detail(${w.id})">查看详情</button>${w.published ? `<button onclick="create(${w.id})">用作模板</button>` : ""}</div>`,
+              )
+              .join("") || "<p>没有符合条件的工作区</p>");
+        filter.onchange();
+      }
+      function originLabel(w) {
+        return !w.source
+          ? "用户目录"
+          : w.source === "空白创建"
+            ? w.source
+            : "模板 · " + w.source;
+      }
+      function dialog(title, body, action, callback, danger = false) {
+        modal.innerHTML = `<h2 id="title">${title}</h2>${body}<div class="row spaced"><button class="end" onclick="document.querySelector('dialog').close()">取消</button><button id="confirm" class="${danger ? "red" : "primary"}">${action}</button></div>`;
+        $("#confirm").onclick = () => {
+          if (callback() !== false) modal.close();
+        };
+        modal.showModal();
+      }
+      function register() {
+        dialog(
+          "注册已有目录",
+          `<p>模拟选择${env.value}的项目目录。文件保留在原位置，注册后默认可用作模板。</p><label class="row spaced">目录<select id="path"><option>~/projects/design-system</option><option>~/projects/docs-site</option><option>~/projects/unsafe</option></select></label><p role="alert" class="red"></p>`,
+          "注册",
+          () => {
+            const path = $("#path").value;
+            const error = local().some((w) => w.path === path)
+              ? "该目录已注册。"
+              : path.endsWith("unsafe")
+                ? "检测到明文凭据，无法用作模板。请先移除凭据。"
+                : "";
+            if (error) {
+              modal.querySelector("p.red").textContent = error;
+              return false;
+            }
+            const w = add(
+              path.split("/").pop(),
+              $("#path").selectedIndex ? 2 : 0,
+              null,
+              env.selectedIndex,
+            );
+            w.path = path;
+            detail(w.id);
+          },
+        );
+      }
+      function detail(id, created = false) {
+        const w = find(id);
+        page(
+          w.name,
+          `<button onclick="list()">所有工作区</button><button class="primary" onclick="start(${id})">${icon("MessagesSquare")}${w.active ? "查看会话" : "新建会话"}</button>`,
+          `
+ ${created ? '<p class="green row">' + icon("CircleCheck") + "工作区已创建 · op-" + id + "</p>" : ""}
+ <div class="layout"><section><h2>${w.source ? "托管工作区" : "用户目录"}</h2><p><code>${safe(w.path)}</code></p><p>来源 · ${safe(originLabel(w))}</p>
+ <h2 class="spaced">模板</h2><p>${w.published ? "可在当前环境中用作模板" : "仅供当前工作区使用"}</p>
+ <div class="row spaced wrap">${w.published ? `<button onclick="create(${id})">用作模板</button>` : ""}<button onclick="publish(${id})">${w.published ? "停止提供模板" : "发布为模板"}</button></div>
+ <h2 class="spaced">移除</h2><p>${w.active ? "会话使用中，结束后可移除。" : "取消注册会保留目录和文件。"}</p>
+ <div class="row wrap spaced"><button ${w.active ? "disabled" : ""} onclick="removeItem(${id},false)">取消注册</button>${w.source ? `<button ${w.active ? "disabled" : ""} class="red" onclick="removeItem(${id},true)">删除目录</button>` : ""}</div></section>
+ <section class="panel"><h2>工作区资源</h2>${files(w.profile)}
+ ${w.profile !== null ? '<div class="note">' + icon("ShieldCheck") + "已检查本地配置与依赖。工具授权仅在当前工作区生效。</div>" : ""}</section></div>`,
+        );
+      }
+      function publish(id) {
+        const w = find(id);
+        if (w.published) {
+          w.published = false;
+          detail(id);
+          return;
+        }
+        dialog(
+          "发布为模板",
+          files(w.profile) +
+            '<label class="check spaced"><input type="checkbox" required>已检查文本、脚本和依赖，不含凭据或项目数据。</label>',
+          "发布",
+          () => {
+            if (!modal.querySelector("input").reportValidity()) return false;
+            w.published = true;
+            detail(id);
+          },
+        );
+      }
+      function removeItem(id, del) {
+        const w = find(id);
+        if (w.active || (del && !w.source)) return;
+        dialog(
+          del ? "删除目录和注册记录？" : "取消注册？",
+          `<p><code>${safe(w.path)}</code></p><p>${del ? "将永久删除此目录中的所有文件。" : "磁盘文件会保留。"}已从此处创建的工作区仍可使用。</p>`,
+          del ? "删除目录" : "取消注册",
+          () => {
+            records = records.filter((r) => r !== w);
+            w.deleted = del;
+            list();
+          },
+          true,
+        );
+      }
+      function start(id) {
+        const w = find(id);
+        function open() {
+          w.active = true;
+          page(
+            "新会话",
+            `<button onclick="detail(${id})">返回工作区</button><button id="finish">结束会话</button>`,
+            `<section class="panel spaced"><h2>${safe(w.name)}</h2><p class="green">会话已启动 · ${env.value} · ws-${id}</p><p>原型演示到此结束，未连接模型。</p></section>`,
+          );
+          $("#finish").onclick = () => {
+            w.active = false;
+            detail(id);
+          };
+        }
+        if (w.active || w.profile === null) open();
+        else
+          dialog(
+            "确认会话权限",
+            `<p>允许本次会话连接 MCP 服务 <code>${profiles[w.profile][5]}</code> 并运行格式化钩子？</p><p>其他工作区的授权不会沿用。</p>`,
+            "允许并启动",
+            open,
+          );
+      }
+      function logView() {
+        page(
+          "创建记录",
+          '<button onclick="list()">返回工作区</button>',
+          '<label>创建编号<input type="search" placeholder="搜索 op-4"></label><section></section>',
+        );
+        const search = main.querySelector("input");
+        search.oninput = () =>
+          (main.querySelector("section").innerHTML =
+            historyLog
+              .filter(
+                (w) =>
+                  w.host === env.selectedIndex &&
+                  ("op-" + w.id).includes(search.value.trim()),
+              )
+              .map(
+                (w) =>
+                  `<div class="row item wrap"><code>op-${w.id}</code><div>${safe(w.name)}<p><code>${w.path}</code></p></div>${find(w.id) ? `<button onclick="detail(${w.id})">查看工作区</button>` : w.deleted ? "已删除" : "已取消注册"}</div>`,
+              )
+              .join("") || "<p>没有匹配的创建记录</p>");
+        search.oninput();
+      }
+      create();
+    </script>
+  </body>
+</html>
