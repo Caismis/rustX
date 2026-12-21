@@ -481,6 +481,8 @@ converter admission, caps input at 200 MiB, address space at 4 GiB, output at
 rejects external STEP references, and sends `SIGKILL` on cancellation. The
 [archived native STEP build and benchmark record](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-534/native-step-preview.md)
 preserves artifact provenance and comparison with the default bulk-lexer WASM path.
+The [paired Workbench measurements](step-preview/README.md) include Linux memory
+sampling, CPU affinity, per-stage timings and the limits of the geometry comparison.
 
 ### Adaptive LOD assessment
 
