@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { BoardPage, Fleet, FleetAction } from '../../../protocol/app-server/v101';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { randomUuid } from '../../../protocol/app-server/random';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Radio, RadioGroup } from '@/components/ui/radio-group';
 import { Spinner } from '@/components/ui/spinner';
@@ -33,6 +35,7 @@ function History({ client, fleet: { fleet_id } }: Pick<Props, 'client' | 'fleet'
       <ol className={catalogCss.list}>{result.posts.map(post => <li key={post.message_id} className="grid gap-1 py-2">
         <div>{post.sender} · {post.recipients.length ? <code>{post.recipients.map(member => member.session_id).join(', ')}</code> : tx('sidebar:fleet.untargeted')}</div>
         <p className="whitespace-pre-wrap">{post.body}</p>
+        {post.files.map(({path, description}, index) => <div key={`${index}:${path}`}><code>{path}</code>{description && <> · {description}</>}</div>)}
         <div className={catalogCss.muted}>{tx('sidebar:fleet.run')} <code>{post.run_id}</code></div>
       </li>)}</ol>
     </>}
@@ -47,6 +50,8 @@ export function FleetBoard({ client, fleet, refresh, disabled, label, send }: Pr
   const tx = useTranslation();
   const [open, expand] = useState(false);
   const [body, edit] = useState('');
+  const invalidPath = (path: string) => !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
+  const [files, setFiles] = useState<{id: string; path: string; description: string}[]>([]);
   const [mode, target] = useState('untargeted');
   const [selected, select] = useState<string[]>([]);
   const { fleet_id, run_id, members } = fleet;
@@ -56,9 +61,10 @@ export function FleetBoard({ client, fleet, refresh, disabled, label, send }: Pr
     {open && <>
       {run_id && !fleet.closing ? <form className="grid gap-3" onSubmit={async event => {
         event.preventDefault();
-        const posted = await send({ kind: 'post', fleet_id, run_id, body, target: mode === 'all'
+        if (files.some(file => invalidPath(file.path))) return;
+        const posted = await send({ kind: 'post', fleet_id, run_id, body, files: files.map(({path, description}) => ({path, description: description.trim() || null})), target: mode === 'all'
           ? { kind: 'all' } : { kind: 'members', membership_ids: mode === 'selected' ? ids : [] } });
-        if (posted) edit('');
+        if (posted) { edit(''); setFiles([]); }
       }}>
         <p className={catalogCss.muted}>{tx('sidebar:fleet.public')}</p>
         <RadioGroup aria-label={tx('sidebar:fleet.recipients')} className="flex-row flex-wrap" disabled={disabled} value={mode} onValueChange={target}>
@@ -71,7 +77,16 @@ export function FleetBoard({ client, fleet, refresh, disabled, label, send }: Pr
           {label(session_id)} <code>{session_id}</code>
         </label>)}
         <label>{tx('sidebar:fleet.message')}<Textarea required disabled={disabled} value={body} onChange={event => edit(event.target.value)}/></label>
-        <Button className="justify-self-start" type="submit" disabled={disabled || !body.trim() || (mode === 'selected' && !ids.length)}>{tx('sidebar:fleet.post')}</Button>
+        {files.length > 0 && <p className={catalogCss.muted}>{tx('sidebar:fleet.pathWarning')}</p>}
+        {files.map(file => <div key={file.id} className="flex flex-wrap items-end gap-2">
+          {(['path','description'] as const).map(field => <label key={field} className="min-w-0 flex-auto">{tx(`sidebar:fleet.${field}`)}
+            <Input disabled={disabled} required={field === 'path'} aria-invalid={field === 'path' && !!file.path && invalidPath(file.path)} value={file[field]} onChange={event => setFiles(files.map(row => row === file ? {...row, [field]: event.target.value} : row))}/>
+            {field === 'path' && file.path && invalidPath(file.path) && <span role="alert">{tx('sidebar:fleet.absolutePath')}</span>}
+          </label>)}
+          <Button type="button" variant="outline" disabled={disabled} onClick={() => setFiles(files.filter(row => row !== file))}>{tx('sidebar:fleet.removeFile')}</Button>
+        </div>)}
+        <Button type="button" className="justify-self-start" variant="outline" disabled={disabled || files.length >= 16} onClick={() => setFiles([...files, {id: randomUuid(), path: '', description: ''}])}>{tx('sidebar:fleet.addFile')}</Button>
+        <Button className="justify-self-start" type="submit" disabled={disabled || files.some(file => invalidPath(file.path)) || !body.trim() || (mode === 'selected' && !ids.length)}>{tx('sidebar:fleet.post')}</Button>
       </form> : !fleet.closing && <p>{tx('sidebar:fleet.readOnly')}</p>}
       <History key={refresh} client={client} fleet={fleet}/>
     </>}

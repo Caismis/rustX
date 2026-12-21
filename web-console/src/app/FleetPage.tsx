@@ -1,7 +1,6 @@
-import { useRef, useState } from 'react';
-import { RpcFailure } from '../client/errors';
-import { randomUuid } from '../../../protocol/app-server/random';
-import type { Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v101';
+import { useState } from 'react';
+import { fleetWrite } from './fleetWrite';
+import type { AgentCard, Fleet, FleetAction, FleetOutcome, SessionSummary } from '../../../protocol/app-server/v101';
 import type { SessionSummary as CatalogSession } from '../client/contracts';
 import type { AppServerClient } from '../client/app-server';
 import { actionError } from '../bindings/action-error';
@@ -14,10 +13,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
+import { deriveSessionActivity, deriveSessionProductState } from '../bindings/session-product';
+import { useClientSelector } from '../client/selectors';
+import { FleetTasks } from './FleetTasks';
+import { FleetCard, FleetRoster } from './FleetCard';
 import { FleetBoard } from './FleetBoard';
 import { useReadSnapshot } from './useReadSnapshot';
 
-type Props = { client: AppServerClient; sessions: readonly CatalogSession[]; openSession: (id: string) => void };
+type Props = { currentSession?: string; client: AppServerClient; sessions: readonly CatalogSession[]; openSession: (id: string, conversationId: string) => void };
 type Confirmation = { title: string; target: string; fleet: Fleet; action: FleetAction };
 
 function ConnectivityPreview({ fleet, action }: Confirmation) {
@@ -102,14 +105,40 @@ function SessionPicker({ client, fleets, close, join }: Pick<Props, 'client'> & 
   </Modal>;
 }
 
-export function FleetPage({ client, sessions, openSession }: Props) {
+function MemberActivity({ client, member, card }: Pick<Props, 'client'> & { member: Fleet['members'][number]; card?: AgentCard }) {
+  const tx = useTranslation();
+  const label = useClientSelector(client, state => {
+    const { session_id, conversation_id } = member;
+    const view = state.views[session_id];
+    const observed = view?.threadStatus;
+    const entry = observed?.threadId === conversation_id ? observed : state.sessions.find(row => row.id === session_id)?.thread_status;
+    if (state.connection !== 'connected') return tx('sidebar:fleet.unavailable');
+    if (view?.target?.conversation_id === conversation_id) {
+      const product = deriveSessionProductState(tx, state, view);
+      if (product.label) return product.label;
+    }
+    if (entry?.threadId !== conversation_id) {
+      const status = card?.status;
+      if (!status) return '';
+      if (typeof status === 'object') return [status.active.approval && tx('workspace:status.waitingApproval'), status.active.user_input && tx('workspace:status.waitingAnswer')].filter(Boolean).join(' · ') || tx('workspace:status.running');
+      if (status === 'unavailable') return tx('sidebar:fleet.unavailable');
+      if (status === 'not_loaded') return tx('workspace:status.notLoaded');
+      return status === 'idle' ? tx('workspace:status.idle') : tx('workspace:status.systemError');
+    }
+    const status = entry.status;
+    if (status.type !== 'active') return tx(`workspace:status.${status.type}`);
+    return deriveSessionActivity(tx, status.activeFlags, view).labels.join(' · ') || tx('workspace:status.running');
+  });
+  return label && <Badge variant="secondary">{label}</Badge>;
+}
+
+export function FleetPage({ client, sessions, openSession, currentSession }: Props) {
   const tx = useTranslation();
   const [query, search] = useState('');
   const [name, rename] = useState('');
   const [refresh, reload] = useState(0);
   const [busy, saving] = useState(false);
   const [error, fail] = useState('');
-  const uncertain = useRef(new Map<string, string>());
   const [confirmation, confirm] = useState<Confirmation>();
   const [outcomes, report] = useState<Record<string, FleetOutcome['interruptions']>>({});
   const [adding, pick] = useState<string>();
@@ -119,6 +148,8 @@ export function FleetPage({ client, sessions, openSession }: Props) {
   }, [client], true, String(refresh));
   const fleets = result && 'fleets' in result ? result.fleets : undefined;
   const visible = fleets?.filter(team => team.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const current = visible?.find(team => team.members.some(member => member.session_id === currentSession));
+  if (current) visible?.sort((a,b) => Number(b === current) - Number(a === current));
   const loading = !result || ('revision' in result && result.revision !== refresh);
   const unavailable = busy || !!error || !fleets || loading;
   async function send(action: FleetAction) {
@@ -126,11 +157,9 @@ export function FleetPage({ client, sessions, openSession }: Props) {
     confirm(undefined);
     pick(undefined);
     saving(true);
-    const payload = JSON.stringify(action);
-    const command_id = uncertain.current.get(payload) ?? randomUuid();
     try {
-      const { outcome } = await client.request({ method: 'fleet/command', params: { command: { command_id, action } } }, 'fleet_command');
-      uncertain.current.delete(payload);
+      const { outcome } = await fleetWrite(client, action, command_id =>
+        client.request({ method: 'fleet/command', params: { command: { command_id, action } } }, 'fleet_command'));
       if (action.kind === 'create') { rename(''); search(''); }
       if (action.kind === 'stop' || action.kind === 'start' || action.kind === 'disband') {
         report(previous => {
@@ -143,8 +172,6 @@ export function FleetPage({ client, sessions, openSession }: Props) {
       reload(value => value + 1);
       return true;
     } catch (cause) {
-      if (cause instanceof RpcFailure) uncertain.current.delete(payload);
-      else uncertain.current.set(payload, command_id);
       fail(actionError(cause));
       return false;
     } finally {
@@ -194,6 +221,7 @@ export function FleetPage({ client, sessions, openSession }: Props) {
               {attempt_id && <> · <code>{attempt_id}</code></>} · {tx(`sidebar:fleet.${status}`)}
             </li>)}</ul>
           </div>}
+          <FleetTasks client={client} fleet={fleet} refresh={refresh} disabled={disabled} label={label}/>
           <FleetBoard client={client} fleet={fleet} refresh={refresh} disabled={disabled} label={label} send={send}/>
           <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
             event.preventDefault();
@@ -203,15 +231,19 @@ export function FleetPage({ client, sessions, openSession }: Props) {
             <Button type="submit" variant="outline" disabled={disabled}>{tx('sidebar:fleet.save')}</Button>
           </form>
           <p className={catalogCss.muted}>{tx('sidebar:fleet.guidance')}</p>
-          <ul className={catalogCss.list}>{members.map(({ membership_id: source, session_id }) => {
+          <FleetRoster client={client} fleet={fleet} refresh={refresh}>{(member, card) => {
+            const { membership_id: source, session_id } = member;
             const connected = edges.some(edge => edge.source === source || edge.target === source);
             return <li key={source} data-member-session={session_id} className="grid gap-2 py-3">
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="ghost" className="max-w-full" onClick={() => openSession(session_id)}><span className="truncate">{label(session_id)}</span></Button>
+                <Button variant="ghost" className="max-w-full" onClick={() => openSession(session_id, member.conversation_id)}><span className="truncate">{card && card.name !== session_id ? card.name : label(session_id)}</span></Button>
+                <MemberActivity client={client} member={member} card={card}/>
                 <Badge variant="outline">{connected ? tx('sidebar:fleet.connected') : tx('sidebar:fleet.isolated')}</Badge>
                 <Button className="ms-auto" variant="outline" disabled={disabled} onClick={() => confirm({ fleet, title: tx('sidebar:fleet.remove'), target: [name, session_id].join(' · '), action: { kind: 'remove', fleet_id, expected_revision: fleet.revision, membership_id: source } })}>{tx('sidebar:fleet.remove')}</Button>
               </div>
               <code className={catalogCss.muted}>{session_id}</code>
+              {card?.claims.duties && <p>{tx('sidebar:fleet.claims')} · {card.claims.duties}</p>}
+              <FleetCard client={client} fleet={fleet} member={member} refresh={refresh} disabled={disabled} changed={() => reload(value => value + 1)} openSession={id => openSession(id, member.conversation_id)}/>
               {members.length > 1 && <details>
                 <summary className="cursor-pointer">{tx('sidebar:fleet.edges')} ({edges.filter(edge => edge.source === source).length})</summary>
                 {members.filter(member => member.membership_id !== source).map(({ membership_id: target, session_id: id }) => {
@@ -229,7 +261,7 @@ export function FleetPage({ client, sessions, openSession }: Props) {
                 })}
               </details>}
             </li>;
-          })}</ul>
+          }}</FleetRoster>
         </section>;
       })}
       {adding && fleets && <SessionPicker client={client} fleets={fleets} close={() => pick(undefined)} join={session => void send({ kind: 'join', fleet_id: adding, session_id: session.id, conversation_id: session.thread_id })}/>}

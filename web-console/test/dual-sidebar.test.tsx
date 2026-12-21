@@ -6,7 +6,7 @@ import { draftSessionCurrent, isHomeRoute, type ShellNavigationActor, type Shell
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { setWorkflow } from '../src/app/workflows/document/commands';
 import type { WorkflowScopePort } from '../src/app/workflows/port';
-import { Server, boundedSettings, snapshot } from './fixture';
+import { Server, boundedSettings, interaction, snapshot } from './fixture';
 import { cfg3Source } from './cfg3-data';
 import { routeFixture } from './shell-navigation-fixture';
 import { statusSource } from './workflow-fixtures';
@@ -75,6 +75,68 @@ it.each(['Workflows', 'Scheduled Tasks', 'Fleets', 'Settings'])('%s is an indepe
   expect(document.querySelector('[data-editor-incarnation]')?.getAttribute('data-editor-incarnation')).toBe(incarnation);
   expect(server.client.target('A')).toBe(target);
   expect(executableRequests(at)).toEqual([]);
+});
+
+it('keeps independent native approvals addressed to the selected stopped Fleet member', async () => {
+  const members = ['A', 'B'].map(id => {
+    server.snapshots.set(id, {...snapshot(id), pending_interactions: [interaction('approval', id, `approve-${id}`)]});
+    return {session_id:id, membership_id:`member-${id}`, conversation_id:server.summary(id).thread_id};
+  });
+  server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[{fleet_id:'team', name:'Team', revision:'1', max_active_members:2, run_id:null, closing:false, edges:[], members}]}));
+  server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
+  await mounted();
+  await screen.findByRole('button', {name:'Allow once'});
+  for (const [index, id] of ['B', 'A'].entries()) {
+    fireEvent.click(primary('Fleets'));
+    const row = await screen.findByRole('button', {name:`Session ${id}`});
+    await act(async () => fireEvent.click(row));
+    await waitForUI(() => expect(document.querySelector('#session-title')?.textContent).toContain(`Session ${id}`));
+    const decision = await screen.findByRole('button', {name: id === 'B' ? 'Deny' : 'Allow once'});
+    await act(async () => fireEvent.click(decision));
+    expect((await server.waitForReply(index + 1)).id).toBe(`callback:conversation-${id}:approve-${id}`);
+  }
+  expect(server.replies).toHaveLength(2);
+});
+
+it('returns through Session actions and opens each stopped Fleet member with its own native draft', async () => {
+  await mounted();
+  const members = ['A','B'].map(id => ({session_id:id, membership_id:`member-${id}`, conversation_id:server.summary(id).thread_id}));
+  server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[{fleet_id:'team', name:'Team', revision:'1', max_active_members:2, run_id:null, closing:false, edges:[], members}]}));
+  server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
+  const editor = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  const visit = async (id: string) => {
+    fireEvent.click(screen.getByRole('button', {name:'Session actions'}));
+    fireEvent.click(screen.getByRole('menuitem', {name:'Fleets'}));
+    const member = await screen.findByRole('button', {name:`Session ${id}`});
+    await act(async () => fireEvent.click(member));
+    await waitForUI(() => expect(document.querySelector('#session-title')?.textContent).toContain(`Session ${id}`));
+    expect(primary('Home').getAttribute('aria-current')).toBe('page');
+  };
+  fireEvent.change(editor(), {target:{value:'Draft A'}});
+  await act(async () => fireEvent.change(screen.getByLabelText('Attach files'), {target:{files:[new File(['a'], 'draft-A.txt')]}}));
+  await waitForUI(() => expect(document.querySelector('[data-attachment-state=ready]')).toBeTruthy());
+  const at = server.requests.length;
+  await visit('B');
+  expect(screen.queryByText('draft-A.txt')).toBeNull();
+  expect(editor().value).toBe('');
+  fireEvent.change(editor(), {target:{value:'Draft B'}});
+  await visit('A');
+  expect(editor().value).toBe('Draft A');
+  expect(screen.getByText('draft-A.txt')).toBeTruthy();
+  await visit('B');
+  expect(editor().value).toBe('Draft B');
+  expect(executableRequests(at).map(row => row.request.method)).toEqual(['thread/resume']);
+  server.held.add('turn/start');
+  fireEvent.keyDown(editor(), {key:'Enter'});
+  const sent = await server.waitFor('turn/start', 1);
+  expect(sent.params).toMatchObject({target:{session_id:'B', conversation_id:members[1].conversation_id}});
+  await visit('A');
+  await act(async () => server.reply(sent));
+  expect(editor().value).toBe('Draft A');
+  expect(screen.getByText('draft-A.txt')).toBeTruthy();
+  await visit('B');
+  expect(editor().value).toBe('');
+  expect(executableRequests(at).map(row => row.request.method)).toEqual(['thread/resume', 'turn/start']);
 });
 
 it('a new conversation keeps its Workspace, local file, text and incarnation across Settings', async () => {

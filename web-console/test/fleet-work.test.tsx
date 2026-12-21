@@ -1,0 +1,167 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AgentCard, Fleet, FleetTask, FleetTaskRequest } from '../../protocol/app-server/v101';
+import { FleetPage } from '../src/app/FleetPage';
+import { chooseCossOption } from './coss-select';
+import { Server } from './fixture';
+
+let server: Server;
+let fleet: Fleet;
+let task: FleetTask;
+const click = (name: string) => fireEvent.click(screen.getByRole('button', {name}));
+const change = (element: HTMLElement, value: string) => fireEvent.change(element, {target:{value}});
+function mount() {
+  const open = vi.fn();
+  render(<FleetPage client={server.client} sessions={['A','B'].map(id => server.summary(id))} openSession={open}/>);
+  return open;
+}
+async function tasks() {
+  mount();
+  fireEvent.click(await screen.findByRole('button', {name:'Tasks'}));
+  return within((await screen.findByText('Original')).closest('li')!);
+}
+beforeEach(async () => {
+  server = new Server();
+  await server.connect();
+  fleet = {fleet_id:'team', name:'Team', revision:'5', closing:false, run_id:null, max_active_members:2, edges:[],
+    members:['A','B'].map(id => ({session_id:id, membership_id:`m-${id}`, conversation_id:server.summary(id).thread_id}))};
+  task = {fleet_id:'team', task_id:'work', creator:'user', title:'Original', description:'Initial', status:'pending', revision:1, created_at:1, updated_at:1};
+  server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[fleet]}));
+  server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
+});
+afterEach(() => {cleanup(); server.client.disconnect();});
+
+it('keeps a stale edit beside the latest progress and requires explicit review and a new save', async () => {
+  const writes: FleetTaskRequest[] = [];
+  server.handlers.set('fleet/task', operation => {
+    if (operation.method !== 'fleet/task') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[task]}};
+    if (request.kind !== 'edit') throw new Error(request.kind);
+    writes.push(request);
+    if (writes.length === 1) {
+      task = {...task, title:'Concurrent title', revision:2, progress:'Reviewing input', assignee:'m-B', status:'in_progress'};
+      return {type:'fleet_task', result:{kind:'conflict', task}};
+    }
+    task = {...task, title:request.title, revision:3};
+    return {type:'fleet_task', result:{kind:'task', task}};
+  });
+  const row = await tasks();
+  click('Edit task');
+  change(row.getByLabelText('Task title'), 'My draft');
+  server.held.add('fleet/task');
+  click('Save changes');
+  const request = await server.waitFor('fleet/task', 2);
+  expect(row.getByRole('button', {name:'Save changes'})).toHaveProperty('disabled',true);
+  server.held.delete('fleet/task');
+  await act(async () => server.reply(request));
+  expect(row.getByRole('alert').textContent).toContain('This task changed');
+  expect(row.getByText('Concurrent title')).toBeTruthy();
+  expect(row.getByText(/Reviewing input/)).toBeTruthy();
+  expect(row.getByLabelText('Task title')).toHaveProperty('value','My draft');
+  click('Keep draft for review');
+  expect(writes).toHaveLength(1);
+  click('Save changes');
+  await row.findByText('My draft');
+  expect(writes).toMatchObject([{kind:'edit', task_id:'work', expected_revision:1}, {kind:'edit', task_id:'work', expected_revision:2, title:'My draft'}]);
+  expect(new Set(writes.map(item => 'operation_id' in item && item.operation_id)).size).toBe(2);
+});
+
+it('inspects a Board task ID and ignores its delayed reply after returning to the current page', async () => {
+  server.handlers.set('fleet/task', operation => {
+    if (operation.method !== 'fleet/task') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[task], next_after:'work'}};
+    if (request.kind !== 'inspect') throw new Error(request.kind);
+    return {type:'fleet_task', result:{kind:'task', task:{...task, task_id:request.task_id, title:'Later page'}}};
+  });
+  await tasks();
+  server.held.add('fleet/task');
+  change(screen.getByLabelText('Task ID'), 'other');
+  click('Inspect task');
+  const pending = await server.waitFor('fleet/task', 2);
+  expect(pending.params).toEqual({fleet_id:'team', request:{kind:'inspect', task_id:'other'}});
+  server.held.delete('fleet/task');
+  click('All tasks');
+  await screen.findByText('Original');
+  await act(async () => server.reply(pending));
+  expect(screen.queryByText('Later page')).toBeNull();
+  expect(screen.getByText('Original')).toBeTruthy();
+});
+
+it('retries a lost create reply with the same operation and payload only on request', async () => {
+  server.handlers.set('fleet/task', operation => {
+    if (operation.method !== 'fleet/task') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[]}};
+    return {type:'fleet_task', result:{kind:'task', task}};
+  });
+  mount();
+  fireEvent.click(await screen.findByRole('button', {name:'Tasks'}));
+  await screen.findByText('No tasks yet');
+  change(screen.getByLabelText('Task title'), 'New work');
+  const requests = vi.spyOn(server.client,'request').mockRejectedValueOnce(new Error('Lost reply'));
+  click('Create task');
+  await screen.findByText(/Lost reply/);
+  expect(requests).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value','New work');
+  click('Retry same request');
+  await waitFor(() => expect(screen.getByLabelText('Task title')).toHaveProperty('value',''));
+  expect(requests.mock.calls[0][0]).toMatchObject({method:'fleet/task',params:{fleet_id:'team',request:{kind:'create',operation_id:expect.any(String),title:'New work'}}});
+  expect(requests.mock.calls[1][0]).toEqual(requests.mock.calls[0][0]);
+});
+
+it.each(['complete','cancel'])('assigns across disconnected members while stopped and preserves terminal progress on %s', async terminal => {
+  const writes: FleetTaskRequest[] = [];
+  server.handlers.set('fleet/task', operation => {
+    if (operation.method !== 'fleet/task') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (request.kind === 'list') return {type:'fleet_task', result:{kind:'list', tasks:[task]}};
+    writes.push(request);
+    task = {...task, revision:task.revision+1, progress:'Reviewed', assignee:request.kind === 'assign' ? request.membership_id : null,
+      status:request.kind === 'assign' ? 'in_progress' : request.kind === 'release' ? 'pending' : request.kind === 'complete' ? 'completed' : 'cancelled'};
+    return {type:'fleet_task', result:{kind:'task', task}};
+  });
+  const row = await tasks();
+  for (const id of ['A','B']) {
+    await chooseCossOption(row.getByRole('combobox',{name:'Assignee'}), `Session ${id} · ${id}`);
+    click(id === 'A' ? 'Assign' : 'Reassign');
+    await row.findByText(new RegExp(`Assignee Session ${id}`));
+  }
+  click('Release');
+  await row.findByText(/Unassigned/);
+  click(terminal === 'complete' ? 'Complete task' : 'Cancel task');
+  await row.findByText(terminal === 'complete' ? /Completed/ : /Cancelled/);
+  expect(row.queryByRole('button')).toBeNull();
+  expect(row.getByText(/Reviewed/)).toBeTruthy();
+  expect(writes).toMatchObject([{kind:'assign',membership_id:'m-A',expected_revision:1},{kind:'assign',membership_id:'m-B',expected_revision:2},{kind:'release',expected_revision:3},{kind:terminal,expected_revision:4}]);
+  expect(server.requests.some(({request}) => request.method === 'fleet/command')).toBe(false);
+});
+
+it('pages cards, separates unavailable capabilities from empty ones, patches claims and opens the exact session', async () => {
+  let card: AgentCard = {...fleet.members[1], role:'member', name:'Reviewer', status:'idle', claims:{duties:'Read reports'}, can_receive:false, can_send:false};
+  const updates: unknown[] = [];
+  server.handlers.set('fleet/card', operation => {
+    if (operation.method !== 'fleet/card') throw new Error(operation.method);
+    const {request} = operation.params;
+    if (!('kind' in request)) throw new Error('Missing card request');
+    if (request.kind === 'list' && !request.after) return {type:'fleet_card', result:{peers:[], next:'m-A'}};
+    if (request.kind === 'update') {
+      updates.push(request);
+      card = {...card,claims:{...card.claims, duties:request.duties}, effective:{model:'Example', mode:'plan', skills:[], workflows:null}};
+    }
+    return {type:'fleet_card', result:{peers:[card]}};
+  });
+  const open = mount();
+  const row = within((await screen.findByText('Reviewer')).closest('li')!);
+  fireEvent.click(row.getByRole('button',{name:'AgentCard'}));
+  await row.findByText('Unavailable');
+  change(row.getByLabelText('Duties'),'Review changes');
+  click('Save AgentCard');
+  await row.findByText(/Model · Example/);
+  expect(row.getByText(/Skills · None/)).toBeTruthy();
+  expect(row.getByText(/Workflows · Unavailable/)).toBeTruthy();
+  expect(updates).toEqual([{kind:'update',membership_id:'m-B',duties:'Review changes'}]);
+  click('Open session');
+  expect(open).toHaveBeenCalledWith('B',server.summary('B').thread_id);
+});

@@ -24,7 +24,8 @@ import { lineageSwitchSafe } from '../../bindings/projection';
 import { sessionDisplayTitle } from '../../bindings/session-title';
 import { SessionConfiguration } from '../SessionConfiguration';
 import { conversationCss } from '../../presentation/agent/conversationCss';
-export function ConversationHeader({ host, authority, client, sessionId, summary, view, authorityRevision, connected, attached, commandOpen, invokeCommand, openOwningSettings, conversationMode, setConversationMode, settingsFeedback, previewToggle }: {
+export function ConversationHeader({ openFleets, host, authority, client, sessionId, summary, view, authorityRevision, connected, attached, commandOpen, invokeCommand, openOwningSettings, conversationMode, setConversationMode, settingsFeedback, previewToggle }: {
+  openFleets: () => void;
   host: ProductHostWorkspaces; authority: WorkspaceAuthority; settingsFeedback?: ReactNode; previewToggle?: ReactNode; client: AppServerClient; sessionId?: string; summary?: SessionSummary; view?: SessionView; authorityRevision?: number; connected: boolean; attached: boolean; commandOpen: boolean;
   invokeCommand: (request: { id: 'tree' }) => void;
   openOwningSettings: (owner: SourceTarget) => void; conversationMode: 'chat' | 'trajectory'; setConversationMode: (mode: 'chat' | 'trajectory') => void;
@@ -46,7 +47,7 @@ export function ConversationHeader({ host, authority, client, sessionId, summary
           {sessionId && summary && !subagents?.selected && <SessionTasks key={`${authorityRevision}:${sessionId}`} client={client} sessionId={sessionId} nodeId={view?.nodeId ?? summary.active_node} disabled={!connected || !!view?.deleting}/>}
           {subagents?.selected && <div id="subagent-header-actions"/>}
           {sessionId && summary && <OpenWorkspace client={client} host={host} authority={authority} target={{ session_id: sessionId, active_node: summary.active_node }} disabled={!connected || !!view?.deleting}/>}
-          {sessionId && !subagents?.selected && <SessionActions client={client} sessionId={sessionId} connected={connected} attached={attached} commandOpen={commandOpen} tree={() => invokeCommand({ id: 'tree' })} exportSession={exportSession}/>}
+          {sessionId && !subagents?.selected && <SessionActions openFleets={openFleets} client={client} sessionId={sessionId} connected={connected} attached={attached} commandOpen={commandOpen} tree={() => invokeCommand({ id: 'tree' })} exportSession={exportSession}/>}
         </div>
         <div className={conversationCss.headerCorner}>{previewToggle}</div>
       </div>
@@ -56,8 +57,9 @@ export function ConversationHeader({ host, authority, client, sessionId, summary
       {error && <Toast key={failure?.sequence} text={error} holdMs={6000} icon={<IconWarningOutline16/>} onDone={() => setFailure('')}/>}
       </header>;
 }
-function SessionActions({ client, sessionId, connected, attached, commandOpen, tree, exportSession }: {
+function SessionActions({ openFleets, client, sessionId, connected, attached, commandOpen, tree, exportSession }: {
   client: AppServerClient; sessionId: string; connected: boolean; attached: boolean; commandOpen: boolean;
+  openFleets: () => void;
   tree: () => void; exportSession: () => void;
 }) {
   const tx = useTranslation();
@@ -65,6 +67,6 @@ function SessionActions({ client, sessionId, connected, attached, commandOpen, t
   const safe = useClientSelector(client, state => lineageSwitchSafe(state.views[sessionId]));
   return <Menu open={sessionMenuOpen} onClose={() => setSessionMenuOpen(false)} align="end" dense autoFocus
           anchor={<Button variant="ghost" size="sm" className={conversationCss.iconButton} aria-label={tx('agent:conversation-header.session-actions')} aria-haspopup="menu" aria-expanded={sessionMenuOpen} onClick={() => setSessionMenuOpen(value => !value)}><IconEllipsisOutline16 /></Button>}
-          items={[{ id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: !attached || commandOpen || !safe }]}
-          onSelect={id => { setSessionMenuOpen(false); if (id === 'tree') tree(); else if (id === 'export') exportSession(); }} />;
+          items={[{ id: 'fleets', label: tx('sidebar:navigation.fleets') }, { id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: !attached || commandOpen || !safe }]}
+          onSelect={id => { setSessionMenuOpen(false); if (id === 'fleets') openFleets(); else if (id === 'tree') tree(); else if (id === 'export') exportSession(); }} />;
 }

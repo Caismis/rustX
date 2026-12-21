@@ -302,7 +302,7 @@
         "Host/Remote runtime and permission presets",
         "browser Tool lifecycle and interaction settlement"
       ],
-      "local_sha256": "5bfa976651e40dfb6d7875b5f68b6e309fbca36341abd313e71b41c539f342ba",
+      "local_sha256": "223426b6b0b63c8aee4dab669fe5f5e67e8c7a6c1e55db4d98ba586c29830751",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-conversation/src/client/skeleton/InputBar.tsx",
@@ -2024,7 +2024,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "95560c25b81462700cca5292afa7db69a9af42cbd3f9ae1c36a4f739b51f74a5",
+      "local_sha256": "c547effe564c274fcf212249852c674bcafc2ede314cf1063d47c1635a08012d",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -3322,7 +3322,7 @@
         "dynamic language registration"
       ],
       "additional_sources": [],
-      "local_sha256": "914d238f83f5c99efc3f12cb5f196461c3b96e4d0ef4340cead62d74a35368b3"
+      "local_sha256": "4a348a089888628641e755a1d35691246dbf8ed51ccab573894b641031f41b52"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",

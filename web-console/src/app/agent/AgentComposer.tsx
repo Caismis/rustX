@@ -29,12 +29,12 @@ import { composerCss } from '../../presentation/agent/composerCss';
 import { observeControlRow } from '../../presentation/agent/control-row-layout';
 import { Textarea } from '@/components/ui/textarea';
 const emptyContent: UserInputBlock[] = [];
-export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, modelPicker, onRetainedRemove, onRetainedRecover, intakeOwner, uploadPolicy, onReconcile, draftOwner, draftIdentity, receiptAuthority, conversationIdentity, submissionTarget, binding = 'default', firstSubmission, disabled, submitDisabled = false, submitPending = false, busy, active, hasQueuedMessages = false, onSteerQueue, onSend, onUpload, onCancel, onCommand, commandAvailable, hasGoal = false, lineageSwitchSafe = false, initialContent = emptyContent, consumed, model, permission, onDraftSend, cancellationAvailable = active && !disabled, cancellationScope, cancellationOnly = false, separateStop = false }: {
+export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, modelPicker, onRetainedRemove, onRetainedRecover, intakeOwner, uploadPolicy, onReconcile, draftOwner, draftIdentity, draftScope, receiptAuthority, conversationIdentity, submissionTarget, binding = 'default', firstSubmission, disabled, submitDisabled = false, submitPending = false, busy, active, hasQueuedMessages = false, onSteerQueue, onSend, onUpload, onCancel, onCommand, commandAvailable, hasGoal = false, lineageSwitchSafe = false, initialContent = emptyContent, consumed, model, permission, onDraftSend, cancellationAvailable = active && !disabled, cancellationScope, cancellationOnly = false, separateStop = false }: {
   placeholder?: string; messageLabel?: string; busyEnterBehavior?: import('../composer/preferences').BusyEnterBehavior;
   modelPicker?: ModelPickerState;
   onRetainedRemove?: (id: string) => void; onRetainedRecover?: (retry: boolean) => void;
   intakeOwner?: AttachmentIntake; uploadPolicy?: UploadPolicy; onReconcile?: UploadPort['status'];
-  draftOwner?: ComposerDraft; draftIdentity?: string; receiptAuthority?: string; conversationIdentity?: ComposerConversation; submissionTarget?: AttachmentTarget;
+  draftOwner?: ComposerDraft; draftIdentity?: string; draftScope?: string; receiptAuthority?: string; conversationIdentity?: ComposerConversation; submissionTarget?: AttachmentTarget;
   firstSubmission?: FirstSubmission; binding?: string; submitDisabled?: boolean; submitPending?: boolean; disabled: boolean; busy: boolean; active: boolean; hasQueuedMessages?: boolean; onSteerQueue?: () => Promise<void> | void; model?: ReactNode; permission?: ReactNode;
   onDraftSend?: (text: string, files: readonly File[], ids?: readonly string[], submission?: ComposerSubmission) => Promise<boolean>; cancellationAvailable?: boolean; cancellationScope?: StopScope;
   /** Exact live Root attachment permits cancellation while observation is unavailable. */
@@ -56,7 +56,7 @@ export function AgentComposer({ placeholder, messageLabel, busyEnterBehavior, mo
   const owner = draftOwner ?? localDraft;
   const state = useSyncExternalStore(owner.subscribe, owner.snapshot);
   const conversation = conversationIdentity ?? submissionTarget;
-  useLayoutEffect(() => { owner.activate(editorIdentity, initialContent, receiptAuthority, conversation); }, [owner, editorIdentity, initialContent, receiptAuthority, conversation?.session_id, conversation?.conversation_id]);
+  useLayoutEffect(() => { owner.activate(editorIdentity, initialContent, receiptAuthority, conversation, draftScope); }, [owner, editorIdentity, initialContent, receiptAuthority, draftScope, conversation?.session_id, conversation?.conversation_id]);
   const editor = state?.key === editorIdentity ? state : undefined;
   const restoreSupported = editor?.supported ?? editableContent(initialContent);
   disabled = disabled || !restoreSupported;

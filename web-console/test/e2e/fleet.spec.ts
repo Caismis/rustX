@@ -113,6 +113,27 @@ test('stopped Fleet keeps both native sessions through directed edits, departure
       await expect(member(id)).toBeVisible();
     }
     await expect(button('Add session')).toBeDisabled();
+    const visit = async (id: string, draft: string) => {
+      await member(id).getByRole('button', { name: 'AgentCard', exact: true }).click();
+      await member(id).getByRole('button', { name: 'Open session' }).click();
+      const editor = page.getByRole('textbox', { name: 'Message', exact: true });
+      await editor.fill(draft);
+      await page.getByRole('button', { name: 'Session actions' }).click();
+      await page.getByRole('menuitem', { name: 'Fleets' }).click();
+    };
+    await visit(first, 'Review draft');
+    await visit(second, 'Independent draft');
+    await member(first).getByRole('button', { name: 'AgentCard', exact: true }).click();
+    await member(first).getByRole('button', { name: 'Open session' }).click();
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveValue('Review draft');
+    await page.getByRole('button', { name: 'Fleets', exact: true }).click();
+    await button('Tasks').click();
+    await fleet.getByLabel('Task title').fill('Review the plan');
+    await button('Create task').click();
+    await expect(fleet.getByText('Review the plan', { exact: true })).toBeVisible();
+    await button('Complete task').click();
+    await expect(fleet.getByText(/Completed · Assignee/)).toBeVisible();
+    expect((await fixture.control('requests')).requests).toHaveLength(0);
     await member(first).getByText('Outgoing connections (0)').click();
     await button('Connect').click();
     await expect(member(first)).toContainText('Outgoing connections (1)');

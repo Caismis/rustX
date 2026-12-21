@@ -6,7 +6,13 @@ import { Server, snapshot } from './fixture';
 
 afterEach(cleanup);
 
-it('reconciles a lost Board reply with the original operation after refresh', async () => {
+function rosterServer() {
+  const server = new Server();
+  server.handlers.set('fleet/card', () => ({ type: 'fleet_card', result: { peers: [] } }));
+  return server;
+}
+
+it('reconciles a lost Board reply with the original operation after navigation', async () => {
   const server = new Server();
   await server.connect();
   try {
@@ -17,23 +23,35 @@ it('reconciles a lost Board reply with the original operation after refresh', as
     render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
     fireEvent.click(await screen.findByRole('button', { name: 'Board' }));
     await screen.findByText('No posts yet');
+    fireEvent.click(screen.getByRole('button', { name: 'Add file reference' }));
+    await screen.findByText(/All members can see these paths/);
+    fireEvent.change(screen.getByLabelText('Absolute file path'), { target: { value: 'relative.json' } });
+    expect(screen.getByRole('alert').textContent).toContain('Enter an absolute path');
+    fireEvent.change(screen.getByLabelText(/Absolute file path/), { target: { value: '/data/report.json' } });
     const requests = vi.spyOn(server.client, 'request').mockRejectedValueOnce(new Error('Lost reply'));
     fireEvent.change(screen.getByLabelText('Board message'), { target: { value: 'Deliver once' } });
     const post = () => screen.getByRole('button', { name: 'Post as User' });
     fireEvent.click(post());
     await screen.findByText(/Lost reply/);
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await waitFor(() => expect(post().hasAttribute('disabled')).toBe(false));
+    cleanup();
+    render(<FleetPage client={server.client} sessions={[]} openSession={() => {}}/>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Board' }));
+    await screen.findByText('No posts yet');
+    fireEvent.click(screen.getByRole('button', { name: 'Add file reference' }));
+    fireEvent.change(screen.getByLabelText('Absolute file path'), { target: { value: '/data/report.json' } });
+    fireEvent.change(screen.getByLabelText('Board message'), { target: { value: 'Deliver once' } });
     fireEvent.click(post());
     await waitFor(() => expect((screen.getByLabelText('Board message') as HTMLTextAreaElement).value).toBe(''));
     const writes = requests.mock.calls.map(([request]) => request).filter(request => request.method === 'fleet/command');
     expect(writes).toHaveLength(2);
+    expect(writes[0].params.command.action).toMatchObject({files: [{path: '/data/report.json', description: null}]});
+    expect(screen.queryByLabelText('Absolute file path')).toBeNull();
     expect(writes[1]).toEqual(writes[0]);
   } finally { server.client.disconnect(); }
 });
 
 it('pages stopped history, targets only current memberships and confirms run changes', async () => {
-  const server = new Server();
+  const server = rosterServer();
   await server.connect();
   try {
     const sessions = ['A', 'B'].map(id => server.summary(id));
@@ -48,7 +66,7 @@ it('pages stopped history, targets only current memberships and confirms run cha
       const older = request.params.before === '9007199254740993';
       return { type: 'fleet_board', page: { before: older ? null : '9007199254740993', posts: [{
         fleet_id: 'team', fleet_name: 'Team', run_id: 'old-run', message_id: older ? '1' : '2', sender: 'User',
-        recipients: [], body: older ? 'Earlier post' : 'Recent post',
+        files: [{path: '/archive/input.json', description: 'Original input'}], recipients: [], body: older ? 'Earlier post' : 'Recent post',
       }] } };
     });
     server.handlers.set('fleet/command', request => {
@@ -75,6 +93,7 @@ it('pages stopped history, targets only current memberships and confirms run cha
     expect(screen.queryByLabelText('Board message')).toBeNull();
     await click('Older posts');
     await screen.findByText('Earlier post');
+    expect(screen.getByText('/archive/input.json').parentElement?.textContent).toContain('Original input');
     await click('Latest posts');
     await screen.findByText('Recent post');
     await click('Start');
@@ -91,9 +110,9 @@ it('pages stopped history, targets only current memberships and confirms run cha
     }
     expect(commands.map(command => command.action)).toEqual([
       { kind: 'start', fleet_id: 'team', expected_revision: '1' },
-      { kind: 'post', fleet_id: 'team', run_id: 'run-2', body: 'Board only', target: { kind: 'members', membership_ids: [] } },
-      { kind: 'post', fleet_id: 'team', run_id: 'run-2', body: 'All members', target: { kind: 'all' } },
-      { kind: 'post', fleet_id: 'team', run_id: 'run-2', body: 'Selected members', target: { kind: 'members', membership_ids: ['B1'] } },
+      { kind: 'post', fleet_id: 'team', run_id: 'run-2', files: [], body: 'Board only', target: { kind: 'members', membership_ids: [] } },
+      { kind: 'post', fleet_id: 'team', run_id: 'run-2', files: [], body: 'All members', target: { kind: 'all' } },
+      { kind: 'post', fleet_id: 'team', run_id: 'run-2', files: [], body: 'Selected members', target: { kind: 'members', membership_ids: ['B1'] } },
     ]);
     await click('Stop All');
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop All' }));
@@ -150,7 +169,7 @@ it('keeps a closing run readable and requires confirmation before active disband
 });
 
 it('identifies both directions and isolated peers before removal, then refreshes without replay', async () => {
-  const server = new Server();
+  const server = rosterServer();
   for (const id of ['C', 'D']) server.snapshots.set(id, snapshot(id));
   await server.connect();
   try {
@@ -188,7 +207,7 @@ it('identifies both directions and isolated peers before removal, then refreshes
 });
 
 it.each(['Remove member', 'Disconnect'])('previews the split before %s', async button => {
-  const server = new Server();
+  const server = rosterServer();
   for (const id of ['C', 'D', 'E']) server.snapshots.set(id, snapshot(id));
   await server.connect();
   try {
@@ -228,7 +247,7 @@ it.each(['Remove member', 'Disconnect'])('previews the split before %s', async b
 });
 
 it('binds the selected catalog conversation and sends directed membership identities', async () => {
-  const server = new Server();
+  const server = rosterServer();
   await server.connect();
   try {
     const sessions = ['A', 'B'].map(id => server.summary(id));
