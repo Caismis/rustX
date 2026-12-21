@@ -31,7 +31,7 @@ import {
   isReplacedScopeError,
   rawTraceErrorDetail,
 } from './trace-errors';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v101';
+import type { AttachmentTarget, CheckpointReadCut, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v102';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -122,63 +122,53 @@ export class TraceReads {
     return result.page;
   }
 
-  /** Read-only trace is independent of slow runtime/resource initialization. */
-  readPreview(id: string, admitted: () => boolean, older = false): Promise<void> {
-    const view = this.port.state().views[id], previous = older ? view?.tracePreview : undefined;
-    if (older && (!previous || previous.cache.loading || previous.cache.page.next_cursor == null)) return Promise.resolve();
-    const scope = this.port.coldScope(id, admitted); if (!scope) return Promise.resolve();
+  private async readEarlierPreview(id: string): Promise<void> {
+    const previous = this.port.state().views[id]?.tracePreview;
+    if (!previous || previous.cache.loading || previous.cache.page.next_cursor == null) return;
+    const scope = this.port.coldScope(id);
+    if (!scope?.current() || previous.conversationId !== scope.conversation) return;
     const { node, conversation, current } = scope;
-    if (previous && previous.conversationId !== conversation) return Promise.resolve();
-    const cache = previous?.cache ?? { ...replaceTrace({ records: [], next_cursor: null }), contentCache: this.contentCache };
+    const { cache } = previous;
     const limit = TRACE_PAGE_SIZE;
-    if (!current()) return Promise.resolve();
-    const durable = this.port.coldScope(id)?.current ?? current;
-    if (previous) this.port.setSession(id, { tracePreview: { ...previous, cache: { ...cache, loading: true, error: undefined, errorKind: undefined } } });
-    const load = { current, work: Promise.resolve() };
-    load.work = (async () => {
-      try {
-        const admission = older ? await this.port.admit(id, current) : current;
-        if (!admission) return;
-        const result = await this.port.request({ method: 'session/traceHistory', params: { session_id: id, node_id: node, before: older ? cache.page.next_cursor : null, limit } }, 'session_trace_history', undefined, admission);
-        if (!current()) return;
-        if (result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
-        standaloneTraceCut(result.page, conversation);
-        if (older && result.page.next_cursor != null && result.page.next_cursor === cache.page.next_cursor) throw new Error('Historical Trace history did not advance.');
-        const live = this.port.state().views[id]?.tracePreview;
-        if (older && (!live || live.conversationId !== conversation || live.cache.epoch !== cache.epoch)) return;
-        const nextCache: TraceCache = {
-          ...(older ? prependTrace(live!.cache, result.page) : replaceTrace(result.page, live?.cache)),
-          fields: this.durableFields(id, node, conversation, durable, { preview: true }),
-          contentCache: this.contentCache,
-        };
-        this.port.setSession(id, { tracePreview: { conversationId: result.conversation_id, cache: nextCache } });
-        if (!older) this.resumeOfflineDetails(id);
-      } catch (error) {
-        if (current() && !isReplacedScopeError(error)) {
-          this.port.setSession(id, {
-            tracePreview: {
-              conversationId: previous?.conversationId ?? '',
-              cache: {
-                ...(this.port.state().views[id]?.tracePreview?.cache ?? cache),
-                loading: false,
-                error: rawTraceErrorDetail(error),
-                errorKind: classifyTraceError(error),
-              },
+    this.port.setSession(id, { tracePreview: { ...previous, cache: { ...cache, loading: true, error: undefined, errorKind: undefined } } });
+    try {
+      const admission = await this.port.admit(id, current);
+      if (!admission) return;
+      const result = await this.port.request({ method: 'session/traceHistory', params: { session_id: id, node_id: node, before: cache.page.next_cursor, limit } }, 'session_trace_history', undefined, admission);
+      if (!current()) return;
+      if (result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
+      standaloneTraceCut(result.page, conversation);
+      if (result.page.next_cursor != null && result.page.next_cursor === cache.page.next_cursor) throw new Error('Historical Trace history did not advance.');
+      const live = this.port.state().views[id]?.tracePreview;
+      if (!live || live.conversationId !== conversation || live.cache.epoch !== cache.epoch) return;
+      const nextCache: TraceCache = {
+        ...prependTrace(live.cache, result.page),
+        fields: this.durableFields(id, node, conversation, current, { preview: true }),
+        contentCache: this.contentCache,
+      };
+      this.port.setSession(id, { tracePreview: { conversationId: result.conversation_id, cache: nextCache } });
+    } catch (error) {
+      if (current() && !isReplacedScopeError(error)) {
+        this.port.setSession(id, {
+          tracePreview: {
+            conversationId: conversation,
+            cache: {
+              ...(this.port.state().views[id]?.tracePreview?.cache ?? cache),
+              loading: false,
+              error: rawTraceErrorDetail(error),
+              errorKind: classifyTraceError(error),
             },
-          });
-        }
-      } finally {
-        if (!older && this.previewLoads.get(id) === load) this.previewLoads.delete(id);
-        if (older && current()) {
-          const latest = this.port.state().views[id]?.tracePreview;
-          if (latest && latest.conversationId === conversation && latest.cache.epoch === cache.epoch && latest.cache.loading) {
-            this.port.setSession(id, { tracePreview: { ...latest, cache: { ...latest.cache, loading: false } } });
-          }
+          },
+        });
+      }
+    } finally {
+      if (current()) {
+        const latest = this.port.state().views[id]?.tracePreview;
+        if (latest && latest.conversationId === conversation && latest.cache.epoch === cache.epoch && latest.cache.loading) {
+          this.port.setSession(id, { tracePreview: { ...latest, cache: { ...latest.cache, loading: false } } });
         }
       }
-    })();
-    if (!older) this.previewLoads.set(id, load);
-    return load.work;
+    }
   }
 
   private async readInitialPreview(id: string): Promise<void> {
@@ -397,6 +387,9 @@ export class TraceReads {
   /** Attachment+epoch scopes whose empty live head already recovered once. */
   private readonly traceHeadRecoveries = new Map<string, string>();
   repairDomain(id: string) {
+    // An unopened empty head always reads the latest cut on first demand.
+    const cache = this.port.state().views[id]?.trace;
+    if (!this.traceHeadRecoveries.has(id) && !cache?.page.records.length && !cache?.selection) return;
     const observation = this.port.observe(id);
     if (!observation) return;
     const authority = this.traceAuthorities.get(id);
@@ -495,7 +488,7 @@ export class TraceReads {
   }
 
   async loadEarlierTrace(id: string, initial = false, gapBefore?: string) {
-    if (isDurableColdRead(this.port.state().views[id])) return this.readPreview(id, () => true, true);
+    if (isDurableColdRead(this.port.state().views[id])) return this.readEarlierPreview(id);
     const lineage = this.port.state().views[id]?.trace;
     if (!gapBefore && lineage && lineage.page.next_cursor == null && typeof lineage.lineageCursor === 'string') {
       return this.loadLineageTrace(id);

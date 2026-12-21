@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { capabilities, Server, snapshot } from './fixture';
-import type { AuxiliaryResult, AuxiliarySegment } from '../../protocol/app-server/v101';
+import type { AuxiliaryResult, AuxiliarySegment } from '../../protocol/app-server/v102';
 const servers: Server[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.client.disconnect(); vi.useRealTimers(); });
 async function connected() {
@@ -275,6 +275,7 @@ it('a decoded receipt survives connection loss during response pumping and preve
   server.socket.readyState = 2;
   server.socket.success(original, { type: 'auxiliary_submitted', receipt });
   expect(server.client.getSnapshot().generation).not.toBe(generation);
+  server.socket.close();
   await submit; await Promise.all(reads);
   expect(questions.snapshot('A')).toMatchObject({ correlation, receipt, phase: 'preparing' });
   server.held.delete('session/list');

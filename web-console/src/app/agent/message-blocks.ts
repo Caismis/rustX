@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v101';
+import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v102';
 import { messageDescriptor } from '../../../../protocol/app-server/message-descriptor';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, messageSource, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { STRUCTURED_BYTES } from '../../client/content-text';

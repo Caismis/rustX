@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from ui-jobs JobsSection.tsx; see PROVENANCE.md. */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v101';
+import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord } from '../../../../protocol/app-server/v102';
 import type { AppServerClient } from '../../client/app-server';
 import { useClientSelector } from '../../client/selectors';
 import { useTranslation } from '../../locale/react';
@@ -25,7 +25,8 @@ export function JobsRunningIndicator({ client, sessionId, panelShown }: {
   const tx = useTranslation();
   const running = useClientSelector(
     client,
-    state => (state.views[sessionId]?.snapshot?.jobs ?? NO_JOBS).filter(jobActive).length,
+    state => state.views[sessionId]?.observationState === 'following'
+      ? (state.views[sessionId]?.snapshot?.jobs ?? NO_JOBS).filter(jobActive).length : 0,
   );
   if (panelShown || running === 0) return null;
   return (
@@ -84,6 +85,7 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
       setPending(false);
     }
   }
+  const following = useClientSelector(client, state => state.views[sessionId]?.observationState === 'following');
   if (!listing && !preview.length && !total) return null;
   const disabled = pending || !current();
   const page = listing?.page;
@@ -104,13 +106,15 @@ function JobBrowser({ client, sessionId, storeKey, preview, total, records }: {
       {listing && <button type="button" className={backgroundJobsCss.sectionClear} disabled={pending}
         onClick={() => { setListing(undefined); setError(undefined); }}>{tx('common:activity.jobs-preview')}</button>}
     </div>
-    <BackgroundJobsSection jobs={jobs} paged={!!page} records={records} client={client} sessionId={sessionId} storeKey={storeKey}/>
+    {!following && jobs.some(jobActive) && <p role="status" className={backgroundJobsCss.notice}>{tx('common:session-product.observation-unavailable')}</p>}
+    <BackgroundJobsSection following={following} jobs={jobs} paged={!!page} records={records} client={client} sessionId={sessionId} storeKey={storeKey}/>
   </>;
 }
 
 /** Ordered running + finished background jobs list with 5-row folds and session-persisted clear. */
-export function BackgroundJobsSection({ jobs, paged = false, records, client, sessionId, storeKey }: {
+export function BackgroundJobsSection({ jobs, following = true, paged = false, records, client, sessionId, storeKey }: {
   jobs: readonly RuntimeClientJob[];
+  following?: boolean;
   paged?: boolean;
   records?: readonly TraceRecord[];
   client?: AppServerClient;
@@ -142,7 +146,7 @@ export function BackgroundJobsSection({ jobs, paged = false, records, client, se
 
   const [expandedKey, setExpandedKey] = useState<string>();
   const [armedKey, setArmedKey] = useState<string>();
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState(() => following ? Date.now() : undefined);
 
   const timings = new Map(records?.filter(record => record.kind === 'background').map(record => [record.native_id, record.timing]));
   const timing = (job: RuntimeClientJob) => timings.get(job.job_id);
@@ -164,7 +168,7 @@ export function BackgroundJobsSection({ jobs, paged = false, records, client, se
   const openEnded = endedExpanded ? ended : NO_JOBS;
   const shownEnded = endedFoldable && !unfolded.settled ? openEnded.slice(0, FOLD_LIMIT) : openEnded;
   const visible = live.length + ended.length > 0;
-  const ticking = live.some(job => timings.has(job.job_id));
+  const ticking = following && live.some(job => timings.has(job.job_id));
 
   useEffect(() => {
     if (!ticking) return;
@@ -197,6 +201,7 @@ export function BackgroundJobsSection({ jobs, paged = false, records, client, se
       job={job}
       timing={timing(job)}
       now={now}
+      stale={!following && jobActive(job)}
       expanded={expandedKey === job.job_id}
       onToggle={() => setExpandedKey(current => current === job.job_id ? undefined : job.job_id)}
       armed={armedKey === job.job_id}

@@ -4,8 +4,8 @@ import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v101';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v102';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
@@ -582,4 +582,32 @@ it('recovers job ordering from the deferred Trace head when opening the panel', 
   await act(async () => {});
   expect(ui.container.querySelector('[data-job-id]')?.getAttribute('data-job-id')).toBe('later');
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+});
+
+it('freezes open job timers while observation is unavailable and recovers the terminal duration', async () => {
+  const server = new Server(); servers.push(server);
+  const job = { handle: '1000', job_id: 'build', tool_name: 'Build', state: 'running' as const };
+  const records = [traceRecord(1, { kind: 'background', native_id: job.job_id, timing: { started_at: '2026-10-19T12:00:00Z' } })];
+  const source = { ...snapshot(), jobs: [job], trace: { records } };
+  server.snapshots.set('A', source);
+  await server.attached('A');
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-10-19T12:00:05Z'));
+    const ui = render(<BackgroundJobs client={server.client} sessionId="A"/>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(ui.getByText('6s')).toBeTruthy();
+    const target = server.target('A'), registration_id = server.registrations.get(JSON.stringify(target))!;
+    server.held.add('session/checkpoint');
+    act(() => server.socket.deliver({ jsonrpc: '2.0', method: 'session/observationUnavailable', params: { target, registration_id, message: 'offline' } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(ui.getByText('6s')).toBeTruthy();
+    expect(ui.getByText('Observation unavailable')).toBeTruthy();
+    expect(ui.container.querySelector('[data-state="ongoing"]')).toBeNull();
+    const request = await server.waitFor('session/checkpoint', 2);
+    const finished = checkpoint({ ...source, jobs: [{ ...job, state: 'succeeded', result: { status: { type: 'success' }, duration_ms: '8000' } }] }, '2');
+    await act(async () => server.socket.success(request, { type: 'checkpoint', checkpoint: finished }));
+    expect(ui.queryByText('Observation unavailable')).toBeNull();
+    expect(ui.getByText('8s')).toBeTruthy();
+  } finally { vi.useRealTimers(); }
 });

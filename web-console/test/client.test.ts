@@ -3,7 +3,7 @@ import {applicationReceipt} from './fixture';
 import {readCut} from './fixture';
 import { checkpoint } from "./fixture";
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v101';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v102';
 import { interactionKey } from '../src/client/contracts';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure } from '../src/client/errors';
 import { conversation } from '../src/bindings/projection';
@@ -51,11 +51,11 @@ describe('native App Server connection', () => {
     const s = server(); await s.connect();
     expect(s.client.getSnapshot().connection).toBe('connected');
     expect(s.client.getSnapshot().capabilities).toEqual(s.capabilities);
-    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 101 } });
+    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 102 } });
     expect(JSON.stringify(s.client.getSnapshot())).not.toContain(TOKEN);
   });
   it('rejects incompatible versions and missing native capabilities', async () => {
-    const s = server(); s.version = 28;
+    const s = server(); s.version = 101;
     await expect(s.connect()).rejects.toThrow('Incompatible');
     expect(s.client.getSnapshot().connection).toBe('incompatible');
     expect(s.requests.map(item => item.request.method)).toEqual(['initialize']);
@@ -768,7 +768,7 @@ it('terminal Release after held Host admission settles proven absence and restor
   const opening = s.client.attach('A'); await entered.promise;
   expect(s.client.getSnapshot().views.A.attachment).toBe('attaching'); expect(attachmentRequests(s)).toEqual([]);
   const closing = s.client.release('A'); gate.resolve(); await Promise.all([opening, closing]);
-  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']);
+  expectReleased(s); expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics']);
 });
 
 it('terminal local Release permits a later explicit Open through normal native admission', async () => {
@@ -818,7 +818,7 @@ it('terminal Release during final validation aborts the reservation and settles 
   const signal = await entered.promise; expect(signal.aborted).toBe(false);
   const closing = s.client.release('A'); gate.resolve(true); await Promise.all([refused, closing]);
   expect(signal.aborted).toBe(true); expectReleased(s); expect(states).not.toContain('error');
-  expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics', 'session/traceHistory']);
+  expect(s.requests.slice(baseline).map(({ request }) => request.method).sort()).toEqual(['session/history', 'session/read', 'session/settings', 'session/statistics']);
   const afterIdentity = s.requests.length;
   s.held.add('session/summary');
   const reads = Array.from({ length: 6 }, () => s.client.request({ method: 'session/summary', params: { session_id: 'A' } }, 'session_summary'));

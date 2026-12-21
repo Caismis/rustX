@@ -23,7 +23,7 @@ import { DomainActivity, domainActivity } from './DomainActivity';
 
 /** Shared presentation receives only the native facts needed by a card. */
 export function ToolPresentation({ tool, occurrence, childSequence, inspect, disclosure, onExpand, placeholder, panelId, titleOverride, sourceName, icon }: {
-  tool: CardTool; childSequence?: number; occurrence?: import('../../../../protocol/app-server/v101').RuntimeClientToolOccurrence; inspect?: () => Promise<void>; disclosure?: { open: boolean; toggle: () => void };
+  tool: CardTool; childSequence?: number; occurrence?: import('../../../../protocol/app-server/v102').RuntimeClientToolOccurrence; inspect?: () => Promise<void>; disclosure?: { open: boolean; toggle: () => void };
   onExpand?: () => void; placeholder?: ReactNode; panelId: string; titleOverride?: string; sourceName?: string; icon?: ReactNode;
 }) {
   const tx = useTranslation(), openFile = useContext(FileLinks), openToolFile = useContext(ToolFileLinks);

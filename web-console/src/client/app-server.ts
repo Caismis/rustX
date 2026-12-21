@@ -1,6 +1,6 @@
 import { RecoveryBackoff } from './recovery';
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v101';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v102';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
 import {randomUuid} from '../../../protocol/app-server/random';
 import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
@@ -33,7 +33,7 @@ import type {
   TraceToolLocator, PendingInboundRef, AttachmentTarget, GoalMutation, GoalRef, InteractionRef, InteractionResponse, MethodResult, Notification,
   Request1, Response, RuntimeClientSnapshot, RuntimeClientEvent,
   UserInputBlock, UploadReceipt, UploadedFile, SessionModelConfig, RuntimeClientInteractionHeader,
-} from '../../../protocol/app-server/v101';
+} from '../../../protocol/app-server/v102';
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { RequestPipeline } from './request-pipeline';
@@ -41,6 +41,8 @@ import { ToolCatalogReads } from './tool-catalog';
 import { RequestAdmissionDeferred, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
 import { interactionKey, type CancellationTarget, type ClientView, type ConnectionState, type OperationAdmission, type SessionView, type SessionSummary, type Socket, type SocketFactory, type Submission } from './contracts';
 
+
+const retryableClose = (code: number) => ![1002, 1003, 1008, 4001, 4003, 4401, 4403].includes(code);
 
 type SessionAdmission = (id: string, current: () => boolean) => Promise<false | OperationAdmission>;
 interface SessionAdmissionOwner { readonly admit: SessionAdmission }
@@ -113,7 +115,7 @@ export class AppServerClient {
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
   private retryJournalFrontiers = new WeakMap<ObservationChain<RuntimeClientEvent>, bigint>();
-  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v101').RuntimeClientCheckpoint;bytes:number}>();
+  private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v102').RuntimeClientCheckpoint;bytes:number}>();
   /** A disconnect or a retired claim can leave the native runtime resident.
    * Keep each view's last contiguous applied observation so a later attach
    * can resume it instead of paying a fresh cold checkpoint read; the
@@ -258,7 +260,6 @@ export class AppServerClient {
     if (coldIdentityEstablished && isDurableColdRead(projection)) {
       void this.cold.readHistoryPreview(id, () => true);
       void this.cold.readMetadata(id, () => true);
-      void this.traces.readPreview(id, () => true);
     }
     if (facts.passiveHistory && !previous?.facts.passiveHistory) void this.cold.readPassiveHistory(id);
     if (attached && result) void this.readThreadStatus(result.target.conversation_id).catch(() => {});
@@ -312,7 +313,7 @@ export class AppServerClient {
         this.resumeSeeds.delete(id);
         const resumable=previous&&previous.target.conversation_id===result.target.conversation_id
           &&previous.target.runtime_incarnation===result.target.runtime_incarnation;
-        let checkpoint:import('../../../protocol/app-server/v101').RuntimeClientCheckpoint;
+        let checkpoint:import('../../../protocol/app-server/v102').RuntimeClientCheckpoint;
         let observed:RuntimeClientSnapshot;
         if(resumable){checkpoint=previous.checkpoint;observed=previous.snapshot;}
         else {
@@ -339,7 +340,10 @@ export class AppServerClient {
         const offlineDetails = sameTraceConversation
           ? Object.entries(priorTrace.details).filter(([, entry]) => entry.errorKind === 'offline').map(([record]) => record)
           : [];
-        const baseTrace = { ...replaceTrace(observed.trace, priorTrace, checkpoint.read_cut), fields: this.traces.rootFields(result.target) };
+        const resumedTrace = resumable && priorTrace
+          ? priorTrace
+          : replaceTrace(observed.trace, priorTrace, checkpoint.read_cut);
+        const baseTrace = { ...resumedTrace, fields: this.traces.rootFields(result.target) };
         const nextTrace = sameTraceConversation && priorTrace.selection
           ? selectTrace(baseTrace, priorTrace.selection.id)
           : baseTrace;
@@ -451,7 +455,7 @@ export class AppServerClient {
     this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, dialOrigin: new URL(dial ?? url.href).origin, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
     committed?.();
     try {
-      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v101', credentialSubprotocol(token)]);
+      const socket = this.socketFactory(dial ?? url.href, ['rustx.app-server.v102', credentialSubprotocol(token)]);
       this.socket = socket;
       this.interrupted = interrupted;
       await new Promise<void>((resolve, reject) => {
@@ -465,7 +469,7 @@ export class AppServerClient {
         socket.onclose = event => {
           this.closedSockets.add(socket);
           clearTimeout(timer);
-          fail('WebSocket closed. Check endpoint and transport token.', ![1002, 1003, 1008, 4001, 4003, 4401, 4403].includes(event.code));
+          fail('WebSocket closed. Check endpoint and transport token.', retryableClose(event.code));
         };
         socket.onerror = () => {
           // Browsers dispatch error just before close. Let close classify the policy code.
@@ -475,12 +479,12 @@ export class AppServerClient {
         };
       });
       const hello = await this.request({ method: 'initialize', params: {
-        protocol_version: 101, client: { name: 'rustx-web-console', version: '0.1.0' },
+        protocol_version: 102, client: { name: 'rustx-web-console', version: '0.1.0' },
         presentation: { images: true, questionnaires: true, reviews: true },
       } }, 'initialized');
       if (!this.current(generation)) return;
-      if (!hello.authority_id || hello.protocol_version !== 101 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
-        throw new Error('Incompatible App Server protocol or capabilities. Protocol v101 with native multi-Session, headless interactions, and shared writable admission is required.');
+      if (!hello.authority_id || hello.protocol_version !== 102 || !hello.capabilities.multi_session || !hello.capabilities.headless_interactions || !hello.capabilities.shared_writable_clients) {
+        throw new Error('Incompatible App Server protocol or capabilities. Protocol v102 with native multi-Session, headless interactions, and shared writable admission is required.');
       }
       if (this.state.authorityId && this.state.authorityId !== hello.authority_id) {
         try { this.admitAuthorityReplacement(); }
@@ -543,11 +547,15 @@ export class AppServerClient {
     const attempt = this.connectionAttempt;
     const interrupted = this.interrupted;
     const connection = error && !this.initialized ? 'error' : 'stale';
-    this.endConnection(connection);
+    const awaitingClose = this.socket && this.socket.readyState >= WebSocket.CLOSING && !this.closedSockets.has(this.socket);
+    const retry = () => {
+      if (transient && attempt === this.connectionAttempt) interrupted?.();
+    };
+    this.endConnection(connection, awaitingClose ? retry : undefined);
     if (error) this.publish({ error });
-    if (transient && attempt === this.connectionAttempt) interrupted?.();
+    if (!awaitingClose) retry();
   }
-  private endConnection(connection: ConnectionState) {
+  private endConnection(connection: ConnectionState, retryAfterClose?: () => void) {
     const oldSocket = this.socket;
     this.retainAppliedObservations();
     this.socket = undefined;
@@ -579,9 +587,24 @@ export class AppServerClient {
     if (oldSocket && !this.closedSockets.has(oldSocket)) {
       const previousClose = oldSocket.onclose;
       this.closing = new Promise<void>((resolve, reject) => {
-        const deadline = setTimeout(() => reject(new Error('Previous WebSocket did not close. Reload before reconnecting.')), this.timeoutMs);
-        oldSocket.onclose = event => { clearTimeout(deadline); this.closedSockets.add(oldSocket); previousClose?.(event); resolve(); };
-        oldSocket.close();
+        const deadline = setTimeout(() => {
+          oldSocket.onclose = previousClose;
+          if (oldSocket.readyState !== WebSocket.CLOSED) {
+            reject(new Error('Previous WebSocket did not close. Reload before reconnecting.'));
+            return;
+          }
+          resolve();
+          retryAfterClose?.();
+        }, this.timeoutMs);
+        oldSocket.onclose = event => {
+          clearTimeout(deadline);
+          oldSocket.onclose = previousClose;
+          this.closedSockets.add(oldSocket);
+          previousClose?.(event);
+          resolve();
+          if (retryableClose(event.code)) retryAfterClose?.();
+        };
+        if (oldSocket.readyState < WebSocket.CLOSING) oldSocket.close();
       });
       void this.closing.catch(() => {});
     }

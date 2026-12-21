@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/switch';
 import { Modal } from '../../presentation/primitives/Modal';
 import { bindToolCatalog } from '../tool-catalog';
 import { HookEditor } from './HookEditor';
-import type { CatalogRule, HookRule, HookAction, WorkspaceHookGrant } from '../../../../protocol/app-server/v101';
+import type { CatalogRule, HookRule, HookAction, WorkspaceHookGrant } from '../../../../protocol/app-server/v102';
 import type { AppServerClient } from '../../client/app-server';
 import { RpcFailure } from '../../client/errors';
 import { useTranslation } from '../../locale/react';

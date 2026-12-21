@@ -1,4 +1,4 @@
-import type { JobReminder, RuntimeClientStatusSection } from './v101.ts';
+import type { JobReminder, RuntimeClientStatusSection } from './v102.ts';
 
 type Background = Extract<RuntimeClientStatusSection, { type: 'background_executions' }>;
 

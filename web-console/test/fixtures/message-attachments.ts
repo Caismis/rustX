@@ -1,4 +1,4 @@
-import type { MessageBlock } from '../../../protocol/app-server/v101';
+import type { MessageBlock } from '../../../protocol/app-server/v102';
 import { childConversation, type Server } from '../fixture';
 
 /** Historical upload references expose identity/name, never a fabricated size. */

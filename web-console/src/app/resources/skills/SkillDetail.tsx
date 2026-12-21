@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type ChangeEvent } 
 import { Modal } from '../../../presentation/primitives/Modal';
 import { useCopyFeedback } from '../../../presentation/primitives/use-copy-feedback';
 import { CheckIcon, CopyIcon, FileTextIcon, XIcon, Trash2Icon } from 'lucide-react';
-import type { PluginProvenance, SkillDescriptor, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v101';
+import type { PluginProvenance, SkillDescriptor, SkillDisplay, SkillDisplayWrite, SkillIconMediaType, SkillIconUpload, SourceScope, SourceTarget } from '../../../../../protocol/app-server/v102';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
