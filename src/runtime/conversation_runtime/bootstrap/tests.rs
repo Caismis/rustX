@@ -617,10 +617,12 @@ async fn permission_task_recovery_preserves_an_established_task_across_agent_ado
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_task_survives_compaction_and_reopen_until_direct_human_input() {
     let dir = tempfile::tempdir().unwrap();
+    let (initial_tool, _, _) = CauseProbeTool::new();
+    let (initial_registry, _) = cause_probe_registry_and_script(Arc::new(initial_tool));
     let (runtime, _) = headless_runtime(
         &dir,
         vec![one_turn_script(), summary_turn_script("Copied Board post")],
-        None,
+        Some(initial_registry),
         None,
     )
     .await;
@@ -642,27 +644,60 @@ async fn fleet_task_survives_compaction_and_reopen_until_direct_human_input() {
     runtime.shutdown().await.unwrap();
     drop(runtime);
 
-    let (runtime, _) =
-        headless_runtime(&dir, vec![one_turn_script(), one_turn_script()], None, None).await;
+    let (tool, _, _) = CauseProbeTool::new();
+    let (registry, tool_script) = cause_probe_registry_and_script(Arc::new(tool));
+    let (runtime, _) = headless_runtime(
+        &dir,
+        vec![tool_script, one_turn_script(), one_turn_script()],
+        Some(registry),
+        None,
+    )
+    .await;
+    let capture = Arc::new(PermissionTaskCapture::default());
+    runtime.install_test_pre_tool_policy(capture.clone());
     runtime.activate();
     runtime
         .accept_fleet("fleet:team:run:second:member", "Later delegation")
         .unwrap();
-    await_settled_ledger(&runtime, 0).await;
+    let ledger = await_settled_ledger(&runtime, 0).await;
+    assert!(
+        ledger
+            .iter()
+            .any(|block| matches!(block, MessageBlock::Tool(tool)
+        if matches!(&tool.result.status, crate::tools::types::ToolExecutionStatus::Denied { reason }
+            if reason == "permission task identity capture")))
+    );
     let human = runtime
         .submit_inbound(text_content("Direct Human task"))
         .await
         .unwrap();
     await_settled_ledger(&runtime, 1).await;
     let snapshots = request_snapshots(&runtime.request_history());
+    assert_eq!(snapshots.len(), 4);
+    for snapshot in &snapshots[1..3] {
+        assert_eq!(
+            snapshot.permission_task_message.as_ref(),
+            Some(&first.message_id)
+        );
+    }
     assert_eq!(
-        snapshots[1].permission_task_message.as_ref(),
-        Some(&first.message_id)
-    );
-    assert_eq!(
-        snapshots[2].permission_task_message.as_ref(),
+        snapshots[3].permission_task_message.as_ref(),
         Some(&human.message_id)
     );
+    {
+        let tasks = capture.tasks.lock().unwrap();
+        let [crate::runtime::permission::PermissionTaskEvidence::CanonicalInput { message }] =
+            tasks.as_slice()
+        else {
+            panic!("expected one canonical task at the receiver's pre-tool policy, got {tasks:?}")
+        };
+        assert_eq!(message.id, first.message_id);
+        assert_eq!(message.source, UserSource::Fleet);
+        assert_eq!(
+            message.content,
+            text_content(&"Original Board post. ".repeat(128))
+        );
+    }
     runtime.shutdown().await.unwrap();
 }
 

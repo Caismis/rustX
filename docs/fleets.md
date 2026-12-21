@@ -39,6 +39,35 @@ still finish work. Unknown means the server could not verify the outcome.
 A retry cannot interrupt a replacement. Disbanding a running Fleet closes it
 and deletes its Board. Accepted posts remain in their receiving Sessions.
 
+## Delegate work between Root Sessions
+
+Connect A to B and B to A, then start the Fleet. Open A and ask it to delegate
+a review to B. A can finish its turn immediately. B receives the message in its
+own Conversation and can reply with a separate post. A busy recipient can take
+input through native steering. An idle recipient can start a new Attempt.
+
+| Root tool | Use |
+| --- | --- |
+| `fleet_info` | Read the Fleet name and ID, Run ID, and your membership ID. |
+| `fleet_peers` | List other members, including disconnected ones. `can_send` means you can address the peer. `can_receive` means the peer can address you. |
+| `fleet_post` | Send `body` and `target`. For `members`, supply distinct `membership_ids` with direct outgoing connections. `all` addresses every outgoing peer once. An empty list leaves a public note. |
+| `fleet_board_read` | Read up to 32 posts across Runs. Pass `before` from the last page to read older posts. A null cursor ends the history. |
+
+The Root's tool mode controls how it calls these tools. `direct` exposes them
+as individual tools, `code_only` puts them in the `fleet` script group, and
+`hybrid` offers both routes.
+
+The Board shows `User` or the sending membership ID. Changing an edge or removing
+the sender after publication preserves the original recipients. A replacement
+membership never receives an earlier delivery. Reading or copying a post grants
+no authority. The receiver applies its own permissions, including approval and
+denial rules, even when the sender runs in Plan mode.
+
+Only Root Attempts admitted during a Run get these tools. A retry keeps its
+original model input and tool catalog. Stop or removal invalidates outstanding
+calls. Restarting or rejoining requires a new Attempt. A Fork keeps history
+without inheriting executable delegation or the source membership.
+
 ## App Server commands
 
 Read the roster with `fleet/list` and empty parameters. The `fleets` result includes
@@ -81,7 +110,8 @@ a join, the new membership ID. Read the roster again after a change.
 If a reply is lost, resend the same command with the same ID. A JSON-RPC request
 ID only correlates the reply. The ProductRoot user shares command IDs across
 clients. Reusing an ID for a different action fails. Use a fresh ID for a new
-decision after a rejection.
+decision after a rejection. The server reserves the `fleet-member:` prefix
+for native tool calls.
 
 ## Commit and recovery
 
@@ -93,7 +123,7 @@ claim checks the stored binding again under catalog protection. The same check
 applies on the first claim after restart.
 
 SQLite commits each command receipt with its edit. Publication freezes the Run,
-User identity, body, order and exact recipient bindings. A single dispatcher
+sender identity, body, order and exact recipient bindings. A single dispatcher
 scans indexed pages of unsettled posts. Each Run, sender and membership has a
 separate queue. A failed lookup blocks that queue. Other recipients can advance.
 The receiver checks `fleet:<fleet_id>:<run_id>:<message_id>:<membership_id>`

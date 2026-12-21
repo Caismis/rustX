@@ -201,6 +201,13 @@ impl AgentExecution<'_> {
                 .iter()
                 .filter_map(|old| admitted.remove(&old.name))
                 .collect();
+            if self.capability.snapshot().fleet.is_some() {
+                for name in crate::tools::native::fleet::NAMES {
+                    if let Some(tool) = admitted.remove(name) {
+                        tools.push(tool);
+                    }
+                }
+            }
             if let Some(output) =
                 admitted.remove(crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
             {
@@ -977,6 +984,15 @@ impl AgentExecution<'_> {
 
     pub(super) fn admitted_tools(&self) -> Vec<ModelToolDefinition> {
         let mut tools = self.tool_registry().model_definitions();
+        if self
+            .capability
+            .snapshot()
+            .fleet
+            .as_ref()
+            .is_some_and(|fleet| !fleet.current())
+        {
+            tools.retain(|tool| !crate::tools::native::fleet::NAMES.contains(&tool.name.as_str()));
+        }
         if let Some(workflow_output) = self.workflow_output.as_ref() {
             tools.push(crate::tools::types::ModelToolDefinition {
                 id: ToolId::new("runtime-workflow-output"),

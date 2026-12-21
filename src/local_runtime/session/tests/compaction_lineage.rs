@@ -127,6 +127,65 @@ fn a_fork_inherits_the_canonical_state_of_the_boundary_it_cuts_at() {
     );
 }
 
+#[test]
+fn ordinary_and_projection_forks_keep_compacted_fleet_history_without_authority() {
+    use crate::durable::{InboundDraft, InboxStore};
+
+    let (_directory, catalog, _config) = open_catalog();
+    let (conversation, session, _) = append_history(&catalog, &[]);
+    let parent = store_for(&catalog, &session, &conversation);
+    let (post, _) = parent
+        .accept_fleet(
+            InboundDraft {
+                message_id: None,
+                source: UserSource::Fleet,
+                kind: InboundKind::Message,
+                content: vec![text("Original Board post")],
+                timestamp: chrono::Utc::now(),
+                correlation: Some("fleet:team:run:first:member".into()),
+            },
+            None,
+        )
+        .unwrap();
+    parent.adopt_pending_batch(post.sequence, None).unwrap();
+    for block in [
+        todo_call("source-todo-call", "call-todo"),
+        todo_result("source-todo-result", "call-todo", "Write the parser"),
+        user("boundary", "Next task"),
+    ] {
+        parent.append_canonical(&block).unwrap();
+    }
+    let revision = compact_the_retired_span(&parent);
+    let source = lineage_at(&parent, &conversation, revision);
+    let activation = parent.projection_head().unwrap().unwrap().activation;
+    let projection = parent
+        .read_projection_lineage_cut(activation.ledger, activation.activation)
+        .unwrap();
+    let (ordinary, _) = catalog
+        .prepare_fork_session(
+            &state(),
+            &source,
+            &MessageId::new("boundary"),
+            crate::local_runtime::session::LineageSide::Before,
+        )
+        .unwrap();
+    let projected = catalog
+        .prepare_projection_fork(&state(), &projection)
+        .unwrap();
+    for fork in [ordinary, projected] {
+        let child = store_for(&catalog, &fork.session_id, &fork.conversation_id);
+        let history = child.load_canonical().unwrap();
+        let Some(MessageBlock::User(copied)) = history.first() else {
+            panic!("expected historical Fleet input, got {history:?}")
+        };
+        assert_eq!(copied.source, UserSource::Fleet);
+        assert_eq!(copied.content, post.message.content);
+        assert!(!child.verified_fleet(&copied.id).unwrap());
+        assert!(!child.verified_pending_fleet(&copied.id).unwrap());
+    }
+    assert!(parent.verified_fleet(&post.message_id).unwrap());
+}
+
 fn compact_the_retired_span(store: &SqliteConversationStore) -> SurfaceRevision {
     let _head = store.load_head().expect("source head");
     store

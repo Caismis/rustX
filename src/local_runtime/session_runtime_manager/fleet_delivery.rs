@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 pub(super) struct Delivery {
-    pub(super) changed: Notify,
+    pub(super) changed: Arc<Notify>,
     gates: Mutex<HashMap<String, Weak<Gate<()>>>>,
 }
 

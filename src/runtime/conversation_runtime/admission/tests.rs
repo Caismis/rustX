@@ -470,6 +470,40 @@ async fn headless_tool_cycle_with_zero_attachments() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_steering_establishes_the_first_task_only_on_the_next_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (release, gate) = model_release();
+    let mut parked = one_turn_script();
+    parked.insert(1, FakeStep::ParkUntilReleased(gate));
+    let (runtime, model) =
+        headless_runtime(&dir, vec![parked, one_turn_script()], None, None).await;
+    runtime.activate();
+    runtime
+        .submit_sourced_inbound(UserSource::Runtime, text_content("Copied Board post"))
+        .unwrap();
+    within_liveness_guard("notice request", async {
+        model.parked().wait_for(|parked| *parked).await.unwrap();
+    })
+    .await;
+    let first = runtime
+        .accept_fleet("fleet:team:run:first:member", "First task")
+        .unwrap();
+    runtime
+        .accept_fleet("fleet:team:run:next:member", "Later task")
+        .unwrap();
+    release.send_replace(true);
+    within_liveness_guard("Fleet steering", runtime.attempt_settlement(0)).await;
+    let snapshots = request_snapshots(&runtime.request_history());
+    assert_eq!(snapshots.len(), 2);
+    assert!(snapshots[0].permission_task_message.is_none());
+    assert_eq!(
+        snapshots[1].permission_task_message.as_ref(),
+        Some(&first.message_id)
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fleet_idle_and_busy_retries_do_not_republish_or_start_another_attempt() {
     let dir = tempfile::tempdir().unwrap();
     let (release, gate) = model_release();
@@ -508,6 +542,12 @@ async fn fleet_idle_and_busy_retries_do_not_republish_or_start_another_attempt()
     assert_eq!(runtime.accept_fleet(busy, "second").unwrap(), second);
     assert!(!changes.has_changed().unwrap());
     assert_eq!(model.requests().len(), 2);
+    for snapshot in request_snapshots(&runtime.request_history()) {
+        assert_eq!(
+            snapshot.permission_task_message.as_ref(),
+            Some(&first.message_id)
+        );
+    }
     let events = runtime.inner.store.read_events(None, 64).unwrap().events;
     assert_eq!(
         events

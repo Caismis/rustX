@@ -76,6 +76,7 @@ pub(super) fn publish(
     db: &Connection,
     fleet: &str,
     run: &str,
+    sender: Option<&str>,
     target: &BoardTarget,
     body: &str,
 ) -> Result<String, Failure> {
@@ -93,10 +94,12 @@ pub(super) fn publish(
         .optional()?
         .ok_or(Failure::Rejected("Fleet Run is not active"))?;
     let mut stmt = db.prepare(
-        "SELECT id,session,conversation FROM memberships
-         WHERE fleet=? AND departed=0 ORDER BY rowid",
+        "SELECT m.id,m.session,m.conversation FROM memberships m
+         WHERE m.fleet=?1 AND m.departed=0 AND (?2 IS NULL OR EXISTS (
+             SELECT 1 FROM edges WHERE fleet=?1 AND source=?2 AND target=m.id
+         )) ORDER BY m.rowid",
     )?;
-    let mut rows = stmt.query([fleet])?;
+    let mut rows = stmt.query(params![fleet, sender])?;
     let mut recipients = vec![];
     while let Some(row) = rows.next()? {
         let membership_id: String = row.get(0)?;
@@ -116,14 +119,16 @@ pub(super) fn publish(
     if let BoardTarget::Members { membership_ids } = target
         && membership_ids.len() != recipients.len()
     {
-        return Err(Failure::Rejected("Expected distinct active Fleet members"));
+        return Err(Failure::Rejected(
+            "Expected distinct reachable Fleet members",
+        ));
     }
     let post = BoardPost {
         fleet_id: fleet.into(),
         fleet_name: name,
         run_id: run.into(),
         message_id: uuid::Uuid::now_v7().to_string(),
-        sender: "User".into(),
+        sender: sender.unwrap_or("User").into(),
         recipients,
         body: body.into(),
     };
@@ -156,6 +161,14 @@ pub(crate) fn page(
     before: Option<&str>,
 ) -> Result<BoardPage, String> {
     let db = open(&root.root().join("fleet.sqlite3"))?;
+    read_page(&db, fleet, before)
+}
+
+pub(super) fn read_page(
+    db: &Connection,
+    fleet: &str,
+    before: Option<&str>,
+) -> Result<BoardPage, String> {
     let cursor = before
         .map(str::parse::<i64>)
         .transpose()
@@ -342,9 +355,7 @@ pub(crate) fn begin_close(
     revision: &str,
 ) -> Result<bool, String> {
     let command = &intent.command;
-    if command.command_id.trim().is_empty() || command.command_id.len() > 256 {
-        return Err("Invalid Fleet command ID".into());
-    }
+    super::validate_command_id(&command.command_id)?;
     let mut db = open(&root.root().join("fleet.sqlite3"))?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
