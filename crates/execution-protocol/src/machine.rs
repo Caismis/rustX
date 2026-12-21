@@ -124,6 +124,8 @@ pub struct ResolvedDirectory {
     reason = "Session operations dominate this lane and fit in one bounded stack value"
 )]
 pub enum MachineRequest {
+    /// Client-owned managed directory operation.
+    Workspace(WorkspaceOperation),
     /// Pair liveness check.
     Ping,
     /// An ordinary directory listing on the Client's filesystem.
@@ -244,4 +246,53 @@ pub enum DirectoryError {
     /// The OS could not complete the operation or the reply did not fit.
     #[error("directory operation unavailable")]
     Unavailable,
+}
+
+/// Operations on a Client-owned managed Workspace. Only the Client chooses paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum WorkspaceOperation {
+    /// Read the exact authored resources for review.
+    Inspect { source: ResolvedDirectory },
+    /// Populate a private sibling of a reserved destination.
+    Stage {
+        id: String,
+        source: Option<ResolvedDirectory>,
+        digest: String,
+    },
+    /// Atomically expose a previously staged directory.
+    Publish {
+        id: String,
+        identity: DirectoryIdentity,
+        digest: String,
+    },
+    /// Remove only a selected, physically verified managed instance.
+    Delete {
+        id: String,
+        identity: DirectoryIdentity,
+    },
+}
+
+/// Successful machine result. Configuration is private to native validation.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceResult {
+    /// Inspected, staged or published location.
+    pub directory: Option<ResolvedDirectory>,
+    /// Relative paths included in the reviewed manifest.
+    pub files: Vec<String>,
+    /// Digest of paths, executable bits and bytes. Empty for blank creation.
+    pub digest: String,
+    /// Authored rustx.toml, never merged with User settings.
+    pub config: Option<String>,
+}
+
+/// Only reserved canonical `UUIDv7` names may address managed instances.
+#[must_use]
+pub fn valid_workspace_id(value: &str) -> bool {
+    uuid::Uuid::parse_str(value).is_ok_and(|id| {
+        id.get_version_num() == 7
+            && id.get_variant() == uuid::Variant::RFC4122
+            && id.hyphenated().to_string() == value
+    })
 }

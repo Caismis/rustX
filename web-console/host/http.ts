@@ -184,6 +184,9 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
         case 'browse-info':
         case 'list-directory':
         case 'create-directory':
+        case 'inspect-template':
+        case 'create-managed-workspace':
+        case 'lookup-managed-workspace':
         case 'register-workspace': {
           const abort = new AbortController();
           const closed = () => { if (!response.writableFinished) abort.abort(); };
@@ -195,12 +198,30 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
               case 'browse-info': value = await host.workspaceBrowseInfo?.(captured, signal); break;
               case 'list-directory': value = await host.listClientDirectory?.(captured, string('path'), body.filter === undefined ? undefined : string('filter'), signal, body.cursor === undefined ? undefined : string('cursor')); break;
               case 'create-directory': value = await host.createClientDirectory?.(captured, string('parent'), string('name'), signal); break;
+              case 'inspect-template': value = await host.inspectTemplate?.(captured, string('id'), signal); break;
+              case 'create-managed-workspace': {
+                if ((body.sourceId === undefined) !== (body.revision === undefined)) throw new Error('Expected a reviewed Workspace template');
+                value = await host.createManagedWorkspace?.(captured, {
+                  operationId: string('operationId'), displayName: string('displayName'),
+                  ...(body.sourceId === undefined ? {} : { sourceId: string('sourceId'), revision: string('revision') }),
+                }, signal);
+                break;
+              }
+              case 'lookup-managed-workspace': value = await host.lookupManagedWorkspace?.(captured, string('operationId'), signal); break;
               case 'register-workspace': value = await host.registerClientWorkspace?.(captured, string('path'), body.displayName === undefined ? undefined : string('displayName'), signal); break;
             }
             if (value === undefined) throw new WorkspaceHostError('Workspace management is unavailable', 'unavailable');
           } finally { response.off('close', closed); }
           break;
         }
+        case 'set-template-eligibility':
+          if (!host.setTemplateEligibility || typeof body.eligible !== 'boolean') throw new Error('Invalid Workspace publication');
+          value = await host.setTemplateEligibility(scope(), string('id'), body.eligible, body.eligible ? string('revision') : undefined);
+          break;
+        case 'delete-managed-workspace':
+          if (!host.deleteManagedWorkspace) throw new Error('Managed Workspace deletion unavailable');
+          value = await host.deleteManagedWorkspace(scope(), string('id'));
+          break;
         case 'rename': value = await host.renameWorkspace(scope(), string('id'), string('displayName')); break;
         case 'reorder': value = await host.reorderWorkspace(scope(), string('id'), body.before === undefined ? undefined : string('before')); break;
         case 'select': value = await host.selectWorkspace(scope(), string('id'), body.intent); break;

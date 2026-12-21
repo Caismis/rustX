@@ -13,7 +13,7 @@ export class FixtureWorkspaceHost extends LocalWorkspaceHost {
     const { registrations, readSettings, ...host } = config;
     const available = registrations.map(({ id, cwd, displayName }) => {
       const { dev, ino } = statSync(cwd, { bigint: true });
-      return { id, path: cwd, display_name: displayName, identity: { device: String(dev), inode: String(ino) } };
+      return { id, path: cwd, display_name: displayName, template_eligible: true, identity: { device: String(dev), inode: String(ino) } };
     });
     const registry = new Map(available.map(row => [row.id, row]));
     async function exchange<T>(_endpoint: string, _token: string, request: { operation: string } & Record<string, unknown>, signal: AbortSignal): Promise<T> {

@@ -476,6 +476,9 @@ impl Machine {
                 .with_grant(|| Ok(browse::create(&parent, &name)))
                 .unwrap_or_else(|_| unavailable()),
             MachineRequest::ResolveDirectory { path } => browse::resolve(&path),
+            MachineRequest::Workspace(operation) => {
+                crate::workspace::reply(&self.paths.user_root, operation)
+            }
             MachineRequest::OpenContext {
                 context,
                 workspace,

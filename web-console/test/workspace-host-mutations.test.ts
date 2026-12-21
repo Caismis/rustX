@@ -22,7 +22,7 @@ function fixture(endpoint = 'ws://localhost:8080/') {
   const rows = new Map<string, ClientWorkspace>(['a', 'b'].map(id => {
     const path = join(directory, id);
     mkdirSync(path);
-    return [id, { id, path, display_name: id, identity: { device: '1', inode: String(id === 'a' ? 1 : 2) } }];
+    return [id, { id, path, display_name: id, template_eligible: true, identity: { device: '1', inode: String(id === 'a' ? 1 : 2) } }];
   }));
   vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _credential, input) => {
     const request = input as { operation: string; workspace_id?: string; path?: string };
@@ -30,7 +30,7 @@ function fixture(endpoint = 'ws://localhost:8080/') {
       case 'list-workspaces': return [...rows.values()];
       case 'remove': rows.delete(request.workspace_id!); return null;
       case 'register': {
-        const row = { id: 'restored', path: request.path!, display_name: 'Registered', identity: { device: '1', inode: '3' } };
+        const row = { id: 'restored', path: request.path!, display_name: 'Registered', template_eligible: true, identity: { device: '1', inode: '3' } };
         rows.set(row.id, row);
         return row;
       }
@@ -279,4 +279,71 @@ it.each([
     }
     expect(call).not.toHaveBeenCalled(); expect(metadata(f.config.metadataFile)).toEqual(before);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+it('keeps creation identity across Host restarts and restricts mutations to the captured authority', async () => {
+  const f = fixture();
+  const operationId = randomUUID(), revision = 'reviewed';
+  const browser = new HttpWorkspaceHost();
+  const created: ClientWorkspace = {
+    id: 'copy', display_name: 'Copy', path: '/client/workspaces/copy', identity: { device: '1', inode: '4' },
+    operation_id: operationId, template_eligible: false, source_workspace_id: 'a', source_name: 'Alpha',
+  };
+  const rows: ClientWorkspace[] = [{ ...created, id: 'a', path: '/client/alpha', display_name: 'Alpha', template_eligible: true,
+    operation_id: undefined, source_workspace_id: undefined, source_name: undefined }];
+  let caller: unknown;
+  vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _credential, request) => {
+    switch (request.operation) {
+      case 'list-workspaces': return [...rows];
+      case 'inspect-template': return { files: ['AGENTS.md'], revision };
+      case 'set-template-eligibility':
+        expect(request).toMatchObject({ workspace_id: 'copy', eligible: true, revision });
+        created.template_eligible = true;
+        return null;
+      case 'create-managed-workspace':
+        expect(request).toMatchObject({ operation_id: operationId, source_workspace_id: 'a', display_name: 'Copy', revision });
+        caller = request.caller;
+        rows.push(created);
+        throw new WorkspaceHostError('Reply lost', 'unavailable', true);
+      case 'lookup-managed-workspace':
+        expect(request.caller).toEqual(caller);
+        expect(request.operation_id).toEqual(operationId);
+        return { status: 'created', id: created.id };
+      case 'delete-managed-workspace':
+        expect(request.workspace_id).toBe('copy');
+        rows.pop();
+        return null;
+      default: throw new Error('Unexpected native request');
+    }
+  });
+  let host = f.host;
+  const server = createServer((req, res) => workspaceHandler(host)(req, res));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing Host address');
+  const origin = `http://127.0.0.1:${address.port}`;
+  vi.stubGlobal('location', { href: origin, origin });
+  try {
+    const before = await browser.listWorkspaces();
+    expect(await browser.inspectTemplate(before, 'a')).toEqual({ files: ['AGENTS.md'], revision });
+    await expect(browser.createManagedWorkspace(before, { operationId, sourceId: 'a', displayName: 'Copy', revision }))
+      .rejects.toMatchObject({ uncertain: true });
+    expect(caller).toBeTypeOf('string');
+    await host.close();
+    host = new LocalWorkspaceHost(f.config);
+    const scope = await browser.listWorkspaces();
+    expect(scope.workspaces[1]).toMatchObject({
+      managed: { operationId, sourceId: 'a', sourceName: 'Alpha' }, templateEligible: false,
+    });
+    await expect(browser.deleteManagedWorkspace(before, 'copy')).rejects.toMatchObject({ kind: 'authority_replaced' });
+    expect(await browser.lookupManagedWorkspace(scope, operationId)).toEqual({ status: 'created', id: 'copy' });
+    await browser.setTemplateEligibility(scope, 'copy', true, revision);
+    expect((await browser.listWorkspaces()).workspaces[1].templateEligible).toBe(true);
+    await browser.deleteManagedWorkspace(scope, 'copy');
+    expect((await browser.listWorkspaces()).workspaces.map(row => row.id)).toEqual(['a']);
+  } finally {
+    await host.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

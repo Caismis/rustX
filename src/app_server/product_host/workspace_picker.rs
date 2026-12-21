@@ -1,6 +1,7 @@
 use crate::app_server::{RequestLane, host::AppServerHost, transport::MAX_MESSAGE_BYTES};
 use crate::local_runtime::{
-    configuration::settings::SourceMutation, environment::workspaces::WorkspaceRegistration,
+    configuration::settings::SourceMutation,
+    environment::workspaces::{WorkspaceKind, WorkspaceRegistration},
 };
 use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use rustx_execution_protocol::machine::DirectoryError;
@@ -15,12 +16,12 @@ mod settings;
 
 const MAX_PENDING: usize = 32;
 pub(crate) const PATH: &str = "/product-host/workspace-picker";
-pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v2";
+pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v3";
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Frame {
-    Call { id: u64, request: Request },
+    Call { id: u64, request: Operation },
     Cancel { cancel: u64 },
 }
 
@@ -28,6 +29,40 @@ enum Frame {
 struct Response {
     id: u64,
     result: Result<Value, Failure>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Operation {
+    Picker(Request),
+    Managed(ManagedRequest),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
+enum ManagedRequest {
+    InspectTemplate {
+        workspace_id: Uuid,
+    },
+    SetTemplateEligibility {
+        workspace_id: Uuid,
+        eligible: bool,
+        revision: Option<String>,
+    },
+    CreateManagedWorkspace {
+        caller: String,
+        operation_id: Uuid,
+        display_name: String,
+        source_workspace_id: Option<Uuid>,
+        revision: Option<String>,
+    },
+    LookupManagedWorkspace {
+        caller: String,
+        operation_id: Uuid,
+    },
+    DeleteManagedWorkspace {
+        workspace_id: Uuid,
+    },
 }
 
 #[derive(Deserialize)]
@@ -78,6 +113,14 @@ enum Request {
 
 #[derive(Serialize)]
 struct Workspace {
+    kind: WorkspaceKind,
+    template_eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_workspace_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_name: Option<String>,
     id: Uuid,
     path: PathBuf,
     identity: rustx_execution_protocol::machine::DirectoryIdentity,
@@ -89,6 +132,11 @@ struct Workspace {
 impl From<WorkspaceRegistration> for Workspace {
     fn from(row: WorkspaceRegistration) -> Self {
         Self {
+            kind: row.kind,
+            template_eligible: row.template_eligible,
+            operation_id: row.operation_id,
+            source_workspace_id: row.source_workspace_id,
+            source_name: row.source_name,
             id: row.id,
             path: row.path,
             identity: row.identity,
@@ -153,7 +201,7 @@ impl From<serde_json::Error> for Failure {
 async fn manage(
     host: &AppServerHost,
     uploads: &settings::Uploads,
-    request: Request,
+    request: Operation,
     cancelled: CancellationToken,
 ) -> Result<Value, Failure> {
     let _operation = host
@@ -168,6 +216,10 @@ async fn manage(
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let manager = host.manager();
+    let request = match request {
+        Operation::Managed(input) => return manage_instance(manager, input).await,
+        Operation::Picker(request) => request,
+    };
     Ok(match request {
         Request::BrowseInfo => {
             serde_json::to_value(manager.workspace_browse_info(cancelled).await?)?
@@ -247,6 +299,64 @@ async fn manage(
                 &cancelled,
             )
             .await?
+        }
+    })
+}
+
+async fn manage_instance(
+    manager: &crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
+    request: ManagedRequest,
+) -> Result<Value, Failure> {
+    Ok(match request {
+        ManagedRequest::InspectTemplate { workspace_id } => {
+            let (files, revision) = manager.inspect_workspace_template(workspace_id).await?;
+            serde_json::json!({ "files": files, "revision": revision })
+        }
+        ManagedRequest::SetTemplateEligibility {
+            workspace_id,
+            eligible,
+            revision,
+        } => {
+            manager
+                .set_workspace_eligibility(workspace_id, eligible, revision)
+                .await?;
+            Value::Null
+        }
+        ManagedRequest::CreateManagedWorkspace {
+            caller,
+            operation_id,
+            display_name,
+            source_workspace_id,
+            revision,
+        } => {
+            let registration = manager
+                .create_managed_workspace(
+                    caller,
+                    operation_id,
+                    source_workspace_id,
+                    display_name,
+                    revision,
+                )
+                .await?;
+            serde_json::to_value(Workspace::from(registration))?
+        }
+        ManagedRequest::LookupManagedWorkspace {
+            caller,
+            operation_id,
+        } => match manager.lookup_workspace_creation(&caller, operation_id) {
+            Ok(Some(row)) => serde_json::json!({"status": "created", "id": row.id}),
+            Ok(None) => serde_json::json!({"status": "missing"}),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                serde_json::json!({"status": "pending"})
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                serde_json::json!({"status": "removed"})
+            }
+            Err(e) => return Err(e.into()),
+        },
+        ManagedRequest::DeleteManagedWorkspace { workspace_id } => {
+            manager.delete_managed_workspace(workspace_id).await?;
+            Value::Null
         }
     })
 }
