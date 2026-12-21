@@ -43,6 +43,82 @@ macro_rules! queued {
 pub(super) use queued;
 
 impl SqliteConversationStore {
+    fn accept_for_attempt(
+        &self,
+        draft: InboundDraft,
+        attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
+    ) -> Result<(AcceptedInbound, Option<crate::inbox::AttemptStart>), ConversationStoreError> {
+        let timestamp = draft.timestamp;
+        let store = self.clone();
+        let (accepted, started, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            let accepted = if draft.source == UserSource::Fleet {
+                accept_fleet_tx(&store, transaction, draft)?
+            } else {
+                accept_inbound_tx(&store, transaction, draft)?
+            };
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_accept_remaining) {
+                return Err(storage("fault injected: accept commit"));
+            }
+            let Some(attempt_id) = attempt_id.filter(|_| {
+                !(accepted.retried
+                    && (accepted.message.source == UserSource::Fleet
+                        || accepted.transcript_cursor.is_some()))
+            }) else {
+                process_death::reach("before:accept_inbound");
+                return Ok((accepted, None, None));
+            };
+            let mut adopted = store.adopt_pending_tx(
+                transaction,
+                &mut validation,
+                accepted.sequence,
+                None,
+                false,
+            )?;
+            if adopted.items.is_empty() {
+                process_death::reach("before:accept_inbound");
+                return Ok((accepted, None, None));
+            }
+            if !adopted
+                .items
+                .iter()
+                .any(|item| item.sequence == accepted.sequence)
+            {
+                return Err(storage("accepted input was already adopted"));
+            }
+            store.observe_idle_adoption(transaction, &mut adopted);
+            let attempt = RuntimeEventEnvelope {
+                event_id: EventId::new(""),
+                sequence: 0,
+                observation: None,
+                tool_occurrence: None,
+                conversation_id: store.conversation_id.clone(),
+                attempt_id: Some(attempt_id.clone()),
+                turn_id: None,
+                timestamp,
+                event: RuntimeEvent::AttemptStarted { attempt_id },
+            };
+            let turn = RuntimeEventEnvelope {
+                turn_id: Some(rustx_types::runtime::identity::TurnId::new("1")),
+                event: RuntimeEvent::TurnStarted,
+                ..attempt.clone()
+            };
+            let events = super::attempt_start::insert(&store, transaction, attempt, turn)?;
+            process_death::reach("before:accept_inbound");
+            process_death::reach("before:adopt_pending_batch");
+            Ok((accepted, Some((adopted, events)), Some(validation)))
+        })?;
+        if let Some(validation) = validation {
+            validation.after_commit();
+        }
+        process_death::reach("after:accept_inbound");
+        if let Some((_, events)) = &started {
+            process_death::reach("after:adopt_pending_batch");
+            super::attempt_start::after_commit(events);
+        }
+        Ok((accepted, started))
+    }
     pub(super) fn observe_idle_adoption(
         &self,
         transaction: &rusqlite::Transaction<'_>,
@@ -259,68 +335,50 @@ impl InboxStore for SqliteConversationStore {
         if draft.kind != InboundKind::Message {
             return Err(storage("direct admission requires a steering message"));
         }
-        let timestamp = draft.timestamp;
-        let store = self.clone();
-        let (accepted, started, validation) = self.write_batch(move |transaction| {
-            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-            let accepted = accept_inbound_tx(&store, transaction, draft)?;
-            #[cfg(any(test, feature = "test-hooks"))]
-            if Self::consume(&store.fail_accept_remaining) {
-                return Err(storage("fault injected: accept commit"));
-            }
-            if accepted.retried && accepted.transcript_cursor.is_some() {
-                process_death::reach("before:accept_inbound");
-                return Ok((accepted, None, None));
-            }
-            let mut adopted = store.adopt_pending_tx(
-                transaction,
-                &mut validation,
-                accepted.sequence,
-                None,
-                false,
-            )?;
-            if adopted.items.is_empty() {
-                process_death::reach("before:accept_inbound");
-                return Ok((accepted, None, None));
-            }
-            if !adopted
-                .items
-                .iter()
-                .any(|item| item.sequence == accepted.sequence)
-            {
-                return Err(storage("accepted input was already adopted"));
-            }
-            store.observe_idle_adoption(transaction, &mut adopted);
-            let attempt = RuntimeEventEnvelope {
-                event_id: EventId::new(""),
-                sequence: 0,
-                observation: None,
-                tool_occurrence: None,
-                conversation_id: store.conversation_id.clone(),
-                attempt_id: Some(attempt_id.clone()),
-                turn_id: None,
-                timestamp,
-                event: RuntimeEvent::AttemptStarted { attempt_id },
-            };
-            let turn = RuntimeEventEnvelope {
-                turn_id: Some(rustx_types::runtime::identity::TurnId::new("1")),
-                event: RuntimeEvent::TurnStarted,
-                ..attempt.clone()
-            };
-            let events = super::attempt_start::insert(&store, transaction, attempt, turn)?;
-            process_death::reach("before:accept_inbound");
-            process_death::reach("before:adopt_pending_batch");
-            Ok((accepted, Some((adopted, events)), Some(validation)))
-        })?;
-        if let Some(validation) = validation {
-            validation.after_commit();
+        reject_fleet(&draft)?;
+        self.accept_for_attempt(draft, Some(attempt_id))
+    }
+    fn accept_fleet(
+        &self,
+        draft: InboundDraft,
+        attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
+    ) -> Result<(AcceptedInbound, Option<crate::inbox::AttemptStart>), ConversationStoreError> {
+        if draft.source != UserSource::Fleet
+            || draft.kind != InboundKind::Message
+            || draft.message_id.is_some()
+            || !matches!(draft.content.as_slice(), [UserContentBlock::Text(block)] if !block.text.is_empty())
+        {
+            return Err(ConversationStoreError::InvalidReference(
+                "invalid Fleet message".into(),
+            ));
         }
-        process_death::reach("after:accept_inbound");
-        if let Some((_, events)) = &started {
-            process_death::reach("after:adopt_pending_batch");
-            super::attempt_start::after_commit(events);
-        }
-        Ok((accepted, started))
+        validate_fleet_key(draft.correlation.as_deref().unwrap_or_default())?;
+        self.accept_for_attempt(draft, attempt_id)
+    }
+    fn lookup_fleet(
+        &self,
+        key: &str,
+        text: &str,
+    ) -> Result<Option<crate::inbox::InboundAcceptance>, ConversationStoreError> {
+        validate_fleet_key(key)?;
+        let connection = self.lock()?;
+        Ok(
+            fleet_receipt(&connection, key, text)?.map(|(sequence, message, _)| {
+                crate::inbox::InboundAcceptance {
+                    message_id: message.id,
+                    inbound_sequence: sequence,
+                }
+            }),
+        )
+    }
+    fn verified_fleet(&self, message_id: &MessageId) -> Result<bool, ConversationStoreError> {
+        verified_fleet(&*self.lock()?, message_id, false)
+    }
+    fn verified_pending_fleet(
+        &self,
+        message_id: &MessageId,
+    ) -> Result<bool, ConversationStoreError> {
+        verified_fleet(&*self.lock()?, message_id, true)
     }
     fn accept_inbound(
         &self,
@@ -702,6 +760,137 @@ pub fn refresh_pending_receipt(
     Ok(())
 }
 
+fn reject_fleet(draft: &InboundDraft) -> Result<(), ConversationStoreError> {
+    if draft.source == UserSource::Fleet
+        || draft
+            .correlation
+            .as_deref()
+            .is_some_and(|key| key.starts_with("fleet:"))
+        || draft
+            .message_id
+            .as_ref()
+            .is_some_and(|id| id.as_str().starts_with("fleet:"))
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "Fleet input requires trusted Board admission".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_fleet_key(key: &str) -> Result<(), ConversationStoreError> {
+    if !key.strip_prefix("fleet:").is_some_and(|suffix| {
+        suffix.split(':').count() == 4
+            && suffix.split(':').all(|part| {
+                !part.is_empty()
+                    && !part.contains(char::is_whitespace)
+                    && !part.contains(char::is_control)
+            })
+    }) {
+        return Err(ConversationStoreError::InvalidReference(
+            "invalid Fleet correlation".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn verified_fleet(
+    connection: &Connection,
+    message_id: &MessageId,
+    pending: bool,
+) -> Result<bool, ConversationStoreError> {
+    let key: Option<String> = connection
+        .query_row_cached(
+            "SELECT correlation FROM submissions WHERE conversation_id=rustx_conversation_row()
+         AND channel='inbound' AND correlation IS NOT NULL AND correlation GLOB 'fleet:*'
+         AND record->>'$.fleet_verified'=1 AND json_extract(record,'$.id')=?1 AND status=?2",
+            params![
+                message_id.as_str(),
+                if pending {
+                    submissions::QUEUED
+                } else {
+                    submissions::ADOPTED
+                }
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "verify Fleet admission"))?;
+    Ok(key.is_some_and(|key| validate_fleet_key(&key).is_ok()))
+}
+
+fn fleet_receipt(
+    connection: &Connection,
+    key: &str,
+    text: &str,
+) -> Result<Option<(InboundSequence, UserMessageBlock, bool)>, ConversationStoreError> {
+    let row = connection.query_row_cached(
+        "SELECT inbound_sequence, record->>'$.id', status, record->>'$.fleet_verified' IS 1 AND record->>'$.intent' IS 'message',
+         CASE status WHEN 'adopted' THEN (SELECT resolved_message_json FROM canonical_messages WHERE message_id=submissions.record->>'$.id') ELSE record END
+         FROM submissions WHERE conversation_id=rustx_conversation_row() AND channel='inbound' AND correlation=?1",
+        [key], |row| Ok((row.get::<_,u64>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?, row.get::<_,bool>(3)?, row.get::<_,String>(4)?))
+    ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, "read Fleet receipt"))?;
+    let Some((sequence, id, status, verified, json)) = row else {
+        return Ok(None);
+    };
+    let conflict = || ConversationStoreError::CorrelationConflict {
+        correlation: key.to_owned(),
+    };
+    let message: UserMessageBlock = match status.as_str() {
+        submissions::QUEUED => decode(&json, "queued Fleet message")?,
+        submissions::ADOPTED => match decode(&json, "adopted Fleet message")? {
+            MessageBlock::User(message) => message,
+            _ => return Err(conflict()),
+        },
+        _ => return Err(conflict()),
+    };
+    if !verified
+        || message.id.as_str() != id
+        || message.source != UserSource::Fleet
+        || message.kind != InboundKind::Message
+        || message.timestamp.is_none()
+        || !matches!(message.content.as_slice(), [UserContentBlock::Text(block)] if block.text == text)
+    {
+        return Err(conflict());
+    }
+    Ok(Some((
+        InboundSequence::new(sequence),
+        message,
+        status == submissions::ADOPTED,
+    )))
+}
+
+fn accept_fleet_tx(
+    store: &SqliteConversationStore,
+    tx: &Transaction<'_>,
+    draft: InboundDraft,
+) -> Result<AcceptedInbound, ConversationStoreError> {
+    let (Some(key), [UserContentBlock::Text(block)]) =
+        (draft.correlation.as_deref(), draft.content.as_slice())
+    else {
+        return Err(ConversationStoreError::InvalidReference(
+            "invalid Fleet delivery".into(),
+        ));
+    };
+    let Some((sequence, message, adopted)) = fleet_receipt(tx, key, &block.text)? else {
+        return insert_new_inbound(store, tx, draft);
+    };
+    Ok(AcceptedInbound {
+        goal_observation: None,
+        pending_observation: None,
+        read_cut: reading::cut(tx, &store.conversation_id)?,
+        sequence,
+        transcript_cursor: if adopted {
+            load_transcript_reference(tx, "message", message.id.as_str())?
+        } else {
+            None
+        },
+        message_id: message.id.clone(),
+        message,
+        retried: true,
+    })
+}
+
 pub fn accept_inbound_tx(
     store: &SqliteConversationStore,
     transaction: &Transaction<'_>,
@@ -743,6 +932,7 @@ pub(super) fn insert_inbound_tx(
     transaction: &Transaction<'_>,
     draft: InboundDraft,
 ) -> Result<AcceptedInbound, ConversationStoreError> {
+    reject_fleet(&draft)?;
     if draft.content.is_empty() {
         return Err(ConversationStoreError::EmptyContent);
     }
@@ -815,6 +1005,14 @@ pub(super) fn insert_inbound_tx(
             retried: true,
         });
     }
+    insert_new_inbound(store, transaction, draft)
+}
+
+fn insert_new_inbound(
+    store: &SqliteConversationStore,
+    transaction: &Transaction<'_>,
+    draft: InboundDraft,
+) -> Result<AcceptedInbound, ConversationStoreError> {
     let current: i64 = transaction
         .query_row_cached(
             "SELECT (record->>'$.inbound_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
@@ -870,10 +1068,16 @@ pub(super) fn insert_inbound_tx(
         timestamp: Some(draft.timestamp),
     };
     let json = encode(&message, "inbound")?;
+    let insert = if message.source == UserSource::Fleet {
+        "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
+         VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',json_set(?3,'$.intent',json(?4),'$.fleet_verified',1))"
+    } else {
+        "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
+         VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',json_set(?3,'$.intent',json(?4)))"
+    };
     transaction
         .execute_cached(
-            "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
-             VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',json_set(?3,'$.intent',json(?4)))",
+            insert,
             params![next, draft.correlation.as_deref(), json, intent],
         )
         .map_err(|error| map_insert_error(&error, &message_id))?;

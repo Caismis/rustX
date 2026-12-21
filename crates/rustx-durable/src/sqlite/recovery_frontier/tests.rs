@@ -248,6 +248,52 @@ fn root_page_and_journal_wal_work() {
 }
 
 #[test]
+fn fleet_adoption_reopens_with_the_same_winner_and_requires_local_evidence() {
+    use crate::InboxStore;
+    use rustx_types::message::types::UserSource;
+
+    for mixed in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fleet-frontier.sqlite");
+        let conversation = ConversationId::generate();
+        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        store.initialize(&[]).unwrap();
+        let fleet = |key: &str| {
+            let mut input = draft("Board post");
+            input.source = UserSource::Fleet;
+            input.correlation = Some(format!("fleet:team:run:{key}:member"));
+            store.accept_fleet(input, None).unwrap().0
+        };
+        let first = fleet("first");
+        let mut expected = first.message_id.clone();
+        if mixed {
+            store.accept_inbound(draft("older Human")).unwrap();
+            expected = store
+                .accept_inbound(draft("latest Human"))
+                .unwrap()
+                .message_id;
+        }
+        let last = fleet("last");
+        store.adopt_pending_batch(last.sequence, None).unwrap();
+        drop(store);
+        let store = SqliteConversationStore::open(conversation, &path).unwrap();
+        let report = crate::recovery::RecoveryPlan::classify(
+            &RecoveryEvidence::reconstruct(&store).unwrap(),
+        )
+        .reconcile(&store, &rustx_types::runtime::types::SystemClock)
+        .unwrap();
+        assert_eq!(report.continuation_task_message(), Some(&expected));
+        if !mixed {
+            store.lock().unwrap().execute(
+                "UPDATE submissions SET record=json_remove(record,'$.fleet_verified') WHERE correlation='fleet:team:run:first:member'",
+                [],
+            ).unwrap();
+            rejected(&store, "adoption task provenance");
+        }
+    }
+}
+
+#[test]
 fn reopened_store_keeps_settled_request_and_exact_adoption_task() {
     use crate::InboxStore;
     use rustx_types::message::types::UserSource;

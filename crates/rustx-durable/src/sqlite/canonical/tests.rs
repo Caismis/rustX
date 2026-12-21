@@ -626,6 +626,56 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
 }
 
 #[test]
+fn fleet_fork_displays_the_original_post_without_delegation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let parent = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    parent.initialize(&[]).unwrap();
+    let mut post = draft("Board post");
+    post.source = UserSource::Fleet;
+    post.correlation = Some("fleet:team:run:first:member".into());
+    let (accepted, _) = parent.accept_fleet(post, None).unwrap();
+    parent.adopt_pending_batch(accepted.sequence, None).unwrap();
+    assert!(parent.verified_fleet(&accepted.message_id).unwrap());
+    let cut = parent
+        .read_lineage_cut(parent.load_head().unwrap().revision)
+        .unwrap();
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &cut, 1).unwrap();
+    let fork = SqliteConversationStore::open_bound_existing(
+        child,
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    let seed = crate::LineageSeed::replayed(cut.canonical, cut.surface_history)
+        .unwrap()
+        .with_adopted_batches(cut.adopted_batches)
+        .unwrap();
+    let copied = store();
+    copied.initialize_lineage(&seed).unwrap();
+    for destination in [fork, copied] {
+        let history = destination
+            .load_messages(std::slice::from_ref(&accepted.message_id))
+            .unwrap();
+        assert_eq!(history, vec![MessageBlock::User(accepted.message.clone())]);
+        assert!(
+            crate::recovery_frontier::batch_task(&history, false, |id| destination
+                .verified_fleet(id))
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            destination
+                .recovery_frontier()
+                .unwrap()
+                .continuation_task
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn lineage_reserves_names_without_copying_control_across_reopen_and_tree_forks() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");

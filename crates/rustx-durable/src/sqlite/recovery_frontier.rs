@@ -95,7 +95,9 @@ pub fn advance(
                 connection, message_id,
             )?);
         }
-        frontier.reduce_adoption_task(event.sequence, &adopted);
+        frontier.reduce_adoption_task(event.sequence, &adopted, |id| {
+            super::inbox::verified_fleet(connection, id, false)
+        })?;
     }
     let Some(trace_total) = trace_total else {
         return write(connection, &frontier);

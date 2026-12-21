@@ -469,6 +469,59 @@ async fn headless_tool_cycle_with_zero_attachments() {
     assert!(runtime.coordinator_ledger().is_some());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_idle_and_busy_retries_do_not_republish_or_start_another_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (release, gate) = model_release();
+    let mut parked = one_turn_script();
+    parked.insert(1, FakeStep::ParkUntilReleased(gate));
+    let (runtime, model) =
+        headless_runtime(&dir, vec![parked, one_turn_script()], None, None).await;
+    runtime.activate();
+    let idle = "fleet:team:run:first:member";
+    let busy = "fleet:team:run:second:member";
+    assert!(
+        runtime
+            .submit_sourced_inbound(UserSource::Fleet, text_content("first"))
+            .is_err()
+    );
+    let first = runtime.accept_fleet(idle, "first").unwrap();
+    within_liveness_guard("Fleet request", async {
+        model.parked().wait_for(|parked| *parked).await.unwrap();
+    })
+    .await;
+    let second = runtime.accept_fleet(busy, "second").unwrap();
+    assert_ne!(first.message_id, second.message_id);
+    let mut changes = runtime.inner.mailbox.subscribe_pending();
+    for (key, text, receipt) in [(idle, "first", &first), (busy, "second", &second)] {
+        assert_eq!(
+            runtime.lookup_fleet(key, text).unwrap().as_ref(),
+            Some(receipt)
+        );
+        assert_eq!(&runtime.accept_fleet(key, text).unwrap(), receipt);
+        assert!(runtime.accept_fleet(key, "changed").is_err());
+        assert!(!changes.has_changed().unwrap());
+    }
+    release.send_replace(true);
+    within_liveness_guard("Fleet steering", runtime.attempt_settlement(0)).await;
+    changes.borrow_and_update();
+    assert_eq!(runtime.accept_fleet(busy, "second").unwrap(), second);
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(model.requests().len(), 2);
+    let events = runtime.inner.store.read_events(None, 64).unwrap().events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.event, RuntimeEvent::AttemptStarted { .. }))
+            .count(),
+        1
+    );
+    let ledger = runtime.coordinator_ledger().unwrap();
+    for receipt in [first, second] {
+        assert_eq!(ledger.iter().filter(|block| matches!(block, MessageBlock::User(user) if user.id == receipt.message_id && user.source == UserSource::Fleet)).count(), 1);
+    }
+}
+
 /// The idle async wakeup: an idle conversation runtime with a purely
 /// asynchronous inbound enqueue admits exactly one attempt without any
 /// client command.

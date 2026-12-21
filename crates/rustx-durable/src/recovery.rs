@@ -267,6 +267,7 @@ impl RecoveryEvidence {
             pending,
             store.load_unsettled_publication_streams()?,
             |sequence| Self::journal_fact(store, sequence),
+            |id| store.verified_fleet(id),
             |message_id| {
                 store
                     .load_messages(std::slice::from_ref(message_id))?
@@ -465,7 +466,9 @@ impl RecoveryEvidence {
                 frontier.fold(conversation_id, envelope, owner.as_ref());
                 if let RuntimeEvent::InboundTurnAdopted { message_ids } = &envelope.event {
                     let adopted = store.load_messages(message_ids)?;
-                    frontier.reduce_adoption_task(envelope.sequence, &adopted);
+                    frontier.reduce_adoption_task(envelope.sequence, &adopted, |id| {
+                        store.verified_fleet(id)
+                    })?;
                 }
             }
             cursor = page.next_sequence;
@@ -530,6 +533,7 @@ impl RecoveryEvidence {
     fn authenticate_continuation_task(
         frontier: &RecoveryFrontier,
         fact: &mut impl FnMut(u64) -> Result<RuntimeEventEnvelope, RecoveryError>,
+        verified_fleet: impl FnOnce(&MessageId) -> Result<bool, ConversationStoreError>,
         message: &mut impl FnMut(&MessageId) -> Result<MessageBlock, RecoveryError>,
     ) -> Result<Option<MessageId>, RecoveryError> {
         let Some(pointer) = &frontier.continuation_task else {
@@ -554,9 +558,13 @@ impl RecoveryEvidence {
             ));
         }
         let loaded = message(&pointer.message_id)?;
-        if rustx_conversation::ledger::message_id_of(&loaded) != pointer.message_id
-            || frontier::message_task_kind(&loaded) != Some(pointer.kind)
-        {
+        let kind = match loaded {
+            MessageBlock::User(user) if user.id == pointer.message_id => {
+                frontier::message_task_kind(&user, verified_fleet)?
+            }
+            _ => None,
+        };
+        if kind != Some(pointer.kind) {
             return Err(RecoveryError::Durable(
                 "recovery frontier adoption task provenance does not match its canonical message"
                     .into(),
@@ -576,11 +584,16 @@ impl RecoveryEvidence {
         pending: Vec<PendingInboundItem>,
         unsettled_publications: Vec<PublicationStreamRecord>,
         mut fact: impl FnMut(u64) -> Result<RuntimeEventEnvelope, RecoveryError>,
+        verified_fleet: impl FnOnce(&MessageId) -> Result<bool, ConversationStoreError>,
         mut message: impl FnMut(&MessageId) -> Result<MessageBlock, RecoveryError>,
     ) -> Result<Self, RecoveryError> {
         let latest_primary_request = Self::authenticate_primary_request(&frontier, &mut fact)?;
-        let continuation_task_message =
-            Self::authenticate_continuation_task(&frontier, &mut fact, &mut message)?;
+        let continuation_task_message = Self::authenticate_continuation_task(
+            &frontier,
+            &mut fact,
+            verified_fleet,
+            &mut message,
+        )?;
         let disagrees = |what: &str| {
             RecoveryError::Durable(format!(
                 "recovery frontier disagrees with the Journal: {what}"
@@ -1899,6 +1912,7 @@ mod tests {
             previous.pending,
             previous.unsettled_publications,
             |sequence| Ok(events[usize::try_from(sequence).unwrap() - 1].clone()),
+            |_| Ok(false),
             |_| {
                 Err(RecoveryError::Durable(
                     "test frontier named an adoption task without a message fixture".into(),
@@ -2695,6 +2709,7 @@ mod tests {
                         RecoveryError::Durable(format!("missing journal row {sequence}"))
                     })
             },
+            |_| Ok(false),
             |message_id| {
                 messages
                     .iter()
@@ -2737,9 +2752,15 @@ mod tests {
                 agent_id: rustx_types::runtime::identity::AgentId::new("other"),
             },
         );
-        frontier.reduce_adoption_task(3, &[delegated.clone(), notice.clone()]);
-        frontier.reduce_adoption_task(4, std::slice::from_ref(&notice));
-        frontier.reduce_adoption_task(5, std::slice::from_ref(&later_delegated));
+        frontier
+            .reduce_adoption_task(3, &[delegated.clone(), notice.clone()], |_| Ok(false))
+            .unwrap();
+        frontier
+            .reduce_adoption_task(4, std::slice::from_ref(&notice), |_| Ok(false))
+            .unwrap();
+        frontier
+            .reduce_adoption_task(5, std::slice::from_ref(&later_delegated), |_| Ok(false))
+            .unwrap();
         assert_eq!(
             frontier
                 .continuation_task
@@ -2756,7 +2777,9 @@ mod tests {
             None,
         );
         frontier.fold(&conversation(), &adopted, None);
-        frontier.reduce_adoption_task(6, &[notice.clone(), human.clone()]);
+        frontier
+            .reduce_adoption_task(6, &[notice.clone(), human.clone()], |_| Ok(false))
+            .unwrap();
         assert_eq!(
             frontier.continuation_task.as_ref().map(|task| (
                 task.message_id.as_str(),
